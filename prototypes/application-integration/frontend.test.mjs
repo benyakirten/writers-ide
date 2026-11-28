@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { JSDOM } from 'jsdom';
-import { assertManagerGraph, assertShutdownGraph, buildFixture, directory } from './build.mjs';
+import {
+	assertManagerGraph,
+	assertShutdownGraph,
+	buildFixture,
+	directory,
+	fixtureTsconfig,
+} from './build.mjs';
 import { mountShutdown, forceWarning } from './frontend/shutdown-model.mjs';
 import * as wire from './frontend/wire.mjs';
 import { createManagerModel } from './frontend/manager-model.mjs';
@@ -12,6 +20,7 @@ import { createManagerModel } from './frontend/manager-model.mjs';
 // Bundle the existing TypeScript client and ledger, rather than replace either with a mock.
 const bundled = await build({
 	configFile: false,
+	tsconfig: fixtureTsconfig,
 	logLevel: 'silent',
 	build: {
 		ssr: path.join(directory, 'frontend/workspace-transport.mjs'),
@@ -131,6 +140,23 @@ function fixture(t, options = {}) {
 		count: (command) => calls.filter((call) => call.command === command).length,
 	};
 }
+
+test('standalone fixture transforms do not require generated SvelteKit tsconfig', async (t) => {
+	const root = await mkdtemp(path.join(tmpdir(), 'application-fixture-tsconfig-'));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({ extends: '$app/tsconfig' }));
+	const entry = path.join(root, 'entry.ts');
+	await writeFile(entry, 'export const value: number = 42;');
+	const options = {
+		configFile: false,
+		root,
+		logLevel: 'silent',
+		build: { ssr: entry, write: false, minify: false },
+	};
+	await assert.rejects(build(options), /Tsconfig not found.*\$app\/tsconfig/s);
+	const result = await build({ ...options, tsconfig: fixtureTsconfig });
+	assert(result.output.some((output) => output.type === 'chunk' && output.code.includes('42')));
+});
 
 test('static build emits four HTML entries and audits manager and shutdown source and emitted closures', async () => {
 	const { result, graphs } = await buildFixture({ write: false });
@@ -661,6 +687,7 @@ test('compiled workspace UI runs actual host commands and retains unfinished can
 	});
 	const built = await build({
 		configFile: false,
+		tsconfig: fixtureTsconfig,
 		logLevel: 'silent',
 		publicDir: false,
 		resolve: { alias: { $lib: path.resolve(directory, '../../src/lib') } },

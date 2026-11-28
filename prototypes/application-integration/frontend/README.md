@@ -15,7 +15,7 @@ node prototypes/application-integration/build.mjs
 node --test prototypes/application-integration/frontend.test.mjs
 ```
 
-The build uses the installed Vite and Svelte compiler dependencies.
+The build uses the installed Vite and Svelte compiler dependencies. Both the static build and test bundles explicitly use `../tsconfig.json`. This standalone config has no SvelteKit-generated dependency. A fresh checkout needs no `svelte-kit sync` step before building the fixture.
 It writes these entries under `prototypes/application-integration/dist/`:
 
 - `manager.html` contains the eight-value settings form and save-result reconciliation.

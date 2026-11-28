@@ -5,6 +5,7 @@ import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export const directory = fileURLToPath(new URL('.', import.meta.url));
+export const fixtureTsconfig = path.join(directory, 'tsconfig.json');
 const repository = path.resolve(directory, '../..');
 export function assertManagerGraph(modules) {
 	for (const id of modules) {
@@ -32,6 +33,7 @@ export async function buildFixture({ outDir = path.join(directory, 'dist'), writ
 	const graphs = {};
 	const result = await build({
 		configFile: false,
+		tsconfig: fixtureTsconfig,
 		root: path.join(directory, 'frontend'),
 		base: './',
 		publicDir: false,
