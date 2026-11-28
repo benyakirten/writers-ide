@@ -1,0 +1,155 @@
+name: Application Integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_desktop:
+        description: Run all twelve desktop campaigns after portable checks
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: application-integration-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Portable native and Node checks on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '12.4.1'
+          run_install: false
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Linux Tauri build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # Populate both crates' dependencies explicitly; no cache hit is required.
+      - name: Fetch main native dependencies
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - name: Fetch fixture native dependencies
+        run: cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+      - name: Build fixture frontend and audit import graphs
+        run: node prototypes/application-integration/build.mjs
+      - name: Prebuild Windows process launcher required by Node subprocess tests
+        if: runner.os == 'Windows'
+        run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+      - name: Portable platform, frontend and runner tests
+        run: node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/frontend.test.mjs prototypes/application-integration/run.test.mjs
+      - name: Main native formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - name: Fixture native formatting
+        run: cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --check
+      - name: Main native library tests
+        run: cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib
+      - name: Fixture tests, including Windows launcher integration tests
+        run: cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
+      - name: Check fixture targets
+        run: cargo check --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
+      - name: Main native Clippy
+        run: cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Fixture native Clippy
+        run: cargo clippy --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  desktop:
+    name: All twelve desktop campaigns on ${{ matrix.os }}
+    needs: checks
+    if: inputs.run_desktop
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: pnpm/action-setup@v4
+        id: pnpm
+        with:
+          version: '12.4.1'
+          run_install: false
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Resolve installed Windows pnpm JavaScript CLI (not a command shim)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PNPM_SETUP_DEST: ${{ steps.pnpm.outputs.dest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = Join-Path $env:PNPM_SETUP_DEST 'node_modules/pnpm/bin/pnpm.cjs'
+          if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            throw "Installed pnpm.cjs not found: $candidate"
+          }
+          $cli = (Resolve-Path -LiteralPath $candidate).Path
+          "WIDE_FIXTURE_PNPM_CLI=$cli" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install Linux Tauri and virtual desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf dpkg-dev xvfb xauth dbus-x11 fonts-dejavu-core libgl1-mesa-dri libegl-mesa0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # The runner forces CARGO_NET_OFFLINE=true. Fetch before any native build.
+      - name: Fetch main native dependencies
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - name: Fetch fixture native dependencies
+        run: cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+      - name: Build fixture frontend for native source attribution
+        run: node prototypes/application-integration/build.mjs
+      - name: Prebuild Windows process launcher required by runner preflight
+        if: runner.os == 'Windows'
+        run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+      - name: Prebuild fixture binaries before bounded runner builds
+        run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bins --features custom-protocol
+      # The runner checks the real input desktop and installed WebView2 runtime.
+      # An unavailable environment must fail, with its result.json retained.
+      - name: Run all twelve Windows desktop campaigns
+        if: runner.os == 'Windows'
+        run: node prototypes/application-integration/run.mjs
+      - name: Run all twelve Linux desktop campaigns in X11 and D-Bus session
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs
+      - name: Upload this invocation's bounded reports and logs (not qualification proof)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-integration-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          # A fresh checkout runs the campaign once. Do not upload scratch databases,
+          # extracted applications, bundles, executables or Cargo target directories.
+          path: |
+            prototypes/application-integration/reports/*/*.json
+            prototypes/application-integration/reports/*/*.log
+            prototypes/application-integration/reports/*/*/*.json
+            prototypes/application-integration/reports/*/*/*.log
+            !prototypes/application-integration/reports/**/scratch/**
+            !prototypes/application-integration/reports/**/artifacts/**
