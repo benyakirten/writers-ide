@@ -23,8 +23,61 @@ fn library_test_executable_embeds_common_controls_v6_manifest() {
         assert!(!bytes.is_null());
         std::str::from_utf8(std::slice::from_raw_parts(bytes, size)).unwrap()
     };
-    assert!(manifest.contains("Microsoft.Windows.Common-Controls"));
-    assert!(manifest.contains("version=\"6.0.0.0\""));
+    assert!(
+        has_common_controls_v6_manifest(manifest),
+        "missing Common Controls v6 assembly identity in embedded manifest:\n{manifest}"
+    );
+}
+
+fn has_common_controls_v6_manifest(manifest: &str) -> bool {
+    use quick_xml::{events::Event, Reader, XmlVersion};
+
+    let mut reader = Reader::from_str(manifest);
+    loop {
+        match reader.read_event().expect("valid manifest XML") {
+            Event::Start(element) | Event::Empty(element)
+                if element.local_name().as_ref() == "assemblyIdentity" =>
+            {
+                let mut name_matches = false;
+                let mut version_matches = false;
+                for attribute in element.attributes() {
+                    let attribute = attribute.expect("valid manifest attribute");
+                    let value = attribute
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .expect("valid manifest attribute value");
+                    match attribute.key.as_ref() {
+                        "name" => name_matches = value == "Microsoft.Windows.Common-Controls",
+                        "version" => version_matches = value == "6.0.0.0",
+                        _ => {}
+                    }
+                }
+                if name_matches && version_matches {
+                    return true;
+                }
+            }
+            Event::Eof => return false,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn manifest_identity_check_accepts_xml_formatting_variations() {
+    for identity in [
+        r#"<assemblyIdentity name="Microsoft.Windows.Common-Controls" version="6.0.0.0"/>"#,
+        "<assemblyIdentity name='Microsoft.Windows.Common-Controls' version='6.0.0.0'/>",
+        "<assemblyIdentity\n version = '6.0.0.0'\n name = 'Microsoft.Windows.Common-Controls'></assemblyIdentity>",
+    ] {
+        let manifest = format!("<assembly><dependency><dependentAssembly>{identity}</dependentAssembly></dependency></assembly>");
+        assert!(has_common_controls_v6_manifest(&manifest), "{manifest}");
+    }
+    for manifest in [
+        r#"<assembly><assemblyIdentity name="Microsoft.Windows.Common-Controls" version="5.0.0.0"/></assembly>"#,
+        r#"<assembly><assemblyIdentity name="Other" version="6.0.0.0"/></assembly>"#,
+        r#"<assembly><assemblyIdentity name="Microsoft.Windows.Common-Controls"/><assemblyIdentity name="Other" version="6.0.0.0"/></assembly>"#,
+    ] {
+        assert!(!has_common_controls_v6_manifest(manifest), "{manifest}");
+    }
 }
 
 use plugin_registry::{

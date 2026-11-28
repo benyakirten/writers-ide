@@ -61,6 +61,7 @@ dependencies = [
  "cap-std",
  "getrandom 0.4.3",
  "libc",
+ "quick-xml",
  "rusqlite",
  "semver",
  "serde",
