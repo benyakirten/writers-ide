@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	EnvironmentUnavailable,
 	platformPlan,
+	nativeParentPath,
 	requireFile,
 	findTool,
 	pnpmInvocation,
@@ -429,7 +430,14 @@ export async function executeUpgradeCampaign({
 	if (!upgradeScenarios.includes(scenario)) {
 		throw new Error('Unknown upgrade scenario');
 	}
-	const args = ['--parent', parent, '--run-id', runId, '--upgrade-scenario', scenario];
+	const args = [
+		'--parent',
+		nativeParentPath(parent),
+		'--run-id',
+		runId,
+		'--upgrade-scenario',
+		scenario,
+	];
 	const seedOutput = await executeChild(seedExecutable, args, {
 		cwd: root,
 		env,
@@ -807,7 +815,7 @@ async function main() {
 					run.ok = true;
 					continue;
 				}
-				const args = ['--parent', parent, '--run-id', runId];
+				const args = ['--parent', nativeParentPath(parent), '--run-id', runId];
 				const seedOutput = await execute(seedExecutable, args, {
 					cwd: root,
 					env,
@@ -867,6 +875,7 @@ async function main() {
 				run.ok = true;
 			} catch (error) {
 				run.error = error.message;
+				console.error(`Campaign ${name} failed: ${run.error}`);
 			}
 		}
 		result.ok = result.runs.length === campaigns.length && result.runs.every((run) => run.ok);
@@ -874,6 +883,7 @@ async function main() {
 	} catch (error) {
 		result.status = error instanceof EnvironmentUnavailable ? 'unavailable' : 'failed';
 		result.error = error.message;
+		console.error(`Packaged fixture ${result.status}: ${result.error}`);
 	} finally {
 		await writeFile(path.join(reports, 'result.json'), JSON.stringify(result, null, 2) + '\n', {
 			flag: 'wx',

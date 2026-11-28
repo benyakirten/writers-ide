@@ -26,6 +26,7 @@ import {
 
 import {
 	EnvironmentUnavailable,
+	nativeParentPath,
 	parseEnvironmentProbe,
 	requireAvailableEnvironment,
 } from './platform.mjs';
@@ -624,7 +625,7 @@ test('upgrade execution uses matching seed/native flags and explicit exits; only
 			assert.equal(calls.length, 2);
 			assert.deepEqual(calls[0].args, [
 				'--parent',
-				parent,
+				nativeParentPath(parent),
 				'--run-id',
 				runId,
 				'--upgrade-scenario',

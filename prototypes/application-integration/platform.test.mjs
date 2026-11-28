@@ -8,6 +8,7 @@ import path from 'node:path';
 import {
 	EnvironmentUnavailable,
 	platformPlan,
+	nativeParentPath,
 	findTool,
 	pnpmInvocation,
 	selectDeb,
@@ -15,6 +16,18 @@ import {
 	parseEnvironmentProbe,
 	requireAvailableEnvironment,
 } from './platform.mjs';
+
+test('native parent arguments use Rust-compatible Windows paths without changing Node cleanup paths', () => {
+	for (const [parent, expected] of [
+		['D:\\fixture with spaces\\scratch', '\\\\?\\D:\\fixture with spaces\\scratch'],
+		['\\\\server\\share\\scratch', '\\\\?\\UNC\\server\\share\\scratch'],
+		['\\\\?\\D:\\fixture\\scratch', '\\\\?\\D:\\fixture\\scratch'],
+	]) {
+		assert.equal(nativeParentPath(parent, 'win32'), expected);
+		assert.equal(nativeParentPath(parent, 'linux'), parent);
+		assert.equal(nativeParentPath(parent, 'darwin'), parent);
+	}
+});
 
 test('fixture config explicitly selects an existing Windows ICO instead of the missing default', async () => {
 	const configUrl = new URL('./src-tauri/tauri.conf.json', import.meta.url);

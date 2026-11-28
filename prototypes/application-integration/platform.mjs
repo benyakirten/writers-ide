@@ -42,6 +42,12 @@ export function platformPlan(platform, target, artifacts) {
 	throw new EnvironmentUnavailable(`Unsupported fixture platform: ${platform}`);
 }
 
+// Input is an owned directory already canonicalized by Node. Rust canonicalize
+// uses the Windows namespace prefix; keep Node's path unchanged for cleanup checks.
+export function nativeParentPath(parent, platform = process.platform) {
+	return platform === 'win32' ? path.win32.toNamespacedPath(parent) : parent;
+}
+
 export async function requireFile(filename, description) {
 	try {
 		if (!(await lstat(filename)).isFile()) {
