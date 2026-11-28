@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
@@ -12,6 +14,7 @@ import {
 	buildFixture,
 	directory,
 	fixtureTsconfig,
+	fixtureParaglide,
 } from './build.mjs';
 import { mountShutdown, forceWarning } from './frontend/shutdown-model.mjs';
 import * as wire from './frontend/wire.mjs';
@@ -157,6 +160,60 @@ test('standalone fixture transforms do not require generated SvelteKit tsconfig'
 	const result = await build({ ...options, tsconfig: fixtureTsconfig });
 	assert(result.output.some((output) => output.type === 'chunk' && output.code.includes('42')));
 });
+
+test(
+	'clean-source fixture build generates its real locale runtime without SvelteKit output',
+	{ timeout: 120_000 },
+	async (t) => {
+		const root = await mkdtemp(path.join(tmpdir(), 'application-fixture-clean-'));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const repository = path.resolve(directory, '../..');
+		const run = promisify(execFile);
+		const { stdout } = await run(
+			'git',
+			[
+				'--no-pager',
+				'ls-files',
+				'-z',
+				'--',
+				'src',
+				'packages-js',
+				'project.inlang',
+				'messages',
+				'prototypes/application-integration/frontend',
+				'prototypes/application-integration/build.mjs',
+				'prototypes/application-integration/tsconfig.json',
+			],
+			{ cwd: repository },
+		);
+		for (const relative of stdout.split('\0').filter(Boolean)) {
+			const destination = path.join(root, relative);
+			await mkdir(path.dirname(destination), { recursive: true });
+			await cp(path.join(repository, relative), destination);
+		}
+		await symlink(
+			path.join(repository, 'node_modules'),
+			path.join(root, 'node_modules'),
+			process.platform === 'win32' ? 'junction' : 'dir',
+		);
+		const runtime = path.join(root, 'src/lib/paraglide/runtime.js');
+		await assert.rejects(access(runtime), { code: 'ENOENT' });
+		await assert.rejects(access(path.join(root, '.svelte-kit')), { code: 'ENOENT' });
+		await run(process.execPath, [path.join(root, 'prototypes/application-integration/build.mjs')], {
+			cwd: tmpdir(),
+			timeout: 100_000,
+		});
+		await access(runtime);
+		for (const role of ['manager', 'workspace', 'probe', 'shutdown']) {
+			await access(path.join(root, `prototypes/application-integration/dist/${role}.html`));
+		}
+		for (const role of ['manager', 'shutdown']) {
+			await access(
+				path.join(root, `prototypes/application-integration/dist/${role}-source-graph.json`),
+			);
+		}
+	},
+);
 
 test('static build emits four HTML entries and audits manager and shutdown source and emitted closures', async () => {
 	const { result, graphs } = await buildFixture({ write: false });
@@ -692,6 +749,7 @@ test('compiled workspace UI runs actual host commands and retains unfinished can
 		publicDir: false,
 		resolve: { alias: { $lib: path.resolve(directory, '../../src/lib') } },
 		plugins: [
+			fixtureParaglide(),
 			svelte({ configFile: false }),
 			{
 				name: 'fixture-test-native-boundary',

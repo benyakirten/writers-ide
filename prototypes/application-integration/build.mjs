@@ -3,10 +3,19 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { paraglideVitePlugin } from '@inlang/paraglide-js';
 
 export const directory = fileURLToPath(new URL('.', import.meta.url));
 export const fixtureTsconfig = path.join(directory, 'tsconfig.json');
 const repository = path.resolve(directory, '../..');
+export function fixtureParaglide() {
+	return paraglideVitePlugin({
+		project: path.join(repository, 'project.inlang'),
+		outdir: path.join(repository, 'src/lib/paraglide'),
+		strategy: ['preferredLanguage', 'baseLocale'],
+		outputStructure: 'message-modules',
+	});
+}
 export function assertManagerGraph(modules) {
 	for (const id of modules) {
 		assert(
@@ -40,6 +49,7 @@ export async function buildFixture({ outDir = path.join(directory, 'dist'), writ
 		logLevel: 'warn',
 		resolve: { alias: { $lib: path.join(repository, 'src/lib') } },
 		plugins: [
+			fixtureParaglide(),
 			svelte({ configFile: false }),
 			{
 				name: 'fixture-manager-graph-audit',
