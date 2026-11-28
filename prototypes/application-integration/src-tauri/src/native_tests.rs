@@ -1,5 +1,32 @@
 use super::*;
 
+#[cfg(all(windows, target_env = "msvc"))]
+#[test]
+fn library_test_executable_embeds_common_controls_v6_manifest() {
+    use std::ptr::{null, without_provenance};
+    use windows_sys::Win32::System::LibraryLoader::{
+        FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource,
+    };
+
+    // The current executable remains loaded for this test's lifetime. Windows
+    // interprets these small pointer values as resource IDs, not string addresses.
+    let manifest = unsafe {
+        let module = GetModuleHandleW(null());
+        assert!(!module.is_null());
+        let resource = FindResourceW(module, without_provenance(1), without_provenance(24));
+        assert!(!resource.is_null(), "missing RT_MANIFEST resource 1");
+        let size = SizeofResource(module, resource) as usize;
+        assert!(size > 0);
+        let loaded = LoadResource(module, resource);
+        assert!(!loaded.is_null());
+        let bytes = LockResource(loaded).cast::<u8>();
+        assert!(!bytes.is_null());
+        std::str::from_utf8(std::slice::from_raw_parts(bytes, size)).unwrap()
+    };
+    assert!(manifest.contains("Microsoft.Windows.Common-Controls"));
+    assert!(manifest.contains("version=\"6.0.0.0\""));
+}
+
 use plugin_registry::{
     command_resource_settings::SettingsOwner, Registry, RegistryCapacity, RegistrySession,
 };
