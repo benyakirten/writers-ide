@@ -27,14 +27,14 @@ Then run the checks on each platform:
 
 ```sh
 node --test prototypes/application-integration/frontend.test.mjs
-node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/run.test.mjs
+node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/run.test.mjs prototypes/application-integration/resolve-pnpm-cli.test.mjs
 cargo test --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
 cargo check --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
 cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --check
 cargo clippy --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-On Windows/MSVC, the fixture build script embeds a Common Controls v6 activation manifest in test executables. The library test harness links UI code that imports v6 APIs, but Tauri's normal resource build supplies its manifest only to binary targets. A binary-only linker override preserves Tauri's existing manifest, icon and version resources. A Windows-only library test parses the manifest embedded in its own executable. It requires the Common Controls name and version `6.0.0.0` on the same assembly identity. The check does not depend on XML quote style, attribute order or whitespace. Cross-platform tests cover those formatting variations and reject mismatched identities. The owner reports that Windows now reaches the test harness; the corrected manifest assertion still needs a Windows rerun.
+On Windows/MSVC, the fixture build script embeds a Common Controls v6 activation manifest in test executables. The library test harness links UI code that imports v6 APIs, but Tauri's normal resource build supplies its manifest only to binary targets. A binary-only linker override preserves Tauri's existing manifest, icon and version resources. A Windows-only library test parses the manifest embedded in its own executable. It requires the Common Controls name and version `6.0.0.0` on the same assembly identity. The check does not depend on XML quote style, attribute order or whitespace. Cross-platform tests cover those formatting variations and reject mismatched identities. The owner reports both portable CI jobs passed, including the Windows manifest assertion. Windows/Linux desktop campaign success remains unverified.
 
 If the Windows fixture-test step fails in the manual workflow, download its `windows-test-loader-<run_id>-<run_attempt>` artifact. It contains OS/Rust versions, test executable paths, PE import/dependency information when Visual Studio's `dumpbin` is available, and relevant recent Windows events when available. These logs help investigate loader failures before the test harness starts, such as `STATUS_ENTRYPOINT_NOT_FOUND`. They do not turn a failed test run into a pass. Diagnostic collection is bounded to three minutes, and the artifact is retained for seven days.
 
@@ -55,7 +55,7 @@ The native seed and campaign processes use the fixture directory as their workin
 
 ## Packaged campaign
 
-The approved cross-platform runner is implemented / unmerged. Current-code review is complete. The final current-tree macOS campaign passed all twelve scenarios. Actual Windows/Linux execution remains unverified. Run commands from the repository root with Node 26 on `PATH`.
+The approved cross-platform runner is implemented / unmerged. Current-code review is complete. The final current-tree macOS campaign passed all twelve scenarios. The owner reports both Windows and Ubuntu portable CI jobs passed. Windows/Linux desktop campaign success remains unverified. Run commands from the repository root with Node 26 on `PATH`.
 
 | Platform | Artifact exercised                                                         | Required environment                                                                       |
 | -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -69,7 +69,7 @@ Windows uses Tauri's `--no-bundle` build. It does not build or test an installer
 
 Install the repository's JavaScript dependencies and platform build tools first. The [manual workflow](../../.github/workflows/application_integration.yml) lists the exact Linux packages for build-only checks and desktop runs. Desktop runs additionally need `dpkg-dev`, `xvfb`, `xauth`, `dbus-x11`, fonts and Mesa libraries. These are system prerequisites, not files the fixture installs.
 
-The runner disables Cargo network access. Populate both crates' dependency caches explicitly before invoking it. Build the static frontend before native prebuilds because native source attribution includes that output:
+The runner disables Cargo network access. Tool lookup validates executable targets but preserves the invoked path, including `cargo` and `rustc` symlinks. Rustup uses those filenames to select the tool; invoking their resolved `rustup` target would change argument handling. Populate both crates' dependency caches explicitly before invoking it. Build the static frontend before native prebuilds because native source attribution includes that output:
 
 ```sh
 cargo fetch --locked --manifest-path src-tauri/Cargo.toml
@@ -91,17 +91,20 @@ cargo build --offline --locked --manifest-path prototypes/application-integratio
 
 ### Windows pnpm CLI and desktop preflight
 
-Windows requires `WIDE_FIXTURE_PNPM_CLI` to contain the absolute path to the installed pnpm JavaScript CLI, normally `pnpm.cjs`. The runner invokes it through its Node executable. It never executes `pnpm.cmd` or a shell command shim.
+Windows requires `WIDE_FIXTURE_PNPM_CLI` to contain the absolute path to the installed pnpm JavaScript CLI. The runner invokes it through its Node executable. It never executes `pnpm.cmd` or a shell command shim.
 
-The workflow resolves this file from `pnpm/action-setup`'s `dest` output and checks that it exists. For a manual session where pnpm 12.4.1 is already installed globally through npm, run this PowerShell setup from the repository root:
+The workflow calls `resolve-pnpm-cli.mjs` with `pnpm/action-setup`'s `dest` output. The helper reads the installed package's `bin` metadata. It uses the declared JavaScript entry, or pnpm 12's shipped `bin/pnpm.mjs` entry when the declared bin is native. It verifies the file before exporting its path through `GITHUB_ENV`.
+
+For a manual session where pnpm 12.4.1 is already installed globally through npm, run this PowerShell setup from the repository root. It supplies the parent of npm's global module directory to the same resolver, then sets the runner's environment variable:
 
 ```powershell
-$pnpmRoot = (npm root -g).Trim()
-$pnpmCli = Join-Path $pnpmRoot 'pnpm/bin/pnpm.cjs'
-if (-not (Test-Path -LiteralPath $pnpmCli -PathType Leaf)) {
-    throw 'The global npm installation does not contain pnpm.cjs. Use the workflow setup or locate the installed JavaScript CLI.'
+$ErrorActionPreference = 'Stop'
+$env:PNPM_SETUP_DEST = Split-Path -Parent ((npm root -g).Trim())
+$cli = node --input-type=module -e "import { resolvePnpmCli } from './prototypes/application-integration/resolve-pnpm-cli.mjs'; console.log(await resolvePnpmCli(process.env.PNPM_SETUP_DEST));"
+if ($LASTEXITCODE -ne 0) {
+    throw 'Could not resolve the installed pnpm JavaScript entry.'
 }
-$env:WIDE_FIXTURE_PNPM_CLI = (Resolve-Path -LiteralPath $pnpmCli).Path
+$env:WIDE_FIXTURE_PNPM_CLI = $cli.Trim()
 ```
 
 This discovers an existing installation; it does not install pnpm. A standalone pnpm executable does not by itself supply the required JavaScript entry. The Windows preflight runs PowerShell through the Job Object launcher. It calls `OpenInputDesktop` and reads registry observations of an installed WebView2 Runtime. It does not create a WebView or prove that one can start. Missing required launcher or CLI files make the invocation unavailable. A confirmed missing desktop or runtime also makes it unavailable. The aggregate exits nonzero, never PASS or a successful skip. Probe execution, parsing and supervisor failures remain failed invocations.

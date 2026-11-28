@@ -55,7 +55,7 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
       - name: Portable platform, frontend and runner tests
-        run: node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/frontend.test.mjs prototypes/application-integration/run.test.mjs
+        run: node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/frontend.test.mjs prototypes/application-integration/run.test.mjs prototypes/application-integration/resolve-pnpm-cli.test.mjs
       - name: Main native formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - name: Fixture native formatting
@@ -143,14 +143,7 @@ jobs:
         shell: pwsh
         env:
           PNPM_SETUP_DEST: ${{ steps.pnpm.outputs.dest }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $candidate = Join-Path $env:PNPM_SETUP_DEST 'node_modules/pnpm/bin/pnpm.cjs'
-          if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-            throw "Installed pnpm.cjs not found: $candidate"
-          }
-          $cli = (Resolve-Path -LiteralPath $candidate).Path
-          "WIDE_FIXTURE_PNPM_CLI=$cli" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        run: node prototypes/application-integration/resolve-pnpm-cli.mjs
       - name: Install Linux Tauri and virtual desktop dependencies
         if: runner.os == 'Linux'
         run: |

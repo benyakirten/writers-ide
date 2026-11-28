@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, chmod, symlink } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -161,6 +162,34 @@ test(
 		} finally {
 			await rm(directory, { recursive: true, force: true });
 		}
+	},
+);
+
+test(
+	'tool lookup preserves multicall proxy names while validating symlink targets',
+	{ skip: process.platform === 'win32' },
+	async (t) => {
+		const directory = await mkdtemp(path.join(tmpdir(), 'fixture multicall tools-'));
+		t.after(() => rm(directory, { recursive: true, force: true }));
+		const proxy = path.join(directory, 'rustup');
+		await writeFile(
+			proxy,
+			'#!/bin/sh\ncase "$0" in\n  */cargo) printf \'%s\\n\' "$@" ;;\n  *) exit 64 ;;\nesac\n',
+			{ mode: 0o755 },
+		);
+		const cargo = path.join(directory, 'cargo');
+		await symlink('rustup', cargo);
+		const command = await findTool('cargo', { platform: 'linux', env: { PATH: directory } });
+		assert.equal(command, cargo);
+		assert.equal(
+			execFileSync(command, ['build', '--locked'], { encoding: 'utf8', timeout: 5_000 }),
+			'build\n--locked\n',
+		);
+		await symlink('missing', path.join(directory, 'rustc'));
+		await assert.rejects(
+			findTool('rustc', { platform: 'linux', env: { PATH: directory } }),
+			EnvironmentUnavailable,
+		);
 	},
 );
 

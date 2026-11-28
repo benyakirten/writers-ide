@@ -75,7 +75,9 @@ export async function findTool(
 			await access(candidate, platform === 'win32' ? constants.F_OK : constants.X_OK);
 			const resolved = await realpath(candidate);
 			await requireFile(resolved, name);
-			return resolved;
+			// Multicall proxies such as rustup dispatch on the invoked filename.
+			// Validate the target, but execute the original cargo/rustc path.
+			return candidate;
 		} catch {
 			// Continue through PATH; a missing tool is reported after all candidates.
 		}
@@ -96,7 +98,7 @@ export async function pnpmInvocation({ platform = process.platform, env = proces
 	}
 	if (platform === 'win32') {
 		throw new EnvironmentUnavailable(
-			'Windows requires WIDE_FIXTURE_PNPM_CLI pointing to the installed pnpm.cjs; pnpm.cmd is not executed',
+			'Windows requires WIDE_FIXTURE_PNPM_CLI pointing to the installed pnpm JavaScript entry; pnpm.cmd is not executed',
 		);
 	}
 	const command = await findTool('pnpm', { platform, env });
