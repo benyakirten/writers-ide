@@ -258,6 +258,9 @@ fn ownership_child(parent: &OwnedParent) -> bool {
         }
     }
 }
+pub(crate) fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
 pub fn run() {
     let parent = match OwnedParent::arguments() {
         Ok(parent) => parent,
@@ -270,6 +273,10 @@ pub fn run() {
     };
     if parent.inspect {
         emit(&inspect(&parent));
+        return;
+    }
+    if parent.upgrade_scenario.is_some() {
+        crate::upgrade::run(parent);
         return;
     }
     eprintln!("APPLICATION_INTEGRATION_STARTUP selecting");
@@ -414,7 +421,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!());
+        .build(context());
     let event_router = router.clone();
     match app {
         Ok(app) => app.run(move |_, event| {

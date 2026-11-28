@@ -41,18 +41,37 @@ node prototypes/application-integration/run.mjs
 
 The runner takes no arguments. It builds an unsigned debug `.app` with the repository's Tauri CLI and builds the separate `seed` binary. Cargo network access is disabled for those builds, so the required Cargo dependencies must already be cached. Build output stays in this prototype's `src-tauri/target/`.
 
-The runner creates a fresh invocation directory under `reports/`. Each policy gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. The seed prepares two closed schema-2 databases and matching selectors there. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. No schema-1 upgrade campaign is implemented.
+The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. For the original integration/shutdown campaigns, the seed prepares two closed schema-2 databases and matching selectors there. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
 
-The runner executes six campaigns in separate disposable processes. Two check resource policies:
+The runner executes twelve campaigns in separate disposable processes. Two check resource policies:
 
 - `strict-baseline` checks the restrictive shell CSP, including blocked custom-resource connectivity.
 - `requester-denial` permits connectivity to the fixed inert resource for the authorization test. Native requester checks must allow both associated workspaces with HTTP 200 and deny the manager and probe with HTTP 403. This is not permission to load package scripts.
 
 Each run creates four separate native peers: a plugin-free manager, two real command-hosting workspaces and an unauthorized probe. The campaign checks persistence, conflicts, no-ops, duplicate-save handling, acknowledgments, cancellation accounting, frozen-workspace expiry, explicit reattachment, navigation/popup denial, reload and label reuse. The reload campaign explicitly detaches and awaits native cleanup before requiring a fresh acknowledged attachment, so it works whether the previous attachment is healthy or expired. It also performs an explicit fresh-service replacement. The stable native router switches only after old admission closes. Old shells are destroyed and recreated with fresh document lifetimes. Real frontend hosts attach to the fresh revision-`0` service. Delayed old-document requests must fail. This is controlled fixture replacement, not generation publication, restoration or automatic recovery.
 
-The other four campaigns check `slow`, `failure`, `active-save` and `force` shutdown. The failure is synthetic; real drains still run and retain the original failure warning. The active-save scenario holds an admitted native save before execution, then releases and drains it after ordinary admission closes. It does not interrupt an already-executing SQLite transaction.
+Four campaigns check `slow`, `failure`, `active-save` and `force` shutdown. The failure is synthetic; real drains still run and retain the original failure warning. The active-save scenario holds an admitted native save before execution, then releases and drains it after ordinary admission closes. It does not interrupt an already-executing SQLite transaction.
 
 Success for the two integration policies requires every mandatory native stage, both policy-specific checks, fresh-service frontend evidence and awaited cleanup. The runner compares the retained native report with stdout before removing scratch storage. It verifies ownership again before deletion. Failed runs retain scratch evidence. Logs and aggregate `result.json` remain outside scratch storage. Deadlines and output budgets are bounded. A timeout, watchdog termination, unexpected cleanup failure or missing stage fails the run even if other stages passed. The explicit `force` scenario is different: the runner requires exit code `2`, native `ok: false`, `cleanupComplete: false` and retained scratch. Its scenario PASS means expected incomplete termination was verified, never successful cleanup or rollback. WebView-reported cases are observations, not proof that hostile JavaScript applied settings honestly.
+
+## Bounded upgrade scenarios
+
+The runner supplies `--upgrade-scenario` to the seed and native executable. It never exposes that control to a frontend. The seed uses shared schema definitions and prepares identity, allocation and permission sentinel records. Each process uses a separate owned parent.
+
+| Scenario     | Required outcome                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `upgrade`    | Schema-1 backup, schema-2 source, common records preserved, resource defaults at revision `0`, real frontend readiness and clean reopening |
+| `current`    | Nondefault limits and revision `3` preserved; no backup added even when evidence is full                                                   |
+| `unknown`    | Unsupported schema `3` refused with no ready service or backup                                                                             |
+| `occupied`   | Unknown retained output obstructs evidence inventory; nothing overwritten                                                                  |
+| `count-full` | Two retained attempts prevent another reservation                                                                                          |
+| `bytes-full` | Existing evidence plus the required new reservation exceeds the byte budget                                                                |
+
+The approved limits are two attempts, 8 MiB per backup database and 16 MiB total evidence, including auxiliary outputs. Empty and partial attempts count. Before backup writes, the worker reserves the pinned source database size plus 512 KiB for transient SQLite output. It uses a fresh DELETE/FULL target and bounded inventory checks. It does not prune or reuse evidence. The directory must be exclusively host-owned; this is not a filesystem quota against hostile concurrent writers.
+
+Opening retains ownership through readiness and separately awaited cleanup. Settings and ordinary windows start only after successful opening. Refused startup creates no windows, retries or recovery actions. The runner requires the expected refusal kind and exact reason; an unrelated opening error fails validation. Expected refusals exit `1`, retain native `ok: false` with `startupOutcome: refused`, confirm cleanup and keep scratch. A scenario PASS means that refusal was verified, not successful startup. Ready cases exit `0`; scratch deletion requires matching reports, confirmed cleanup and ownership verification.
+
+`occupied` is a deterministic inventory obstruction, not a destination-collision race test. Refusal checks compare schema and logical data, not byte-identical database files. Opening can change SQLite journal configuration. Existing native tests cover deterministic migration rollback; these packaged runs do not establish crash recovery or power-loss durability. See the [full contract](../../docs/plugins/application-integration-plan.md#bounded-fixture-upgrade-campaign).
 
 ## Native and frontend contracts
 
@@ -72,14 +91,16 @@ All approved numerical bounds are listed in the [fixture budget table](../../doc
 
 The fixture compiles shared modules directly; it does not expose a public Rust registry SDK. Source entry points are:
 
-- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, schema-2 selected opening and no fallback initialization.
+- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, ordinary schema-2 opening, explicit bounded upgrade opening and no fallback initialization.
 - [`worker.rs`](../../src-tauri/src/plugin_registry/worker.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
 - [`command_resource_settings.rs`](../../src-tauri/src/plugin_registry/command_resource_settings.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
 - [`campaign.rs`](src-tauri/src/campaign.rs), [`owned.rs`](src-tauri/src/owned.rs) and [`replacement.rs`](src-tauri/src/replacement.rs): disposable ownership, startup, draining and explicit replacement.
 - [`router.rs`](src-tauri/src/router.rs), [`commands.rs`](src-tauri/src/commands.rs), [`policy.rs`](src-tauri/src/policy.rs), [`wire.rs`](src-tauri/src/wire.rs) and [`transport.rs`](src-tauri/src/transport.rs): stable routing, authorization, strict DTOs, result retention and acknowledged delivery.
 - [`shutdown.rs`](src-tauri/src/shutdown.rs), [`shutdown_commands.rs`](src-tauri/src/shutdown_commands.rs) and [`shutdown_window.rs`](src-tauri/src/shutdown_window.rs): cleanup observation, exclusive native commands and dedicated status-window authority.
 - [`shutdown_campaign.rs`](src-tauri/src/shutdown_campaign.rs): isolated shutdown scenarios and bounded evidence.
-- [`run.mjs`](run.mjs): build, seed, six packaged campaigns, report validation and owned cleanup.
+- [`upgrade.rs`](src-tauri/src/upgrade.rs) and [`upgrade_data.rs`](src-tauri/src/upgrade_data.rs): native-only upgrade scenarios, shared-schema preparation and logical preservation evidence.
+- [`upgrade_backup.rs`](../../src-tauri/src/plugin_registry/upgrade_backup.rs): bounded non-overwriting backup evidence.
+- [`run.mjs`](run.mjs): build, seed, twelve packaged campaigns, report validation and owned cleanup.
 
 A failed opening preserves its original typed error separately from its cleanup receipt. Awaiting that receipt observes worker completion. Initial database-open failures already close their partial connection in the store helper; no failed connection is reconstructed or magically retained. Maintenance failures that actually return owned resources follow the existing recovery-only retention policy. Dropping an opening attempt or owner requests cleanup but does not certify completion.
 

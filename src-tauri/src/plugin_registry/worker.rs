@@ -316,6 +316,11 @@ pub(super) struct ProbeStartup {
     pub after_open: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
+enum UpgradeBackup {
+    Destination(PathBuf),
+    Bounded(super::upgrade_backup::UpgradeBackupPolicy),
+}
+
 impl Registry {
     #[cfg(test)]
     pub(crate) async fn create(
@@ -438,7 +443,7 @@ impl Registry {
             capacity,
             create,
             lease,
-            upgrade_backup,
+            upgrade_backup.map(UpgradeBackup::Destination),
             #[cfg(test)]
             probe,
         )
@@ -465,13 +470,34 @@ impl Registry {
         )
     }
 
+    /// Selected path and host-owned evidence policy; readiness and cleanup are
+    /// separate just as in `begin_owned`. No backup work runs on the caller.
+    pub(crate) fn begin_owned_with_upgrade(
+        lease: LocationLease,
+        path: PathBuf,
+        backup: super::upgrade_backup::UpgradeBackupPolicy,
+        limits: RegistryLimits,
+        capacity: RegistryCapacity,
+    ) -> std::result::Result<RegistryOpening, OpeningFailure> {
+        Self::begin_with_upgrade(
+            path,
+            limits,
+            capacity,
+            false,
+            Some(lease),
+            Some(UpgradeBackup::Bounded(backup)),
+            #[cfg(test)]
+            None,
+        )
+    }
+
     fn begin_with_upgrade(
         path: PathBuf,
         limits: RegistryLimits,
         capacity: RegistryCapacity,
         create: bool,
         lease: Option<LocationLease>,
-        upgrade_backup: Option<PathBuf>,
+        upgrade_backup: Option<UpgradeBackup>,
         #[cfg(test)] probe: Option<ProbeStartup>,
     ) -> std::result::Result<RegistryOpening, OpeningFailure> {
         limits.validate().map_err(OpeningFailure::before_worker)?;
@@ -518,7 +544,14 @@ impl Registry {
                     let store = if create {
                         Store::create(&path, limits)
                     } else if let Some(backup) = upgrade_backup {
-                        Store::open_with_upgrade(&path, &backup, limits)
+                        match backup {
+                            UpgradeBackup::Destination(path_backup) => {
+                                Store::open_with_upgrade(&path, &path_backup, limits)
+                            }
+                            UpgradeBackup::Bounded(policy) => {
+                                Store::open_with_bounded_upgrade(&path, &policy, limits)
+                            }
+                        }
                     } else {
                         Store::open(&path, limits)
                     };

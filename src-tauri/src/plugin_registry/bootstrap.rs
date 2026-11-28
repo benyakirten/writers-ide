@@ -36,6 +36,26 @@ impl SelectedRegistry {
         limits: RegistryLimits,
         capacity: RegistryCapacity,
     ) -> std::result::Result<SelectedRegistryOpening, BootstrapFailure> {
+        Self::begin_inner(root, None, limits, capacity)
+    }
+
+    /// Explicit opt-in fixture upgrade. Ownership and strict selection precede
+    /// worker startup; current/unknown schemas never touch backup evidence.
+    pub(crate) fn begin_with_upgrade(
+        root: &Path,
+        backup: super::upgrade_backup::UpgradeBackupPolicy,
+        limits: RegistryLimits,
+        capacity: RegistryCapacity,
+    ) -> std::result::Result<SelectedRegistryOpening, BootstrapFailure> {
+        Self::begin_inner(root, Some(backup), limits, capacity)
+    }
+
+    fn begin_inner(
+        root: &Path,
+        backup: Option<super::upgrade_backup::UpgradeBackupPolicy>,
+        limits: RegistryLimits,
+        capacity: RegistryCapacity,
+    ) -> std::result::Result<SelectedRegistryOpening, BootstrapFailure> {
         let location = LocationLease::acquire_detailed(root)
             .map_err(BootstrapFailure::OwnershipUnavailable)?;
         match fs::symlink_metadata(location.root()) {
@@ -56,7 +76,13 @@ impl SelectedRegistry {
             Ok(path) => path,
             Err(error) => return Err(BootstrapFailure::RecoveryRequired { location, error }),
         };
-        match Registry::begin_owned(location.clone(), path, limits, capacity) {
+        let opening = match backup {
+            Some(backup) => {
+                Registry::begin_owned_with_upgrade(location.clone(), path, backup, limits, capacity)
+            }
+            None => Registry::begin_owned(location.clone(), path, limits, capacity),
+        };
+        match opening {
             Ok(opening) => Ok(SelectedRegistryOpening { location, opening }),
             Err(failure) => Err(BootstrapFailure::Opening { location, failure }),
         }

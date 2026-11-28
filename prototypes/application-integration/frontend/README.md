@@ -107,5 +107,7 @@ Keep waiting has default focus. Force quit opens a separate panel with the exact
 The runner also checks slow cleanup, a synthetic failure followed by real drains with its original warning preserved, and a save held before execution then drained after admission closes. The latter does not interrupt an executing SQLite transaction. Shared native cleanup awaits wire-admitted results before shutting down the settings coordinator on normal, setup-error and replacement paths. Four packaged reload stages verify native destruction/recreation, a fresh shutdown document lifetime and channel, Keep waiting focus, and old-session/token denial within the same attempt. The packaged dismissal check dispatches the dialog's `cancel` event through its real handler. It does not validate an OS-level Escape keystroke. Full production shutdown UX remains planned.
 No packaged PASS or platform compatibility claim follows from frontend tests or implemented stages.
 See the [consolidated changelog](../../../docs/plugins/change-log.md#consolidated-application-integration-design)
-for verified validation. Normal app data/startup remain untouched. There is no publication call
-or packaged schema-1 upgrade campaign. Windows research remains deferred.
+for verified validation. Normal app data/startup remain untouched. Six separate native upgrade scenarios
+check bounded backup-before-migration and expected refusals. Ready cases create these ordinary shells
+only after opening completes. Refused cases create no frontend windows. No frontend upgrade command
+or publication call is added. Windows research remains deferred.

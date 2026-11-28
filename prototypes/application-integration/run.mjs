@@ -188,6 +188,233 @@ export function parseShutdownReport(output, runId, scenario) {
 	return report;
 }
 
+export const upgradeScenarios = Object.freeze([
+	'upgrade',
+	'current',
+	'unknown',
+	'occupied',
+	'count-full',
+	'bytes-full',
+]);
+const upgradeCommonStages = [
+	'upgrade-common-records-preserved',
+	'upgrade-schema-version',
+	'upgrade-retained-evidence-preserved',
+	'upgrade-backup-bounds',
+	'upgrade-backup-evidence',
+	'upgrade-awaited-cleanup',
+];
+const upgradeReadyStages = [
+	'upgrade-selected-owned-startup',
+	'upgrade-authoritative-settings',
+	'upgrade-packaged-manager-workspaces-ready',
+	'upgrade-clean-reopen-settings-preserved',
+];
+const upgradeRefusalStages = [
+	'upgrade-expected-refusal',
+	'upgrade-no-ready-service-on-refusal',
+	'upgrade-ownership-retained-through-cleanup',
+	'upgrade-ownership-retained-after-cleanup',
+];
+function upgradeReady(scenario) {
+	return scenario === 'upgrade' || scenario === 'current';
+}
+function upgradeSourceSchema(scenario) {
+	return scenario === 'current' ? 2 : scenario === 'unknown' ? 3 : 1;
+}
+
+export function parseUpgradeReport(output, runId, scenario) {
+	const lines = output.split(/\r?\n/).filter((line) => line.startsWith(resultMarker));
+	if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 128 * 1024) {
+		throw new Error('Expected one bounded native upgrade report');
+	}
+	const report = JSON.parse(lines[0].slice(resultMarker.length));
+	const ready = upgradeReady(scenario);
+	if (
+		!upgradeScenarios.includes(scenario) ||
+		report?.version !== 1 ||
+		report.runId !== runId ||
+		report.upgradeScenario !== scenario ||
+		report.ok !== ready ||
+		report.startupOutcome !== (ready ? 'ready' : 'refused') ||
+		report.cleanupComplete !== true ||
+		report.fixture?.publicationAttempted !== false ||
+		!Array.isArray(report.nativeStages) ||
+		report.nativeStages.length > 128 ||
+		!report.nativeStages.every(
+			(stage) => stage !== null && typeof stage.name === 'string' && stage.ok === true,
+		)
+	) {
+		throw new Error('Native upgrade outcome failed or completion evidence is incomplete');
+	}
+	for (const key of ['nativeSourceSha256', 'frontendDistSha256']) {
+		if (typeof report.fixture[key] !== 'string' || !/^[a-f0-9]{64}$/.test(report.fixture[key])) {
+			throw new Error('Missing upgrade source/build attribution');
+		}
+	}
+	const stages = new Set(report.nativeStages.map((stage) => stage.name));
+	for (const name of [
+		...upgradeCommonStages,
+		...(ready ? upgradeReadyStages : upgradeRefusalStages),
+	]) {
+		if (!stages.has(name)) {
+			throw new Error(`Required native upgrade stage missing: ${name}`);
+		}
+	}
+	if (!ready && upgradeReadyStages.some((name) => stages.has(name))) {
+		throw new Error('Refused upgrade contains ready-service evidence');
+	}
+	const proof = report.upgrade;
+	const counts = {
+		upgrade: 1,
+		current: 2,
+		unknown: 0,
+		occupied: 1,
+		'count-full': 2,
+		'bytes-full': 1,
+	};
+	const retainedBytes = {
+		current: 16 * 1024 * 1024,
+		unknown: 0,
+		occupied: Buffer.byteLength('retained obstruction; never overwrite'),
+		'count-full': 7,
+		'bytes-full': 8 * 1024 * 1024,
+	};
+	if (
+		proof?.sourceSchemaBefore !== upgradeSourceSchema(scenario) ||
+		proof.sourceSchemaAfter !== (ready ? 2 : upgradeSourceSchema(scenario)) ||
+		proof.backupCount !== counts[scenario] ||
+		!Number.isSafeInteger(proof.backupBytes) ||
+		(scenario === 'upgrade'
+			? proof.backupBytes <= 0 || proof.backupBytes > 8 * 1024 * 1024
+			: proof.backupBytes !== retainedBytes[scenario]) ||
+		proof.maxBackupCount !== 2 ||
+		proof.maxDatabaseBytes !== 8 * 1024 * 1024 ||
+		proof.maxEvidenceBytes !== 16 * 1024 * 1024 ||
+		proof.auxiliaryReservationBytes !== 512 * 1024 ||
+		proof.commonRecordsPreserved !== true ||
+		proof.retainedEvidencePreserved !== true ||
+		proof.backupValidated !== true
+	) {
+		throw new Error('Invalid upgrade schema, backup or preservation evidence');
+	}
+	const expectedRefusalKind = ready
+		? null
+		: scenario === 'unknown'
+			? 'unsupported-schema'
+			: scenario === 'occupied'
+				? 'occupied-evidence'
+				: 'evidence-capacity';
+	const expectedRefusalReason = ready
+		? null
+		: scenario === 'unknown'
+			? 'registry recovery required: unsupported registry schema version 3'
+			: scenario === 'occupied'
+				? 'registry limit exceeded: upgrade backup refused: unknown attempt output'
+				: 'registry limit exceeded: upgrade backup refused: backup evidence reservation does not fit';
+	if (proof.refusalKind !== expectedRefusalKind || proof.refusalReason !== expectedRefusalReason) {
+		throw new Error('Invalid upgrade refusal kind or reason');
+	}
+	const expectedSettings = ready
+		? {
+				revision: scenario === 'current' ? '3' : '0',
+				limits: {
+					payload: { maxBytes: 8_388_608, maxDepth: 64, maxEntries: 100_000 },
+					maxComponentBytes: 33_554_432,
+					maxWindowBytes: 134_217_728,
+					maxCallerPending: scenario === 'current' ? 9 : 32,
+					maxProviderPending: 64,
+					maxWindowPending: 256,
+				},
+			}
+		: null;
+	if (!sameJson(proof.settings, expectedSettings)) {
+		throw new Error('Invalid upgrade authoritative settings evidence');
+	}
+	return report;
+}
+
+function sameJson(left, right) {
+	if (left === right) {
+		return true;
+	}
+	if (!left || !right || typeof left !== 'object' || typeof right !== 'object') {
+		return false;
+	}
+	const keys = Object.keys(left);
+	return (
+		keys.length === Object.keys(right).length &&
+		keys.every((key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]))
+	);
+}
+
+export async function executeUpgradeCampaign({
+	executable,
+	seedExecutable,
+	parent,
+	runId,
+	scenario,
+	runDirectory,
+	env,
+	executeChild = execute,
+}) {
+	if (!upgradeScenarios.includes(scenario)) {
+		throw new Error('Unknown upgrade scenario');
+	}
+	const args = ['--parent', parent, '--run-id', runId, '--upgrade-scenario', scenario];
+	const seedOutput = await executeChild(seedExecutable, args, {
+		cwd: root,
+		env,
+		log: path.join(runDirectory, 'seed.log'),
+	});
+	const lines = seedOutput
+		.split(/\r?\n/)
+		.filter((line) => line.startsWith('APPLICATION_INTEGRATION_SEED '));
+	if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 128 * 1024) {
+		throw new Error('Expected one bounded upgrade seed completion');
+	}
+	const seed = JSON.parse(lines[0].slice('APPLICATION_INTEGRATION_SEED '.length));
+	if (
+		seed?.version !== 1 ||
+		seed.runId !== runId ||
+		seed.upgradeScenario !== scenario ||
+		seed.schema !== upgradeSourceSchema(scenario) ||
+		seed.closed !== true ||
+		seed.preseeded !== true ||
+		seed.publicationAttempted !== false
+	) {
+		throw new Error('Invalid upgrade seed evidence');
+	}
+	const ready = upgradeReady(scenario);
+	const output = await executeChild(executable, args, {
+		cwd: root,
+		env,
+		timeout: 120_000,
+		log: path.join(runDirectory, 'packaged.log'),
+		expectedCode: ready ? 0 : 1,
+	});
+	const report = parseUpgradeReport(output, runId, scenario);
+	const filename = path.join(parent, 'native-result.json');
+	const metadata = await lstat(filename);
+	if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 128 * 1024) {
+		throw new Error('Invalid retained upgrade report file');
+	}
+	const nativeText = await readFile(filename, 'utf8');
+	const stdoutText = output
+		.split(/\r?\n/)
+		.find((line) => line.startsWith(resultMarker))
+		.slice(resultMarker.length);
+	if (nativeText !== stdoutText) {
+		throw new Error('Native retained report differs from stdout report');
+	}
+	await writeFile(path.join(runDirectory, 'native-result.json'), nativeText, { flag: 'wx' });
+	if (ready) {
+		await verifyOwnership(parent, runId);
+		await rm(parent, { recursive: true });
+	}
+	return { report, expectedRefusal: !ready, scratchRetained: !ready };
+}
+
 export async function execute(
 	command,
 	args,
@@ -320,8 +547,12 @@ async function main() {
 		const campaigns = [
 			...['strict-baseline', 'requester-denial'].map((policy) => ({ name: policy, policy })),
 			...shutdownScenarios.map((scenario) => ({ name: `shutdown-${scenario}`, scenario })),
+			...upgradeScenarios.map((upgradeScenario) => ({
+				name: `upgrade-${upgradeScenario}`,
+				upgradeScenario,
+			})),
 		];
-		for (const { name, policy, scenario } of campaigns) {
+		for (const { name, policy, scenario, upgradeScenario } of campaigns) {
 			const runId = randomBytes(16).toString('hex');
 			const runDirectory = path.join(reports, name);
 			await mkdir(path.join(runDirectory, 'scratch'), { recursive: true });
@@ -331,12 +562,32 @@ async function main() {
 			});
 			const run = {
 				runId,
-				...(scenario ? { scenario, expectedForcedExit: scenario === 'force' } : { policy }),
+				...(upgradeScenario
+					? { upgradeScenario, expectedRefusal: !upgradeReady(upgradeScenario) }
+					: scenario
+						? { scenario, expectedForcedExit: scenario === 'force' }
+						: { policy }),
 				ok: false,
 				scratchRetained: true,
 			};
 			result.runs.push(run);
 			try {
+				if (upgradeScenario) {
+					Object.assign(
+						run,
+						await executeUpgradeCampaign({
+							executable,
+							seedExecutable: path.join(target, 'debug/seed'),
+							parent,
+							runId,
+							scenario: upgradeScenario,
+							runDirectory,
+							env,
+						}),
+					);
+					run.ok = true;
+					continue;
+				}
 				const args = ['--parent', parent, '--run-id', runId];
 				const seedOutput = await execute(path.join(target, 'debug/seed'), args, {
 					cwd: root,

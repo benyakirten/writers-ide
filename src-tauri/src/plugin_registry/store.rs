@@ -72,7 +72,7 @@ impl Store {
         Ok(store)
     }
     pub(crate) fn open(path: &Path, limits: RegistryLimits) -> Result<Self> {
-        Self::open_existing(path, None, limits)
+        Self::open_existing(path, None, None, limits)
     }
 
     pub(crate) fn open_with_upgrade(
@@ -80,10 +80,23 @@ impl Store {
         backup: &Path,
         limits: RegistryLimits,
     ) -> Result<Self> {
-        Self::open_existing(path, Some(backup), limits)
+        Self::open_existing(path, Some(backup), None, limits)
     }
 
-    fn open_existing(path: &Path, backup: Option<&Path>, limits: RegistryLimits) -> Result<Self> {
+    pub(super) fn open_with_bounded_upgrade(
+        path: &Path,
+        backup: &super::upgrade_backup::UpgradeBackupPolicy,
+        limits: RegistryLimits,
+    ) -> Result<Self> {
+        Self::open_existing(path, None, Some(backup), limits)
+    }
+
+    fn open_existing(
+        path: &Path,
+        backup: Option<&Path>,
+        bounded: Option<&super::upgrade_backup::UpgradeBackupPolicy>,
+        limits: RegistryLimits,
+    ) -> Result<Self> {
         limits.validate()?;
         // canonicalize fails for a missing database; only the sidecar may be created.
         let ownership = destination_lock(path)?;
@@ -94,10 +107,16 @@ impl Store {
         // Identify existing storage before changing its journal configuration.
         validation::preflight(&connection, &limits)?;
         let version = super::schema::validate_supported_with_limits(&connection, &limits)?;
-        if version != super::schema::VERSION && backup.is_none() {
+        if version != super::schema::VERSION && backup.is_none() && bounded.is_none() {
             return Err(RegistryError::RecoveryRequired(
                 "recognized registry upgrade requires an explicit backup destination".into(),
             ));
+        }
+        // Bounded refusal precedes even journal reconfiguration of the source.
+        if let Some(bounded) = bounded {
+            connection.busy_timeout(std::time::Duration::ZERO)?;
+            connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+            super::migrations::upgrade_to_current_bounded(&mut connection, bounded, &limits)?;
         }
         configure(&connection)?;
         if let Some(backup) = backup {

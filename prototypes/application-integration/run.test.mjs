@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, rm, realpath, symlink } from 'node:fs/promises';
+import {
+	mkdtemp,
+	mkdir,
+	readFile,
+	lstat,
+	writeFile,
+	rm,
+	realpath,
+	symlink,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
 	execute,
 	parseReport,
 	parseShutdownReport,
+	parseUpgradeReport,
+	executeUpgradeCampaign,
+	upgradeScenarios,
 	requiredStages,
 	verifyOwnership,
 } from './run.mjs';
@@ -247,6 +259,525 @@ test('shutdown reports must be single, bounded and valid JSON', () => {
 	}
 	assert.throws(() => parseShutdown(null, 'slow'));
 });
+const commonUpgradeStages = [
+	'upgrade-common-records-preserved',
+	'upgrade-schema-version',
+	'upgrade-retained-evidence-preserved',
+	'upgrade-backup-bounds',
+	'upgrade-backup-evidence',
+	'upgrade-awaited-cleanup',
+];
+const readyUpgradeStages = [
+	'upgrade-selected-owned-startup',
+	'upgrade-authoritative-settings',
+	'upgrade-packaged-manager-workspaces-ready',
+	'upgrade-clean-reopen-settings-preserved',
+];
+const refusalUpgradeStages = [
+	'upgrade-expected-refusal',
+	'upgrade-no-ready-service-on-refusal',
+	'upgrade-ownership-retained-through-cleanup',
+	'upgrade-ownership-retained-after-cleanup',
+];
+function upgradeReport(scenario) {
+	const ready = ['upgrade', 'current'].includes(scenario);
+	const schema = scenario === 'current' ? 2 : scenario === 'unknown' ? 3 : 1;
+	return {
+		version: 1,
+		runId,
+		upgradeScenario: scenario,
+		startupOutcome: ready ? 'ready' : 'refused',
+		ok: ready,
+		cleanupComplete: true,
+		nativeStages: [
+			...commonUpgradeStages,
+			...(ready ? readyUpgradeStages : refusalUpgradeStages),
+		].map((name) => ({ name, ok: true })),
+		fixture: {
+			nativeSourceSha256: 'b'.repeat(64),
+			frontendDistSha256: 'c'.repeat(64),
+			publicationAttempted: false,
+		},
+		upgrade: {
+			sourceSchemaBefore: schema,
+			sourceSchemaAfter: ready ? 2 : schema,
+			backupCount: {
+				upgrade: 1,
+				current: 2,
+				unknown: 0,
+				occupied: 1,
+				'count-full': 2,
+				'bytes-full': 1,
+			}[scenario],
+			backupBytes: {
+				upgrade: 4096,
+				current: 16 * 1024 * 1024,
+				unknown: 0,
+				occupied: 37,
+				'count-full': 7,
+				'bytes-full': 8 * 1024 * 1024,
+			}[scenario],
+			maxBackupCount: 2,
+			maxDatabaseBytes: 8 * 1024 * 1024,
+			maxEvidenceBytes: 16 * 1024 * 1024,
+			auxiliaryReservationBytes: 512 * 1024,
+			commonRecordsPreserved: true,
+			retainedEvidencePreserved: true,
+			backupValidated: true,
+			settings: ready
+				? {
+						revision: scenario === 'current' ? '3' : '0',
+						limits: {
+							payload: { maxBytes: 8_388_608, maxDepth: 64, maxEntries: 100_000 },
+							maxComponentBytes: 33_554_432,
+							maxWindowBytes: 134_217_728,
+							maxCallerPending: scenario === 'current' ? 9 : 32,
+							maxProviderPending: 64,
+							maxWindowPending: 256,
+						},
+					}
+				: null,
+			refusalKind: ready
+				? null
+				: scenario === 'unknown'
+					? 'unsupported-schema'
+					: scenario === 'occupied'
+						? 'occupied-evidence'
+						: 'evidence-capacity',
+			refusalReason: ready
+				? null
+				: scenario === 'unknown'
+					? 'registry recovery required: unsupported registry schema version 3'
+					: scenario === 'occupied'
+						? 'registry limit exceeded: upgrade backup refused: unknown attempt output'
+						: 'registry limit exceeded: upgrade backup refused: backup evidence reservation does not fit',
+			occupiedCase: 'unknown retained output obstructs policy inventory; no overwrite or race hook',
+		},
+	};
+}
+function parseUpgrade(value, scenario = value?.upgradeScenario) {
+	return parseUpgradeReport(marker + JSON.stringify(value), runId, scenario);
+}
+test('all six upgrade outcomes preserve native success versus expected refusal', () => {
+	assert.deepEqual(upgradeScenarios, [
+		'upgrade',
+		'current',
+		'unknown',
+		'occupied',
+		'count-full',
+		'bytes-full',
+	]);
+	for (const scenario of upgradeScenarios) {
+		const value = upgradeReport(scenario);
+		assert.deepEqual(parseUpgrade(value), value);
+		assert.throws(() => parse(value));
+		assert.throws(() => parseShutdown(value, 'slow'));
+		for (const { name } of value.nativeStages) {
+			const missing = structuredClone(value);
+			missing.nativeStages = missing.nativeStages.filter((stage) => stage.name !== name);
+			assert.throws(() => parseUpgrade(missing), /Required native upgrade stage/);
+			const failed = structuredClone(value);
+			failed.nativeStages.find((stage) => stage.name === name).ok = false;
+			assert.throws(() => parseUpgrade(failed));
+		}
+	}
+});
+test('upgrade reports reject wrong outcomes, hashes, schemas, bounds and preservation evidence', () => {
+	for (const scenario of upgradeScenarios) {
+		for (const field of [
+			'sourceSchemaBefore',
+			'sourceSchemaAfter',
+			'backupCount',
+			'backupBytes',
+			'maxBackupCount',
+			'maxDatabaseBytes',
+			'maxEvidenceBytes',
+			'auxiliaryReservationBytes',
+		]) {
+			for (const invalid of [undefined, -1, '1', 1.5, 99_999_999]) {
+				const value = upgradeReport(scenario);
+				value.upgrade[field] = invalid;
+				assert.throws(() => parseUpgrade(value), `${scenario}: ${field}=${invalid}`);
+			}
+		}
+		for (const field of [
+			'commonRecordsPreserved',
+			'retainedEvidencePreserved',
+			'backupValidated',
+		]) {
+			const value = upgradeReport(scenario);
+			value.upgrade[field] = false;
+			assert.throws(() => parseUpgrade(value));
+		}
+		for (const mutate of [
+			(v) => {
+				v.version = 2;
+			},
+			(v) => {
+				v.runId = 'd'.repeat(32);
+			},
+			(v) => {
+				v.upgradeScenario = 'other';
+			},
+			(v) => {
+				v.ok = !v.ok;
+			},
+			(v) => {
+				v.startupOutcome = v.ok ? 'refused' : 'ready';
+			},
+			(v) => {
+				v.cleanupComplete = false;
+			},
+			(v) => {
+				delete v.fixture;
+			},
+			(v) => {
+				v.fixture.publicationAttempted = true;
+			},
+			(v) => {
+				delete v.fixture.publicationAttempted;
+			},
+			(v) => {
+				v.fixture.nativeSourceSha256 = 123;
+			},
+			(v) => {
+				v.fixture.frontendDistSha256 = 'g'.repeat(64);
+			},
+			(v) => {
+				v.nativeStages = null;
+			},
+			(v) => {
+				v.nativeStages.push(null);
+			},
+			(v) => {
+				v.nativeStages.push({ name: 1, ok: true });
+			},
+			(v) => {
+				v.nativeStages.push({ name: 'extra', ok: 1 });
+			},
+			(v) => {
+				v.nativeStages = Array(129).fill({ name: 'extra', ok: true });
+			},
+			(v) => {
+				delete v.upgrade;
+			},
+			(v) => {
+				delete v.upgrade.settings;
+			},
+			(v) => {
+				v.upgrade.refusalReason = v.ok ? 'unexpected' : '';
+			},
+		]) {
+			const value = upgradeReport(scenario);
+			mutate(value);
+			assert.throws(() => parseUpgrade(value, scenario));
+		}
+	}
+});
+test('upgrade refusal kinds and exact wrapped reasons must agree with the expected scenario', () => {
+	for (const scenario of upgradeScenarios) {
+		for (const kind of [
+			undefined,
+			'unknown-kind',
+			null,
+			'unsupported-schema',
+			'occupied-evidence',
+			'evidence-capacity',
+			1,
+		]) {
+			const value = upgradeReport(scenario);
+			if (kind === value.upgrade.refusalKind) {
+				continue;
+			}
+			value.upgrade.refusalKind = kind;
+			assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
+		}
+		for (const reason of [undefined, null, '', 'registry unavailable: busy', 'busy', 1]) {
+			const value = upgradeReport(scenario);
+			if (reason === value.upgrade.refusalReason) {
+				continue;
+			}
+			value.upgrade.refusalReason = reason;
+			assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
+		}
+		for (const other of upgradeScenarios) {
+			const value = upgradeReport(scenario);
+			const otherProof = upgradeReport(other).upgrade;
+			if (otherProof.refusalReason === value.upgrade.refusalReason) {
+				continue;
+			}
+			// Keep the scenario's valid kind while substituting another scenario's reason.
+			value.upgrade.refusalReason = otherProof.refusalReason;
+			assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
+			value.upgrade.refusalKind = otherProof.refusalKind;
+			assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
+		}
+		if (scenario !== 'upgrade' && scenario !== 'current') {
+			for (const mutate of [
+				(reason) => reason.replace(/^registry [^:]+: /, ''),
+				(reason) => reason + ' ',
+				(reason) => reason.replace(/^registry [^:]+:/, 'registry unavailable:'),
+			]) {
+				const value = upgradeReport(scenario);
+				value.upgrade.refusalReason = mutate(value.upgrade.refusalReason);
+				assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
+			}
+		}
+	}
+});
+
+test('ready upgrades require exact defaults or preserved nondefault revision 3; refusals have no ready settings', () => {
+	for (const scenario of ['upgrade', 'current']) {
+		for (const mutate of [
+			(v) => {
+				v.upgrade.settings.revision = '2';
+			},
+			(v) => {
+				v.upgrade.settings.revision = Number(v.upgrade.settings.revision);
+			},
+			(v) => {
+				v.upgrade.settings.limits.maxCallerPending = 10;
+			},
+			(v) => {
+				v.upgrade.settings.limits.payload.maxDepth = 1;
+			},
+			(v) => {
+				v.upgrade.settings.extra = true;
+			},
+		]) {
+			const value = upgradeReport(scenario);
+			mutate(value);
+			assert.throws(() => parseUpgrade(value), /settings/);
+		}
+	}
+	for (const scenario of upgradeScenarios.slice(2)) {
+		const value = upgradeReport(scenario);
+		value.upgrade.settings = upgradeReport('upgrade').upgrade.settings;
+		assert.throws(() => parseUpgrade(value));
+		value.upgrade.settings = null;
+		value.nativeStages.push({ name: readyUpgradeStages[0], ok: true });
+		assert.throws(() => parseUpgrade(value), /ready-service/);
+	}
+});
+test('upgrade reports require one bounded valid report and a recognized scenario', () => {
+	const line = marker + JSON.stringify(upgradeReport('upgrade'));
+	for (const output of [
+		'',
+		marker + '{',
+		marker + 'null',
+		line + '\n' + line,
+		marker + ' '.repeat(128 * 1024),
+	]) {
+		assert.throws(() => parseUpgradeReport(output, runId, 'upgrade'));
+	}
+	assert.throws(() => parseUpgradeReport(line, runId, 'other'));
+});
+
+test('upgrade execution uses matching seed/native flags and explicit exits; only verified ready scratch is removed', async () => {
+	for (const scenario of upgradeScenarios) {
+		const runDirectory = await realpath(await mkdtemp(path.join(tmpdir(), 'upgrade-runner-test-')));
+		const parent = path.join(runDirectory, 'scratch');
+		await mkdir(parent);
+		await writeFile(
+			path.join(parent, '.application-integration-owner.json'),
+			JSON.stringify({ schema: 1, runId }),
+		);
+		const value = upgradeReport(scenario);
+		const nativeText = JSON.stringify(value);
+		const calls = [];
+		try {
+			const result = await executeUpgradeCampaign({
+				executable: 'native',
+				seedExecutable: 'seed',
+				parent,
+				runId,
+				scenario,
+				runDirectory,
+				env: process.env,
+				executeChild: async (command, args, options) => {
+					calls.push({ command, args, options });
+					if (command === 'seed') {
+						return (
+							'APPLICATION_INTEGRATION_SEED ' +
+							JSON.stringify({
+								version: 1,
+								runId,
+								upgradeScenario: scenario,
+								schema: value.upgrade.sourceSchemaBefore,
+								closed: true,
+								preseeded: true,
+								publicationAttempted: false,
+							})
+						);
+					}
+					await writeFile(path.join(parent, 'native-result.json'), nativeText);
+					return marker + nativeText;
+				},
+			});
+			assert.equal(calls.length, 2);
+			assert.deepEqual(calls[0].args, [
+				'--parent',
+				parent,
+				'--run-id',
+				runId,
+				'--upgrade-scenario',
+				scenario,
+			]);
+			assert.deepEqual(calls[0].args, calls[1].args);
+			assert.equal(calls[1].options.expectedCode, value.ok ? 0 : 1);
+			assert.equal(result.expectedRefusal, !value.ok);
+			assert.equal(result.scratchRetained, !value.ok);
+			assert.deepEqual(result.report, value);
+			assert.equal(
+				await readFile(path.join(runDirectory, 'native-result.json'), 'utf8'),
+				nativeText,
+			);
+			if (value.ok) {
+				await assert.rejects(lstat(parent), { code: 'ENOENT' });
+			} else {
+				assert.equal((await lstat(parent)).isDirectory(), true);
+			}
+		} finally {
+			await rm(runDirectory, { recursive: true, force: true });
+		}
+	}
+});
+
+test('upgrade failures retain scratch and reject invalid seed, native file, cleanup ownership and child failure', async () => {
+	for (const failure of [
+		'seed-schema',
+		'seed-scenario',
+		'seed-duplicate',
+		'seed-publication',
+		'seed-closed',
+		'seed-version',
+		'seed-run',
+		'seed-preseeded',
+		'seed-oversized',
+		'native-mismatch',
+		'native-missing',
+		'native-linked',
+		'native-oversized',
+		'ownership',
+		'child',
+		'report',
+	]) {
+		const runDirectory = await realpath(
+			await mkdtemp(path.join(tmpdir(), 'upgrade-failure-test-')),
+		);
+		const parent = path.join(runDirectory, 'scratch');
+		await mkdir(parent);
+		await writeFile(
+			path.join(parent, '.application-integration-owner.json'),
+			JSON.stringify({ schema: 1, runId: failure === 'ownership' ? 'b'.repeat(32) : runId }),
+		);
+		let nativeCalled = false;
+		try {
+			await assert.rejects(
+				executeUpgradeCampaign({
+					executable: 'native',
+					seedExecutable: 'seed',
+					parent,
+					runId,
+					scenario: 'upgrade',
+					runDirectory,
+					env: process.env,
+					executeChild: async (command) => {
+						if (command === 'seed') {
+							const seed = {
+								version: 1,
+								runId,
+								upgradeScenario: 'upgrade',
+								schema: 1,
+								closed: true,
+								preseeded: true,
+								publicationAttempted: false,
+							};
+							const field = {
+								'seed-schema': 'schema',
+								'seed-scenario': 'upgradeScenario',
+								'seed-publication': 'publicationAttempted',
+								'seed-closed': 'closed',
+								'seed-version': 'version',
+								'seed-run': 'runId',
+								'seed-preseeded': 'preseeded',
+							}[failure];
+							if (field) {
+								delete seed[field];
+							}
+							const line = 'APPLICATION_INTEGRATION_SEED ' + JSON.stringify(seed);
+							return failure === 'seed-duplicate'
+								? line + '\n' + line
+								: failure === 'seed-oversized'
+									? line + ' '.repeat(128 * 1024)
+									: line;
+						}
+						nativeCalled = true;
+						if (failure === 'child') {
+							throw new Error('Child failed: code=1');
+						}
+						const value = upgradeReport('upgrade');
+						const filename = path.join(parent, 'native-result.json');
+						if (failure === 'native-linked') {
+							await writeFile(path.join(parent, 'other.json'), JSON.stringify(value));
+							await symlink(path.join(parent, 'other.json'), filename);
+						} else if (failure !== 'native-missing') {
+							await writeFile(
+								filename,
+								failure === 'native-oversized'
+									? ' '.repeat(128 * 1024 + 1)
+									: JSON.stringify(failure === 'native-mismatch' ? { ...value, ok: false } : value),
+							);
+						}
+						if (failure === 'report') {
+							value.cleanupComplete = false;
+						}
+						return marker + JSON.stringify(value);
+					},
+				}),
+			);
+			assert.equal(nativeCalled, !failure.startsWith('seed-'));
+			assert.equal((await lstat(parent)).isDirectory(), true);
+		} finally {
+			await rm(runDirectory, { recursive: true, force: true });
+		}
+	}
+});
+
+test('refusal exit 1 is explicit and still rejects wrong exits, signals, watchdogs and output overflow', async () => {
+	const options = {
+		cwd: path.dirname(new URL(import.meta.url).pathname),
+		env: process.env,
+		expectedCode: 1,
+	};
+	assert.equal(await execute(process.execPath, ['-e', 'process.exitCode=1'], options), '');
+	for (const code of [0, 2, 3]) {
+		await assert.rejects(
+			execute(process.execPath, ['-e', `process.exitCode=${code}`], options),
+			new RegExp(`code=${code}`),
+		);
+	}
+	await assert.rejects(
+		execute(process.execPath, ['-e', 'process.exitCode=1'], { ...options, expectedCode: 0 }),
+		/code=1/,
+	);
+	await assert.rejects(
+		execute(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], options),
+		/signal=SIGTERM/,
+	);
+	await assert.rejects(
+		execute(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { ...options, timeout: 100 }),
+		/deadline/,
+	);
+	await assert.rejects(
+		execute(process.execPath, ['-e', 'console.log("x".repeat(2048)); process.exitCode=1'], {
+			...options,
+			budget: 128,
+		}),
+		/budget/,
+	);
+});
+
 test('ownership verification refuses wrong markers and linked cleanup parents', async () => {
 	const temporary = await mkdtemp(path.join(tmpdir(), 'application-runner-test-'));
 	const parent = await realpath(temporary);

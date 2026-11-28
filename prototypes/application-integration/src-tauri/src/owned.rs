@@ -15,13 +15,18 @@ pub struct OwnedParent {
     pub inspect: bool,
     pub resource_denial_policy: bool,
     pub shutdown_scenario: Option<ShutdownScenario>,
+    pub upgrade_scenario: Option<UpgradeScenario>,
 }
 impl OwnedParent {
     pub fn arguments() -> Result<Self, String> {
-        let mut args = std::env::args().skip(1);
+        Self::parse_arguments(std::env::args().skip(1))
+    }
+    pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut args = arguments.into_iter();
         let (mut parent, mut run_id, mut inspect) = (None, None, false);
         let mut resource_denial_policy = false;
         let mut shutdown_scenario = None;
+        let mut upgrade_scenario = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--parent" if parent.is_none() => parent = args.next().map(PathBuf::from),
@@ -29,6 +34,11 @@ impl OwnedParent {
                 "--inspect-ownership" if !inspect => inspect = true,
                 "--shutdown-scenario" if shutdown_scenario.is_none() => {
                     shutdown_scenario = Some(ShutdownScenario::parse(
+                        &args.next().ok_or("scenario required")?,
+                    )?);
+                }
+                "--upgrade-scenario" if upgrade_scenario.is_none() => {
+                    upgrade_scenario = Some(UpgradeScenario::parse(
                         &args.next().ok_or("scenario required")?,
                     )?);
                 }
@@ -47,6 +57,12 @@ impl OwnedParent {
         if shutdown_scenario.is_some() && (inspect || resource_denial_policy) {
             return Err("shutdown scenarios require a separate ordinary disposable run".into());
         }
+        if upgrade_scenario.is_some()
+            && (inspect || resource_denial_policy || shutdown_scenario.is_some())
+        {
+            return Err("upgrade scenarios require an exclusive disposable run".into());
+        }
+        owned.upgrade_scenario = upgrade_scenario;
         owned.shutdown_scenario = shutdown_scenario;
         Ok(owned)
     }
@@ -77,6 +93,7 @@ impl OwnedParent {
             inspect,
             resource_denial_policy: false,
             shutdown_scenario: None,
+            upgrade_scenario: None,
         })
     }
     pub fn root(&self) -> PathBuf {
@@ -110,6 +127,41 @@ impl ShutdownScenario {
             Self::ActiveSave => "active-save",
             Self::Force => "force",
         }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeScenario {
+    Upgrade,
+    Current,
+    Unknown,
+    Occupied,
+    CountFull,
+    BytesFull,
+}
+impl UpgradeScenario {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "upgrade" => Ok(Self::Upgrade),
+            "current" => Ok(Self::Current),
+            "unknown" => Ok(Self::Unknown),
+            "occupied" => Ok(Self::Occupied),
+            "count-full" => Ok(Self::CountFull),
+            "bytes-full" => Ok(Self::BytesFull),
+            _ => Err("unknown upgrade scenario".into()),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Upgrade => "upgrade",
+            Self::Current => "current",
+            Self::Unknown => "unknown",
+            Self::Occupied => "occupied",
+            Self::CountFull => "count-full",
+            Self::BytesFull => "bytes-full",
+        }
+    }
+    pub fn ready(self) -> bool {
+        matches!(self, Self::Upgrade | Self::Current)
     }
 }
 pub fn marker(text: &str) -> bool {

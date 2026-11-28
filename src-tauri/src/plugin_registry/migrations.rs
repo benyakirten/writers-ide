@@ -40,6 +40,28 @@ pub(super) fn upgrade_to_current(
     )
 }
 
+/// Bounded fixture opening shares the same recognized chain and rollback path.
+pub(super) fn upgrade_to_current_bounded(
+    connection: &mut Connection,
+    backup: &super::upgrade_backup::UpgradeBackupPolicy,
+    limits: &RegistryLimits,
+) -> Result<()> {
+    prepare_upgrade(connection, limits)?;
+    let original = store::validate_supported_snapshot(connection, limits)?;
+    if original == schema::VERSION {
+        return Ok(());
+    }
+    validate_chain(original, &SUPPORTED, limits)?;
+    backup.backup(connection)?;
+    apply_chain(
+        connection,
+        &SUPPORTED,
+        original,
+        limits,
+        store::validate_snapshot,
+    )
+}
+
 /// Only for a caller-owned restore working copy whose verified source is retained.
 /// This never creates another backup or modifies the original restore source.
 pub(super) fn upgrade_restore_copy(

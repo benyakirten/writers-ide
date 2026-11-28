@@ -132,6 +132,67 @@ fn explicit_startup_cancellation_awaits_real_cleanup_and_retains_worker_lease() 
     drop(Store::open(&path, limits()).unwrap());
 }
 #[test]
+fn bounded_upgrade_cancelled_readiness_keeps_cleanup_and_location_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("registry");
+    let lease = LocationLease::acquire(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("registry.sqlite");
+    let mut source = rusqlite::Connection::open(&path).unwrap();
+    source.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    crate::plugin_registry::schema::initialize_v1(&mut source).unwrap();
+    source.close().unwrap();
+    let evidence = dir.path().join("backups");
+    let policy = crate::plugin_registry::UpgradeBackupPolicy::new(
+        evidence.clone(),
+        2,
+        8 * 1024 * 1024,
+        16 * 1024 * 1024,
+    )
+    .unwrap();
+    let (entered, receive) = mpsc::channel();
+    let (release, barrier) = mpsc::channel();
+    let probe = ProbeStartup {
+        lease: lease.guard(),
+        after_open: Some((entered, barrier)),
+    };
+    let mut opening = Registry::begin_with_upgrade(
+        path.clone(),
+        limits(),
+        RegistryCapacity::with_observers(4, 4, 4).unwrap(),
+        false,
+        Some(lease),
+        Some(UpgradeBackup::Bounded(policy)),
+        Some(probe),
+    )
+    .unwrap_or_else(|f| panic!("{}", f.error));
+    receive.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(evidence.join("attempt-1/registry.sqlite").is_file());
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    {
+        let mut readiness = Box::pin(opening.complete());
+        assert!(readiness
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    }
+    let mut cleanup = Box::pin(opening.cleanup());
+    assert!(cleanup
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    assert!(LocationLease::acquire(&root).is_err());
+    assert!(Store::open(&path, limits()).is_err());
+    release.send(()).unwrap();
+    run(cleanup).unwrap();
+    assert!(LocationLease::acquire(&root).is_ok());
+    drop(Store::open(&path, limits()).unwrap());
+}
+
+#[test]
 fn dropped_failed_attempt_requests_cleanup_without_claiming_completion() {
     let (_dir, lease, path) = fixture();
     let root = lease.root().to_path_buf();

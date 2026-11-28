@@ -17,6 +17,7 @@ mod schema;
 mod selector;
 mod store;
 mod transitions;
+mod upgrade_backup;
 mod worker;
 
 // Internal host adapters remain disconnected from normal application startup.
@@ -29,6 +30,7 @@ pub(crate) use self::{
     preparation::*,
     store::ArtifactTarget,
     transitions::{InstallationAction, InstallationExpectation},
+    upgrade_backup::UpgradeBackupPolicy,
     worker::{
         lifecycle::{
             LifecycleObserver, LifecyclePhase, LifecycleRevision, LifecycleSnapshot,
