@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { paraglideVitePlugin } from '@inlang/paraglide-js';
 
-export const directory = fileURLToPath(new URL('.', import.meta.url));
+// Vite's root and Rolldown's entry IDs must use the same Windows long-path spelling.
+export const directory = realpathSync.native(fileURLToPath(new URL('.', import.meta.url)));
 export const fixtureTsconfig = path.join(directory, 'tsconfig.json');
 const repository = path.resolve(directory, '../..');
 export function fixtureParaglide() {

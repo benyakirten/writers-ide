@@ -15,7 +15,7 @@ node prototypes/application-integration/build.mjs
 node --test prototypes/application-integration/frontend.test.mjs
 ```
 
-The build uses the installed Vite, Svelte and Paraglide compiler dependencies. Both the static build and test bundles explicitly use `../tsconfig.json`. This standalone config has no SvelteKit-generated dependency. A fresh checkout needs no `svelte-kit sync` step before building the fixture.
+The build uses the installed Vite, Svelte and Paraglide compiler dependencies. Both the static build and test bundles explicitly use `../tsconfig.json`. The build resolves its directory through native filesystem realpath before deriving the Vite root and entry paths. This prevents Windows short-path aliases, such as `RUNNER~1` in temporary directories, from producing inconsistent HTML output paths. This standalone TypeScript config has no SvelteKit-generated dependency. A fresh checkout needs no `svelte-kit sync` step before building the fixture.
 
 The static build and real-workspace test bundle run the application's Paraglide generator. It reads the repository's `project.inlang` configuration and messages, then generates `src/lib/paraglide`, including the runtime imported by the real workspace host's locale adapter. These paths are absolute, so generation does not depend on the working directory. A cold build may need network access to download the compiler plugins listed in `project.inlang/settings.json`. Generated locale files remain ignored by Git. A regression builds a temporary tracked-source copy without Paraglide or SvelteKit output and verifies runtime generation and all four entries.
 It writes these entries under `prototypes/application-integration/dist/`:

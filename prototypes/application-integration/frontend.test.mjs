@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
-import { access, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -143,6 +144,12 @@ function fixture(t, options = {}) {
 		count: (command) => calls.filter((call) => call.command === command).length,
 	};
 }
+
+test('fixture build paths use the canonical filesystem directory', async () => {
+	const canonical = await realpath(fileURLToPath(new URL('.', import.meta.url)));
+	assert.equal(directory, canonical);
+	assert.equal(fixtureTsconfig, path.join(canonical, 'tsconfig.json'));
+});
 
 test('standalone fixture transforms do not require generated SvelteKit tsconfig', async (t) => {
 	const root = await mkdtemp(path.join(tmpdir(), 'application-fixture-tsconfig-'));
