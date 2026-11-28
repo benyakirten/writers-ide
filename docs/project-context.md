@@ -328,6 +328,8 @@ pnpm test:performance
 pnpm build
 ```
 
+The isolated application-integration fixture has an approved, implemented [cross-platform runner and manual Windows/Linux workflow](../prototypes/application-integration/README.md#packaged-campaign). Current-code review is complete, and the final current-tree macOS campaign passed all twelve scenarios. Actual Windows/Linux execution remains unverified; see the linked guide and its validation record.
+
 For internal native registry/integrity work, run from `src-tauri`:
 
 ```sh

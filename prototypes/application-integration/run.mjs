@@ -1,11 +1,79 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { performance } from 'node:perf_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, realpath, rm, writeFile, lstat } from 'node:fs/promises';
 import { platform, release, arch } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+	EnvironmentUnavailable,
+	platformPlan,
+	requireFile,
+	findTool,
+	pnpmInvocation,
+	selectDeb,
+	windowsEnvironmentProbe,
+	copyLauncher,
+	parseEnvironmentProbe,
+	requireAvailableEnvironment,
+} from './platform.mjs';
+
 const root = fileURLToPath(new URL('.', import.meta.url));
+const defaultTarget = path.join(root, 'src-tauri/target');
+let launcherSnapshot;
+const execFileAsync = promisify(execFile);
+
+async function snapshotLauncher(artifacts) {
+	return copyLauncher(platformPlan('win32', defaultTarget).launcher, artifacts);
+}
+
+async function getLauncher() {
+	launcherSnapshot ??= (async () => {
+		// Standalone execute() callers (including tests) also use a private copy.
+		const artifacts = path.join(root, 'reports', randomBytes(16).toString('hex'), 'artifacts');
+		await mkdir(artifacts, { recursive: true });
+		return snapshotLauncher(artifacts);
+	})();
+	return launcherSnapshot;
+}
+
+async function awaitGroupCleanup(group) {
+	const deadline = performance.now() + 5000;
+	let ps;
+	while (performance.now() < deadline) {
+		try {
+			process.kill(-group, 0);
+		} catch (error) {
+			if (error.code === 'ESRCH') {
+				return;
+			}
+			// Reparented zombies can make kill(0) return EPERM on macOS.
+			// Inspect their states below; an unkillable live member still fails.
+			if (error.code !== 'EPERM') {
+				throw error;
+			}
+		}
+		ps ??= await findTool('ps');
+		const { stdout } = await execFileAsync(ps, ['-A', '-o', 'pid=,pgid=,stat='], {
+			timeout: 1000,
+			maxBuffer: 4 * 1024 * 1024,
+			shell: false,
+		});
+		const members = stdout
+			.trim()
+			.split(/\r?\n/)
+			.map((line) => line.trim().split(/\s+/))
+			.filter((fields) => Number(fields[1]) === group);
+		// Linux init may retain orphan zombies. They cannot run or retain open files.
+		if (members.every((fields) => /^[ZX]/.test(fields[2]))) {
+			return;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	throw new Error('Process group cleanup deadline exceeded');
+}
 const resultMarker = 'APPLICATION_INTEGRATION_RESULT ';
 const ownerMarker = '.application-integration-owner.json';
 export const requiredStages = Object.freeze([
@@ -420,29 +488,64 @@ export async function execute(
 	args,
 	{ cwd, env, timeout = 120_000, budget = 256 * 1024, log, expectedCode = 0 },
 ) {
+	const windows = platform() === 'win32';
+	let executable = command;
+	let childArgs = args;
+	if (windows) {
+		executable = (await getLauncher()).executable;
+		const resolved = await findTool(command, { env, cwd });
+		childArgs = [
+			'--timeout-ms',
+			String(timeout),
+			'--budget-bytes',
+			String(budget),
+			'--',
+			resolved,
+			...args,
+		];
+	}
 	const output = await new Promise((resolve, reject) => {
-		const child = spawn(command, args, {
+		const child = spawn(executable, childArgs, {
 			cwd,
 			env,
-			detached: true,
+			shell: false,
+			detached: !windows,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 		const chunks = [];
 		let bytes = 0;
 		let failure;
-		function stop(reason) {
-			failure ??= reason;
-			if (child.pid) {
+		const diagnostics = [];
+		let groupStopped = false;
+		let cleanup = Promise.resolve();
+		let closeTimer;
+		function terminate() {
+			if (child.pid && !groupStopped) {
+				groupStopped = true;
 				try {
-					process.kill(-child.pid, 'SIGKILL');
+					if (windows) {
+						// Closing the launcher's non-inherited job handle kills every descendant.
+						child.kill('SIGKILL');
+					} else {
+						process.kill(-child.pid, 'SIGKILL');
+					}
 				} catch (error) {
 					if (error.code !== 'ESRCH') {
-						failure += `; termination failed: ${error.message}`;
+						failure = `${failure ?? 'Process cleanup failed'}; termination failed: ${error.message}`;
 					}
 				}
 			}
 		}
-		const timer = setTimeout(() => stop('Child deadline exceeded'), timeout);
+		function stop(reason) {
+			failure ??= reason;
+			terminate();
+		}
+		// The launcher owns the Windows deadline and five-second cleanup grace.
+		// This later watchdog only handles a wedged supervisor, not normal cleanup.
+		const timer = setTimeout(
+			() => stop('Child deadline exceeded'),
+			timeout + (windows ? 10_000 : 0),
+		);
 		function collect(chunk) {
 			if (bytes + chunk.length > budget) {
 				stop('Child output budget exceeded');
@@ -453,14 +556,52 @@ export async function execute(
 			process.stdout.write(chunk);
 		}
 		child.stdout.on('data', collect);
-		child.stderr.on('data', collect);
+		child.stderr.on('data', (chunk) => {
+			if (windows) {
+				if (diagnostics.reduce((total, value) => total + value.length, 0) + chunk.length > 4096) {
+					stop('Launcher diagnostic budget exceeded');
+					return;
+				}
+				diagnostics.push(chunk);
+				process.stdout.write(chunk);
+			} else {
+				collect(chunk);
+			}
+		});
 		child.once('error', (error) => {
 			clearTimeout(timer);
 			reject(error);
 		});
-		child.once('close', (code, signal) => {
+		child.once('exit', () => {
 			clearTimeout(timer);
-			resolve({ code, signal, failure, output: Buffer.concat(chunks).toString('utf8') });
+			if (!windows) {
+				// Signal immediately while the isolated group identity is still known.
+				// Never signal this numeric group again after observing its disappearance.
+				terminate();
+				cleanup = awaitGroupCleanup(child.pid).catch((error) => {
+					failure = `${failure ?? 'Process cleanup failed'}; ${error.message}`;
+				});
+			}
+			closeTimer = setTimeout(() => {
+				failure ??= 'Child output closure deadline exceeded';
+				child.stdout.destroy();
+				child.stderr.destroy();
+			}, 6500);
+		});
+		child.once('close', async (code, signal) => {
+			clearTimeout(timer);
+			clearTimeout(closeTimer);
+			await cleanup;
+			const diagnostic = Buffer.concat(diagnostics).toString('utf8');
+			if (windows && (code === 125 || diagnostic.length > 0)) {
+				failure ??= `Windows launcher failed: ${diagnostic || 'missing WRITERS_IDE_PROCESS_LAUNCHER diagnostic'}`;
+			}
+			resolve({
+				code,
+				signal,
+				failure,
+				output: Buffer.concat([...chunks, ...diagnostics]).toString('utf8'),
+			});
 		});
 	});
 	if (log) {
@@ -496,12 +637,10 @@ export async function verifyOwnership(parent, runId) {
 }
 
 async function main() {
-	if (process.argv.length !== 2 || platform() !== 'darwin') {
-		throw new Error(
-			'Run without arguments on macOS; other packaged platforms are not validated by this runner',
-		);
+	if (process.argv.length !== 2) {
+		throw new Error('Run the packaged fixture without arguments');
 	}
-	const target = path.join(root, 'src-tauri/target');
+	const target = defaultTarget;
 	const invocation = randomBytes(16).toString('hex');
 	const reports = path.join(root, 'reports', invocation);
 	await mkdir(reports, { recursive: true });
@@ -509,6 +648,7 @@ async function main() {
 	const result = {
 		schema: 'writers-ide.application-integration-run/1',
 		ok: false,
+		status: 'failed',
 		invocation,
 		platform: platform(),
 		release: release(),
@@ -516,33 +656,112 @@ async function main() {
 		runs: [],
 	};
 	try {
-		await execute(
-			'pnpm',
-			['exec', 'tauri', 'build', '--debug', '--bundles', 'app', '--no-sign', '--ci'],
-			{
-				cwd: root,
+		if (Number(process.versions.node.split('.')[0]) !== 26) {
+			throw new EnvironmentUnavailable('The packaged fixture runner requires Node 26');
+		}
+		const artifacts = path.join(reports, 'artifacts');
+		await mkdir(artifacts);
+		const plan = platformPlan(platform(), target, artifacts);
+		result.artifactKind = plan.artifactKind;
+		if (plan.launcher) {
+			await requireFile(
+				plan.launcher,
+				'Prebuilt process_launcher.exe; run cargo build --locked --bin process_launcher in the fixture src-tauri directory',
+			);
+			launcherSnapshot = snapshotLauncher(artifacts);
+			const snapshot = await launcherSnapshot;
+			result.launcher = snapshot.executable;
+			result.launcherSha256 = snapshot.sha256;
+		}
+		const pnpm = await pnpmInvocation({ env });
+		const cargo = await findTool('cargo', { env });
+		let dpkg;
+		if (platform() === 'linux') {
+			dpkg = await findTool('dpkg-deb', { env });
+			result.display = env.DISPLAY ?? null;
+			await execute(cargo, ['build', '--locked', '--bin', 'environment_probe'], {
+				cwd: path.join(root, 'src-tauri'),
 				env,
-				timeout: 600_000,
-				budget: 4 * 1024 * 1024,
-				log: path.join(reports, 'build.log'),
-			},
-		);
-		await execute('cargo', ['build', '--locked', '--bin', 'seed'], {
+				timeout: 120_000,
+				budget: 1024 * 1024,
+				log: path.join(reports, 'environment-build.log'),
+			});
+			result.environment = parseEnvironmentProbe(
+				await execute(path.join(target, 'debug/environment_probe'), [], {
+					cwd: root,
+					env,
+					timeout: 30_000,
+					log: path.join(reports, 'environment.log'),
+				}),
+				'linux',
+			);
+			requireAvailableEnvironment(result.environment);
+		}
+		if (platform() === 'win32') {
+			const powershell = await findTool('powershell', { env });
+			result.environment = parseEnvironmentProbe(
+				(
+					await execute(
+						powershell,
+						['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', windowsEnvironmentProbe],
+						{ cwd: root, env, timeout: 30_000, log: path.join(reports, 'environment.log') },
+					)
+				).trim(),
+				'win32',
+			);
+			requireAvailableEnvironment(result.environment);
+		}
+		result.toolchain = {
+			node: process.version,
+			nodeExecutable: process.execPath,
+			pnpmCli: pnpm.cli,
+			pnpmCliSha256: createHash('sha256')
+				.update(await readFile(pnpm.cli))
+				.digest('hex'),
+			pnpm: (await execute(pnpm.command, [...pnpm.prefix, '--version'], { cwd: root, env })).trim(),
+			cargo: (await execute(cargo, ['--version'], { cwd: root, env })).trim(),
+			rustc: (
+				await execute(await findTool('rustc', { env }), ['--version', '--verbose'], {
+					cwd: root,
+					env,
+				})
+			).trim(),
+		};
+		await execute(pnpm.command, [...pnpm.prefix, ...plan.buildArgs], {
+			cwd: root,
+			env,
+			timeout: 600_000,
+			budget: 4 * 1024 * 1024,
+			log: path.join(reports, 'build.log'),
+		});
+		await execute(cargo, ['build', '--locked', '--bin', 'seed'], {
 			cwd: path.join(root, 'src-tauri'),
 			env,
 			timeout: 120_000,
 			budget: 1024 * 1024,
 			log: path.join(reports, 'seed-build.log'),
 		});
-		const executable = path.join(
-			target,
-			'debug/bundle/macos/Application Integration Fixture.app/Contents/MacOS/application-integration-fixture',
-		);
+		if (dpkg) {
+			const deb = await selectDeb(plan.bundleDirectory);
+			result.artifact = deb;
+			result.artifactSha256 = createHash('sha256')
+				.update(await readFile(deb))
+				.digest('hex');
+			await execute(dpkg, ['--extract', deb, plan.appDir], {
+				cwd: root,
+				env,
+				timeout: 120_000,
+				log: path.join(reports, 'extract.log'),
+			});
+		}
+		const executable = await requireFile(plan.executable, 'Built fixture executable');
+		result.executable = executable;
+		const seedExecutable = await requireFile(plan.seed, 'Built seed executable');
 		result.executableSha256 = createHash('sha256')
 			.update(await readFile(executable))
 			.digest('hex');
 		result.seedSha256 = createHash('sha256')
-			.update(await readFile(path.join(target, 'debug/seed')))
+			.update(await readFile(seedExecutable))
 			.digest('hex');
 		const campaigns = [
 			...['strict-baseline', 'requester-denial'].map((policy) => ({ name: policy, policy })),
@@ -577,7 +796,7 @@ async function main() {
 						run,
 						await executeUpgradeCampaign({
 							executable,
-							seedExecutable: path.join(target, 'debug/seed'),
+							seedExecutable,
 							parent,
 							runId,
 							scenario: upgradeScenario,
@@ -589,7 +808,7 @@ async function main() {
 					continue;
 				}
 				const args = ['--parent', parent, '--run-id', runId];
-				const seedOutput = await execute(path.join(target, 'debug/seed'), args, {
+				const seedOutput = await execute(seedExecutable, args, {
 					cwd: root,
 					env,
 					log: path.join(runDirectory, 'seed.log'),
@@ -651,15 +870,15 @@ async function main() {
 			}
 		}
 		result.ok = result.runs.length === campaigns.length && result.runs.every((run) => run.ok);
+		result.status = result.ok ? 'passed' : 'failed';
 	} catch (error) {
+		result.status = error instanceof EnvironmentUnavailable ? 'unavailable' : 'failed';
 		result.error = error.message;
 	} finally {
 		await writeFile(path.join(reports, 'result.json'), JSON.stringify(result, null, 2) + '\n', {
 			flag: 'wx',
 		});
-		console.log(
-			`Packaged fixture ${result.ok ? 'passed' : 'failed'}: ${path.join(reports, 'result.json')}`,
-		);
+		console.log(`Packaged fixture ${result.status}: ${path.join(reports, 'result.json')}`);
 		process.exitCode = result.ok ? 0 : 1;
 	}
 }

@@ -204,11 +204,25 @@ The package suite includes coordinator/client, reservation and dispatcher tests.
 
 The [prototype README](prototypes/application-integration/README.md) documents the approved, implemented / unmerged fixture and its limits. It does not use normal app data or change production startup, CSP, capabilities or the default host. Use Node 26 on `PATH`. Run these commands from the repository root:
 
+First build the static frontend:
+
 ```sh
 node prototypes/application-integration/build.mjs
+```
+
+On Windows, fetch the fixture dependencies and prebuild the launcher before the Node runner tests or packaged runner:
+
+```sh
+cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+```
+
+Then run the checks on each platform:
+
+```sh
 node --test prototypes/application-integration/frontend.test.mjs
-node --test prototypes/application-integration/run.test.mjs
-cargo test --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --lib
+node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/run.test.mjs
+cargo test --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
 cargo check --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
 cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --check
 cargo clippy --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
@@ -216,13 +230,23 @@ cargo clippy --locked --manifest-path prototypes/application-integration/src-tau
 
 The native fixture suite includes shared modules and separate integration regressions. It does not replace the main native library suite. For shared adapter changes, also run `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib` from the root.
 
-On macOS, run the packaged campaign from the repository root:
+For packaged runs, follow the README's [dependency and native prebuild steps](prototypes/application-integration/README.md#prepare-dependencies-and-native-builds). Its all-binary prebuild uses `--features custom-protocol`. Windows also requires [absolute pnpm JavaScript CLI setup](prototypes/application-integration/README.md#windows-pnpm-cli-and-desktop-preflight): `WIDE_FIXTURE_PNPM_CLI` must name the installed `pnpm.cjs`, not `pnpm.cmd`. The workflow resolves it through `pnpm/action-setup`; the README also shows discovery for an existing global npm installation.
+
+On macOS or a prepared Windows desktop, run the packaged campaign from the repository root:
 
 ```sh
 node prototypes/application-integration/run.mjs
 ```
 
-The argument-free runner builds an unsigned debug `.app` and seed executable. It runs twelve campaigns against separate owned disposable parents: two resource-policy campaigns, four shutdown scenarios and six [bounded upgrade scenarios](docs/plugins/application-integration-plan.md#bounded-fixture-upgrade-campaign). Cargo builds run offline and require cached dependencies. Native subprocesses use the fixture directory as their working directory. The runner verifies required stages, explicit fresh-service frontend replacement and awaited cleanup before removing owned scratch data. Unexpected failures retain evidence under the prototype's `reports/` directory. The expected-force scenario must exit with code `2`, retain native `ok: false` and `cleanupComplete: false`, and keep scratch evidence. Its runner PASS verifies incomplete termination, not successful cleanup or rollback. The failure scenario is synthetic but awaits real drains and preserves the original warning. Real failed cleanup stays unfinished in status UI for waiting or confirmed manual force, not automatic exit. Shared cleanup drains wire-admitted results before shutting down settings on normal, setup-error and replacement paths. Four packaged reload stages check a fresh shutdown lifetime/channel, default focus and stale authority denial. The dismissal test dispatches a dialog `cancel` event, not an OS-level Escape keystroke. The active-save scenario holds an admitted save before execution and drains it after admission closes; it does not interrupt an executing SQLite transaction. See the [implemented shutdown contract](docs/plugins/application-integration-plan.md#implemented-fixture-shutdown-interface) for the separate plugin-free window, four exclusive commands and confirmation rules. Do not launch the native executable manually against real app data. Schema-2 preseeding is not publication or upgrade evidence. The separate upgrade scenarios use shared schema-1 SQL and approved limits of two retained attempts, 8 MiB per backup database and 16 MiB total evidence, without pruning. Ready cases verify real frontend readiness and clean reopening. Expected startup refusals require exit code `1`, native `ok: false`, the exact expected refusal classification, awaited cleanup and retained scratch. Their runner PASS is not successful startup. These limits do not set production retention defaults. Fixture budgets are approved, not release defaults. See the [consolidated validation record](docs/plugins/change-log.md#consolidated-application-integration-design) for results.
+On Linux, use an X11 display and D-Bus session. With the [documented system dependencies](prototypes/application-integration/README.md#prepare-dependencies-and-native-builds), run:
+
+```sh
+GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs
+```
+
+The argument-free runner builds an unsigned debug macOS `.app`, a Windows embedded-assets executable without installer testing, or a Linux `.deb` extracted under the owned invocation artifacts. Linux executes the extracted `AppDir/usr/bin` binary without system installation. It also builds a seed executable. It runs twelve campaigns against separate owned disposable parents: two resource-policy campaigns, four shutdown scenarios and six [bounded upgrade scenarios](docs/plugins/application-integration-plan.md#bounded-fixture-upgrade-campaign). Cargo builds run offline and require cached dependencies. Native subprocesses use the fixture directory as their working directory. The runner verifies required stages, explicit fresh-service frontend replacement and awaited cleanup before removing owned scratch data. Unexpected failures retain evidence under the prototype's `reports/` directory. The expected-force scenario must exit with code `2`, retain native `ok: false` and `cleanupComplete: false`, and keep scratch evidence. Its runner PASS verifies incomplete termination, not successful cleanup or rollback. The failure scenario is synthetic but awaits real drains and preserves the original warning. Real failed cleanup stays unfinished in status UI for waiting or confirmed manual force, not automatic exit. Shared cleanup drains wire-admitted results before shutting down settings on normal, setup-error and replacement paths. Four packaged reload stages check a fresh shutdown lifetime/channel, default focus and stale authority denial. The dismissal test dispatches a dialog `cancel` event, not an OS-level Escape keystroke. The active-save scenario holds an admitted save before execution and drains it after admission closes; it does not interrupt an executing SQLite transaction. See the [implemented shutdown contract](docs/plugins/application-integration-plan.md#implemented-fixture-shutdown-interface) for the separate plugin-free window, four exclusive commands and confirmation rules. Do not launch the native executable manually against real app data. Schema-2 preseeding is not publication or upgrade evidence. The separate upgrade scenarios use shared schema-1 SQL and approved limits of two retained attempts, 8 MiB per backup database and 16 MiB total evidence, without pruning. Ready cases verify real frontend readiness and clean reopening. Expected startup refusals require exit code `1`, native `ok: false`, the exact expected refusal classification, awaited cleanup and retained scratch. Their runner PASS is not successful startup. These limits do not set production retention defaults. Fixture budgets are approved, not release defaults. See the [consolidated validation record](docs/plugins/change-log.md#consolidated-application-integration-design) for results.
+
+The manual-only [Application Integration workflow](.github/workflows/application_integration.yml) configures Windows/Linux portable checks and optional desktop jobs. The `run_desktop` input defaults to true. Setting `run_desktop` false runs portable checks only and supplies no desktop PASS. Linux desktop jobs use Xvfb and D-Bus. The native Linux probe loads GTK/WebKitGTK 4.1, reads the runtime version and uses `gtk_init_check` to attempt a real display connection. Windows preflight checks `OpenInputDesktop` and installed-WebView2 registry observations through PowerShell under the Job Object launcher. Neither probe creates a WebView. Exit-`0`, validated negative probe reports with the expected platform-specific reason produce nonzero aggregate unavailable results, not PASS or a successful skip. Probe error `125`, malformed reports, supervisor errors and timeouts remain failed results. All twelve validators remain unchanged; no retry, CSP relaxation or permission change is added. Windows uses a native Job Object launcher with atomic assignment before resume, kill-on-close containment, bounded output and process-tree cleanup. The runner snapshots, hashes and executes the launcher from invocation-owned artifacts, so subsequent builds cannot overwrite it. POSIX leader exit always triggers group termination and bounded live-process verification before scratch deletion; inert zombies do not block cleanup. See the [runner lifecycle](prototypes/application-integration/README.md#run-locally-or-through-the-manual-workflow). Current-code review is complete, and the final current-tree macOS campaign passed all twelve scenarios. Windows Rust compilation/execution, Linux GTK/display execution and workflow execution remain unverified locally. Portable tests and macOS results do not establish Windows/Linux or storage qualification.
 
 ### Native registry checks
 

@@ -8,15 +8,31 @@ Read the [approved integration guide](../../docs/plugins/application-integration
 
 Install the repository dependencies first. Use the toolchain in [CONTRIBUTING.md](../../CONTRIBUTING.md#toolchain), with Node 26 on `PATH` for these fixture commands. Run all commands below from the repository root:
 
+First build the static frontend:
+
 ```sh
 node prototypes/application-integration/build.mjs
+```
+
+On Windows, prebuild the native subprocess launcher before running the Node runner tests. Fetch dependencies, then build:
+
+```sh
+cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+```
+
+Then run the checks on each platform:
+
+```sh
 node --test prototypes/application-integration/frontend.test.mjs
-node --test prototypes/application-integration/run.test.mjs
-cargo test --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --lib
+node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/run.test.mjs
+cargo test --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
 cargo check --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
 cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --check
 cargo clippy --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
+
+The all-target native test command includes environment-probe and launcher parsing/quoting tests, probe CLI integration tests and Windows-only process-tree integration tests. Running it on macOS or Linux does not execute the Windows-specific tests. The Linux FFI module is compiled in macOS tests without loading Linux libraries or connecting to a display; this is not native Linux preflight validation.
 
 The frontend build writes static entries and import/source-graph audits to `dist/`. The manager graph rejects editor, plugin-host, workspace-package and Svelte dependencies. No development server is needed. See the [frontend guide](frontend/README.md) for adapter composition and controls.
 
@@ -31,15 +47,84 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
 The native seed and campaign processes use the fixture directory as their working directory when launched by the runner. Do not manually launch the native executable against an arbitrary path or real app data.
 
-## Packaged macOS campaign
+## Packaged campaign
 
-Run this command from the repository root on macOS:
+The approved cross-platform runner is implemented / unmerged. Current-code review is complete. The final current-tree macOS campaign passed all twelve scenarios. Actual Windows/Linux execution remains unverified. Run commands from the repository root with Node 26 on `PATH`.
+
+| Platform | Artifact exercised                                                         | Required environment                                                                       |
+| -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| macOS    | Unsigned debug `.app`                                                      | Native desktop and Tauri build tools                                                       |
+| Windows  | Debug executable with embedded frontend assets                             | Native desktop, installed WebView2 Runtime, MSVC build tools and prebuilt process launcher |
+| Linux    | Self-built `.deb`, extracted into `reports/<invocation>/artifacts/AppDir/` | WebKitGTK 4.1, Tauri build dependencies, `dpkg-deb`, X11 display and D-Bus session         |
+
+Windows uses Tauri's `--no-bundle` build. It does not build or test an installer. Linux uses `dpkg-deb --extract` and runs `AppDir/usr/bin/application-integration-fixture`. It never installs the package into the system's `/usr/bin`. Application artifacts, extracted files, logs and scratch stay in fixture-owned output. Toolchain and system dependency installation are separate setup steps, not runner operations.
+
+### Prepare dependencies and native builds
+
+Install the repository's JavaScript dependencies and platform build tools first. The [manual workflow](../../.github/workflows/application_integration.yml) lists the exact Linux packages for build-only checks and desktop runs. Desktop runs additionally need `dpkg-dev`, `xvfb`, `xauth`, `dbus-x11`, fonts and Mesa libraries. These are system prerequisites, not files the fixture installs.
+
+The runner disables Cargo network access. Populate both crates' dependency caches explicitly before invoking it. Build the static frontend before native prebuilds because native source attribution includes that output:
+
+```sh
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+node prototypes/application-integration/build.mjs
+```
+
+On Windows, build the launcher before any runner subprocess or preflight:
+
+```sh
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+```
+
+The workflow then prebuilds all fixture binaries with the same custom-protocol feature used for embedded assets. This avoids spending the runner's bounded build deadline on an initial native compilation:
+
+```sh
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bins --features custom-protocol
+```
+
+### Windows pnpm CLI and desktop preflight
+
+Windows requires `WIDE_FIXTURE_PNPM_CLI` to contain the absolute path to the installed pnpm JavaScript CLI, normally `pnpm.cjs`. The runner invokes it through its Node executable. It never executes `pnpm.cmd` or a shell command shim.
+
+The workflow resolves this file from `pnpm/action-setup`'s `dest` output and checks that it exists. For a manual session where pnpm 12.4.1 is already installed globally through npm, run this PowerShell setup from the repository root:
+
+```powershell
+$pnpmRoot = (npm root -g).Trim()
+$pnpmCli = Join-Path $pnpmRoot 'pnpm/bin/pnpm.cjs'
+if (-not (Test-Path -LiteralPath $pnpmCli -PathType Leaf)) {
+    throw 'The global npm installation does not contain pnpm.cjs. Use the workflow setup or locate the installed JavaScript CLI.'
+}
+$env:WIDE_FIXTURE_PNPM_CLI = (Resolve-Path -LiteralPath $pnpmCli).Path
+```
+
+This discovers an existing installation; it does not install pnpm. A standalone pnpm executable does not by itself supply the required JavaScript entry. The Windows preflight runs PowerShell through the Job Object launcher. It calls `OpenInputDesktop` and reads registry observations of an installed WebView2 Runtime. It does not create a WebView or prove that one can start. Missing required launcher or CLI files make the invocation unavailable. A confirmed missing desktop or runtime also makes it unavailable. The aggregate exits nonzero, never PASS or a successful skip. Probe execution, parsing and supervisor failures remain failed invocations.
+
+### Run locally or through the manual workflow
+
+On macOS or a prepared Windows desktop:
 
 ```sh
 node prototypes/application-integration/run.mjs
 ```
 
-The runner takes no arguments. It builds an unsigned debug `.app` with the repository's Tauri CLI and builds the separate `seed` binary. Cargo network access is disabled for those builds, so the required Cargo dependencies must already be cached. Build output stays in this prototype's `src-tauri/target/`.
+On Linux, run inside an X11 and D-Bus session. For a virtual desktop, use:
+
+```sh
+GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs
+```
+
+The runner takes no arguments. It builds the platform artifact through the repository's Tauri CLI and builds the separate `seed` binary. Build output stays in this prototype's `src-tauri/target/`. Linux requires `dpkg-deb` and a usable display session. Its native `environment_probe` loads GTK and WebKitGTK 4.1 through `dlopen`, reads the WebKit version and calls `gtk_init_check` to attempt a real display connection. It inherits the run's backend/display environment and creates no window or WebView. This is stronger than checking `DISPLAY`, but it does not prove that application WebViews will start.
+
+A probe must exit `0` and return validated JSON. A negative `available: false` report uses `desktop-unavailable` or `webkit-unavailable` on Linux, and `desktop-unavailable` or `webview2-unavailable` on Windows. These confirmed negative observations produce aggregate `unavailable` status with a nonzero exit. Native probe error `125`, malformed output, supervisor errors and timeouts produce `failed`, not `unavailable`. Linux classifies missing libraries as unavailability; incompatible libraries, missing symbols and other probe errors remain failures.
+
+The [Application Integration workflow](../../.github/workflows/application_integration.yml) runs only through `workflow_dispatch`. Its portable checks run on Windows and Linux. The `run_desktop` input defaults to true and enables separate desktop jobs after the checks. Setting it false selects portable checks only; that is not desktop validation. Desktop jobs run all twelve campaigns once. Reports and logs are uploaded with run/attempt-specific names for seven days, even after failure. Scratch databases, artifacts, extracted applications and Cargo targets are excluded from uploads.
+
+Windows subprocesses run through the native [`process_launcher`](src-tauri/src/bin/process_launcher.rs). Windows assigns each suspended child to a Job Object atomically during creation, before it can resume. `KILL_ON_JOB_CLOSE` terminates descendants if the launcher exits. Combined child output and deadlines are bounded; completion requires process-tree cleanup, with a separate five-second cleanup grace. No shell fallback or retry is added.
+
+The runner snapshots the prebuilt Windows launcher into `artifacts/supervisor/process_launcher.exe` in its owned invocation directory. It hashes and executes that immutable invocation copy, so later Cargo builds cannot overwrite the supervisor being used. Standalone subprocess tests also receive a private snapshot. This binds the recorded hash to the copied bytes; it is not independent binary reproduction.
+
+On POSIX, every subprocess leader exit triggers termination of its isolated process group. Bounded live-process verification must complete before the runner can remove scratch. Inert zombie/dead process entries do not block cleanup because they cannot execute or retain open files. A live survivor or failed cleanup fails the run.
 
 The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. For the original integration/shutdown campaigns, the seed prepares two closed schema-2 databases and matching selectors there. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
 
@@ -100,7 +185,9 @@ The fixture compiles shared modules directly; it does not expose a public Rust r
 - [`shutdown_campaign.rs`](src-tauri/src/shutdown_campaign.rs): isolated shutdown scenarios and bounded evidence.
 - [`upgrade.rs`](src-tauri/src/upgrade.rs) and [`upgrade_data.rs`](src-tauri/src/upgrade_data.rs): native-only upgrade scenarios, shared-schema preparation and logical preservation evidence.
 - [`upgrade_backup.rs`](../../src-tauri/src/plugin_registry/upgrade_backup.rs): bounded non-overwriting backup evidence.
-- [`run.mjs`](run.mjs): build, seed, twelve packaged campaigns, report validation and owned cleanup.
+- [`run.mjs`](run.mjs) and [`platform.mjs`](platform.mjs): platform artifact selection, preflight, build, seed, twelve packaged campaigns, unchanged report validators and owned cleanup.
+- [`process_launcher_windows.rs`](src-tauri/src/process_launcher_windows.rs): Windows Job Object containment, bounded output and awaited process-tree cleanup.
+- [`environment_probe.rs`](src-tauri/src/bin/environment_probe.rs) and [`environment_probe_linux.rs`](src-tauri/src/environment_probe_linux.rs): Linux GTK/WebKitGTK library/version checks, display connection and explicit unavailability reporting.
 
 A failed opening preserves its original typed error separately from its cleanup receipt. Awaiting that receipt observes worker completion. Initial database-open failures already close their partial connection in the store helper; no failed connection is reconstructed or magically retained. Maintenance failures that actually return owned resources follow the existing recovery-only retention policy. Dropping an opening attempt or owner requests cleanup but does not certify completion.
 

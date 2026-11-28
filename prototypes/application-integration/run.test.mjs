@@ -12,6 +12,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
 	execute,
 	parseReport,
@@ -22,6 +23,12 @@ import {
 	requiredStages,
 	verifyOwnership,
 } from './run.mjs';
+
+import {
+	EnvironmentUnavailable,
+	parseEnvironmentProbe,
+	requireAvailableEnvironment,
+} from './platform.mjs';
 
 const runId = 'a'.repeat(32);
 const marker = 'APPLICATION_INTEGRATION_RESULT ';
@@ -746,7 +753,7 @@ test('upgrade failures retain scratch and reject invalid seed, native file, clea
 
 test('refusal exit 1 is explicit and still rejects wrong exits, signals, watchdogs and output overflow', async () => {
 	const options = {
-		cwd: path.dirname(new URL(import.meta.url).pathname),
+		cwd: path.dirname(fileURLToPath(import.meta.url)),
 		env: process.env,
 		expectedCode: 1,
 	};
@@ -754,7 +761,7 @@ test('refusal exit 1 is explicit and still rejects wrong exits, signals, watchdo
 	for (const code of [0, 2, 3]) {
 		await assert.rejects(
 			execute(process.execPath, ['-e', `process.exitCode=${code}`], options),
-			new RegExp(`code=${code}`),
+			process.platform === 'win32' && code === 3 ? /launcher failed/ : new RegExp(`code=${code}`),
 		);
 	}
 	await assert.rejects(
@@ -762,8 +769,12 @@ test('refusal exit 1 is explicit and still rejects wrong exits, signals, watchdo
 		/code=1/,
 	);
 	await assert.rejects(
-		execute(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], options),
-		/signal=SIGTERM/,
+		execute(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], {
+			...options,
+			// Windows reports a numeric termination status, not a POSIX signal.
+			expectedCode: process.platform === 'win32' ? 0 : options.expectedCode,
+		}),
+		process.platform === 'win32' ? /code=1|launcher failed/ : /signal=SIGTERM/,
 	);
 	await assert.rejects(
 		execute(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { ...options, timeout: 100 }),
@@ -788,7 +799,7 @@ test('ownership verification refuses wrong markers and linked cleanup parents', 
 		await writeFile(filename, JSON.stringify({ schema: 1, runId }));
 		await verifyOwnership(parent, runId);
 		await assert.rejects(verifyOwnership(parent, 'b'.repeat(32)), /mismatch/);
-		await symlink(parent, linked, 'dir');
+		await symlink(parent, linked, process.platform === 'win32' ? 'junction' : 'dir');
 		await assert.rejects(verifyOwnership(linked, runId), /canonical/);
 	} finally {
 		await rm(linked, { force: true });
@@ -796,10 +807,10 @@ test('ownership verification refuses wrong markers and linked cleanup parents', 
 	}
 });
 test('child execution rejects unsuccessful processes and oversized output', async () => {
-	const cwd = path.dirname(new URL(import.meta.url).pathname);
+	const cwd = path.dirname(fileURLToPath(import.meta.url));
 	await assert.rejects(
 		execute(process.execPath, ['-e', 'process.exitCode=3'], { cwd, env: process.env }),
-		/code=3/,
+		process.platform === 'win32' ? /launcher failed/ : /code=3/,
 	);
 	await assert.rejects(
 		execute(process.execPath, ['-e', 'console.log("x".repeat(2048))'], {
@@ -811,7 +822,7 @@ test('child execution rejects unsuccessful processes and oversized output', asyn
 	);
 });
 test('exit code 2 requires explicit expectation and does not permit signals or watchdog failures', async () => {
-	const cwd = path.dirname(new URL(import.meta.url).pathname);
+	const cwd = path.dirname(fileURLToPath(import.meta.url));
 	const options = { cwd, env: process.env, expectedCode: 2 };
 	await assert.rejects(
 		execute(process.execPath, ['-e', 'process.exitCode=2'], { cwd, env: process.env }),
@@ -820,8 +831,12 @@ test('exit code 2 requires explicit expectation and does not permit signals or w
 	assert.equal(await execute(process.execPath, ['-e', 'process.exitCode=2'], options), '');
 	await assert.rejects(execute(process.execPath, ['-e', 'process.exitCode=0'], options), /code=0/);
 	await assert.rejects(
-		execute(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], options),
-		/signal=SIGTERM/,
+		execute(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], {
+			...options,
+			// Windows reports a numeric termination status, not a POSIX signal.
+			expectedCode: process.platform === 'win32' ? 0 : options.expectedCode,
+		}),
+		process.platform === 'win32' ? /code=1|launcher failed/ : /signal=SIGTERM/,
 	);
 	await assert.rejects(
 		execute(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { ...options, timeout: 100 }),
@@ -835,8 +850,91 @@ test('exit code 2 requires explicit expectation and does not permit signals or w
 		/budget/,
 	);
 });
+test('probe execution errors, launcher errors, deadlines and malformed results remain failures', async () => {
+	for (const { script, options = {} } of [
+		{ script: 'process.exit(125)' },
+		{ script: 'console.log("not JSON")' },
+		{ script: 'setInterval(() => {}, 1000)', options: { timeout: 100 } },
+		{ script: 'console.log("x".repeat(2048))', options: { budget: 128 } },
+	]) {
+		await assert.rejects(
+			(async () => {
+				const output = await execute(process.execPath, ['-e', script], {
+					cwd: path.dirname(fileURLToPath(import.meta.url)),
+					env: process.env,
+					...options,
+				});
+				requireAvailableEnvironment(parseEnvironmentProbe(output, process.platform));
+			})(),
+			(error) => error instanceof Error && !(error instanceof EnvironmentUnavailable),
+		);
+	}
+});
+
+test('child arguments containing spaces, quotes and shell syntax stay literal', async () => {
+	const args = ['', 'with spaces', 'a"quote', 'trailing\\', '& echo unsafe', '%PATH%', '$HOME'];
+	const output = await execute(
+		process.execPath,
+		['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', ...args],
+		{
+			cwd: path.dirname(fileURLToPath(import.meta.url)),
+			env: process.env,
+		},
+	);
+	assert.deepEqual(JSON.parse(output.trim()), args);
+});
+
+test('successful leader exit still awaits termination of ignored-stdio descendants', async () => {
+	const directory = await mkdtemp(path.join(tmpdir(), 'fixture successful process tree-'));
+	try {
+		const started = path.join(directory, 'started');
+		const escaped = path.join(directory, 'escaped');
+		const descendant = `require('node:fs').writeFileSync(${JSON.stringify(started)}, 'ready'); setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(escaped)}, 'escaped'), 1500);`;
+		const script = `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], {stdio: 'ignore'}); child.unref(); const timer = setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(started)})) { clearInterval(timer); process.exit(0); } }, 10);`;
+		assert.equal(
+			await execute(process.execPath, ['-e', script], {
+				cwd: directory,
+				env: process.env,
+				timeout: 5000,
+			}),
+			'',
+		);
+		assert.equal(await readFile(started, 'utf8'), 'ready');
+		await new Promise((resolve) => setTimeout(resolve, 1700));
+		await assert.rejects(lstat(escaped), { code: 'ENOENT' });
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('deadline and output-budget termination stop descendants, not only the top child', async () => {
+	const directory = await mkdtemp(path.join(tmpdir(), 'fixture process tree with spaces-'));
+	try {
+		for (const reason of ['deadline', 'budget']) {
+			const started = path.join(directory, `${reason}-started`);
+			const escaped = path.join(directory, `${reason}-escaped`);
+			const descendant = `require('node:fs').writeFileSync(${JSON.stringify(started)}, 'ready'); setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(escaped)}, 'escaped'), 1500);`;
+			const script = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], {stdio: 'ignore'}); const timer = setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(started)})) { clearInterval(timer); ${reason === 'budget' ? 'console.log("x".repeat(2048));' : ''} } }, 10); setInterval(() => {}, 1000);`;
+			await assert.rejects(
+				execute(process.execPath, ['-e', script], {
+					cwd: directory,
+					env: process.env,
+					timeout: reason === 'deadline' ? 700 : 5000,
+					budget: reason === 'budget' ? 128 : 4096,
+				}),
+				new RegExp(reason),
+			);
+			assert.equal(await readFile(started, 'utf8'), 'ready');
+			await new Promise((resolve) => setTimeout(resolve, 1700));
+			await assert.rejects(lstat(escaped), { code: 'ENOENT' });
+		}
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test('child deadlines terminate a stalled process instead of reporting success', async () => {
-	const cwd = path.dirname(new URL(import.meta.url).pathname);
+	const cwd = path.dirname(fileURLToPath(import.meta.url));
 	await assert.rejects(
 		execute(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
 			cwd,
