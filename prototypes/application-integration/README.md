@@ -34,6 +34,8 @@ cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.tom
 cargo clippy --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
+If the Windows fixture-test step fails in the manual workflow, download its `windows-test-loader-<run_id>-<run_attempt>` artifact. It contains OS/Rust versions, test executable paths, PE import/dependency information when Visual Studio's `dumpbin` is available, and relevant recent Windows events when available. These logs help investigate loader failures before the test harness starts, such as `STATUS_ENTRYPOINT_NOT_FOUND`. They do not turn a failed test run into a pass. Diagnostic collection is bounded to three minutes, and the artifact is retained for seven days.
+
 The all-target native test command includes environment-probe and launcher parsing/quoting tests, probe CLI integration tests and Windows-only process-tree integration tests. Running it on macOS or Linux does not execute the Windows-specific tests. The Linux FFI module is compiled in macOS tests without loading Linux libraries or connecting to a display; this is not native Linux preflight validation.
 
 The frontend build writes static entries and import/source-graph audits to `dist/`. The manager graph rejects editor, plugin-host, workspace-package and Svelte dependencies. No development server is needed. See the [frontend guide](frontend/README.md) for adapter composition and controls.

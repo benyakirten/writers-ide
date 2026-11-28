@@ -63,7 +63,52 @@ jobs:
       - name: Main native library tests
         run: cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib
       - name: Fixture tests, including Windows launcher integration tests
+        id: fixture-tests
         run: cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
+      - name: Diagnose Windows fixture test loader failure
+        timeout-minutes: 3
+        if: failure() && runner.os == 'Windows' && steps.fixture-tests.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $report = 'prototypes/application-integration/reports/windows-test-loader'
+          New-Item -ItemType Directory -Force -Path $report | Out-Null
+          [System.Runtime.InteropServices.RuntimeInformation]::OSDescription | Out-File "$report/environment.log"
+          rustc --version --verbose | Out-File "$report/environment.log" -Append
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $dumpbin = if (Test-Path -LiteralPath $vswhere) {
+            & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' | Select-Object -First 1
+          }
+          $executables = @(Get-ChildItem -Path 'prototypes/application-integration/src-tauri/target' -Recurse -File -Filter 'application_integration_fixture-*.exe')
+          $executables.FullName | Out-File "$report/executables.log"
+          if ($dumpbin) {
+            foreach ($executable in $executables) {
+              & $dumpbin /headers /dependents /imports $executable.FullName | Out-File "$report/$($executable.BaseName)-imports.log"
+              if ($LASTEXITCODE -ne 0) {
+                throw "dumpbin failed for $($executable.FullName): $LASTEXITCODE"
+              }
+            }
+          } else {
+            'dumpbin.exe was not found through vswhere.' | Out-File "$report/executables.log" -Append
+          }
+          foreach ($log in @('Application', 'System')) {
+            try {
+              Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction Stop |
+                Where-Object { $_.ProviderName -in @('Application Error', 'Application Popup', 'Windows Error Reporting', 'SideBySide') } |
+                Select-Object TimeCreated, ProviderName, Id, Message |
+                Format-List | Out-File "$report/$log-events.log"
+            } catch {
+              $_ | Out-File "$report/$log-events.log"
+            }
+          }
+      - name: Upload Windows fixture loader diagnostics
+        if: failure() && runner.os == 'Windows' && steps.fixture-tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-loader-${{ github.run_id }}-${{ github.run_attempt }}
+          path: prototypes/application-integration/reports/windows-test-loader/*.log
+          retention-days: 7
+          if-no-files-found: warn
       - name: Check fixture targets
         run: cargo check --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
       - name: Main native Clippy
