@@ -15,6 +15,16 @@ import {
 	requireAvailableEnvironment,
 } from './platform.mjs';
 
+test('fixture config explicitly selects an existing Windows ICO instead of the missing default', async () => {
+	const configUrl = new URL('./src-tauri/tauri.conf.json', import.meta.url);
+	const config = JSON.parse(await readFile(configUrl, 'utf8'));
+	const icon = config.bundle.icon.find((icon) => icon.endsWith('.ico'));
+	assert.ok(icon, 'bundle.icon must include a Windows ICO path');
+	const bytes = await readFile(new URL(icon, configUrl));
+	assert.deepEqual([...bytes.subarray(0, 4)], [0, 0, 1, 0]);
+	assert.ok(bytes.readUInt16LE(4) > 0, 'ICO must contain at least one image');
+});
+
 test('artifact plans select app, embedded-asset exe and extracted deb without installer execution', () => {
 	const mac = platformPlan('darwin', '/fixture with spaces/target', '/reports/artifacts');
 	assert.ok(mac.executable.endsWith('.app/Contents/MacOS/application-integration-fixture'));

@@ -1273,12 +1273,15 @@ fn command_resource_settings_unrelated_failure_idle_watcher_and_atomic_gates() {
                 .await
                 .unwrap();
             owner.shared.reconcile(owner.shared.snapshot(updated));
-            let mut failure = Box::pin(
-                session
-                    .handle
-                    .test_submit(move |store| unrelated_failure(store, mode)),
-            );
+            let (release, released) = mpsc::channel();
+            let mut failure = Box::pin(session.handle.test_submit(move |store| {
+                released.recv_timeout(Duration::from_secs(10)).unwrap();
+                unrelated_failure(store, mode)
+            }));
+            // Keep the worker blocked until the first poll has proved admission.
+            // Otherwise a fast failure can return Ready before that poll ends.
             pending(failure.as_mut());
+            release.send(()).unwrap();
             wait_invalid(&session.handle);
             assert!(!owner.shared.lock().closed, "watcher has not run");
             assert!(owner.association().is_closed());

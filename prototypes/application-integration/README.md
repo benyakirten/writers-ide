@@ -14,6 +14,8 @@ First build the static frontend:
 node prototypes/application-integration/build.mjs
 ```
 
+The fixture's Tauri config selects its own PNG and the repository's existing `src-tauri/icons/icon.ico`. Tauri needs the ICO to compile Windows executable resources, including the subprocess launcher. No separate icon-generation step is required.
+
 On Windows, prebuild the native subprocess launcher before running the Node runner tests. Fetch dependencies, then build:
 
 ```sh
