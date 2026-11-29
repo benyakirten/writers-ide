@@ -6,6 +6,7 @@ type Snapshot = {
 	caretOffset: number;
 	revision: number;
 	settled: boolean;
+	pagination: { viewedPage: number; paginatedTo: number; target: number };
 	errors: unknown[];
 };
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click();
@@ -17,24 +18,37 @@ async function fit(page: Page) {
 	await expect
 		.poll(
 			async () => {
+				const viewport = page.getByTestId('paginated-renderer-viewport');
+				// Pagination validates only the visible prefix plus lookahead. Visit the end
+				// as reflow creates pages before requiring the entire document to fit.
+				await viewport.evaluate((element) => {
+					element.scrollTop = element.scrollHeight;
+				});
 				const snapshot = await inspect(page);
 				const overflow = await page
 					.getByTestId('paginated-renderer-viewport')
 					.locator('.prosemirror-page')
 					.evaluateAll((pages) =>
-						pages.some((page) => {
+						pages.flatMap((page, index) => {
 							const bounds = page.getBoundingClientRect();
 							const style = getComputedStyle(page);
 							const bottom =
 								bounds.bottom -
 								parseFloat(style.paddingBottom) -
 								parseFloat(style.borderBottomWidth);
-							return Array.from(page.children).some(
-								(block) => block.getBoundingClientRect().bottom > bottom + 0.5,
+							const childBottoms = Array.from(
+								page.children,
+								(block) => block.getBoundingClientRect().bottom,
 							);
+							const overflowingBottoms = childBottoms.filter(
+								(childBottom) => childBottom > bottom + 0.5,
+							);
+							return overflowingBottoms.length
+								? [{ page: index, contentBottom: bottom, overflowingBottoms }]
+								: [];
 						}),
 					);
-				return snapshot.settled && !overflow;
+				return { settled: snapshot.settled, pagination: snapshot.pagination, overflow };
 			},
 			{
 				timeout: 15000,
@@ -42,52 +56,57 @@ async function fit(page: Page) {
 					'Production pagination settles and all rendered blocks fit inside page content bounds',
 			},
 		)
-		.toBe(true);
+		.toMatchObject({ settled: true, overflow: [] });
 	const snapshot = await inspect(page);
 	expect(snapshot.errors).toEqual([]);
 	return snapshot;
 }
 
-test('renderer installation, Svelte-only size changes and removal reflow real pages without losing content or undo', async ({
-	page,
-}) => {
-	await page.goto('/');
-	await expect(page.getByTestId('paginated-renderer-fixture')).toHaveCount(0);
-	await click(page, 'Mount paginated renderer proofs');
-	const initial = await fit(page);
-	await click(page, 'Insert pagination marker');
-	const edited = await fit(page);
-	expect(edited.text).toBe(initial.text.slice(0, 5) + '!' + initial.text.slice(5));
-	await click(page, 'Enable paginated renderer');
-	await expect(page.locator('[data-paginated-renderer]')).toHaveCount(8);
-	const installed = await fit(page);
-	expect(installed.text).toBe(edited.text);
-	expect(installed.caretOffset).toBe(edited.caretOffset);
-	expect(installed.revision).toBeGreaterThan(edited.revision);
+for (const font of ['serif', 'monospace']) {
+	test(`renderer installation, Svelte-only size changes and removal reflow real pages without losing content or undo (${font})`, async ({
+		page,
+	}) => {
+		await page.goto('/');
+		await expect(page.getByTestId('paginated-renderer-fixture')).toHaveCount(0);
+		await click(page, 'Mount paginated renderer proofs');
+		await page.addStyleTag({
+			content: `[data-testid="paginated-renderer-viewport"] .ProseMirror { font-family: ${font}; }`,
+		});
+		const initial = await fit(page);
+		await click(page, 'Insert pagination marker');
+		const edited = await fit(page);
+		expect(edited.text).toBe(initial.text.slice(0, 5) + '!' + initial.text.slice(5));
+		await click(page, 'Enable paginated renderer');
+		await expect(page.locator('[data-paginated-renderer]')).toHaveCount(8);
+		const installed = await fit(page);
+		expect(installed.text).toBe(edited.text);
+		expect(installed.caretOffset).toBe(edited.caretOffset);
+		expect(installed.revision).toBeGreaterThan(edited.revision);
 
-	await click(page, 'Grow renderer UI');
-	const grown = await fit(page);
-	expect(grown.pages).toBeGreaterThan(installed.pages);
-	expect(grown.revision).toBeGreaterThan(installed.revision);
-	expect(grown.text).toBe(edited.text);
-	expect(grown.caretOffset).toBe(edited.caretOffset);
+		await click(page, 'Grow renderer UI');
+		const grown = await fit(page);
+		expect(grown.pages).toBeGreaterThan(installed.pages);
+		expect(grown.revision).toBeGreaterThan(installed.revision);
+		expect(grown.text).toBe(edited.text);
+		expect(grown.caretOffset).toBe(edited.caretOffset);
 
-	await click(page, 'Shrink renderer UI');
-	const shrunk = await fit(page);
-	expect(shrunk.pages).toBeLessThan(grown.pages);
-	expect(shrunk.text).toBe(edited.text);
+		await click(page, 'Shrink renderer UI');
+		const shrunk = await fit(page);
+		expect(shrunk.pages).toBeLessThan(grown.pages);
+		expect(shrunk.text).toBe(edited.text);
 
-	await click(page, 'Grow renderer UI');
-	await fit(page);
-	await click(page, 'Disable paginated renderer');
-	await expect(page.locator('[data-paginated-renderer]')).toHaveCount(0);
-	const removed = await fit(page);
-	expect(removed.pages).toBeLessThan(grown.pages);
-	expect(removed.text).toBe(edited.text);
-	expect(removed.caretOffset).toBe(edited.caretOffset);
-	await click(page, 'Undo pagination marker');
-	expect((await fit(page)).text).toBe(initial.text);
-});
+		await click(page, 'Grow renderer UI');
+		await fit(page);
+		await click(page, 'Disable paginated renderer');
+		await expect(page.locator('[data-paginated-renderer]')).toHaveCount(0);
+		const removed = await fit(page);
+		expect(removed.pages).toBeLessThan(grown.pages);
+		expect(removed.text).toBe(edited.text);
+		expect(removed.caretOffset).toBe(edited.caretOffset);
+		await click(page, 'Undo pagination marker');
+		expect((await fit(page)).text).toBe(initial.text);
+	});
+}
 
 test('inline mark font changes reflow pages without document edits or changing inline wrapping', async ({
 	page,

@@ -64,6 +64,11 @@
 			pages: state.doc.childCount,
 			caretOffset: state.doc.textBetween(0, state.selection.head, '').length,
 			revision: observed?.revision,
+			pagination: observed && {
+				viewedPage: observed.viewedPage,
+				paginatedTo: observed.paginatedTo,
+				target: PageObserver.target(observed),
+			},
 			settled:
 				!!observed &&
 				observed.paginatedTo >= PageObserver.target(observed) &&

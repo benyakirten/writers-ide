@@ -6,7 +6,7 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 ## In progress
 
-### `bh/phase-2-plugin-transition` — TypeScript declaration convention
+### `bh/phase-2-plugin-transition` — Declaration conventions and clean-checkout validation
 
 **Status: In progress / unmerged.** No PR identity or merge date has been verified.
 
@@ -15,6 +15,12 @@ The repository-wide [declaration convention](../../CONTRIBUTING.md#use-types-for
 The refactor preserves members and runtime behavior. `pnpm check:performance` passed with no errors or warnings. All 1,191 unit tests passed. Emitted JavaScript was identical for the changed TypeScript and Svelte script blocks. The [plugin entry](../plugins/change-log.md#typescript-declaration-convention) records cross-repository validation and existing diagnostics. Browser performance measurements were not rerun because no runtime implementation changed.
 
 The repository-wide [readability rules](../../CONTRIBUTING.md#keep-processing-steps-separate) also separate benchmark variant-set construction from validation and separate sample filtering, duration projection and sorting. Story URL validation now uses a named argument formatter. Fixture argument checks name their intermediate collections. Lifecycle ordering, timed work, result semantics and accepted URL arguments are unchanged. See the [cross-repository audit](../plugins/change-log.md#processing-steps-and-named-inline-implementations) for validation.
+
+The performance typecheck now generates real Paraglide modules before SvelteKit sync. A clean-source reproduction at starting HEAD `4d30235d` produced eight missing `messages`/`runtime` module errors in eight application files. Sync loads configuration but does not run the Vite locale-generation lifecycle. `build:locales` uses the installed compiler with the same project, output path, locale strategy and message-module structure as the Vite plugin. The general check and watch scripts share this prerequisite. No application behavior, public contract, tsconfig coverage, dependency, stub or diagnostic suppression changed.
+
+`tooling/locales.test.mjs`, run through `pnpm test:locales`, copies source into an owned temporary directory and reuses installed third-party dependencies. Workspace links point to the copy. Generated locales, `.svelte-kit`, and generated `node_modules/$app` aliases are absent at startup. Reusing the owner's `$app` aliases would incorrectly resolve imports back into the original checkout and mask this failure. The test invokes the actual performance check, requires zero errors and warnings, and verifies real message/runtime output. It cleans only its owned directory. Browser Performance CI runs this regression before its normal check and browser suite. Contributor and current performance guidance explain the prerequisite and clean-source test.
+
+Validation for the clean-checkout fix: the regression reproduced the exact eight missing-module errors before the script change and passed afterward on macOS with Node.js 26.8.1 and pnpm 12.4.1. The actual `pnpm check:performance` passed with zero errors and warnings, and all **13 browser-performance tests** passed. Repository formatting/lint and `git diff --check` passed. Existing SvelteKit alias-deprecation messages remain. Node.js 24 performance checks and remote Ubuntu CI execution have not been verified locally.
 
 ## Merged PRs
 

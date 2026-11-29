@@ -22,6 +22,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Chromium and system dependencies
         run: pnpm exec playwright install chromium --with-deps
+      - name: Test clean-source locale generation
+        run: pnpm test:locales
       - name: Typecheck performance harness
         run: pnpm check:performance
       - name: Browser performance tests

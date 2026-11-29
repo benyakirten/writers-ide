@@ -64,6 +64,8 @@ The application handles them in this order:
 7. The queue advances pagination one step at a time. A step reunites the current paragraph boundary, measures rendered content and dispatches reflow transactions.
 8. Completed work advances the valid page range. Edits or layout changes mark earlier work as needing recalculation. Scrolling can extend the target.
 
+A settled pagination job has validated its current viewport-driven target, not necessarily every model page. Whole-document geometry tests must scroll to the end as reflow creates pages. Otherwise, an offscreen page beyond the lookahead may still overflow. The renderer-pagination tests retain the same 0.5 CSS-pixel tolerance and check all pages after extending that target.
+
 A managed behavior is a ProseMirror plugin installed through the word-processing API. Its appended transactions pass through optional synchronous `sources.prepareTransaction(transaction)`. Preparation happens before ProseMirror applies the transaction. The transaction must then satisfy `transaction.before === suppliedCurrentState.doc`.
 
 The app adapter composes any supplied preparation with `normalizePageIndexes`. This preserves page attributes and incoming stored marks before rendering. It enforces app model rules; it is not schema migration. Standalone sources need not know about app pages. Root normalization stays in dispatch. This hook does not promise to normalize arbitrary appends from existing baseline plugins.

@@ -591,6 +591,15 @@ describe('internal activation-bound worker modules', () => {
 			fake.terminate.mockImplementation(() => {
 				throw new Error('Revoked cleanup error');
 			});
+			// Node does not provide ErrorEvent on every supported release.
+			const errorEvent = new Event('error', { cancelable: true });
+			Object.defineProperties(errorEvent, {
+				error: { value: new Error('Worker failed') },
+				message: { value: '' },
+				filename: { value: '' },
+				lineno: { value: 0 },
+				colno: { value: 0 },
+			});
 			let beforeDelivery: boolean[] = [];
 			let afterDelivery: string[] = [];
 			one.signal.addEventListener('abort', () => {
@@ -598,9 +607,7 @@ describe('internal activation-bound worker modules', () => {
 				if (delivery === 'result') {
 					fake.result(1);
 				} else if (delivery === 'error') {
-					fake.worker.dispatchEvent(
-						new ErrorEvent('error', { error: new Error('Worker failed'), cancelable: true }),
-					);
+					fake.worker.dispatchEvent(errorEvent);
 				} else if (delivery === 'messageerror') {
 					fake.worker.dispatchEvent(new MessageEvent('messageerror'));
 				} else {
@@ -620,6 +627,10 @@ describe('internal activation-bound worker modules', () => {
 			host.dispose();
 			expect(beforeDelivery).toEqual([false, false]);
 			expect(afterDelivery).toEqual(['cancelled', 'completed']);
+			if (delivery === 'error') {
+				expect(errorEvent.cancelable).toBe(true);
+				expect(errorEvent.defaultPrevented).toBe(true);
+			}
 			expect(await task.result).toEqual({ status: 'cancelled' });
 			expect(apply).not.toHaveBeenCalled();
 			expect(inspect).not.toHaveBeenCalled();

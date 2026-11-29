@@ -115,7 +115,8 @@ test('cascades provider disable without destroying the manuscript or its undo hi
 	await expect(marked).toHaveCount(1);
 	await expect(source.locator('button[aria-label*="Bold"]')).toHaveCount(0);
 	await app.editor.focus();
-	await page.keyboard.press(isMac ? 'Meta+z' : 'Control+z');
+	// Use the app's registered binding, which is currently meta-z on every platform.
+	await page.keyboard.press('Meta+z');
 	await expect(marked).toHaveCount(0);
 	await expect.poll(() => app.editor.textContent()).toBe(originalText);
 	await launcher.click();
