@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
+import { realpathSync } from 'node:fs';
 import { buildSdkDeclarations } from '../../../tooling/plugin-sdk/build.mjs';
 import { moduleSpecifiers } from '../../../tooling/plugin-profile/build.mjs';
 
@@ -36,7 +37,8 @@ async function installedDirectory(name, from) {
 
 /** Copy actual packages, including their dependency closure. Never copy workspace SDK source. */
 export async function prepareSample() {
-	const temporary = await mkdtemp(path.join(os.tmpdir(), 'writers-portable-sample-'));
+	const created = await mkdtemp(path.join(os.tmpdir(), 'writers-portable-sample-'));
+	const temporary = realpathSync.native(created);
 	try {
 		assert.ok(!temporary.startsWith(checkout));
 		const project = path.join(temporary, 'sample');

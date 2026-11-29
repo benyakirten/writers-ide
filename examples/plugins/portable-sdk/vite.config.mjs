@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
-const root = fileURLToPath(new URL('.', import.meta.url));
+const root = realpathSync.native(fileURLToPath(new URL('.', import.meta.url)));
 export default defineConfig(({ command }) => {
 	// Checking loads the Svelte configuration without a runtime profile. A build
 	// must receive the fixture's generated exact import inventory; never infer it.
@@ -35,11 +35,20 @@ export default defineConfig(({ command }) => {
 				enforce: 'pre',
 				load(id) {
 					const filename = id.split('?')[0];
+					if (!path.isAbsolute(filename)) {
+						return;
+					}
+					const resolved = realpathSync.native(filename);
+					const relative = path.relative(root, resolved);
 					if (
-						path.isAbsolute(filename) &&
-						!realpathSync(filename).startsWith(realpathSync(root) + path.sep)
+						relative === '' ||
+						relative === '..' ||
+						relative.startsWith(`..${path.sep}`) ||
+						path.isAbsolute(relative)
 					) {
-						throw new Error(`Build resolved outside clean sample: ${id}`);
+						throw new Error(
+							`Build resolved outside clean sample: ${id} (resolved: ${resolved}; root: ${root})`,
+						);
 					}
 				},
 				resolveId(id) {

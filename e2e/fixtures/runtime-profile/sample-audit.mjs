@@ -2,6 +2,7 @@
 import Module from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isWithinDirectory } from './sample-paths.mjs';
 
 /** @typedef {(request: string, parent: NodeJS.Module | null | undefined, isMain?: boolean) => unknown} ModuleLoader */
 // Node does not declare this private hook. Keep its test-only signature local.
@@ -12,7 +13,7 @@ const auditFile = process.env.PORTABLE_SAMPLE_AUDIT;
 if (!sampleRoot || !auditFile) {
 	throw new Error('The sample audit requires PORTABLE_SAMPLE_ROOT and PORTABLE_SAMPLE_AUDIT');
 }
-const root = fs.realpathSync(sampleRoot);
+const root = fs.realpathSync.native(sampleRoot);
 /** @type {Set<string>} */
 const sources = new Set();
 /** @type {Set<import('typescript').Program>} */
@@ -26,11 +27,18 @@ function inspect(program) {
 	for (const source of program.getSourceFiles()) {
 		// The language service exposes compiled Svelte snapshots under their source names.
 		const filename = path.resolve(source.fileName);
-		if (!filename.startsWith(root + path.sep)) {
-			throw new Error(`Compiler resolved outside clean sample: ${filename}`);
+		if (!isWithinDirectory(root, filename)) {
+			throw new Error(
+				`Compiler resolved outside clean sample: ${filename} (root: ${root}; supplied root: ${sampleRoot})`,
+			);
 		}
-		if (fs.existsSync(filename) && !fs.realpathSync(filename).startsWith(root + path.sep)) {
-			throw new Error(`Compiler followed source link: ${filename}`);
+		if (fs.existsSync(filename)) {
+			const resolved = fs.realpathSync.native(filename);
+			if (!isWithinDirectory(root, resolved)) {
+				throw new Error(
+					`Compiler followed source link: ${filename} (resolved: ${resolved}; root: ${root})`,
+				);
+			}
 		}
 		sources.add(filename);
 	}

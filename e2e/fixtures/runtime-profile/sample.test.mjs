@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile, writeFile, rm, rename, readdir, lstat, realpath } from 'node:fs/promises';
+import { readFile, writeFile, rm, rename, readdir, lstat, mkdir, symlink } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { prepareSample, checkSample, buildSample } from './sample.mjs';
-import { normalizePath, fileImportSpecifier } from './sample-paths.mjs';
+import { normalizePath, fileImportSpecifier, isWithinDirectory } from './sample-paths.mjs';
 import { buildRuntimeProfile, moduleSpecifiers } from '../../../tooling/plugin-profile/build.mjs';
 
 /** @param {string} directory @returns {Promise<void>} */
@@ -33,10 +35,10 @@ async function audit(project) {
 	const result = JSON.parse(await readFile(path.join(project, 'resolution-audit.json'), 'utf8'));
 	assert.ok(result.programs > 0, 'The actual Svelte language-service program must be inspected');
 	assertResolutionSources(result.sources);
-	const root = normalizePath(await realpath(project));
-	for (const filename of result.sources.map(normalizePath)) {
-		assert.ok(filename.startsWith(root + '/'), filename);
-		assert.doesNotMatch(filename, /packages-js|plugin-sdk\/\.build-/);
+	const root = realpathSync.native(project);
+	for (const filename of result.sources) {
+		assert.ok(isWithinDirectory(root, filename), filename);
+		assert.doesNotMatch(normalizePath(filename), /packages-js|plugin-sdk\/\.build-/);
 	}
 	return result;
 }
@@ -71,6 +73,30 @@ test('audit filenames and filesystem import specifiers support POSIX and Windows
 	);
 });
 
+test('sample containment respects Windows path spellings without accepting escapes', () => {
+	const root = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\sample';
+	const declaration =
+		'c:/users/RUNNERADMIN/AppData/Local/Temp/sample/node_modules/@writers-ide/tasks/internal/src/work-queue.svelte.d.ts';
+	assert.equal(declaration.startsWith(root + path.win32.sep), false);
+	assert.equal(isWithinDirectory(root, declaration, path.win32), true);
+	for (const filename of [
+		root,
+		`${root}2\\entry.ts`,
+		`${root}\\..\\outside.ts`,
+		'D:\\sample\\entry.ts',
+		'\\\\server\\share\\sample\\entry.ts',
+	]) {
+		assert.equal(isWithinDirectory(root, filename, path.win32), false, filename);
+	}
+	const unc = '\\\\server\\share\\sample';
+	assert.equal(isWithinDirectory(unc, '//SERVER/share/sample/src/entry.ts', path.win32), true);
+	assert.equal(isWithinDirectory(unc, '//server/other/sample/src/entry.ts', path.win32), false);
+	assert.equal(isWithinDirectory('/tmp/sample', '/tmp/sample/src/entry.ts', path.posix), true);
+	assert.equal(isWithinDirectory('/tmp/sample', '/tmp/SAMPLE/src/entry.ts', path.posix), false);
+	assert.equal(isWithinDirectory('/tmp/sample', '/tmp/sample2/entry.ts', path.posix), false);
+	assert.equal(isWithinDirectory('/tmp/sample', '/tmp/sample/../outside.ts', path.posix), false);
+});
+
 test(
 	'standalone sample checks and builds using only copied packages',
 	{ timeout: 240000 },
@@ -78,6 +104,8 @@ test(
 		const sample = await prepareSample();
 		t.after(sample.dispose);
 		const { project, sdk } = sample;
+		assert.equal(sample.temporary, realpathSync.native(sample.temporary));
+		assert.equal(project, realpathSync.native(project));
 		await assertCopied(project);
 		const config = JSON.parse(await readFile(path.join(project, 'tsconfig.json'), 'utf8'));
 		assert.equal(config.compilerOptions.paths, undefined);
@@ -86,6 +114,38 @@ test(
 		const result = checkSample(project);
 		assert.equal(result.status, 0, result.stdout + result.stderr);
 		await audit(project);
+
+		await t.test('compiler audit rejects external imports and source links', async () => {
+			const outside = path.join(sample.temporary, 'outside');
+			await mkdir(outside);
+			const external = path.join(outside, 'contracts.ts');
+			await writeFile(external, 'export const value = 1;');
+			const leak = path.join(project, 'src', 'Leak.ts');
+			const linked = path.join(project, 'src', 'linked');
+			const specifier = fileImportSpecifier(pathToFileURL(external));
+			await writeFile(leak, `import ${JSON.stringify(specifier)};`);
+			try {
+				const checked = checkSample(project);
+				assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+				assert.match(checked.stdout + checked.stderr, /Compiler resolved outside clean sample/);
+			} finally {
+				await rm(leak);
+			}
+			await symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+			await writeFile(leak, "import './linked/contracts';");
+			try {
+				const checked = checkSample(project);
+				assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+				assert.match(
+					checked.stdout + checked.stderr,
+					/Compiler (resolved outside clean sample|followed source link)/,
+				);
+			} finally {
+				await rm(leak);
+				await rm(linked);
+				await rm(outside, { recursive: true });
+			}
+		});
 
 		await t.test(
 			'checking needs no profile inventory but production builds require it',
@@ -145,12 +205,9 @@ test(
 					[],
 				);
 				for (const source of program.getSourceFiles()) {
-					assert.ok(
-						normalizePath(await realpath(source.fileName)).startsWith(
-							normalizePath(await realpath(project)) + '/',
-						),
-						source.fileName,
-					);
+					const resolved = realpathSync.native(source.fileName);
+					const root = realpathSync.native(project);
+					assert.ok(isWithinDirectory(root, resolved), source.fileName);
 				}
 				const checker = program.getTypeChecker();
 				const inventory = program.getSourceFile(filename);

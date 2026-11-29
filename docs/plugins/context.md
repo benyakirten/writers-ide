@@ -911,7 +911,7 @@ These are private implementation entry points, not a published stable SDK. Recor
 ### Runtime profile fixture
 
 - [Runtime profile guide](runtime-profile.md) and [builder README](../../tooling/plugin-profile/README.md): exact baseline, 27 mappings, curated SDK exports, workspace-source type facades and the shared host/runtime graph.
-- [Portable SDK guide](portable-sdk.md), [builder README](../../tooling/plugin-sdk/README.md) and [sample README](../../examples/plugins/portable-sdk/README.md): exact portable declarations, external strict Svelte/type-resolution audits and independent sample builds. Run `pnpm build:plugin-sdk` and `pnpm test:plugin-sdk`.
+- [Portable SDK guide](portable-sdk.md), [builder README](../../tooling/plugin-sdk/README.md) and [sample README](../../examples/plugins/portable-sdk/README.md): exact portable declarations, external strict Svelte/type-resolution audits and independent sample builds. Run `pnpm build:plugin-sdk` and `pnpm test:plugin-sdk`. The sample uses a native canonical temporary directory and platform-aware compiler/build containment checks. External paths and links remain rejected.
 - `e2e/fixtures/runtime-profile/`, `e2e/plugin-runtime-profile.test.ts` and `playwright.profile.config.ts`: independent plugin and portable sample builds, two immutable accepted snapshots, CSS ownership, startup cancellation and ordinary module task Blob workers. Run `pnpm test:plugin-profile:build` and `pnpm test:plugin-profile`. Browser prefetch does not bind later native import/link bytes; those requests rely on the immutable server and trusted transport. The module-only task API and internal byte binding are implemented; no production authorized route or release-profile integration is added.
 
 ### Host and contributions
