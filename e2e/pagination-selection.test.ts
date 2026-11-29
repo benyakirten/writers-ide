@@ -8,6 +8,30 @@ import {
 
 const prose = 'The patient writer follows the words across the turning page. ';
 
+test('replaces the complete document after focus and browser selection are cleared', async ({
+	page,
+	app,
+}) => {
+	const { editor, viewport } = app;
+	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	for (const text of [prose.repeat(100), 'Replacement regression: ']) {
+		await launcher.focus();
+		await editor.evaluate((root) => root.ownerDocument.getSelection()!.removeAllRanges());
+		await expect(launcher).toBeFocused();
+		await replaceDocument(editor, text);
+		await expect(editor).toBeFocused();
+		await expect
+			.poll(() => selectionOffsets(editor))
+			.toEqual({
+				anchor: text.length,
+				focus: text.length,
+				collapsed: true,
+			});
+		await expectVisiblePagesToFit(viewport);
+	}
+	await expect(editor.locator(':scope > .prosemirror-page')).toHaveCount(1);
+});
+
 test('keeps the typing caret at the logical insertion point when overflow creates pages', async ({
 	page,
 	app,
@@ -15,7 +39,7 @@ test('keeps the typing caret at the logical insertion point when overflow create
 	const { editor, viewport } = app;
 	const pages = editor.locator(':scope > .prosemirror-page');
 	const opening = 'Caret regression: ';
-	await replaceDocument(page, editor, opening);
+	await replaceDocument(editor, opening);
 	await expect(pages).toHaveCount(1);
 	await expectVisiblePagesToFit(viewport);
 
@@ -49,6 +73,13 @@ test('keeps the typing caret at the logical insertion point when overflow create
 	await expect.poll(() => editor.textContent()).toBe(text + suffix);
 	await expectVisiblePagesToFit(viewport);
 	await selectTextRange(editor, text.length + suffix.length, text.length);
+	await expect
+		.poll(() => selectionOffsets(editor))
+		.toEqual({
+			anchor: text.length + suffix.length,
+			focus: text.length,
+			collapsed: false,
+		});
 	await page.keyboard.press('Meta+b');
 	await expect(editor.locator('strong')).toHaveText(suffix);
 	await expect.poll(() => editor.textContent()).toBe(text + suffix);
@@ -62,7 +93,7 @@ for (const direction of ['forward', 'reverse'] as const) {
 		const { editor, viewport } = app;
 		const pages = editor.locator(':scope > .prosemirror-page');
 		const text = prose.repeat(70);
-		await replaceDocument(page, editor, text);
+		await replaceDocument(editor, text);
 		await expect.poll(() => pages.count()).toBeGreaterThan(1);
 		// Replacing content leaves the caret near the end; fitting only visible pages
 		// does not establish that the offscreen first page has finished pagination.
