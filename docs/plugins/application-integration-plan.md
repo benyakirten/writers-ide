@@ -1,6 +1,6 @@
 # Registry, management and settings application integration
 
-**Status: owner-approved design; isolated fixture and required shared internal adapters implemented / unmerged in PR #81.** The owner approved all design choices and numerical fixture budgets in this guide. Implementation authorization stops at the fixture and its required internal adapters. These budgets are not release defaults. Normal application rollout and publication enablement remain outside this approval. See the [fixture README](../../prototypes/application-integration/README.md) for commands and the [consolidated changelog section](change-log.md#consolidated-application-integration-design) for validation.
+**Status: owner-approved design; isolated fixture and required shared internal adapters implemented in PR #81.** The owner approved all design choices and numerical fixture budgets in this guide. Implementation authorization stops at the fixture and its required internal adapters. These budgets are not release defaults. Normal application rollout and publication enablement remain outside this approval. See the [fixture README](../../prototypes/application-integration/README.md) for commands and the [consolidated changelog section](change-log.md#consolidated-application-integration-design) for validation.
 
 ## Purpose and current boundary
 
@@ -80,7 +80,7 @@ The approved cleanup-status threshold is two seconds. The fixture implements a p
 
 ### Implemented fixture shutdown interface
 
-The owner approved the dedicated window, native command contract and bounds below. They are implemented / unmerged for the isolated fixture only. Production shutdown integration remains separate.
+The owner approved the dedicated window, native command contract and bounds below. They are implemented for the isolated fixture only. Production shutdown integration remains separate.
 
 `HostRouter::stop_admission` permanently closes ordinary manager and workspace admission. Finalization controls do not reopen those routes. Rust creates a separate `shutdown` WebView with a fixed `shutdown.html` entry and its own document-lifetime record. It appears after the approved two-second delay, or immediately after a finalization failure. It imports no manager/settings/editor/plugin initialization code and has no package-resource associations. Navigation beyond its initial fixed entry revokes the lifetime; popups are denied. The normal application remains untouched.
 
@@ -217,7 +217,7 @@ Before calling the fixture complete, require:
 
 The native campaign implements these checks with bounded stage reports. The packaged fresh-service campaign retires old admission, drains old owners, opens the separate fixed revision-`0` input and swaps the stable native router. It destroys and recreates the fixed shells with fresh document lifetimes. Real frontend hosts explicitly attach to the fresh service and report readiness; delayed old-document requests must fail. This does not publish a generation, perform restoration or automatically restart a service. Within a workspace lifetime, explicit transport reattachment retains its existing ledger and counters. Recreated shells start fresh frontend hosts; the campaign does not claim to preserve JavaScript objects across destroyed WebViews.
 
-The approved cross-platform runner is implemented / unmerged. It builds an unsigned debug macOS `.app`, a Windows executable with embedded frontend assets, or a Linux `.deb`. Windows installer testing is outside scope. Linux extracts the package beneath the owned invocation artifacts and runs `AppDir/usr/bin/application-integration-fixture`; it never installs the package system-wide. See the [prototype setup and commands](../../prototypes/application-integration/README.md#packaged-campaign).
+The approved cross-platform runner is implemented. It builds an unsigned debug macOS `.app`, a Windows executable with embedded frontend assets, or a Linux `.deb`. Windows installer testing is outside scope. Linux extracts the package beneath the owned invocation artifacts and runs `AppDir/usr/bin/application-integration-fixture`; it never installs the package system-wide. See the [prototype setup and commands](../../prototypes/application-integration/README.md#packaged-campaign).
 
 The same unchanged validators require twelve separate campaigns. Two check `strict-baseline` and `requester-denial`; four check `slow`, `failure`, `active-save` and `force`; six exercise the bounded upgrade scenarios above. Only `force` expects exit code `2` and retains failed/incomplete native evidence and scratch. It is not successful cleanup. It checks mandatory native stages, source/build attribution, replacement evidence, awaited cleanup and policy-specific resource observations. The strict policy must block resource connectivity. The denial-test policy must observe HTTP 200 for both associated workspaces and 403 for the manager and probe at the same inert asset URL. A partial stage success cannot make an aggregate run pass. See the [changelog](change-log.md#consolidated-application-integration-design) for verified results.
 

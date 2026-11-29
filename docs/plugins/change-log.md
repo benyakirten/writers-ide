@@ -5,9 +5,27 @@ Read [context.md](context.md) for the current design and terminology.
 
 ## In progress
 
-### `bh/phase-2-plugin-transition` — Stage 2 libraries and plugin management
+### `bh/create-plugin-enablement-layer` — Enablement and activation planning
 
-**Status: In progress / unmerged.** [PR #81](https://github.com/benyakirten/writers-ide/pull/81), `bh/phase-2-plugin-transition`. The PR is open; no merge date is recorded.
+**Status: In progress / unmerged.** No PR identity is known. The owner approved P1–P7 in the [enablement guide](enablement-plan.md). The bounded internal planner-only stage is implemented; stages 2–4 require separate approval.
+
+`src/lib/plugins/enablement-planner.ts`, `enablement-planner-model.ts` and `enablement-planner-snapshot.ts` add strict complete fixture capture and immutable planning records. Inputs bind exact artifacts/full versions/fingerprints, explicit application choices and project inheritance, unopened registrations, live windows/openings, prerequisite gates, retry policy and independent runtime/setup history. The planner previews project-local provider overrides or disclosed application-wide changes, propagates required blockers, preserves dependent choices during cascade, and orders provider-first starts/dependent-first stops. Optional edges do not enable providers. Retry is instance-bound and respects Disabled intent; setup failure and prior prerequisite blockage remain distinct.
+
+Issued previews retain local object provenance. Comparison recomputes against a fresh capture, requires review after association/revision changes, rejects backwards same-association revisions and inconsistent equal-revision planning facts, and permits presentation-only label updates. Fixture revisions must record changes away and back; they are not implemented registry revisions. Approved caps are four packages, eight components, four registrations, two windows, two openings per window and sixteen slots per window. Capture rejects incomplete/excess data instead of truncating it.
+
+The planner performs no persistence, executable entry imports, callbacks or native authorization. The immutable manifest fixture, component host, registry schema, SDK exports, startup and default bundled host are unchanged. Coherent production acquisition, atomic reviewed multi-choice writes, authoritative revision ownership, retry-policy persistence/distribution and live reconciliation remain absent. Installation revision and expected old booleans cannot alone establish complete plan freshness. Package-wide toggles, native authority, external loading and default-host migration retain their separate gates. Current guides now describe approved contracts and implemented fixture setup, complete model fields/history, provenance, bounds and an internal usage example rather than discarded design alternatives.
+
+Independent review found and corrected impact-closure errors. Unchanged required providers no longer pull unrelated consumers or windows into a project-local action. Prerequisite instance selection follows the affected consumer's exact window/opening bindings, including no live starts for an unopened project unless an application choice itself changes. Every planned provider stop includes its active required-dependent closure and cascade consent. Regression tests cover these cases across both windows.
+
+Local Node **26.8.1** validation passed the complete `pnpm test:unit:ci` pipeline after the corrections, including **98 planner/capture tests**, SDK runtime/type checks, portable sample and producer/tooling checks. Repository `pnpm lint` and `git diff --check` passed. The behavior suite includes the real Rust producer/catalog handoff without executable entry loading. Whole-app `pnpm check` reports only the pre-existing `src/lib/components/Modal.svelte:4` generic-props error and five DnD warnings; no new planner diagnostics remain. The final documentation check covered all 26 changed/new Markdown files: **1,315 local path targets, 589 heading fragments and 83 table structures** passed. These results do not establish production acquisition, browser/runtime integration, Windows/Linux execution or remote CI for this new layer. Browser runtime fixtures were not changed or rerun for this pure planning implementation.
+
+This cumulative change also retains the earlier PR #81 merge housekeeping, based on the authoritative GitHub PR record. Historical merged narratives remain intact. The earlier documentation-only baseline passed repository `pnpm lint`, `git diff --check`, **1,294 local link targets and 567 Markdown fragments**, plus source/document review against the existing registry/runtime. No runtime tests were run for that earlier documentation-only baseline; its lint/link results do not validate the later planner implementation.
+
+## Merged PRs
+
+### 2026-11-29 — [#81 — Stage 2 libraries and plugin management](https://github.com/benyakirten/writers-ide/pull/81)
+
+**Status: Merged 2026-11-29.** The [authoritative PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/81) reports `merged_at: 2026-11-29T15:45:49Z` and merge commit `40a058a54dbdf12e47e92494262260b10e06c1ac`. The following narrative records this PR's cumulative implementation and validation.
 
 This branch moves shared layout, UI and task code into reusable packages.
 It also lets plugins use one another's APIs and extend the existing editor.
@@ -1183,8 +1201,6 @@ It also does not add general component-state transfer, durable history storage, 
 New manager/fallback text remains English.
 Part 3C's new-content/schema work and the remaining Part 4 loading/security designs still need separate approval. The token-enforcement direction is approved, but its detailed APIs and enforcement are not implemented.
 PR and merge metadata remain to be verified.
-
-## Merged PRs
 
 ### 2026-11-14 — [#80 — Stage 1 bundled plugins and formatting boundary](https://github.com/benyakirten/writers-ide/pull/80)
 

@@ -1,6 +1,6 @@
 # Application integration fixture
 
-This opt-in prototype connects the real Rust registry and settings coordinator to a separate Tauri shell. Its design choices and fixture budgets are owner-approved. It is implemented / unmerged in PR #81. It does not change normal application startup, app-data paths, CSP, capabilities or the default bundled plugin host.
+This opt-in prototype connects the real Rust registry and settings coordinator to a separate Tauri shell. Its design choices and fixture budgets are owner-approved. It is implemented in PR #81. It does not change normal application startup, app-data paths, CSP, capabilities or the default bundled plugin host.
 
 Read the [approved integration guide](../../docs/plugins/application-integration-plan.md) for contracts and production boundaries. Read the [consolidated changelog section](../../docs/plugins/change-log.md#consolidated-application-integration-design) for validation results. Implementation alone does not establish a passing packaged campaign.
 
@@ -55,7 +55,7 @@ The native seed and campaign processes use the fixture directory as their workin
 
 ## Packaged campaign
 
-The approved cross-platform runner is implemented / unmerged. Current-code review is complete. The previously recorded macOS campaign passed all twelve scenarios. GitHub's public job pages confirm successful portable checks and all twelve desktop campaigns on Windows and Ubuntu x64 runners. Windows and Ubuntu ARM64 UTM guests also passed all twelve campaigns with the fixture requester-route correction. See the [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links, snapshot attribution and VM reports. These results do not qualify production storage or enable publication. Run commands from the repository root with Node 26 on `PATH`.
+The approved cross-platform runner is implemented. Current-code review is complete. The previously recorded macOS campaign passed all twelve scenarios. GitHub's public job pages confirm successful portable checks and all twelve desktop campaigns on Windows and Ubuntu x64 runners. Windows and Ubuntu ARM64 UTM guests also passed all twelve campaigns with the fixture requester-route correction. See the [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links, snapshot attribution and VM reports. These results do not qualify production storage or enable publication. Run commands from the repository root with Node 26 on `PATH`.
 
 | Platform | Artifact exercised                                                         | Required environment                                                                       |
 | -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

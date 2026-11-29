@@ -1,6 +1,6 @@
 # Registry review 1: artifacts and installation transitions
 
-**Status: owner-approved internal foundation, implemented / unmerged.** This guide describes artifact records and installation transitions in the native registry. The owner approved the assembled schema and bounded internal slice. The real publisher, import tracker, loader and management UI remain absent.
+**Status: owner-approved internal foundation, implemented.** This guide describes artifact records and installation transitions in the native registry. The owner approved the assembled schema and bounded internal slice. The real publisher, import tracker, loader and management UI remain absent.
 
 The registry is the application's SQLite database for plugin installations and user decisions. An **artifact** is one accepted, immutable copy of a package. A repair creates a new artifact even when its contents match an existing copy. Package files live outside SQLite.
 

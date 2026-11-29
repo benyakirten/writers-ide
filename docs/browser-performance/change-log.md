@@ -6,9 +6,15 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 ## In progress
 
-### `bh/phase-2-plugin-transition` — Declaration conventions and clean-checkout validation
+None.
 
-**Status: In progress / unmerged.** No PR identity or merge date has been verified.
+## Merged PRs
+
+### 2026-11-29 — [#81: Declaration conventions and clean-checkout validation](https://github.com/benyakirten/writers-ide/pull/81)
+
+**Status: Merged 2026-11-29.** Branch: `bh/phase-2-plugin-transition`.
+
+Merge evidence: [GitHub PR metadata](https://api.github.com/repos/benyakirten/writers-ide/pulls/81) reports `merged: true`, `merged_at: 2026-11-29T15:45:49Z`, and merge commit `40a058a54dbdf12e47e92494262260b10e06c1ac`.
 
 The repository-wide [declaration convention](../../CONTRIBUTING.md#use-types-for-data-and-interfaces-for-behavior) uses types for data and interfaces for behavior. Benchmark options, lifecycle callback configuration, results and story arguments now use data types. `StorybookPage` uses an interface extending Playwright's `Page` because it defines additional operations. The benchmark service remains an interface. The global `Window` interface remains an interface because it extends an existing declaration through declaration merging.
 
@@ -21,8 +27,6 @@ The performance typecheck now generates real Paraglide modules before SvelteKit 
 `tooling/locales.test.mjs`, run through `pnpm test:locales`, copies source into an owned temporary directory and reuses installed third-party dependencies. Workspace links point to the copy. Generated locales, `.svelte-kit`, and generated `node_modules/$app` aliases are absent at startup. Reusing the owner's `$app` aliases would incorrectly resolve imports back into the original checkout and mask this failure. The test invokes the actual performance check, requires zero errors and warnings, and verifies real message/runtime output. It cleans only its owned directory. Browser Performance CI runs this regression before its normal check and browser suite. Contributor and current performance guidance explain the prerequisite and clean-source test.
 
 Validation for the clean-checkout fix: the regression reproduced the exact eight missing-module errors before the script change and passed afterward on macOS with Node.js 26.8.1 and pnpm 12.4.1. The actual `pnpm check:performance` passed with zero errors and warnings, and all **13 browser-performance tests** passed. Repository formatting/lint and `git diff --check` passed. Existing SvelteKit alias-deprecation messages remain. Node.js 24 performance checks and remote Ubuntu CI execution have not been verified locally.
-
-## Merged PRs
 
 ### 2026-11-12 — [#75: Use binary search to detect where pages overflow](https://github.com/benyakirten/writers-ide/pull/75)
 
