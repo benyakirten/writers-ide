@@ -171,12 +171,11 @@ test('manifest and import map describe exact approved author and derived compile
 		...publicSvelteSpecifiers,
 		...Object.keys(baseline).filter((name) => name !== 'svelte'),
 	].sort();
-	assert.deepEqual(
-		Object.keys(manifest.modules)
-			.filter((key) => manifest.modules[key].visibility === 'author')
-			.sort(),
-		author,
+	const authorModules = Object.keys(manifest.modules).filter(
+		(key) => manifest.modules[key].visibility === 'author',
 	);
+	authorModules.sort();
+	assert.deepEqual(authorModules, author);
 	assert.deepEqual(manifest.compilerImports.specifiers, [
 		'svelte/internal/client',
 		'svelte/internal/disclose-version',
@@ -267,7 +266,10 @@ test('all emitted module references close over one shared graph; transitive pack
 		const code = await readFile(path.resolve(outDir, artifact), 'utf8');
 		assertRelativeImports(code);
 		for (const imported of moduleSpecifiers(code)) {
-			const target = `./${normalizeSourcePath(path.relative(outDir, path.resolve(path.dirname(path.resolve(outDir, artifact)), imported)))}`;
+			const artifactDirectory = path.dirname(path.resolve(outDir, artifact));
+			const importedPath = path.resolve(artifactDirectory, imported);
+			const relativePath = path.relative(outDir, importedPath);
+			const target = `./${normalizeSourcePath(relativePath)}`;
 			assert.ok(manifest.graph.chunks[target], `${artifact}: ${target}`);
 		}
 		for (const imported of [...chunk.imports, ...chunk.dynamicImports]) {
@@ -287,7 +289,8 @@ test('all emitted module references close over one shared graph; transitive pack
 		'prosemirror-view',
 		'prosemirror-transform',
 	]) {
-		assert.equal(dependencies.filter((dependency) => dependency.name === name).length, 1, name);
+		const matchingDependencies = dependencies.filter((dependency) => dependency.name === name);
+		assert.equal(matchingDependencies.length, 1, name);
 	}
 	assert.equal(importMap.imports.orderedmap, undefined);
 	assert.equal(importMap.imports['rope-sequence'], undefined);
@@ -394,9 +397,12 @@ test('host and separately compiled plugin use artifact Svelte and ProseMirror in
 		'requestAnimationFrame',
 		'cancelAnimationFrame',
 	];
-	const originals = new Map(
-		globals.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
-	);
+	/** @type {[string, PropertyDescriptor | undefined][]} */
+	const descriptors = globals.map((name) => [
+		name,
+		Object.getOwnPropertyDescriptor(globalThis, name),
+	]);
+	const originals = new Map(descriptors);
 	for (const name of globals) {
 		Object.defineProperty(globalThis, name, {
 			configurable: true,
@@ -445,9 +451,9 @@ test('host and separately compiled plugin use artifact Svelte and ProseMirror in
 			}
 			return code;
 		}
-		const plugin = await import(
-			`data:text/javascript;base64,${Buffer.from(resolveImports(pluginSource)).toString('base64')}`
-		);
+		const resolvedPlugin = resolveImports(pluginSource);
+		const encodedPlugin = Buffer.from(resolvedPlugin).toString('base64');
+		const plugin = await import(`data:text/javascript;base64,${encodedPlugin}`);
 		assert.equal(plugin.Schema, hostModel.Schema);
 		assert.equal(plugin.Node, hostModel.Node);
 		assert.equal(plugin.EditorState, hostState.EditorState);
@@ -467,9 +473,9 @@ test('host and separately compiled plugin use artifact Svelte and ProseMirror in
 		</script><button onclick={() => count++}>{value} {$store} {count}</button>`,
 			compilerOptions,
 		).js.code;
-		const component = await import(
-			`data:text/javascript;base64,${Buffer.from(resolveImports(compiled)).toString('base64')}`
-		);
+		const resolvedComponent = resolveImports(compiled);
+		const encodedComponent = Buffer.from(resolvedComponent).toString('base64');
+		const component = await import(`data:text/javascript;base64,${encodedComponent}`);
 		const target = document.createElement('div');
 		document.body.append(target);
 		const instance = hostSvelte.mount(component.default, {

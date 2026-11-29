@@ -35,9 +35,9 @@ export const test = base.extend<{ page: StorybookPage }>({
 				if (!story) {
 					throw new Error(`Unknown story: ${name}`);
 				}
-				const values = Object.fromEntries(
-					Object.entries(args).filter(([, value]) => value !== undefined),
-				);
+				const argEntries = Object.entries(args);
+				const definedArgs = argEntries.filter(([, value]) => value !== undefined);
+				const values = Object.fromEntries(definedArgs);
 				for (const key of Object.keys(values)) {
 					if (!(story.args as readonly string[]).includes(key)) {
 						throw new Error(`Unknown argument ${key} for ${name}`);

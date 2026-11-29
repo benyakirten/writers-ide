@@ -91,9 +91,12 @@ test(
 			assert.equal(manifest.exports['./*'], undefined);
 			assert.equal(manifest.exports['./host'], undefined);
 			assert.equal(manifest.exports['./internal'], undefined);
-			const expected = Object.keys(result.entries)
-				.filter((entry) => entry === name || entry.startsWith(`${name}/`))
-				.map((entry) => (entry === name ? '.' : `.${entry.slice(name.length)}`));
+			const packageEntries = Object.keys(result.entries).filter(
+				(entry) => entry === name || entry.startsWith(`${name}/`),
+			);
+			const expected = packageEntries.map((entry) =>
+				entry === name ? '.' : `.${entry.slice(name.length)}`,
+			);
 			if (name === '@writers-ide/layout') {
 				expected.push('./dock-colors.css');
 			}
@@ -124,9 +127,10 @@ test(
 					for (const { specifier } of declarationReferences(text, filename)) {
 						assert.ok(!path.isAbsolute(specifier) && !specifier.includes('\\'));
 						if (specifier.startsWith('.')) {
-							const target = path.posix.normalize(
-								path.posix.join(path.posix.dirname(filename), specifier.replace(/\.js$/, '.d.ts')),
-							);
+							const directory = path.posix.dirname(filename);
+							const declaration = specifier.replace(/\.js$/, '.d.ts');
+							const targetPath = path.posix.join(directory, declaration);
+							const target = path.posix.normalize(targetPath);
 							assert.ok(target.startsWith(`${result.packages[packageName]}/`));
 							assert.ok(declared.has(target), `${filename}: missing ${target}`);
 						} else if (specifier.startsWith('@writers-ide/')) {
@@ -155,12 +159,11 @@ test(
 			'all exact root and subpath exports resolve without workspace source',
 			async () => {
 				const filename = path.join(consumer, 'inventory.ts');
-				await writeFile(
-					filename,
-					Object.keys(result.entries)
-						.map((specifier, index) => `import * as surface${index} from '${specifier}';`)
-						.join('\n'),
+				const imports = Object.keys(result.entries).map(
+					(specifier, index) => `import * as surface${index} from '${specifier}';`,
 				);
+				const sourceText = imports.join('\n');
+				await writeFile(filename, sourceText);
 				const { program, diagnostics } = compile(filename);
 				assertClean(diagnostics);
 				const checker = program.getTypeChecker();
@@ -169,10 +172,9 @@ test(
 					const specifier = statement.moduleSpecifier.text;
 					const symbol = checker.getSymbolAtLocation(statement.moduleSpecifier);
 					assert.ok(symbol, specifier);
-					const exports = checker
-						.getExportsOfModule(symbol)
-						.map((entry) => entry.name)
-						.sort();
+					const exportedSymbols = checker.getExportsOfModule(symbol);
+					const exports = exportedSymbols.map((entry) => entry.name);
+					exports.sort();
 					assert.deepEqual(
 						exports,
 						[...result.inventory[specifier].runtime, ...result.inventory[specifier].types].sort(),
@@ -371,13 +373,11 @@ import { defineTaskWorker } from '@writers-ide/tasks/worker.ts';
 `,
 			);
 			const diagnostics = compile(filename).diagnostics;
-			assert.equal(
-				diagnostics.length,
-				10,
-				diagnostics
-					.map((item) => ts.flattenDiagnosticMessageText(item.messageText, '\n'))
-					.join('\n'),
+			const messages = diagnostics.map((item) =>
+				ts.flattenDiagnosticMessageText(item.messageText, '\n'),
 			);
+			const message = messages.join('\n');
+			assert.equal(diagnostics.length, 10, message);
 			assert.ok(diagnostics.every((item) => [2305, 2307].includes(item.code)));
 		});
 
@@ -399,18 +399,18 @@ import { defineTaskWorker } from '@writers-ide/tasks/worker.ts';
 		});
 
 		await t.test('rebuilds are stable and replace only generated packages', async () => {
-			const before = await Promise.all(
-				result.declarations.map((name) => readFile(path.join(output, name), 'utf8')),
+			const beforeReads = result.declarations.map((name) =>
+				readFile(path.join(output, name), 'utf8'),
 			);
+			const before = await Promise.all(beforeReads);
 			await writeFile(path.join(output, 'keep.txt'), 'caller-owned');
 			await writeFile(path.join(output, 'packages/components/stale.d.ts'), 'stale');
 			assert.deepEqual(await buildSdkDeclarations({ outDir: output }), result);
-			assert.deepEqual(
-				await Promise.all(
-					result.declarations.map((name) => readFile(path.join(output, name), 'utf8')),
-				),
-				before,
+			const afterReads = result.declarations.map((name) =>
+				readFile(path.join(output, name), 'utf8'),
 			);
+			const after = await Promise.all(afterReads);
+			assert.deepEqual(after, before);
 			assert.equal(await readFile(path.join(output, 'keep.txt'), 'utf8'), 'caller-owned');
 			await assert.rejects(readFile(path.join(output, 'packages/components/stale.d.ts')), {
 				code: 'ENOENT',

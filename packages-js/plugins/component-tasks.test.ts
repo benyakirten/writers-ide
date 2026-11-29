@@ -65,7 +65,9 @@ describe('activation-owned component tasks', () => {
 			},
 		});
 		expect(workQueue.jobs).toHaveLength(3);
-		expect(new Set(workQueue.jobs.map((job) => job.key)).size).toBe(3);
+		const jobKeys = workQueue.jobs.map((job) => job.key);
+		const uniqueJobKeys = new Set(jobKeys);
+		expect(uniqueJobKeys.size).toBe(3);
 		host.deactivate('one');
 		expect(await first.result).toEqual({ status: 'cancelled' });
 		frame();

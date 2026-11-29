@@ -42,6 +42,66 @@ export function assertShutdownGraph(modules) {
 }
 export async function buildFixture({ outDir = path.join(directory, 'dist'), write = true } = {}) {
 	const graphs = {};
+	const entryPairs = ['manager', 'workspace', 'probe', 'shutdown'].map((role) => [
+		role,
+		path.join(directory, `frontend/${role}.html`),
+	]);
+	const input = Object.fromEntries(entryPairs);
+	function generateBundle(_options, bundle) {
+		for (const [name, output] of Object.entries(bundle)) {
+			if (output.type !== 'chunk') {
+				continue;
+			}
+			graphs[name] = {
+				imports: [...output.imports, ...output.dynamicImports],
+				modules: Object.keys(output.modules),
+				entry: output.facadeModuleId,
+			};
+		}
+		for (const [role, audit] of [
+			['manager', assertManagerGraph],
+			['shutdown', assertShutdownGraph],
+		]) {
+			const entry = Object.keys(graphs).find((name) =>
+				graphs[name].entry?.endsWith(`/${role}.html`),
+			);
+			assert(entry, `Missing ${role} entry`);
+			const sourceIds = new Set();
+			const visitSource = (id) => {
+				if (sourceIds.has(id)) {
+					return;
+				}
+				sourceIds.add(id);
+				const info = this.getModuleInfo(id);
+				if (info) {
+					[...info.importedIds, ...info.dynamicallyImportedIds].forEach(visitSource);
+				}
+			};
+			visitSource(graphs[entry].entry);
+			audit(sourceIds);
+			this.emitFile({
+				type: 'asset',
+				fileName: `${role}-source-graph.json`,
+				source: JSON.stringify([...sourceIds], null, 2),
+			});
+			const seen = new Set();
+			const visit = (name) => {
+				if (seen.has(name)) {
+					return;
+				}
+				seen.add(name);
+				assert(graphs[name], `Missing emitted import ${name}`);
+				audit(graphs[name].modules);
+				graphs[name].imports.forEach(visit);
+			};
+			visit(entry);
+		}
+		this.emitFile({
+			type: 'asset',
+			fileName: 'import-graph.json',
+			source: JSON.stringify(graphs, null, 2),
+		});
+	}
 	const result = await build({
 		configFile: false,
 		tsconfig: fixtureTsconfig,
@@ -55,61 +115,7 @@ export async function buildFixture({ outDir = path.join(directory, 'dist'), writ
 			svelte({ configFile: false }),
 			{
 				name: 'fixture-manager-graph-audit',
-				generateBundle(_options, bundle) {
-					for (const [name, output] of Object.entries(bundle)) {
-						if (output.type !== 'chunk') {
-							continue;
-						}
-						graphs[name] = {
-							imports: [...output.imports, ...output.dynamicImports],
-							modules: Object.keys(output.modules),
-							entry: output.facadeModuleId,
-						};
-					}
-					for (const [role, audit] of [
-						['manager', assertManagerGraph],
-						['shutdown', assertShutdownGraph],
-					]) {
-						const entry = Object.keys(graphs).find((name) =>
-							graphs[name].entry?.endsWith(`/${role}.html`),
-						);
-						assert(entry, `Missing ${role} entry`);
-						const sourceIds = new Set();
-						const visitSource = (id) => {
-							if (sourceIds.has(id)) {
-								return;
-							}
-							sourceIds.add(id);
-							const info = this.getModuleInfo(id);
-							if (info) {
-								[...info.importedIds, ...info.dynamicallyImportedIds].forEach(visitSource);
-							}
-						};
-						visitSource(graphs[entry].entry);
-						audit(sourceIds);
-						this.emitFile({
-							type: 'asset',
-							fileName: `${role}-source-graph.json`,
-							source: JSON.stringify([...sourceIds], null, 2),
-						});
-						const seen = new Set();
-						const visit = (name) => {
-							if (seen.has(name)) {
-								return;
-							}
-							seen.add(name);
-							assert(graphs[name], `Missing emitted import ${name}`);
-							audit(graphs[name].modules);
-							graphs[name].imports.forEach(visit);
-						};
-						visit(entry);
-					}
-					this.emitFile({
-						type: 'asset',
-						fileName: 'import-graph.json',
-						source: JSON.stringify(graphs, null, 2),
-					});
-				},
+				generateBundle,
 			},
 		],
 		build: {
@@ -119,12 +125,7 @@ export async function buildFixture({ outDir = path.join(directory, 'dist'), writ
 			target: 'es2022',
 			minify: false,
 			rollupOptions: {
-				input: Object.fromEntries(
-					['manager', 'workspace', 'probe', 'shutdown'].map((role) => [
-						role,
-						path.join(directory, `frontend/${role}.html`),
-					]),
-				),
+				input,
 			},
 		},
 	});

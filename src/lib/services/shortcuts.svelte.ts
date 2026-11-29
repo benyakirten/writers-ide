@@ -70,13 +70,14 @@ export class ShortcutService extends Observable<string> {
 	display(shortcut: string, isMac: boolean): string {
 		const specialKeys = isMac ? this.MAC_SPECIAL_KEYS : this.WINDOWS_SPECIAL_KEYS;
 		const separator = isMac ? this.MAC_SEPARATOR : this.WINDOWS_SEPARATOR;
-		return this.split(shortcut)
-			.reduce<string[]>((acc, next) => {
-				const k = next in specialKeys ? specialKeys[next as keyof typeof specialKeys] : next;
-				const capitalized = k.split(' ').map(capitalize);
-				return acc.concat(capitalized);
-			}, [])
-			.join(separator);
+		const keys = this.split(shortcut);
+		const displayKeys = keys.reduce<string[]>((acc, next) => {
+			const key = next in specialKeys ? specialKeys[next as keyof typeof specialKeys] : next;
+			const words = key.split(' ');
+			const capitalized = words.map(capitalize);
+			return acc.concat(capitalized);
+		}, []);
+		return displayKeys.join(separator);
 	}
 
 	#standardize(cmd: string[]): string {

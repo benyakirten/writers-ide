@@ -62,11 +62,9 @@ async function awaitGroupCleanup(group) {
 			maxBuffer: 4 * 1024 * 1024,
 			shell: false,
 		});
-		const members = stdout
-			.trim()
-			.split(/\r?\n/)
-			.map((line) => line.trim().split(/\s+/))
-			.filter((fields) => Number(fields[1]) === group);
+		const lines = stdout.trim().split(/\r?\n/);
+		const processes = lines.map((line) => line.trim().split(/\s+/));
+		const members = processes.filter((fields) => Number(fields[1]) === group);
 		// Linux init may retain orphan zombies. They cannot run or retain open files.
 		if (members.every((fields) => /^[ZX]/.test(fields[2]))) {
 			return;
@@ -123,7 +121,8 @@ export const requiredStages = Object.freeze([
 ]);
 
 export function parseReport(output, runId, policy) {
-	const lines = output.split(/\r?\n/).filter((line) => line.startsWith(resultMarker));
+	const outputLines = output.split(/\r?\n/);
+	const lines = outputLines.filter((line) => line.startsWith(resultMarker));
 	if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 128 * 1024) {
 		throw new Error('Expected one bounded native completion report');
 	}
@@ -142,7 +141,8 @@ export function parseReport(output, runId, policy) {
 	) {
 		throw new Error('Native campaign failed or completion evidence is incomplete');
 	}
-	const stages = new Set(report.nativeStages.map((stage) => stage.name));
+	const stageNames = report.nativeStages.map((stage) => stage.name);
+	const stages = new Set(stageNames);
 	for (const name of requiredStages) {
 		if (!stages.has(name)) {
 			throw new Error(`Required native stage missing: ${name}`);
@@ -201,7 +201,8 @@ export const requiredShutdownStages = Object.freeze([
 const shutdownScenarios = Object.freeze(['slow', 'failure', 'active-save', 'force']);
 
 export function parseShutdownReport(output, runId, scenario) {
-	const lines = output.split(/\r?\n/).filter((line) => line.startsWith(resultMarker));
+	const outputLines = output.split(/\r?\n/);
+	const lines = outputLines.filter((line) => line.startsWith(resultMarker));
 	if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 128 * 1024) {
 		throw new Error('Expected one bounded native shutdown report');
 	}
@@ -248,7 +249,8 @@ export function parseShutdownReport(output, runId, scenario) {
 			? ['shutdown-active-save-admitted', 'shutdown-active-save-drained']
 			: []),
 	];
-	const stages = new Set(report.nativeStages.map((stage) => stage.name));
+	const stageNames = report.nativeStages.map((stage) => stage.name);
+	const stages = new Set(stageNames);
 	for (const name of required) {
 		if (!stages.has(name)) {
 			throw new Error(`Required native shutdown stage missing: ${name}`);
@@ -293,7 +295,8 @@ function upgradeSourceSchema(scenario) {
 }
 
 export function parseUpgradeReport(output, runId, scenario) {
-	const lines = output.split(/\r?\n/).filter((line) => line.startsWith(resultMarker));
+	const outputLines = output.split(/\r?\n/);
+	const lines = outputLines.filter((line) => line.startsWith(resultMarker));
 	if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 128 * 1024) {
 		throw new Error('Expected one bounded native upgrade report');
 	}
@@ -321,7 +324,8 @@ export function parseUpgradeReport(output, runId, scenario) {
 			throw new Error('Missing upgrade source/build attribution');
 		}
 	}
-	const stages = new Set(report.nativeStages.map((stage) => stage.name));
+	const stageNames = report.nativeStages.map((stage) => stage.name);
+	const stages = new Set(stageNames);
 	for (const name of [
 		...upgradeCommonStages,
 		...(ready ? upgradeReadyStages : upgradeRefusalStages),
@@ -443,9 +447,8 @@ export async function executeUpgradeCampaign({
 		env,
 		log: path.join(runDirectory, 'seed.log'),
 	});
-	const lines = seedOutput
-		.split(/\r?\n/)
-		.filter((line) => line.startsWith('APPLICATION_INTEGRATION_SEED '));
+	const seedLines = seedOutput.split(/\r?\n/);
+	const lines = seedLines.filter((line) => line.startsWith('APPLICATION_INTEGRATION_SEED '));
 	if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 128 * 1024) {
 		throw new Error('Expected one bounded upgrade seed completion');
 	}
@@ -476,10 +479,9 @@ export async function executeUpgradeCampaign({
 		throw new Error('Invalid retained upgrade report file');
 	}
 	const nativeText = await readFile(filename, 'utf8');
-	const stdoutText = output
-		.split(/\r?\n/)
-		.find((line) => line.startsWith(resultMarker))
-		.slice(resultMarker.length);
+	const outputLines = output.split(/\r?\n/);
+	const resultLine = outputLines.find((line) => line.startsWith(resultMarker));
+	const stdoutText = resultLine.slice(resultMarker.length);
 	if (nativeText !== stdoutText) {
 		throw new Error('Native retained report differs from stdout report');
 	}
@@ -575,7 +577,8 @@ export async function execute(
 		child.stdout.on('data', (chunk) => collect(chunk, true));
 		child.stderr.on('data', (chunk) => {
 			if (windows) {
-				if (diagnostics.reduce((total, value) => total + value.length, 0) + chunk.length > 4096) {
+				const diagnosticBytes = diagnostics.reduce((total, value) => total + value.length, 0);
+				if (diagnosticBytes + chunk.length > 4096) {
 					stop('Launcher diagnostic budget exceeded');
 					return;
 				}
@@ -832,10 +835,10 @@ async function main() {
 					env,
 					log: path.join(runDirectory, 'seed.log'),
 				});
-				const seedLine = seedOutput
-					.trim()
-					.split(/\r?\n/)
-					.filter((line) => line.startsWith('APPLICATION_INTEGRATION_SEED '));
+				const seedLines = seedOutput.trim().split(/\r?\n/);
+				const seedLine = seedLines.filter((line) =>
+					line.startsWith('APPLICATION_INTEGRATION_SEED '),
+				);
 				if (seedLine.length !== 1) {
 					throw new Error('Missing seed completion');
 				}

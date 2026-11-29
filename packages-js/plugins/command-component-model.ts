@@ -26,6 +26,12 @@ export type Dependency = {
 			readonly provider: ComponentIdentity;
 			readonly optional: true;
 	  }
+	| {
+			readonly binding: 'unavailable';
+			readonly declaredBinding: 'instance' | 'selected-project';
+			readonly provider: ComponentIdentity;
+			readonly optional: true;
+	  }
 );
 // Slots are already selected by the host. These are not package discovery inputs.
 export type ComponentDescriptor<Presentation = unknown> = {
@@ -80,7 +86,8 @@ function list(value: readonly unknown[], limit: number, field: string): void {
 	}
 }
 function unique(values: readonly string[], field: string): void {
-	if (new Set(values).size !== values.length) {
+	const uniqueValues = new Set(values);
+	if (uniqueValues.size !== values.length) {
 		throw new Error(`Duplicate ${field}`);
 	}
 }
@@ -114,81 +121,75 @@ export function capture<Presentation>(
 		throw new Error('Synchronous activation callback required');
 	}
 	const commands = Object.freeze(input.commands.map(declaration));
-	unique(
-		commands.map((value) => value.id),
-		'command ID',
-	);
-	const dependencies = Object.freeze(
-		input.dependencies.map((dependency) => {
-			text(dependency.alias, 'Dependency alias', true);
-			let target;
-			if (dependency.binding === 'selected-project') {
-				if (
-					identity.projectOpeningId !== null ||
-					dependency.optional !== true ||
-					'providerSlot' in dependency
-				) {
-					throw new Error(
-						'Selected-project dependencies require an optional application consumer and no provider slot',
-					);
-				}
-				const provider = captureIdentity({ ...dependency.provider, projectOpeningId: null });
-				target = {
-					binding: 'selected-project' as const,
-					provider: Object.freeze({
-						packageId: provider.packageId,
-						componentId: provider.componentId,
-					}),
-					optional: true as const,
-				};
-			} else {
-				if (dependency.binding !== undefined && dependency.binding !== 'instance') {
-					throw new Error('Invalid dependency binding');
-				}
-				text(dependency.providerSlot, 'Provider slot');
-				if (dependency.providerSlot === input.slotId) {
-					throw new Error('Self-dependency is forbidden');
-				}
-				target = {
-					binding: 'instance' as const,
-					providerSlot: dependency.providerSlot,
-					optional: dependency.optional ?? false,
-				};
+	const commandIds = commands.map((value) => value.id);
+	unique(commandIds, 'command ID');
+	function captureDependency(dependency: Dependency) {
+		text(dependency.alias, 'Dependency alias', true);
+		let target;
+		if (dependency.binding === 'selected-project' || dependency.binding === 'unavailable') {
+			const route =
+				dependency.binding === 'unavailable' ? dependency.declaredBinding : dependency.binding;
+			if (route !== 'instance' && route !== 'selected-project') {
+				throw new Error('Invalid declared dependency binding');
 			}
-			if (dependency.optional !== undefined && typeof dependency.optional !== 'boolean') {
-				throw new Error('Optional must be a boolean');
+			if (
+				(route === 'selected-project' && identity.projectOpeningId !== null) ||
+				dependency.optional !== true ||
+				'providerSlot' in dependency
+			) {
+				throw new Error(
+					'Identity targets require optional dependencies and no provider slot; selected-project requires an application consumer',
+				);
 			}
-			list(dependency.commands, 32, 'Dependency commands');
-			const requirements = Object.freeze(
-				dependency.commands.map((value) => {
-					text(value.alias, 'Command alias');
-					return Object.freeze({ ...declaration(value), alias: value.alias });
+			const provider = captureIdentity({ ...dependency.provider, projectOpeningId: null });
+			target = {
+				...(dependency.binding === 'unavailable'
+					? { binding: 'unavailable' as const, declaredBinding: route }
+					: { binding: 'selected-project' as const }),
+				provider: Object.freeze({
+					packageId: provider.packageId,
+					componentId: provider.componentId,
 				}),
-			);
-			unique(
-				requirements.map((value) => value.alias),
-				'command alias',
-			);
-			return Object.freeze({
-				alias: dependency.alias,
-				...target,
-				commands: requirements,
-				apis: apiDeclarations(dependency.apis),
-			});
-		}),
-	);
-	unique(
-		dependencies.map((value) => value.alias),
-		'dependency alias',
-	);
-	unique(
-		dependencies.map((value) =>
-			value.binding === 'selected-project'
-				? JSON.stringify([value.binding, value.provider.packageId, value.provider.componentId])
-				: JSON.stringify(['instance', value.providerSlot]),
-		),
-		'dependency target',
-	);
+				optional: true as const,
+			};
+		} else {
+			if (dependency.binding !== undefined && dependency.binding !== 'instance') {
+				throw new Error('Invalid dependency binding');
+			}
+			text(dependency.providerSlot, 'Provider slot');
+			if (dependency.providerSlot === input.slotId) {
+				throw new Error('Self-dependency is forbidden');
+			}
+			target = {
+				binding: 'instance' as const,
+				providerSlot: dependency.providerSlot,
+				optional: dependency.optional ?? false,
+			};
+		}
+		if (dependency.optional !== undefined && typeof dependency.optional !== 'boolean') {
+			throw new Error('Optional must be a boolean');
+		}
+		list(dependency.commands, 32, 'Dependency commands');
+		const requirements = Object.freeze(
+			dependency.commands.map((value) => {
+				text(value.alias, 'Command alias');
+				return Object.freeze({ ...declaration(value), alias: value.alias });
+			}),
+		);
+		const commandAliases = requirements.map((value) => value.alias);
+		unique(commandAliases, 'command alias');
+		return Object.freeze({
+			alias: dependency.alias,
+			...target,
+			commands: requirements,
+			apis: apiDeclarations(dependency.apis),
+		});
+	}
+	const dependencies = Object.freeze(input.dependencies.map(captureDependency));
+	const dependencyAliases = dependencies.map((value) => value.alias);
+	unique(dependencyAliases, 'dependency alias');
+	const dependencyTargets = dependencies.map(dependencyTargetKey);
+	unique(dependencyTargets, 'dependency target');
 	return Object.freeze({
 		slotId: input.slotId,
 		identity,
@@ -198,6 +199,16 @@ export function capture<Presentation>(
 		capabilities: Object.freeze([...input.capabilities]),
 		activate: input.activate,
 	});
+}
+
+function dependencyTargetKey(value: Dependency): string {
+	return value.binding === 'selected-project' || value.binding === 'unavailable'
+		? JSON.stringify([
+				value.binding === 'unavailable' ? value.declaredBinding : value.binding,
+				value.provider.packageId,
+				value.provider.componentId,
+			])
+		: JSON.stringify(['instance', value.providerSlot]);
 }
 
 // Observe unsupported asynchronous lifecycle results, including late failures.
@@ -235,6 +246,7 @@ export function own(activation: Activation, dispose: Dispose, report: () => void
 
 export function compatible(provider: Entry, dependency: Dependency): boolean {
 	return (
+		dependency.binding !== 'unavailable' &&
 		(dependency.apis ?? []).every((required) =>
 			(provider.descriptor.provides ?? []).some(
 				(provided) => apiKey(provided) === apiKey(required),
@@ -252,6 +264,7 @@ export function compatible(provider: Entry, dependency: Dependency): boolean {
 }
 export function published(provider: Entry, dependency: Dependency): boolean {
 	return (
+		dependency.binding !== 'unavailable' &&
 		provider.activation?.phase === 'active' &&
 		(dependency.apis ?? []).every((api) => provider.activation?.apis.has(apiKey(api))) &&
 		dependency.commands.every((command) => provider.activation?.publications.has(command.id))
@@ -288,10 +301,11 @@ export function activationPlan(entries: ReadonlyMap<string, Entry>, target: stri
 		path.push(frame.id);
 		stack.push({ id: frame.id, exit: true });
 		const dependencies = entry.descriptor.dependencies.filter(
-			(value) => value.binding !== 'selected-project' && !value.optional,
+			(value) =>
+				value.binding !== 'selected-project' && value.binding !== 'unavailable' && !value.optional,
 		);
 		for (const dependency of [...dependencies].reverse()) {
-			if (dependency.binding === 'selected-project') {
+			if (dependency.binding === 'selected-project' || dependency.binding === 'unavailable') {
 				continue;
 			}
 			const provider = entries.get(dependency.providerSlot);
@@ -335,6 +349,7 @@ export function removalPlan(
 					entry.descriptor.dependencies.some(
 						(dependency) =>
 							dependency.binding !== 'selected-project' &&
+							dependency.binding !== 'unavailable' &&
 							!dependency.optional &&
 							dependency.providerSlot === frame.id,
 					),

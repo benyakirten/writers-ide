@@ -231,12 +231,14 @@ export function createCommandReservationLedger(
 					requireCapacity(0, inspection.bytes, limits.payload.maxBytes);
 					requireCapacity(0, inspection.depth, limits.payload.maxDepth);
 					requireCapacity(0, inspection.entries, limits.payload.maxEntries);
-					return retainInspection({
-						...inspection,
-						allocations: new Map(
-							Array.from(inspection.allocations.values(), (charge) => [{}, charge]),
-						),
-					});
+					const copyInspection = { ...inspection };
+					const copyCharges = Array.from(
+						inspection.allocations.values(),
+						(charge) => [{}, charge] as const,
+					);
+					const copyAllocations = new Map(copyCharges);
+					copyInspection.allocations = copyAllocations;
+					return retainInspection(copyInspection);
 				},
 				release() {
 					if (released) {

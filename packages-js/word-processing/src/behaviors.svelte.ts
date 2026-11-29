@@ -523,7 +523,9 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 				? sources.listViews().filter((source) => !source.view.isDestroyed)
 				: [];
 		const views = liveSources().map((source) => ({ ...source }));
-		if (new Set(views.map((source) => source.viewId)).size !== views.length) {
+		const viewIds = views.map((source) => source.viewId);
+		const uniqueViewIds = new Set(viewIds);
+		if (uniqueViewIds.size !== views.length) {
 			throw new Error('Duplicate editor view IDs in behavior sources');
 		}
 		for (const [viewId, layout] of layouts) {
@@ -540,7 +542,8 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 				pendingLayoutChanges.delete(viewId);
 			}
 		}
-		const states = new Map(views.map((source) => [source.view, source.view.state]));
+		const viewStates = views.map((source) => [source.view, source.view.state] as const);
+		const states = new Map(viewStates);
 		const fresh = () => {
 			const latest = liveSources();
 			return (
@@ -596,7 +599,8 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 		const ordered = [...entries.values()]
 			.filter((entry) => entry.active && !entry.removed)
 			.sort((a, b) => (b.registration.priority ?? 0) - (a.registration.priority ?? 0));
-		const targets = new Map(views.map((source) => [source.view, source]));
+		const viewSources = views.map((source) => [source.view, source] as const);
+		const targets = new Map(viewSources);
 		for (const instance of retired) {
 			if (!targets.has(instance.source.view)) {
 				targets.set(instance.source.view, instance.source);
@@ -614,7 +618,8 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			}
 			const baseline = source.view.state.plugins.filter((plugin) => !managed.has(plugin));
 			const plugins: Plugin[] = [];
-			const keys = new Set(baseline.map(key));
+			const baselineKeys = baseline.map(key);
+			const keys = new Set(baselineKeys);
 			// Validate in registration order, not priority order: a newcomer cannot
 			// displace an existing registration simply by choosing a higher priority.
 			for (const entry of entries.values()) {

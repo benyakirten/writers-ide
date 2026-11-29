@@ -30,6 +30,9 @@ jobs:
           cache: 'pnpm'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch manifest-runtime fixture dependencies
+        run: cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
       - name: Install browser and system dependencies
         run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
       - name: Smoke tests
@@ -38,6 +41,8 @@ jobs:
         run: pnpm test:tasks --project=${{ matrix.browser }}
       - name: Plugin providers and dependency management tests
         run: pnpm test:plugins --project=${{ matrix.browser }}
+      - name: Manifest-to-runtime integration tests
+        run: pnpm test:manifest-runtime --project=${{ matrix.browser }}
       - name: Separate plugin runtime-profile tests
         run: pnpm test:plugin-profile --project=${{ matrix.browser }}
       - name: Word-processing provider and independent formatting tests

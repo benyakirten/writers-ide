@@ -294,8 +294,12 @@ describe('internal UI contribution routing', () => {
 		host.register(ui('two'));
 		host.activate('one');
 		host.activate('two');
-		expect(new Set(host.presentations().map((record) => record.id)).size).toBe(4);
-		expect(new Set(host.presentations().map((record) => record.placementId)).size).toBe(4);
+		const runtimeIds = host.presentations().map((record) => record.id);
+		const uniqueRuntimeIds = new Set(runtimeIds);
+		expect(uniqueRuntimeIds.size).toBe(4);
+		const placementIds = host.presentations().map((record) => record.placementId);
+		const uniquePlacementIds = new Set(placementIds);
+		expect(uniquePlacementIds.size).toBe(4);
 		host.dispose();
 	});
 

@@ -35,21 +35,24 @@ async function readAccepted(directory, filename) {
 	const acceptedBytes = await readFile(path.join(directory, filename));
 	/** @type {{snapshot: string, record: Record<string, string>}} */
 	const accepted = JSON.parse(acceptedBytes.toString());
-	const record = Object.fromEntries(
-		Object.entries(accepted.record).sort(([a], [b]) => a.localeCompare(b)),
-	);
+	const recordEntries = Object.entries(accepted.record);
+	recordEntries.sort(([a], [b]) => a.localeCompare(b));
+	const record = Object.fromEntries(recordEntries);
 	const snapshot = createHash('sha256').update(JSON.stringify(record)).digest('hex');
 	if (snapshot !== accepted.snapshot) {
 		throw new Error('Accepted snapshot ID mismatch');
 	}
 	const packageBuffers = await readTree(path.join(directory, 'snapshots', snapshot));
-	if (
-		JSON.stringify([...packageBuffers.keys()].sort()) !== JSON.stringify(Object.keys(record).sort())
-	) {
+	const packageNames = [...packageBuffers.keys()];
+	packageNames.sort();
+	const acceptedNames = Object.keys(record);
+	acceptedNames.sort();
+	if (JSON.stringify(packageNames) !== JSON.stringify(acceptedNames)) {
 		throw new Error('Accepted snapshot file inventory mismatch');
 	}
 	for (const [name, bytes] of packageBuffers) {
-		if (createHash('sha256').update(bytes).digest('hex') !== record[name]) {
+		const digest = createHash('sha256').update(bytes).digest('hex');
+		if (digest !== record[name]) {
 			throw new Error(`Accepted snapshot integrity mismatch: ${name}`);
 		}
 	}
@@ -81,7 +84,10 @@ export async function createFixtureServer(directory, { sample = false } = {}) {
 	}
 	for (const [prefix, tree] of trees) {
 		for (const [name, bytes] of tree) {
-			buffers.set(`/${prefix}/${name.split('/').map(encodeURIComponent).join('/')}`, bytes);
+			const segments = name.split('/');
+			const encodedSegments = segments.map(encodeURIComponent);
+			const encodedName = encodedSegments.join('/');
+			buffers.set(`/${prefix}/${encodedName}`, bytes);
 		}
 	}
 	return http.createServer((request, response) => {

@@ -14,6 +14,8 @@ The repository-wide [declaration convention](../../CONTRIBUTING.md#use-types-for
 
 The refactor preserves members and runtime behavior. `pnpm check:performance` passed with no errors or warnings. All 1,191 unit tests passed. Emitted JavaScript was identical for the changed TypeScript and Svelte script blocks. The [plugin entry](../plugins/change-log.md#typescript-declaration-convention) records cross-repository validation and existing diagnostics. Browser performance measurements were not rerun because no runtime implementation changed.
 
+The repository-wide [readability rules](../../CONTRIBUTING.md#keep-processing-steps-separate) also separate benchmark variant-set construction from validation and separate sample filtering, duration projection and sorting. Story URL validation now uses a named argument formatter. Fixture argument checks name their intermediate collections. Lifecycle ordering, timed work, result semantics and accepted URL arguments are unchanged. See the [cross-repository audit](../plugins/change-log.md#processing-steps-and-named-inline-implementations) for validation.
+
 ## Merged PRs
 
 ### 2026-11-12 — [#75: Use binary search to detect where pages overflow](https://github.com/benyakirten/writers-ide/pull/75)

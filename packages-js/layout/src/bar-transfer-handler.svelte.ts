@@ -150,11 +150,14 @@ export class BarTransferHandler<S extends BarItemSection = BarItemSection> {
 			}
 			const vertical = this.isVertical(target.location, target.barId);
 			const ids = [...destination.data.ids, source.itemId!];
-			return (
-				!destination.data.has(source.itemId!) &&
-				ids.reduce((total, id) => total + this.services.registry.size(id, vertical), 0) <=
-					Math.min(3, destination.data.maxSize)
+			if (destination.data.has(source.itemId!)) {
+				return false;
+			}
+			const usedSpace = ids.reduce(
+				(total, id) => total + this.services.registry.size(id, vertical),
+				0,
 			);
+			return usedSpace <= Math.min(3, destination.data.maxSize);
 		}
 		if (
 			target.kind !== 'dock' ||

@@ -36,29 +36,29 @@ export class BarItems<S extends BarItemSection = BarItemSection> {
 		return this.#ids;
 	}
 
-	items: BarItemData<S>[] = $derived(
-		this.#ids.map((id) => {
-			let Component: BarItemData<S>['Component'] = null;
-			const size = this.registry.size(id, this.isVertical);
-			let title: BarItemData<S>['title'] = this.unknownTitle();
+	items: BarItemData<S>[] = $derived(this.#ids.map((id) => this.#itemData(id)));
 
-			const item = this.registry.items[id];
-			if (item) {
-				Component = (this.isVertical ? item.vertical.Component : item.horizontal.Component) ?? null;
+	#itemData(id: string): BarItemData<S> {
+		let Component: BarItemData<S>['Component'] = null;
+		const size = this.registry.size(id, this.isVertical);
+		let title: BarItemData<S>['title'] = this.unknownTitle();
 
-				title = item.title;
-			}
+		const item = this.registry.items[id];
+		if (item) {
+			Component = (this.isVertical ? item.vertical.Component : item.horizontal.Component) ?? null;
 
-			const data: BarItemData<S> = {
-				id,
-				Component,
-				size,
-				title,
-			};
+			title = item.title;
+		}
 
-			return data;
-		}),
-	);
+		const data: BarItemData<S> = {
+			id,
+			Component,
+			size,
+			title,
+		};
+
+		return data;
+	}
 
 	availableSpace = $derived.by(() => {
 		const usedSpace = this.#ids.reduce(
@@ -131,10 +131,8 @@ export class BarItems<S extends BarItemSection = BarItemSection> {
 	}
 
 	canOrient(vertical: boolean): boolean {
-		return (
-			this.#ids.reduce((total, id) => total + this.registry.size(id, vertical), 0) <=
-			Math.min(3, this.maxSize)
-		);
+		const usedSpace = this.#ids.reduce((total, id) => total + this.registry.size(id, vertical), 0);
+		return usedSpace <= Math.min(3, this.maxSize);
 	}
 
 	setOrientation(vertical: boolean): boolean {

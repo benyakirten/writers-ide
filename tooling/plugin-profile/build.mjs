@@ -218,7 +218,10 @@ async function discoverCompilerImports(dndDirectory) {
 			evidence[normalizeSourcePath(path.relative(root, filename))] = imports;
 		}
 	}
-	return { specifiers: sorted(new Set(Object.values(evidence).flat())), evidence };
+	const imports = Object.values(evidence).flat();
+	const uniqueImports = new Set(imports);
+	const specifiers = sorted(uniqueImports);
+	return { specifiers, evidence };
 }
 
 /** @returns {Promise<Record<string, FacadeInventory>>} */
@@ -283,15 +286,16 @@ export async function buildRuntimeProfile({ outDir, hostEntries = {} }) {
 		...Object.keys(baseline).filter((name) => name !== 'svelte'),
 	];
 	const specifiers = [...authorSpecifiers, ...compilerImports.specifiers];
-	const entries = new Map(
-		specifiers.map((specifier, index) => [`profile-entry-${index}`, specifier]),
-	);
+	/** @type {[string, string][]} */
+	const entryPairs = specifiers.map((specifier, index) => [`profile-entry-${index}`, specifier]);
+	const entries = new Map(entryPairs);
 	if (!hostEntries || typeof hostEntries !== 'object' || Array.isArray(hostEntries)) {
 		throw new Error(
 			'hostEntries must be a record of trusted entry names and absolute source paths',
 		);
 	}
-	const trustedHostEntries = new Map(Object.entries(hostEntries));
+	const trustedHostPairs = Object.entries(hostEntries);
+	const trustedHostEntries = new Map(trustedHostPairs);
 	for (const [name, filename] of trustedHostEntries) {
 		if (entries.has(name)) {
 			throw new Error(`Host entry name collides with a generated runtime entry: ${name}`);
@@ -328,7 +332,9 @@ export async function buildRuntimeProfile({ outDir, hostEntries = {} }) {
 						return;
 					}
 					if (facadeFiles[specifier]) {
-						return `export * from ${JSON.stringify(normalizeSourcePath(path.join(here, 'facades', facadeFiles[specifier])))};`;
+						const filename = path.join(here, 'facades', facadeFiles[specifier]);
+						const sourcePath = normalizeSourcePath(filename);
+						return `export * from ${JSON.stringify(sourcePath)};`;
 					}
 					// Preserve side effects for zero-export Svelte flags/disclosure entries.
 					return `import ${JSON.stringify(specifier)}; export * from ${JSON.stringify(specifier)};`;
@@ -478,10 +484,14 @@ export async function buildRuntimeProfile({ outDir, hostEntries = {} }) {
 	for (const filename of Object.values(facadeFiles)) {
 		await copyFile(path.join(here, 'facades', filename), path.join(outDir, 'facades', filename));
 	}
-	const assets = output
-		.filter((entry) => entry.type === 'asset')
-		.map((entry) => `./modules/${entry.fileName}`)
-		.sort();
+	const emittedAssets = output.filter((entry) => entry.type === 'asset');
+	const assets = emittedAssets.map((entry) => `./modules/${entry.fileName}`);
+	assets.sort();
+	const facadeEntries = Object.entries(facadeFiles).map(([specifier, filename]) => [
+		specifier,
+		{ source: `./facades/${filename}`, ...facadeInventory[specifier] },
+	]);
+	const facades = Object.fromEntries(facadeEntries);
 	const manifest = {
 		id: profileId,
 		assets,
@@ -500,12 +510,7 @@ export async function buildRuntimeProfile({ outDir, hostEntries = {} }) {
 		typeSurface: {
 			kind: 'workspace-source-facades',
 			standaloneDeclarations: false,
-			facades: Object.fromEntries(
-				Object.entries(facadeFiles).map(([specifier, filename]) => [
-					specifier,
-					{ source: `./facades/${filename}`, ...facadeInventory[specifier] },
-				]),
-			),
+			facades,
 			svelteTypeOnlySpecifiers: ['svelte/action', 'svelte/elements'],
 		},
 		graph: { chunks, sources: sourceGraph, dependencies },

@@ -17,7 +17,9 @@ const runtime = {
 	'prosemirror-state': 'export * from "prosemirror-state";',
 	'prosemirror-transform': 'export * from "prosemirror-transform";',
 };
-const names = Object.fromEntries(Object.keys(runtime).map((id) => [id, id.replaceAll('/', '-')]));
+const runtimeIds = Object.keys(runtime);
+const nameEntries = runtimeIds.map((id) => [id, id.replaceAll('/', '-')]);
+const names = Object.fromEntries(nameEntries);
 
 async function bundle(options) {
 	const result = await build({
@@ -52,6 +54,9 @@ function collect(output) {
 	}
 }
 
+const runtimeEntries = Object.entries(names);
+const runtimeInputs = runtimeEntries.map(([id, name]) => [name, `prototype-runtime:${id}`]);
+const runtimeInput = Object.fromEntries(runtimeInputs);
 collect(
 	await bundle({
 		plugins: [
@@ -71,9 +76,7 @@ collect(
 		],
 		build: {
 			rolldownOptions: {
-				input: Object.fromEntries(
-					Object.entries(names).map(([id, name]) => [name, `prototype-runtime:${id}`]),
-				),
+				input: runtimeInput,
 				output: {
 					format: 'es',
 					entryFileNames: 'runtime/[name].js',
@@ -164,14 +167,15 @@ const font = resolve(root, '../../node_modules/storybook/assets/browser/nunito-s
 files.set('fixture/font.woff2', await readFile(font));
 const fontLicense = await readFile(resolve(root, 'OFL.txt'));
 files.set('fixture/OFL.txt', fontLicense);
+const importEntries = Object.entries(names);
+const runtimeImports = importEntries.map(([id, name]) => [id, `runtime/${name}.js`]);
+const imports = Object.fromEntries(runtimeImports);
 files.set(
 	'runtime-map.json',
 	Buffer.from(
 		JSON.stringify(
 			{
-				imports: Object.fromEntries(
-					Object.entries(names).map(([id, name]) => [id, `runtime/${name}.js`]),
-				),
+				imports,
 			},
 			null,
 			2,
@@ -223,44 +227,44 @@ function prepareSnapshot(contents) {
 	const sorted = [...contents].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 	const maxFileBytes = 1024 * 1024;
 	const total = sorted.reduce((sum, [, bytes]) => sum + bytes.length, 0);
-	if (
-		sorted.length > 64 ||
-		total > 4 * 1024 * 1024 ||
-		sorted.some(
-			([path, bytes]) =>
-				bytes.length > maxFileBytes ||
-				!(
-					path === 'runtime-map.json' ||
-					path.startsWith('runtime/') ||
-					path.startsWith('fixture/')
-				) ||
-				Buffer.byteLength(path) > 512 ||
-				path
-					.split('/')
-					.some(
-						(segment) =>
-							!segment ||
-							segment === '.' ||
-							segment === '..' ||
-							/[<>:"\\\\|?*]/u.test(segment) ||
-							[...segment].some(
-								(character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127,
-							) ||
-							/[. ]$/.test(segment) ||
-							/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment),
-					),
-		)
-	) {
+	function exceedsFileBudget([path, bytes]) {
+		if (
+			bytes.length > maxFileBytes ||
+			!(
+				path === 'runtime-map.json' ||
+				path.startsWith('runtime/') ||
+				path.startsWith('fixture/')
+			) ||
+			Buffer.byteLength(path) > 512
+		) {
+			return true;
+		}
+		const segments = path.split('/');
+		return segments.some(isInvalidSegment);
+	}
+	function isInvalidSegment(segment) {
+		return (
+			!segment ||
+			segment === '.' ||
+			segment === '..' ||
+			/[<>:"\\\\|?*]/u.test(segment) ||
+			[...segment].some(
+				(character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127,
+			) ||
+			/[. ]$/.test(segment) ||
+			/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment)
+		);
+	}
+	if (sorted.length > 64 || total > 4 * 1024 * 1024 || sorted.some(exceedsFileBudget)) {
 		throw new Error('Fixture exceeds its portable file/count/byte budgets');
 	}
+	const fileEntries = sorted.map(([path, bytes]) => [
+		path,
+		{ byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
+	]);
 	const record = {
 		format_version: 1,
-		files: Object.fromEntries(
-			sorted.map(([path, bytes]) => [
-				path,
-				{ byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
-			]),
-		),
+		files: Object.fromEntries(fileEntries),
 	};
 	return { sorted, record, total };
 }

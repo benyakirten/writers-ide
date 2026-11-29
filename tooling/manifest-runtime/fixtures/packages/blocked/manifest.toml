@@ -1,0 +1,28 @@
+manifest_version = 1
+[package]
+namespace = "fixture"
+name = "blocked"
+display_name = "Blocked fixture metadata"
+description = "Valid declarations that cannot activate in the no-native fixture."
+version = "1.0.0"
+
+[[components]]
+id = "unsupported"
+display_name = "Unsupported profile"
+description = "Remains visible without being eligible."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "future/9"
+activation_scope = "project"
+capabilities = []
+
+[[components]]
+id = "restricted"
+display_name = "Native requirement"
+description = "Its declared requirement is not satisfied by null native services."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+capabilities = []
+permissions = [{ operation = "project.files.read", resource = "project" }]

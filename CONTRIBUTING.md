@@ -24,6 +24,14 @@ pnpm exec playwright install chromium webkit
 
 On Linux, add `--with-deps` to the Playwright command to install system dependencies.
 
+The unit suite and manifest-to-runtime browser fixture also compile a private Rust producer. Fetch its locked dependencies once before running those tests:
+
+```sh
+cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
+```
+
+This setup step may access the Rust package registry. Test generation is offline and locked. `pnpm test:manifest-runtime:build` runs its Rust and Node tooling checks; `pnpm test:manifest-runtime` runs the two-page Chromium/WebKit integration fixture. These tests do not enable production plugins or native services.
+
 The frontend uses SvelteKit 3, Vite 8 and Tailwind CSS 4.
 SvelteKit configuration lives in `vite.config.ts`, not `svelte.config.js`.
 
@@ -64,6 +72,38 @@ interface Dispose {
 Use type aliases for unions, tuples, mapped types and aliases of existing types as well. Use intersections to combine data shapes. Preserve method-versus-function-property syntax when refactoring; changing it can change TypeScript's function assignability rules.
 
 Keep interfaces where TypeScript requires declaration merging or module augmentation. For example, adding a property to the browser's global `Window` interface requires another interface declaration. Do not rewrite generated declarations or third-party code to enforce this convention.
+
+### Keep processing steps separate
+
+Use roughly one meaningful action per statement. Give intermediate results descriptive names when an expression combines collection transformation, collection construction and inspection. Put those steps before the condition that uses their results. Wrapping a long expression across several lines does not separate its steps.
+
+This standalone validation helper illustrates the rule:
+
+```ts
+// Avoid
+if (new Set(values.map(getKey)).size !== values.length) {
+	throw new Error('Duplicate declaration');
+}
+
+// Prefer
+const keys = values.map(getKey);
+const uniqueKeys = new Set(keys);
+if (uniqueKeys.size !== keys.length) {
+	throw new Error('Duplicate declaration');
+}
+```
+
+Separate chains with distinct processing stages, such as filtering records, mapping their values and sorting the result. Keep simple function composition, short predicates, ordinary property access and fluent APIs when they remain easy to read. For example, `unique(array(row.commands, 32, command), (value) => value.id)` is fine when `array`, `command` and `unique` are small validation helpers. Do not introduce a variable for every nested call.
+
+Preserve evaluation order, short-circuiting, callback receivers and asynchronous behavior. Do not move work out of a branch if it was conditional. Do not add intermediate full-size copies merely to satisfy this rule.
+
+### Give long inline implementations a name
+
+Extract long inline callbacks into named functions or local helpers when their implementation obscures the surrounding call or data declaration. A permissions field should show which parser it uses, rather than contain that parser's validation algorithm. Keep the helper close to its caller when it depends on local state.
+
+Short predicates, small object projections and simple wrappers can stay inline. Test bodies, lifecycle callbacks and browser evaluation callbacks can also stay inline when the callback is the natural unit of work. Extract the algorithms nested inside them when needed. This is a readability rule, not a fixed line-count limit.
+
+These readability rules require review. Oxfmt and Oxlint do not enforce the distinction between simple composition and separate processing stages.
 
 ### Keep mutations out of conditions
 

@@ -91,7 +91,8 @@ async function main() {
 		let report;
 		let error = run.failure;
 		try {
-			const lines = run.output.split(/\r?\n/).filter((line) => line.startsWith(marker));
+			const outputLines = run.output.split(/\r?\n/);
+			const lines = outputLines.filter((line) => line.startsWith(marker));
 			if (lines.length !== 1 || Buffer.byteLength(lines[0]) > 66000) {
 				throw new Error('Expected exactly one bounded native result');
 			}

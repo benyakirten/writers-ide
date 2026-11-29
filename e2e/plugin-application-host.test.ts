@@ -35,7 +35,8 @@ test('production singleton routing uses stable placement keys and never opens ta
 		elements.map((el) => el.getAttribute('data-placement-id')!),
 	);
 	expect(ids).toHaveLength(6);
-	expect(new Set(ids).size).toBe(6);
+	const uniqueIds = new Set(ids);
+	expect(uniqueIds.size).toBe(6);
 	for (const id of ids) {
 		expect(id).toMatch(/^component:/);
 	}

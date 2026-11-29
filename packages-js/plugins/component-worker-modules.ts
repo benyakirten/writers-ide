@@ -11,20 +11,22 @@ interface CallbackGuard {
 	<T>(callback: () => T): T;
 }
 
+function invalidPathSegment(segment: string): boolean {
+	const stem = segment.split('.')[0];
+	return (
+		!segment ||
+		segment === '.' ||
+		segment === '..' ||
+		/[ .]$/.test(segment) ||
+		/^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$/i.test(stem)
+	);
+}
+
 function fileURL(base: URL, path: string): string {
 	if (
 		typeof path !== 'string' ||
 		/[\p{Cc}\\<>:"|?*]/u.test(path) ||
-		path.split('/').some((segment) => {
-			const stem = segment.split('.')[0];
-			return (
-				!segment ||
-				segment === '.' ||
-				segment === '..' ||
-				/[ .]$/.test(segment) ||
-				/^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$/i.test(stem)
-			);
-		})
+		path.split('/').some(invalidPathSegment)
 	) {
 		throw new Error('Invalid worker module source file path');
 	}
@@ -124,7 +126,8 @@ export function captureWorkerModules(source: WorkerModuleSource | null) {
 		throw new Error('Invalid worker module source base URL');
 	}
 	const files = Object.freeze([...source.files]);
-	const urls = new Map(files.map((path) => [fileURL(base, path), path]));
+	const fileURLs = files.map((path) => [fileURL(base, path), path] as const);
+	const urls = new Map(fileURLs);
 	const read = source.read;
 	if (typeof read !== 'function') {
 		throw new Error('Invalid worker module source read callback');

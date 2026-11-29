@@ -299,7 +299,8 @@ test(
 				const profile = path.join(sample.temporary, 'profile');
 				await buildRuntimeProfile({ outDir: profile });
 				const map = JSON.parse(await readFile(path.join(profile, 'import-map.json'), 'utf8'));
-				const exact = new Set(Object.keys(map.imports));
+				const importIds = Object.keys(map.imports);
+				const exact = new Set(importIds);
 				const out = path.join(sample.temporary, 'built');
 				await buildSample(project, exact, out);
 				const entry = await readFile(path.join(out, 'entry.js'), 'utf8');

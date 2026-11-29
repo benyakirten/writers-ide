@@ -65,7 +65,9 @@ export function apiDeclarations(
 		throw new Error('API declarations must be an array of at most 32 pairs');
 	}
 	const result = values.map(apiIdentity);
-	if (new Set(result.map(apiKey)).size !== result.length) {
+	const keys = result.map(apiKey);
+	const uniqueKeys = new Set(keys);
+	if (uniqueKeys.size !== result.length) {
 		throw new Error('Duplicate API identity');
 	}
 	return Object.freeze(result);

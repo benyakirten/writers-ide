@@ -77,7 +77,7 @@ The harness checks these supported dependency routes:
 
 Direct application-to-project access and project-to-other-project access are rejected. A selected-project alias cannot be used through root `context.apis` or `context.commands`. A direct-instance alias cannot be used through a project lease.
 
-Selected-project dependencies identify an exact provider package/component and requested API/command versions. Lookup combines that identity with the lease's fixed opening. It does not use the currently selected project or a global unqualified command name. The harness's private normalized descriptor uses `binding: 'selected-project'`; manifest-to-runtime assembly remains separate. See the [static binding outputs](manifest-resolution.md#static-resolution-outputs).
+Selected-project dependencies identify an exact provider package/component and requested API/command versions. Lookup combines that identity with the lease's fixed opening. It does not use the currently selected project or a global unqualified command name. The harness's private normalized descriptor uses `binding: 'selected-project'`. The separate [trusted manifest integration owner](manifest-runtime-plan.md) now supplies that mapping in an opt-in fixture. Statically incompatible optional declarations use an internal unavailable target that retains the declared route. Such an alias cannot bind through a lease even when a matching live provider exists. Lifetime, contract and wrong-route checks still run before unavailability is returned. See the [static binding outputs](manifest-resolution.md#static-resolution-outputs).
 
 ## Selection subscriptions
 

@@ -26,7 +26,9 @@ export function assertDirectScope(
 }
 
 export function routed(dependency: Dependency, openingId?: string): boolean {
-	return (dependency.binding === 'selected-project') === (openingId !== undefined);
+	const binding =
+		dependency.binding === 'unavailable' ? dependency.declaredBinding : dependency.binding;
+	return (binding === 'selected-project') === (openingId !== undefined);
 }
 
 export function resolveProvider(
@@ -37,6 +39,9 @@ export function resolveProvider(
 ): Entry | undefined {
 	if (!routed(dependency, openingId)) {
 		throw new Error('Invalid dependency binding route');
+	}
+	if (dependency.binding === 'unavailable') {
+		return undefined;
 	}
 	if (dependency.binding !== 'selected-project') {
 		const provider = entries.get(dependency.providerSlot);
@@ -81,10 +86,14 @@ export function validateRegistration(
 				throw new Error('Selected-project dependency target must be project scoped');
 			}
 			const provider =
-				dependency.binding === 'selected-project'
+				dependency.binding === 'selected-project' || dependency.binding === 'unavailable'
 					? dependency.provider
 					: all.find((value) => value.slotId === dependency.providerSlot)?.identity;
-			if (dependency.binding !== 'selected-project' && provider) {
+			if (
+				dependency.binding !== 'selected-project' &&
+				dependency.binding !== 'unavailable' &&
+				provider
+			) {
 				assertDirectScope(
 					consumer,
 					all.find((value) => value.slotId === dependency.providerSlot)!,
@@ -92,7 +101,9 @@ export function validateRegistration(
 			}
 			if (provider) {
 				const key = JSON.stringify([
-					dependency.binding ?? 'instance',
+					dependency.binding === 'unavailable'
+						? dependency.declaredBinding
+						: (dependency.binding ?? 'instance'),
 					provider.packageId,
 					provider.componentId,
 				]);

@@ -33,6 +33,7 @@ import {
 	type Activation,
 	type CommandContext,
 	type ComponentDescriptor,
+	type Dependency,
 	type Entry,
 } from './command-component-model';
 
@@ -235,6 +236,7 @@ export class CommandComponentHost<Presentation = unknown> {
 						for (const dependency of entry.descriptor.dependencies) {
 							if (
 								dependency.binding !== 'selected-project' &&
+								dependency.binding !== 'unavailable' &&
 								!dependency.optional &&
 								!published(this.#entry(dependency.providerSlot), dependency)
 							) {
@@ -397,32 +399,32 @@ export class CommandComponentHost<Presentation = unknown> {
 	}
 
 	#invoker(entry: Entry, activation: Activation, scope?: ConnectionScope): CommandInvoker {
+		const declarationsForDependency = (dependency: Dependency) =>
+			dependency.commands.map((command) => ({
+				dependencyAlias: dependency.alias,
+				commandAlias: command.alias,
+				commandId: command.id,
+				invalidRoute: !routed(dependency, scope?.openingId),
+				contractId: command.contractId,
+				major: command.major,
+				resolve: () => {
+					const provider = resolveProvider(this.#entries, entry, dependency, scope?.openingId);
+					if (
+						activation.phase === 'stopped' ||
+						!provider ||
+						!compatible(provider, dependency) ||
+						provider.activation?.phase !== 'active'
+					) {
+						return undefined;
+					}
+					return provider.activation?.publications.get(command.id)?.binding;
+				},
+			}));
 		const invoker = this.#dispatcher.createInvoker({
 			instanceId: activation.id,
 			signal: scope?.signal ?? activation.controller.signal,
 			isLive: () => activation.phase !== 'stopped' && (scope?.isLive() ?? true),
-			declarations: entry.descriptor.dependencies.flatMap((dependency) =>
-				dependency.commands.map((command) => ({
-					dependencyAlias: dependency.alias,
-					commandAlias: command.alias,
-					commandId: command.id,
-					invalidRoute: !routed(dependency, scope?.openingId),
-					contractId: command.contractId,
-					major: command.major,
-					resolve: () => {
-						const provider = resolveProvider(this.#entries, entry, dependency, scope?.openingId);
-						if (
-							activation.phase === 'stopped' ||
-							!provider ||
-							!compatible(provider, dependency) ||
-							provider.activation?.phase !== 'active'
-						) {
-							return undefined;
-						}
-						return provider.activation?.publications.get(command.id)?.binding;
-					},
-				})),
-			),
+			declarations: entry.descriptor.dependencies.flatMap(declarationsForDependency),
 			subscribeBindings: (listener) => {
 				activation.listeners.add(listener);
 				return () => {
@@ -808,6 +810,7 @@ export class CommandComponentHost<Presentation = unknown> {
 							consumer.descriptor.dependencies.some(
 								(dependency) =>
 									dependency.binding !== 'selected-project' &&
+									dependency.binding !== 'unavailable' &&
 									!dependency.optional &&
 									dependency.providerSlot === entry.descriptor.slotId &&
 									dependency.commands.some((command) => command.id === registration.id),

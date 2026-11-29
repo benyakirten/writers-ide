@@ -75,13 +75,12 @@ export function declarationReferences(text, filename = 'input.d.ts') {
 /** @param {readonly ts.Diagnostic[]} diagnostics */
 function diagnosticsOrThrow(diagnostics) {
 	if (diagnostics.length) {
-		throw new Error(
-			ts.formatDiagnosticsWithColorAndContext(diagnostics, {
-				getCanonicalFileName: (name) => name,
-				getCurrentDirectory: () => root,
-				getNewLine: () => '\n',
-			}),
-		);
+		const message = ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+			getCanonicalFileName: (name) => name,
+			getCurrentDirectory: () => root,
+			getNewLine: () => '\n',
+		});
+		throw new Error(message);
 	}
 }
 
@@ -219,7 +218,8 @@ export async function buildSdkDeclarations({ outDir }) {
 		/** @param {string} filename */
 		const emittedPath = (filename) =>
 			path.join(emittedDir, path.relative(sourceDir, filename).replace(/\.ts$/, '.d.ts'));
-		const packages = Object.fromEntries(names.map((name) => [canonical(name), `packages/${name}`]));
+		const packageEntries = names.map((name) => [canonical(name), `packages/${name}`]);
+		const packages = Object.fromEntries(packageEntries);
 		/** @type {Record<string, string>} */
 		const entries = {};
 		/** @type {Record<string, Manifest>} */
@@ -280,16 +280,16 @@ export async function buildSdkDeclarations({ outDir }) {
 					const target = paths[replacement]
 						? emittedPath(paths[replacement][0])
 						: path.resolve(path.dirname(source), replacement.replace(/\.js$/, '') + '.d.ts');
-					const relative = path.relative(path.join(emittedDir, packageName.split('/')[1]), target);
+					const packageDirectory = path.join(emittedDir, packageName.split('/')[1]);
+					const relative = path.relative(packageDirectory, target);
 					if (relative.startsWith('..') || path.isAbsolute(relative)) {
 						throw new Error(`Cross-package relative declaration: ${source} -> ${replacement}`);
 					}
 					const targetDestination = `${packages[packageName]}/internal/${slash(relative)}`;
 					pending.push({ source: target, destination: targetDestination, packageName });
-					replacement = slash(path.relative(path.dirname(destination), targetDestination)).replace(
-						/\.d\.ts$/,
-						'.js',
-					);
+					const relativeDestination = path.relative(path.dirname(destination), targetDestination);
+					const portableDestination = slash(relativeDestination);
+					replacement = portableDestination.replace(/\.d\.ts$/, '.js');
 					if (!replacement.startsWith('.')) {
 						replacement = `./${replacement}`;
 					}
@@ -331,8 +331,9 @@ export async function buildSdkDeclarations({ outDir }) {
 			await rm(path.join(outDir, packages[canonical(name)]), { recursive: true, force: true });
 		}
 		for (const [filename, text] of outputFiles) {
-			await mkdir(path.dirname(path.join(outDir, filename)), { recursive: true });
-			await writeFile(path.join(outDir, filename), text);
+			const destination = path.join(outDir, filename);
+			await mkdir(path.dirname(destination), { recursive: true });
+			await writeFile(destination, text);
 		}
 		const css = `${packages['@writers-ide/layout']}/dock-colors.css`;
 		await copyFile(

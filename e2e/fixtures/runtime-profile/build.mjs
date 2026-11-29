@@ -53,7 +53,9 @@ export async function files(directory, prefix = '') {
 				.digest('hex');
 		}
 	}
-	return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
+	const entries = Object.entries(result);
+	entries.sort(([a], [b]) => a.localeCompare(b));
+	return Object.fromEntries(entries);
 }
 export async function buildFixture() {
 	await mkdir(output, { recursive: true });
@@ -62,13 +64,11 @@ export async function buildFixture() {
 		hostEntries: { host: path.join(here, 'host.ts') },
 	});
 	const map = JSON.parse(await readFile(path.join(output, 'profile/import-map.json'), 'utf8'));
-	if (
-		Object.keys(map.imports).length !== 27 ||
-		Object.keys(map.imports).some((key) => key.endsWith('/'))
-	) {
+	const importKeys = Object.keys(map.imports);
+	if (importKeys.length !== 27 || importKeys.some((key) => key.endsWith('/'))) {
 		throw new Error('Expected 27 exact mappings');
 	}
-	const exact = new Set(Object.keys(map.imports));
+	const exact = new Set(importKeys);
 	const stage = path.join(output, 'stage');
 	await rm(stage, { recursive: true, force: true });
 	await build({
@@ -124,7 +124,9 @@ export async function buildFixture() {
 				},
 			},
 		});
-		if (moduleSpecifiers(await readFile(path.join(stage, `${name}.js`), 'utf8')).length) {
+		const workerSource = await readFile(path.join(stage, `${name}.js`), 'utf8');
+		const workerImports = moduleSpecifiers(workerSource);
+		if (workerImports.length) {
 			throw new Error('Worker must be self-contained');
 		}
 	}
@@ -137,7 +139,9 @@ export async function buildFixture() {
 			}
 		}
 	}
-	const styles = Object.keys(await files(stage)).filter((name) => name.endsWith('.css'));
+	const stageFiles = await files(stage);
+	const stageNames = Object.keys(stageFiles);
+	const styles = stageNames.filter((name) => name.endsWith('.css'));
 	await writeFile(
 		path.join(stage, 'manifest.toml'),
 		(await readFile(path.join(here, 'plugin/manifest.toml'), 'utf8')).replace(
@@ -170,9 +174,9 @@ export async function buildFixture() {
 		}
 		const sampleStage = path.join(output, 'sample-stage');
 		await buildSample(sample.project, exact, sampleStage);
-		const sampleStyles = Object.keys(await files(sampleStage)).filter((name) =>
-			name.endsWith('.css'),
-		);
+		const sampleFiles = await files(sampleStage);
+		const sampleNames = Object.keys(sampleFiles);
+		const sampleStyles = sampleNames.filter((name) => name.endsWith('.css'));
 		await writeFile(
 			path.join(sampleStage, 'manifest.toml'),
 			`# Runtime-profile example, not an installable application package\nstyles = ${JSON.stringify(sampleStyles)}\n`,
@@ -196,12 +200,12 @@ export async function buildFixture() {
 	} finally {
 		await sample.dispose();
 	}
-	const imports = Object.fromEntries(
-		Object.entries(map.imports).map(([id, artifact]) => [
-			id,
-			`/profile/${artifact.replace(/^\.\//, '')}`,
-		]),
-	);
+	const importEntries = Object.entries(map.imports);
+	const fixtureImports = importEntries.map(([id, artifact]) => [
+		id,
+		`/profile/${artifact.replace(/^\.\//, '')}`,
+	]);
+	const imports = Object.fromEntries(fixtureImports);
 	await writeFile(
 		path.join(output, 'index.html'),
 		`<!doctype html><html><head><meta charset="utf-8"><script type="importmap">${JSON.stringify({ imports })}</script></head><body><div id="app"></div><script type="module">window.fixtureImport = (url) => import(url); await import('/profile/${manifest.hostEntries.host.replace(/^\.\//, '')}');</script></body></html>`,

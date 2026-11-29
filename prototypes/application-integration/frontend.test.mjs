@@ -193,7 +193,9 @@ test(
 			],
 			{ cwd: repository },
 		);
-		for (const relative of stdout.split('\0').filter(Boolean)) {
+		const trackedPaths = stdout.split('\0');
+		const sourcePaths = trackedPaths.filter(Boolean);
+		for (const relative of sourcePaths) {
 			const destination = path.join(root, relative);
 			await mkdir(path.dirname(destination), { recursive: true });
 			await cp(path.join(repository, relative), destination);

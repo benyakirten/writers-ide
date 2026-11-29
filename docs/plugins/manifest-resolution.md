@@ -2,11 +2,11 @@
 
 The Rust `plugin_manifest` module validates external package declarations and analyzes their dependencies without executing plugin code. This is an internal implementation guide, not an author API. For package fields and complete TOML examples, read the [package specification](package-api-proposal.md#manifest-field-rules). For remaining integration work, read the [execution checklist](implementation-plan.md#foundation-slice-and-remaining-execution-checklist).
 
-The module is declared in `src-tauri/src/lib.rs` with `#[allow(dead_code)]`. There are no application commands or runtime callers. Parsing and resolution do not install packages, import modules, enable components, issue credentials, grant permissions or activate anything.
+The module is declared in `src-tauri/src/lib.rs` with `#[allow(dead_code)]`. There are no application commands or production runtime callers. The separate private fixture producer described below invokes these functions for integration tests. Parsing and resolution do not install packages, import modules, enable components, issue credentials, grant permissions or activate anything.
 
 ## Inputs and normalized declarations
 
-A future host caller supplies manifest bytes or an existing verified package snapshot. Tests call these functions directly today. All entry points below are crate-internal Rust functions:
+Tests and the private fixture producer supply manifest bytes or an existing verified package snapshot. Production host callers remain unimplemented. All entry points below are crate-internal Rust functions:
 
 | Entry point                                                            | Caller supplies                                                              | Result                                                                                                                          |
 | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -77,6 +77,8 @@ Resolution receives no live project registry and selects no project. A profile o
 For example, a test or future host can parse separate provider and consumer manifests and supply both in `catalog`. If the consumer requires an API major absent from that provider, the consumer is blocked. An unrelated component remains eligible. Changing the dependency to optional reports the mismatch without blocking the consumer. None of these outcomes enables a component or verifies runtime publication.
 
 ## Integration and resource limits still required
+
+The [manifest-to-runtime guide](manifest-runtime-plan.md) describes the owner-approved, implemented fixture caller. Its private Rust producer verifies fixed packages, calls this parser/resolver and emits a bounded versioned handoff. The application-owned adapter maps that catalog to admitted trusted-entry slots. Unavailable optional targets preserve static failures without inventing provider slots. This adds no production caller, public wire contract or external loader; the remaining production gates below still apply.
 
 Graph traversal, cycle grouping and ordering use iterative heap-backed structures rather than recursive calls. Graph storage is O(V + E), plus declarations and diagnostics. Ordered maps and sets add logarithmic lookup costs; contract checks scan provider declarations. Per-manifest limits do not bound an entire catalog. No aggregate catalog numerical defaults have been selected. Resolution is synchronous. Future host callers must budget aggregate work or run it away from latency-sensitive threads.
 

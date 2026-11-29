@@ -14,12 +14,12 @@ async function fixture() {
 		'entry.js': 'export const accepted = true;',
 		'style.css': 'body { color: blue; }',
 	};
-	const record = Object.fromEntries(
-		Object.entries(originals).map(([name, value]) => [
-			name,
-			createHash('sha256').update(value).digest('hex'),
-		]),
-	);
+	const originalEntries = Object.entries(originals);
+	const recordEntries = originalEntries.map(([name, value]) => [
+		name,
+		createHash('sha256').update(value).digest('hex'),
+	]);
+	const record = Object.fromEntries(recordEntries);
 	const snapshot = createHash('sha256').update(JSON.stringify(record)).digest('hex');
 	const packageDirectory = path.join(directory, 'snapshots', snapshot);
 	await mkdir(path.join(packageDirectory, 'assets'), { recursive: true });

@@ -27,6 +27,8 @@ The owner approved the existing public root exports and supporting types as adva
 
 The repository-wide [TypeScript declaration convention](../../CONTRIBUTING.md#use-types-for-data-and-interfaces-for-behavior) also applies here. Droppable props are a data type. Layout services and the drop-validation controller are behavioral interfaces. Members and runtime behavior are unchanged. The [plugin entry](../plugins/change-log.md#typescript-declaration-convention) records the audit and validation.
 
+The repository-wide [readability rules](../../CONTRIBUTING.md#keep-processing-steps-separate) also separate capacity calculations and collection construction from their checks. Item projection has a named helper. Drag preview labels retain their conditional fallbacks, and visible tab IDs use separate reactive filtering and projection. Placement, ordering, visibility and transfer contracts are unchanged. See the [cross-repository audit](../plugins/change-log.md#processing-steps-and-named-inline-implementations) for validation.
+
 The app keeps its shared instance in `src/lib/editor/state/workbench.svelte.ts`. Existing state paths adapt or re-export it for compatibility. Custom bar and feature rendering stay in the app. `Editor.svelte` still connects gesture detection, target selection, preview and committing the move.
 
 The extraction preserves existing rules:

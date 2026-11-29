@@ -19,6 +19,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch manifest-runtime fixture dependencies
+        run: cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
       - name: Lint
         run: pnpm lint
       - name: Unit Test

@@ -1,0 +1,30 @@
+manifest_version = 1
+[package]
+namespace = "fixture"
+name = "services"
+display_name = "Trusted fixture services"
+description = "Repository-owned service declarations for integration tests."
+version = "1.2.3+fixture"
+
+[[components]]
+id = "editor"
+display_name = "Project editor service"
+description = "Publishes a project-bound test API and command."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+capabilities = ["contributions.command"]
+provides = [{ id = "fixture/read", major = 1 }]
+commands = [{ id = "read", contract = "fixture/read-command", major = 1 }]
+
+[[components]]
+id = "global"
+display_name = "Window service"
+description = "Publishes a window-bound test API."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "application"
+capabilities = []
+provides = [{ id = "fixture/global", major = 1 }]

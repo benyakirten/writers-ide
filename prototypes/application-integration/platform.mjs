@@ -70,12 +70,16 @@ export async function findTool(
 		throw new EnvironmentUnavailable(`A direct .exe is required, not a command shim: ${name}`);
 	}
 	const searchPath = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
-	const candidates = paths.isAbsolute(executable)
-		? [executable]
-		: searchPath
-				.split(paths.delimiter)
-				.filter(Boolean)
-				.map((directory) => paths.resolve(cwd, directory.replace(/^"|"$/g, ''), executable));
+	let candidates;
+	if (paths.isAbsolute(executable)) {
+		candidates = [executable];
+	} else {
+		const pathEntries = searchPath.split(paths.delimiter);
+		const directories = pathEntries.filter(Boolean);
+		candidates = directories.map((directory) =>
+			paths.resolve(cwd, directory.replace(/^"|"$/g, ''), executable),
+		);
+	}
 	for (const candidate of candidates) {
 		try {
 			await access(candidate, platform === 'win32' ? constants.F_OK : constants.X_OK);
@@ -158,7 +162,9 @@ export function requireAvailableEnvironment(value) {
 }
 
 export async function selectDeb(directory) {
-	const names = (await readdir(directory)).filter((name) => name.endsWith('.deb')).sort();
+	const entries = await readdir(directory);
+	const names = entries.filter((name) => name.endsWith('.deb'));
+	names.sort();
 	if (names.length !== 1) {
 		throw new Error(`Expected exactly one self-built .deb in ${directory}; found ${names.length}`);
 	}

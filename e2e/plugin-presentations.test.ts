@@ -33,7 +33,8 @@ test('local IDs are independent across components and contribution kinds; views 
 		elements.map((element) => element.getAttribute('data-placement-id')),
 	);
 	expect(ids).toHaveLength(8);
-	expect(new Set(ids).size).toBe(8);
+	const uniqueIds = new Set(ids);
+	expect(uniqueIds.size).toBe(8);
 	for (const label of ['first-view', 'peer-view', 'application-view']) {
 		await click(page, `Open ${label}`);
 		await expect(probe(page, label)).toBeVisible();
@@ -42,7 +43,8 @@ test('local IDs are independent across components and contribution kinds; views 
 		.locator('[data-runtime-id]')
 		.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-runtime-id')));
 	expect(runtimeIds).toHaveLength(6);
-	expect(new Set(runtimeIds).size).toBe(6);
+	const uniqueRuntimeIds = new Set(runtimeIds);
+	expect(uniqueRuntimeIds.size).toBe(6);
 	for (const id of runtimeIds) {
 		expect(JSON.parse(id!)[2]).toBe('local');
 	}

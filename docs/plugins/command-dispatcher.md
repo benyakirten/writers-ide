@@ -142,6 +142,16 @@ An author can release its own command registration early. This is publication lo
 
 The complete teardown plan is marked revoked before abort events or owned cleanup run. Both API facades and command invokers consult private activation state. AbortSignal flags and events still change sequentially; they are not an atomic batch. Pending dispatcher calls reject promptly, but unfinished implementation work still retains capacity until it settles. `dispose()` revokes the harness's activations and dispatcher without claiming to terminate arbitrary code.
 
+### Unavailable optional targets
+
+The internal descriptor also accepts an optional `binding: 'unavailable'` target. It retains `declaredBinding`, provider package/component identity, aliases and requested API/command contracts without inventing a slot. The [manifest integration owner](manifest-runtime-plan.md) uses it for statically incompatible edges or direct optional providers denied fixture admission.
+
+Capture copies and freezes this metadata. An unavailable target must be optional. Its declared selected-project route still requires an application consumer. Registration does not demand a live provider or apply executable-target scope checks to this metadata-only target; those checks remain unchanged for compatible targets.
+
+Lookup preserves consumer lifetime, declared-contract and wrong-route validation before returning unavailability. API lookup yields null, command availability is false, and execution uses the existing `unavailable` error code. Project leases cannot bypass the target by finding a live provider with matching contracts. These edges never participate as required activation or removal dependencies. Existing compatible optional targets retain normal provider-arrival behavior.
+
+This is not new manifest syntax or an author-facing context field. The normal bundled host is unchanged. The integration owner enforces fixture enablement before registration; the runtime host's inactive `disabled` status alone is not a user prohibition.
+
 ### Management and callback boundaries
 
 `get` and `list` return frozen status snapshots. `subscribe` immediately delivers snapshots and returns an early disposer. Activation and cleanup failures use simple host-owned codes. This is not the production plugin-management UI or its persistence model.
