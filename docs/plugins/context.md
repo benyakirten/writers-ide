@@ -906,7 +906,7 @@ These are private implementation entry points, not a published stable SDK. Recor
 
 - `src-tauri/src/plugin_manifest/mod.rs` and `model.rs`: internal normalized package/component/API/command/dependency/permission declarations. Effective permissions are deduplicated declarations, not grants.
 - `src-tauri/src/plugin_manifest/parse.rs`, `version.rs`, `parse_tests.rs`, and `resolve_tests.rs`: strict bounded parsing, verified-snapshot membership, restricted SemVer requirements and pure resolution regressions. `resolve.rs` reports static eligibility, required-cycle groups and provider-before-consumer order.
-- [Manifest and resolution guide](manifest-resolution.md): caller inputs, errors, outputs and remaining host gates. The module has no application commands or production runtime callers. The private [manifest-to-runtime fixture](manifest-runtime-plan.md) invokes it through a separate Rust producer.
+- [Manifest and resolution guide](manifest-resolution.md): caller inputs, errors, outputs and remaining host gates. The module has no application commands or production runtime callers. The private [manifest-to-runtime fixture](manifest-runtime-plan.md) invokes it through a separate Rust producer. Git attributes keep its byte-verified fixture inputs at LF line endings on every platform; verification still checks exact on-disk bytes against unchanged expectations.
 
 ### Runtime profile fixture
 

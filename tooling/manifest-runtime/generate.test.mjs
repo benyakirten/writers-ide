@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -17,6 +18,51 @@ import {
 } from '../../src/lib/plugins/manifest-runtime-catalog.ts';
 
 const generated = await generateManifestRuntimeCatalog();
+
+test('Git CRLF checkout preserves verified fixture bytes under repository attributes', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'manifest-runtime-checkout-'));
+	const fixturePath = 'tooling/manifest-runtime/fixtures';
+	const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
+	const fixtures = join(directory, fixturePath);
+	function git(...args) {
+		return execFileSync('git', ['-c', 'core.autocrlf=true', ...args], {
+			cwd: directory,
+			timeout: 10_000,
+			maxBuffer: 1_048_576,
+			stdio: 'pipe',
+		});
+	}
+	try {
+		await mkdir(join(directory, 'tooling/manifest-runtime'), { recursive: true });
+		await cp(join(sourceRoot, fixturePath), fixtures, { recursive: true });
+		git('init');
+		// This index belongs only to the temporary repository. No commit is needed.
+		git('add', '--', fixturePath);
+		const serviceEntry = join(fixtures, 'packages/services/entry.js');
+		const original = await readFile(serviceEntry);
+		const crlf = Buffer.from(original.toString('utf8').replaceAll('\n', '\r\n'));
+		await rm(fixtures, { recursive: true });
+		git('checkout-index', '--all', '--force');
+		assert.deepEqual(await readFile(serviceEntry), crlf);
+
+		await cp(join(sourceRoot, '.gitattributes'), join(directory, '.gitattributes'));
+		git('add', '--', '.gitattributes');
+		await rm(join(directory, '.gitattributes'));
+		await rm(fixtures, { recursive: true });
+		git('checkout-index', '--all', '--force');
+		const expectations = JSON.parse(await readFile(join(fixtures, 'expectations.json'), 'utf8'));
+		for (const [name, expected] of Object.entries(expectations)) {
+			for (const [file, record] of Object.entries(expected.files)) {
+				const bytes = await readFile(join(fixtures, 'packages', name, file));
+				assert.equal(bytes.length, record.byte_length, `${name}/${file} byte length`);
+				const hash = createHash('sha256').update(bytes).digest('hex');
+				assert.equal(hash, record.sha256, `${name}/${file} SHA-256`);
+			}
+		}
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
 
 test('real verified producer is deterministic and preserves normalized resolution', async () => {
 	const second = await generateManifestRuntimeCatalog();

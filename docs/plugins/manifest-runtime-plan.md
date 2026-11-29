@@ -65,7 +65,7 @@ The owner approved all six contracts below. They are implemented fixture contrac
 
 **Implemented contract:** a private Rust fixture producer calls the actual verified parser and resolver. Do not construct equivalent resolver results by hand in JavaScript. Do not add a production Tauri command.
 
-For the fixed fixture packages, the producer receives developer-owned integrity expectations and retained verified bytes. It calls `parse_verified`, then calls `resolve` with an explicit supported-profile list. This tests declared entry/style membership without claiming an installed-package trust decision.
+For the fixed fixture packages, the producer receives developer-owned integrity expectations and retained verified bytes. Repository Git attributes keep these fixture inputs at LF line endings across platforms. The producer still verifies exact on-disk bytes; it does not normalize line endings or refresh expectations. It calls `parse_verified`, then calls `resolve` with an explicit supported-profile list. This tests declared entry/style membership without claiming an installed-package trust decision.
 
 The producer emits one versioned JSON artifact containing:
 
