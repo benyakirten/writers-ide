@@ -494,9 +494,14 @@ export async function executeUpgradeCampaign({
 export async function execute(
 	command,
 	args,
-	{ cwd, env, timeout = 120_000, budget = 256 * 1024, log, expectedCode = 0 },
+	{ cwd, env, timeout = 120_000, budget = 256 * 1024, log, expectedCode = 0, stdoutOnly = false },
 ) {
 	const windows = platform() === 'win32';
+	if (windows && stdoutOnly) {
+		throw new Error(
+			'stdoutOnly capture is POSIX-only; the Windows launcher combines child streams',
+		);
+	}
 	let executable = command;
 	let childArgs = args;
 	if (windows) {
@@ -521,6 +526,7 @@ export async function execute(
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 		const chunks = [];
+		const stdoutChunks = [];
 		let bytes = 0;
 		let failure;
 		const diagnostics = [];
@@ -554,16 +560,19 @@ export async function execute(
 			() => stop('Child deadline exceeded'),
 			timeout + (windows ? 10_000 : 0),
 		);
-		function collect(chunk) {
+		function collect(chunk, isStdout) {
 			if (bytes + chunk.length > budget) {
 				stop('Child output budget exceeded');
 				return;
 			}
 			bytes += chunk.length;
 			chunks.push(chunk);
+			if (stdoutOnly && isStdout) {
+				stdoutChunks.push(chunk);
+			}
 			process.stdout.write(chunk);
 		}
-		child.stdout.on('data', collect);
+		child.stdout.on('data', (chunk) => collect(chunk, true));
 		child.stderr.on('data', (chunk) => {
 			if (windows) {
 				if (diagnostics.reduce((total, value) => total + value.length, 0) + chunk.length > 4096) {
@@ -573,7 +582,7 @@ export async function execute(
 				diagnostics.push(chunk);
 				process.stdout.write(chunk);
 			} else {
-				collect(chunk);
+				collect(chunk, false);
 			}
 		});
 		child.once('error', (error) => {
@@ -609,6 +618,7 @@ export async function execute(
 				signal,
 				failure,
 				output: Buffer.concat([...chunks, ...diagnostics]).toString('utf8'),
+				stdout: stdoutOnly ? Buffer.concat(stdoutChunks).toString('utf8') : undefined,
 			});
 		});
 	});
@@ -618,7 +628,7 @@ export async function execute(
 	if (output.failure || output.code !== expectedCode || output.signal !== null) {
 		throw new Error(output.failure ?? `Child failed: code=${output.code}, signal=${output.signal}`);
 	}
-	return output.output;
+	return stdoutOnly ? output.stdout : output.output;
 }
 
 export async function verifyOwnership(parent, runId) {
@@ -700,6 +710,7 @@ async function main() {
 					env,
 					timeout: 30_000,
 					log: path.join(reports, 'environment.log'),
+					stdoutOnly: true,
 				}),
 				'linux',
 			);

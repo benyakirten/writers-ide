@@ -851,6 +851,98 @@ test('exit code 2 requires explicit expectation and does not permit signals or w
 		/budget/,
 	);
 });
+test(
+	'POSIX probe JSON uses stdout while stderr warnings remain in bounded logs',
+	{ skip: process.platform === 'win32' },
+	async (t) => {
+		const directory = await mkdtemp(path.join(tmpdir(), 'fixture-probe-streams-'));
+		t.after(() => rm(directory, { recursive: true, force: true }));
+		const log = path.join(directory, 'environment.log');
+		const value = { available: true, reason: null, details: { gtkInitCheck: true } };
+		const json = JSON.stringify(value);
+		const output = await execute(
+			process.execPath,
+			[
+				'-e',
+				`console.error('dbind-WARNING: accessibility bus unavailable'); console.log(${JSON.stringify(json)});`,
+			],
+			{
+				cwd: directory,
+				env: process.env,
+				log,
+				stdoutOnly: true,
+			},
+		);
+		assert.deepEqual(parseEnvironmentProbe(output, 'linux'), value);
+		const retained = await readFile(log, 'utf8');
+		assert.match(retained, /dbind-WARNING/);
+		assert(retained.includes(json));
+	},
+);
+
+test(
+	'POSIX stdout-only capture preserves probe exit, combined budget and strict JSON checks',
+	{ skip: process.platform === 'win32' },
+	async () => {
+		const options = {
+			cwd: path.dirname(fileURLToPath(import.meta.url)),
+			env: process.env,
+			stdoutOnly: true,
+		};
+		const json = JSON.stringify({ available: true, reason: null, details: {} });
+		await assert.rejects(
+			execute(
+				process.execPath,
+				['-e', `console.log(${JSON.stringify(json)}); process.exitCode = 125;`],
+				options,
+			),
+			/code=125/,
+		);
+		await assert.rejects(
+			execute(
+				process.execPath,
+				['-e', 'process.stdout.write("x".repeat(100)); process.stderr.write("y".repeat(100));'],
+				{ ...options, budget: 150 },
+			),
+			/budget/,
+		);
+		const negative = JSON.stringify({
+			available: false,
+			reason: 'webkit-unavailable',
+			details: {},
+		});
+		const negativeOutput = await execute(
+			process.execPath,
+			['-e', `console.error('GTK warning'); console.log(${JSON.stringify(negative)});`],
+			options,
+		);
+		assert.throws(
+			() => requireAvailableEnvironment(parseEnvironmentProbe(negativeOutput, 'linux')),
+			EnvironmentUnavailable,
+		);
+		const stderrOnly = await execute(
+			process.execPath,
+			['-e', `console.error(${JSON.stringify(json)});`],
+			options,
+		);
+		assert.throws(
+			() => parseEnvironmentProbe(stderrOnly, 'linux'),
+			/Malformed environment probe JSON/,
+		);
+		for (const text of [`warning on stdout\n${json}`, `${json}\n${json}`, 'not JSON']) {
+			const output = await execute(
+				process.execPath,
+				['-e', `console.log(${JSON.stringify(text)});`],
+				options,
+			);
+			assert.throws(
+				() => parseEnvironmentProbe(output, 'linux'),
+				/Malformed environment probe JSON/,
+			);
+		}
+	},
+);
+
 test('probe execution errors, launcher errors, deadlines and malformed results remain failures', async () => {
 	for (const { script, options = {} } of [
 		{ script: 'process.exit(125)' },
