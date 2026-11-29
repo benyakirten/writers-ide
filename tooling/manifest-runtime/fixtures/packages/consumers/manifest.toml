@@ -1,0 +1,75 @@
+manifest_version = 1
+[package]
+namespace = "fixture"
+name = "consumers"
+display_name = "Trusted fixture consumers"
+description = "Exercises direct and selected-project dependency declarations."
+version = "1.0.0"
+
+[[components]]
+id = "consumer"
+display_name = "Project consumer"
+description = "Requires the same-opening service and a same-window lifecycle provider."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+default_enabled = true
+capabilities = []
+[[components.dependencies]]
+alias = "editor"
+package = "@fixture/services"
+component = "editor"
+version = ">=1.0.0 <2.0.0"
+apis = [{ id = "fixture/read", major = 1 }]
+commands = [{ alias = "read", id = "read", contract = "fixture/read-command", major = 1 }]
+[[components.dependencies]]
+alias = "global"
+package = "@fixture/services"
+component = "global"
+[[components.dependencies]]
+alias = "future"
+package = "@fixture/blocked"
+component = "unsupported"
+optional = true
+
+[[components]]
+id = "panel"
+display_name = "Application consumer"
+description = "Keeps selected-project and statically unavailable aliases."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "application"
+capabilities = []
+[[components.dependencies]]
+alias = "selected"
+package = "@fixture/services"
+component = "editor"
+binding = "selected-project"
+optional = true
+apis = [{ id = "fixture/read", major = 1 }]
+commands = [{ alias = "read", id = "read", contract = "fixture/read-command", major = 1 }]
+[[components.dependencies]]
+alias = "wrong-version"
+package = "@fixture/services"
+component = "global"
+version = ">=2.0.0"
+optional = true
+apis = [{ id = "fixture/global", major = 1 }]
+[[components.dependencies]]
+alias = "wrong-scope"
+package = "@fixture/services"
+component = "editor"
+optional = true
+[[components.dependencies]]
+alias = "selected-application"
+package = "@fixture/services"
+component = "global"
+binding = "selected-project"
+optional = true
+[[components.dependencies]]
+alias = "missing"
+package = "absent"
+component = "provider"
+optional = true

@@ -1,0 +1,34 @@
+#![allow(dead_code)]
+pub mod campaign;
+mod commands;
+#[cfg(test)]
+mod native_tests;
+mod owned;
+#[path = "../../../../src-tauri/src/plugin_integrity/mod.rs"]
+pub(crate) mod plugin_integrity;
+#[path = "../../../../src-tauri/src/plugin_manifest/mod.rs"]
+pub(crate) mod plugin_manifest;
+#[path = "../../../../src-tauri/src/plugin_registry/mod.rs"]
+pub(crate) mod plugin_registry;
+#[path = "../../../../src-tauri/src/plugin_resources/mod.rs"]
+pub(crate) mod plugin_resources;
+mod policy;
+mod replacement;
+mod replacement_shell;
+mod resources;
+mod router;
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+mod seed_modules;
+mod shutdown;
+mod shutdown_campaign;
+mod shutdown_commands;
+mod shutdown_window;
+mod transport;
+mod upgrade;
+mod upgrade_data;
+#[cfg(test)]
+mod upgrade_tests;
+mod windows;
+mod wire;
+mod workspace_denial;

@@ -17,6 +17,10 @@ pnpm check:performance
 pnpm test:performance
 ```
 
+`pnpm check:performance` first runs `pnpm build:locales`, then SvelteKit sync and the performance typecheck. The locale command compiles `messages/` and `project.inlang/settings.json` into `src/lib/paraglide/`. It uses the same locale strategy and message-module output as the application's Vite plugin. SvelteKit sync alone does not generate these modules. The performance harness reaches application locale imports through its source dependencies, so a clean checkout needs this generation even though the benchmark does not measure localization. No earlier application or Storybook build is required.
+
+Run `pnpm test:locales` to check this setup from an owned temporary source copy. The test omits generated locales, `.svelte-kit`, and cached `node_modules/$app` aliases. It reuses installed third-party dependencies and links workspace packages to copied source. It runs the real `check:performance` command and checks both zero diagnostics and generated message/runtime modules. Cleanup removes only its temporary copy.
+
 [playwright.performance.config.ts](../../playwright.performance.config.ts) builds static Storybook using the isolated [performance configuration](../../.storybook/performance/main.ts), then serves `storybook-static` with Vite preview at `http://127.0.0.1:6006`. Preview uses a [separate static-only Vite configuration](../../.storybook/performance/vite.preview.config.ts), not the application's `vite.config.ts`, so it does not load SvelteKit plugins or require `.svelte-kit/output/server` from an earlier application build. The suite does not reuse an existing server; leave port 6006 free. It runs Chromium with one worker, no retries, a 1280 × 900 viewport and device scale factor 1. This is not the development Storybook server or the application preview on port 4173.
 
 Results go to `performance-results/`, with the HTML report in `performance-report/` and traces retained on failure. Open the report with:
@@ -84,7 +88,7 @@ expect(report.samples).toHaveLength(14);
 
 ## CI and interpreting measurements
 
-[.github/workflows/browser_performance.yml](../../.github/workflows/browser_performance.yml) runs separately from lint/unit CI on pushes, pull requests and manual dispatch. It uses Ubuntu 22.04, Node.js 24, pnpm 12.4.1, a frozen lockfile install and Chromium installed by the locked Playwright package with its system dependencies. Both `performance-results/` and `performance-report/` are uploaded with `if: always()`, including on test failure when files exist.
+[.github/workflows/browser_performance.yml](../../.github/workflows/browser_performance.yml) runs separately from lint/unit CI on pushes, pull requests and manual dispatch. It uses Ubuntu 22.04, Node.js 24, pnpm 12.4.1, a frozen lockfile install and Chromium installed by the locked Playwright package with its system dependencies. It runs the clean-source locale regression before the normal performance typecheck and browser tests. Locale generation belongs to the package scripts, not a CI-only setup step. Both `performance-results/` and `performance-report/` are uploaded with `if: always()`, including on test failure when files exist.
 
 The frozen lockfile pins resolved package versions; the locked Playwright version selects its matching Chromium revision. Do not independently upgrade the browser when making comparisons. The runner OS label and fixed browser configuration improve repeatability but do not pin the physical runner, load, system packages or font files. The current fixture requests monospace and awaits font readiness; it does not bundle a pinned font. Unicode fallback and font metrics can vary by environment.
 

@@ -26,7 +26,8 @@ describe('split search', () => {
 				for (let firstFailure = 0; firstFailure <= end; firstFailure++) {
 					const { result, probes } = searchWithProbes(strategy, end, firstFailure);
 					expect(result).toBe(firstFailure);
-					expect(new Set(probes).size).toBe(probes.length);
+					const uniqueProbes = new Set(probes);
+					expect(uniqueProbes.size).toBe(probes.length);
 					if (strategy === hybridSplitSearch) {
 						const budget =
 							Math.min(end, 10) +
@@ -66,7 +67,8 @@ describe('split search', () => {
 				expect(probes.length).toBeLessThanOrEqual(
 					20 + Math.max(0, Math.ceil(Math.log2(Math.max(1, (end - 10) / 10)))),
 				);
-				expect(new Set(probes).size).toBe(probes.length);
+				const uniqueProbes = new Set(probes);
+				expect(uniqueProbes.size).toBe(probes.length);
 			}
 		}
 	});

@@ -39,6 +39,8 @@
 	import PageLayout from './state/page-layout.svelte';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 
+	let { onplugins }: { onplugins?: (launcher: HTMLButtonElement) => void } = $props();
+
 	let active = $state<DockDragSource | null>(null);
 	let announcement = $state('');
 	let previewLabel = $state('');
@@ -167,10 +169,15 @@
 			releaseTooltipSuppression = TooltipManager.suppress();
 			rtl = getComputedStyle(FloaterBarState.root ?? document.body).direction === 'rtl';
 			const bar = TransferHandler.getBar(active.location, active.barId);
-			previewLabel =
-				active.kind === 'item'
-					? (bar?.data.items.find((item) => item.id === active?.itemId)?.title ?? 'Bar item')
-					: bar?.title || bar?.data.items.map((item) => item.title).join(' · ') || 'Empty toolbar';
+			if (active.kind === 'item') {
+				previewLabel =
+					bar?.data.items.find((item) => item.id === active?.itemId)?.title ?? 'Bar item';
+			} else if (bar?.title) {
+				previewLabel = bar.title;
+			} else {
+				const titles = bar?.data.items.map((item) => item.title);
+				previewLabel = titles?.join(' · ') || 'Empty toolbar';
+			}
 			announcement = '';
 			VerticalBarState.resizedSection = null;
 			HorizontalBarState.resizedSection = null;
@@ -209,7 +216,8 @@
 			};
 		}
 		const location = target?.kind === 'floating' ? 'floating' : target?.location;
-		const previousIds = new Set(location ? barsAt(location).map((bar) => bar.id) : []);
+		const previousBarIds = location ? barsAt(location).map((bar) => bar.id) : [];
+		const previousIds = new Set(previousBarIds);
 		const moved = !!source && !!target && TransferHandler.drop(source, target);
 		announcement = moved
 			? 'Toolbar layout updated.'
@@ -324,7 +332,7 @@
 			style:--editor-y-padding={`${PageLayout.pageYMargin}${PageLayout.units}`}
 		>
 			{@render horizontalDock(HorizontalBarPosition.WindowBlockStart)}
-			<HorizontalBaseBar />
+			<HorizontalBaseBar {onplugins} />
 			{#each FloaterBarState.visibleBars as bar, index (bar.id)}
 				<FloaterBar {bar} {index} items={bar.data.items} />
 			{/each}

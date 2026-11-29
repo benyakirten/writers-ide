@@ -1,0 +1,229 @@
+# Application integration fixture
+
+This opt-in prototype connects the real Rust registry and settings coordinator to a separate Tauri shell. Its design choices and fixture budgets are owner-approved. It is implemented / unmerged in PR #81. It does not change normal application startup, app-data paths, CSP, capabilities or the default bundled plugin host.
+
+Read the [approved integration guide](../../docs/plugins/application-integration-plan.md) for contracts and production boundaries. Read the [consolidated changelog section](../../docs/plugins/change-log.md#consolidated-application-integration-design) for validation results. Implementation alone does not establish a passing packaged campaign.
+
+## Build and test
+
+Install the repository dependencies first. Use the toolchain in [CONTRIBUTING.md](../../CONTRIBUTING.md#toolchain), with Node 26 on `PATH` for these fixture commands. Run all commands below from the repository root:
+
+First build the static frontend:
+
+```sh
+node prototypes/application-integration/build.mjs
+```
+
+The fixture's Tauri config selects its own PNG and the repository's existing `src-tauri/icons/icon.ico`. Tauri needs the ICO to compile Windows executable resources, including the subprocess launcher. No separate icon-generation step is required.
+
+On Windows, prebuild the native subprocess launcher before running the Node runner tests. Fetch dependencies, then build:
+
+```sh
+cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+```
+
+Then run the checks on each platform:
+
+```sh
+node --test prototypes/application-integration/frontend.test.mjs
+node --test prototypes/application-integration/platform.test.mjs prototypes/application-integration/run.test.mjs prototypes/application-integration/resolve-pnpm-cli.test.mjs
+cargo test --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
+cargo check --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
+cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --check
+cargo clippy --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+On Windows/MSVC, the fixture build script embeds a Common Controls v6 activation manifest in test executables. The library test harness links UI code that imports v6 APIs, but Tauri's normal resource build supplies its manifest only to binary targets. A binary-only linker override preserves Tauri's existing manifest, icon and version resources. A Windows-only library test parses the manifest embedded in its own executable. It requires the Common Controls name and version `6.0.0.0` on the same assembly identity. The check does not depend on XML quote style, attribute order or whitespace. Cross-platform tests cover those formatting variations and reject mismatched identities. GitHub's public job pages confirm both portable CI jobs passed. The Windows/Ubuntu x64 desktop jobs and ARM64 VM desktop runs also passed all twelve campaigns. See the [validation record](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links and separate VM report attribution.
+
+If the Windows fixture-test step fails in the manual workflow, download its `windows-test-loader-<run_id>-<run_attempt>` artifact. It contains OS/Rust versions, test executable paths, PE import/dependency information when Visual Studio's `dumpbin` is available, and relevant recent Windows events when available. These logs help investigate loader failures before the test harness starts, such as `STATUS_ENTRYPOINT_NOT_FOUND`. They do not turn a failed test run into a pass. Diagnostic collection is bounded to three minutes, and the artifact is retained for seven days.
+
+The all-target native test command includes environment-probe and launcher parsing/quoting tests, probe CLI integration tests and Windows-only process-tree integration tests. Running it on macOS or Linux does not execute the Windows-specific tests. The Linux FFI module is compiled in macOS tests without loading Linux libraries or connecting to a display; this is not native Linux preflight validation.
+
+The frontend build writes static entries and import/source-graph audits to `dist/`. The manager graph rejects editor, plugin-host, workspace-package and Svelte dependencies. No development server is needed. See the [frontend guide](frontend/README.md) for adapter composition and controls.
+
+The prototype's native suite compiles shared registry, integrity, manifest and resource modules alongside fixture-specific tests. It is separate from the main application's native suite. For changes to shared opening and settings adapters, also run these checks from the repository root:
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib bootstrap
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib opening_attempt
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib command_resource_settings
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+```
+
+The native seed and campaign processes use the fixture directory as their working directory when launched by the runner. Do not manually launch the native executable against an arbitrary path or real app data.
+
+## Packaged campaign
+
+The approved cross-platform runner is implemented / unmerged. Current-code review is complete. The previously recorded macOS campaign passed all twelve scenarios. GitHub's public job pages confirm successful portable checks and all twelve desktop campaigns on Windows and Ubuntu x64 runners. Windows and Ubuntu ARM64 UTM guests also passed all twelve campaigns with the fixture requester-route correction. See the [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links, snapshot attribution and VM reports. These results do not qualify production storage or enable publication. Run commands from the repository root with Node 26 on `PATH`.
+
+| Platform | Artifact exercised                                                         | Required environment                                                                       |
+| -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| macOS    | Unsigned debug `.app`                                                      | Native desktop and Tauri build tools                                                       |
+| Windows  | Debug executable with embedded frontend assets                             | Native desktop, installed WebView2 Runtime, MSVC build tools and prebuilt process launcher |
+| Linux    | Self-built `.deb`, extracted into `reports/<invocation>/artifacts/AppDir/` | WebKitGTK 4.1, Tauri build dependencies, `dpkg-deb`, X11 display and D-Bus session         |
+
+Windows uses Tauri's `--no-bundle` build. It does not build or test an installer. Linux uses `dpkg-deb --extract` and runs `AppDir/usr/bin/application-integration-fixture`. It never installs the package into the system's `/usr/bin`. Application artifacts, extracted files, logs and scratch stay in fixture-owned output. Toolchain and system dependency installation are separate setup steps, not runner operations.
+
+### Prepare dependencies and native builds
+
+Install the repository's JavaScript dependencies and platform build tools first. The [manual workflow](../../.github/workflows/application_integration.yml) lists the exact Linux packages for build-only checks and desktop runs. Desktop runs additionally need `dpkg-dev`, `xvfb`, `xauth`, `dbus-x11`, fonts and Mesa libraries. These are system prerequisites, not files the fixture installs.
+
+The runner disables Cargo network access. Tool lookup validates executable targets but preserves the invoked path, including `cargo` and `rustc` symlinks. Rustup uses those filenames to select the tool; invoking their resolved `rustup` target would change argument handling. Populate both crates' dependency caches explicitly before invoking it. Build the static frontend before native prebuilds because native source attribution includes that output:
+
+```sh
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+node prototypes/application-integration/build.mjs
+```
+
+On Windows, build the launcher before any runner subprocess or preflight:
+
+```sh
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin process_launcher
+```
+
+The workflow then prebuilds all fixture binaries with the same custom-protocol feature used for embedded assets. This avoids spending the runner's bounded build deadline on an initial native compilation:
+
+```sh
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bins --features custom-protocol
+```
+
+### Windows pnpm CLI and desktop preflight
+
+Windows requires `WIDE_FIXTURE_PNPM_CLI` to contain the absolute path to the installed pnpm JavaScript CLI. The runner invokes it through its Node executable. It never executes `pnpm.cmd` or a shell command shim.
+
+The workflow calls `resolve-pnpm-cli.mjs` with `pnpm/action-setup`'s `dest` output. The helper reads the installed package's `bin` metadata. It uses the declared JavaScript entry, or pnpm 12's shipped `bin/pnpm.mjs` entry when the declared bin is native. It verifies the file before exporting its path through `GITHUB_ENV`.
+
+For a manual session where pnpm 12.4.1 is already installed globally through npm, run this PowerShell setup from the repository root. It supplies the parent of npm's global module directory to the same resolver, then sets the runner's environment variable:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:PNPM_SETUP_DEST = Split-Path -Parent ((npm root -g).Trim())
+$cli = node --input-type=module -e "import { resolvePnpmCli } from './prototypes/application-integration/resolve-pnpm-cli.mjs'; console.log(await resolvePnpmCli(process.env.PNPM_SETUP_DEST));"
+if ($LASTEXITCODE -ne 0) {
+    throw 'Could not resolve the installed pnpm JavaScript entry.'
+}
+$env:WIDE_FIXTURE_PNPM_CLI = $cli.Trim()
+```
+
+This discovers an existing installation; it does not install pnpm. A standalone pnpm executable does not by itself supply the required JavaScript entry. The Windows preflight runs PowerShell through the Job Object launcher. It calls `OpenInputDesktop` and reads registry observations of an installed WebView2 Runtime. It does not create a WebView or prove that one can start. Missing required launcher or CLI files make the invocation unavailable. A confirmed missing desktop or runtime also makes it unavailable. The aggregate exits nonzero, never PASS or a successful skip. Probe execution, parsing and supervisor failures remain failed invocations.
+
+### Run locally or through the manual workflow
+
+On macOS or a prepared Windows desktop:
+
+```sh
+node prototypes/application-integration/run.mjs
+```
+
+On Linux, run inside an X11 and D-Bus session. For a virtual desktop, use:
+
+```sh
+GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs
+```
+
+The runner takes no arguments. It builds the platform artifact through the repository's Tauri CLI and builds the separate `seed` binary. Build output stays in this prototype's `src-tauri/target/`. Linux requires `dpkg-deb` and a usable display session. Its native `environment_probe` loads GTK and WebKitGTK 4.1 through `dlopen`, reads the WebKit version and calls `gtk_init_check` to attempt a real display connection. It inherits the run's backend/display environment and creates no window or WebView. This is stronger than checking `DISPLAY`, but it does not prove that application WebViews will start.
+
+A probe must exit `0` and return validated JSON. The Linux probe's JSON is parsed from stdout only. GTK diagnostics on stderr remain visible in the job output and retained in `environment.log`; they do not become JSON input. Both streams count toward the shared output budget. Extra text or multiple JSON objects on stdout still fail validation. A negative `available: false` report uses `desktop-unavailable` or `webkit-unavailable` on Linux, and `desktop-unavailable` or `webview2-unavailable` on Windows. These confirmed negative observations produce aggregate `unavailable` status with a nonzero exit. Native probe error `125`, malformed output, supervisor errors and timeouts produce `failed`, not `unavailable`. Linux classifies missing libraries as unavailability; incompatible libraries, missing symbols and other probe errors remain failures.
+
+The [Application Integration workflow](../../.github/workflows/application_integration.yml) runs only through `workflow_dispatch`. Its portable checks run on Windows and Linux. The `run_desktop` input defaults to true and enables separate desktop jobs after the checks. Setting it false selects portable checks only; that is not desktop validation. Desktop jobs run all twelve campaigns once. Reports and logs are uploaded with run/attempt-specific names for seven days, even after failure. Scratch databases, artifacts, extracted applications and Cargo targets are excluded from uploads.
+
+Windows subprocesses run through the native [`process_launcher`](src-tauri/src/bin/process_launcher.rs). Windows assigns each suspended child to a Job Object atomically during creation, before it can resume. `KILL_ON_JOB_CLOSE` terminates descendants if the launcher exits. Combined child output and deadlines are bounded; completion requires process-tree cleanup, with a separate five-second cleanup grace. No shell fallback or retry is added.
+
+The runner snapshots the prebuilt Windows launcher into `artifacts/supervisor/process_launcher.exe` in its owned invocation directory. It hashes and executes that immutable invocation copy, so later Cargo builds cannot overwrite the supervisor being used. Standalone subprocess tests also receive a private snapshot. This binds the recorded hash to the copied bytes; it is not independent binary reproduction.
+
+On POSIX, every subprocess leader exit triggers termination of its isolated process group. Bounded live-process verification must complete before the runner can remove scratch. Inert zombie/dead process entries do not block cleanup because they cannot execute or retain open files. A live survivor or failed cleanup fails the run.
+
+The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. On Windows, native command arguments use the namespace-prefixed path spelling returned by Rust canonicalization. Node ownership and cleanup checks keep their original canonical path spelling. Both the seed and campaign still require an exact canonical, non-link parent and a matching marker. For the original integration/shutdown campaigns, the seed prepares two closed schema-2 databases and matching selectors there. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
+
+The runner executes twelve campaigns in separate disposable processes. Two check resource policies:
+
+- `strict-baseline` checks the restrictive shell CSP, including blocked custom-resource connectivity.
+- `requester-denial` permits connectivity to the fixed inert resource for the authorization test. Native requester checks must allow both associated workspaces with HTTP 200 and deny the manager and probe with HTTP 403. This is not permission to load package scripts.
+
+Each run creates four separate native peers: a plugin-free manager, two real command-hosting workspaces and an unauthorized probe. The campaign checks persistence, conflicts, no-ops, duplicate-save handling, acknowledgments, cancellation accounting, frozen-workspace expiry, explicit reattachment, navigation/popup denial, reload and label reuse. The reload campaign explicitly detaches and awaits native cleanup before requiring a fresh acknowledged attachment, so it works whether the previous attachment is healthy or expired. It also performs an explicit fresh-service replacement. The stable native router switches only after old admission closes. Old shells are destroyed and recreated with fresh document lifetimes. Real frontend hosts attach to the fresh revision-`0` service. Delayed old-document requests must fail. This is controlled fixture replacement, not generation publication, restoration or automatic recovery.
+
+Four campaigns check `slow`, `failure`, `active-save` and `force` shutdown. The failure is synthetic; real drains still run and retain the original failure warning. The active-save scenario holds an admitted native save before execution, then releases and drains it after ordinary admission closes. It does not interrupt an already-executing SQLite transaction.
+
+Success for the two integration policies requires every mandatory native stage, both policy-specific checks, fresh-service frontend evidence and awaited cleanup. The runner compares the retained native report with stdout before removing scratch storage. It verifies ownership again before deletion. Failed runs retain scratch evidence. Logs and aggregate `result.json` remain outside scratch storage. Setup and per-campaign errors are also printed in the job log. If the output does not identify a cause, inspect the aggregate report's `error` field and each `runs[].error`, then the corresponding logs in the uploaded workflow artifact. Deadlines and output budgets are bounded. A timeout, watchdog termination, unexpected cleanup failure or missing stage fails the run even if other stages passed. The explicit `force` scenario is different: the runner requires exit code `2`, native `ok: false`, `cleanupComplete: false` and retained scratch. Its scenario PASS means expected incomplete termination was verified, never successful cleanup or rollback. WebView-reported cases are observations, not proof that hostile JavaScript applied settings honestly.
+
+### Persistent VM development
+
+The same runner can execute inside persistent UTM guests. Install the tools and native packages listed above inside each guest. Keep the checkout on the guest's native filesystem, not a host-shared mount. Persistent dependency caches and Cargo output reduce rebuild time. On Windows, use a short checkout path to avoid native linker output exceeding path limits.
+
+Ubuntu desktop runs can start over SSH with the Xvfb and D-Bus command above. Install `xvfb` and `dbus-x11` as system prerequisites. If sudo requires a password, the owner must perform that installation interactively. Do not send passwords to the agent.
+
+Windows SSH sessions may not have access to the logged-in desktop. Keep the guest user logged in. An authorized one-shot scheduled task with an interactive user token can launch the campaign in that session without storing a password. The task must run as the standard test user, collect the runner's actual exit code, and remove its task registration after completion. The campaign script must initialize its own Node/pnpm and MSVC environment; it does not inherit an SSH shell's setup. The existing runner still performs its desktop and WebView2 preflight.
+
+The observed ARM64 Windows setup required explicitly selecting the installed ARM64 MSVC toolset with `vcvarsall.bat arm64 -vcvars_ver=14.44`. This is a guest-specific setup observation, not a required toolset version for every machine. Process-local PowerShell execution-policy bypass was used for the generated setup scripts; no machine policy was changed.
+
+For low-memory guests, single-job Cargo builds and disabled incremental compilation reduce resource pressure. The recorded VM run also disabled dev/test debug information. Keep these settings in the test environment and record them with the evidence; they do not change the campaign's required outcomes.
+
+Use a separate checkout or recorded source snapshot when an existing guest checkout has changes. Record the base revision and all tested working-tree changes. Preserve prior failed reports and unrelated lab evidence. These application campaigns do not require raw-device or storage replay experiments.
+
+The current UTM guests are ARM64. Their results are useful platform evidence, but do not establish success on GitHub's x64 runners. The [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) records exact tested snapshots and results.
+
+## Bounded upgrade scenarios
+
+The runner supplies `--upgrade-scenario` to the seed and native executable. It never exposes that control to a frontend. The seed uses shared schema definitions and prepares identity, allocation and permission sentinel records. Each process uses a separate owned parent.
+
+| Scenario     | Required outcome                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `upgrade`    | Schema-1 backup, schema-2 source, common records preserved, resource defaults at revision `0`, real frontend readiness and clean reopening |
+| `current`    | Nondefault limits and revision `3` preserved; no backup added even when evidence is full                                                   |
+| `unknown`    | Unsupported schema `3` refused with no ready service or backup                                                                             |
+| `occupied`   | Unknown retained output obstructs evidence inventory; nothing overwritten                                                                  |
+| `count-full` | Two retained attempts prevent another reservation                                                                                          |
+| `bytes-full` | Existing evidence plus the required new reservation exceeds the byte budget                                                                |
+
+The approved limits are two attempts, 8 MiB per backup database and 16 MiB total evidence, including auxiliary outputs. Empty and partial attempts count. Before backup writes, the worker reserves the pinned source database size plus 512 KiB for transient SQLite output. It uses a fresh DELETE/FULL target and bounded inventory checks. It does not prune or reuse evidence. The directory must be exclusively host-owned; this is not a filesystem quota against hostile concurrent writers.
+
+Opening retains ownership through readiness and separately awaited cleanup. Settings and ordinary windows start only after successful opening. Refused startup creates no windows, retries or recovery actions. The runner requires the expected refusal kind and exact reason; an unrelated opening error fails validation. Expected refusals exit `1`, retain native `ok: false` with `startupOutcome: refused`, confirm cleanup and keep scratch. A scenario PASS means that refusal was verified, not successful startup. Ready cases exit `0`; scratch deletion requires matching reports, confirmed cleanup and ownership verification.
+
+`occupied` is a deterministic inventory obstruction, not a destination-collision race test. Refusal checks compare schema and logical data, not byte-identical database files. Opening can change SQLite journal configuration. Existing native tests cover deterministic migration rollback; these packaged runs do not establish crash recovery or power-loss durability. See the [full contract](../../docs/plugins/application-integration-plan.md#bounded-fixture-upgrade-campaign).
+
+## Native and frontend contracts
+
+Rust creates each fixed-entry WebView and records its role and random document-lifetime session. Every protected operation checks the actual invoking WebView, fixed entry, role capability and live session. URL parameters, copied markers and caller-supplied roles do not confer authority. Navigation and destruction revoke the old lifetime. The fixture registers no opener plugin or general filesystem, SQL, window-control or credential endpoint.
+
+Ordinary invokes pass `{ payload: JSON.stringify(dto) }`. `settings_attach` also passes a Tauri channel as `events`. Only `session_handshake` has no arguments. `bootstrap_status` requires the ordinary version/session payload. Rust checks the 4 KiB raw UTF-8 string bound before strict object DTO decoding. Tauri may allocate the invoke envelope before this check. Native markers are 32 lowercase hexadecimal characters. Revisions and sequences are canonical nonnegative signed-64-bit decimal strings; save and delivery sequences start at `1`.
+
+Each selected wire snapshot retains its exact native subscription snapshot. Only the matching post-application acknowledgment releases native delivery capacity. Channel-send success, reads and save responses are not application acknowledgments. Each subscriber keeps one in-progress and one latest snapshot, not a history queue.
+
+Single-flight renewal uses a ten-second cadence, five-second response deadline and 30-second local lease measured from challenge send time. Initial attach and delivery acknowledgment each have a ten-second deadline. The frontend uses one lifetime scheduler and checks the lease synchronously on command admission. Expiry marks the client stale even if a frozen JavaScript thread missed timer callbacks. Explicit reattachment within a workspace lifetime preserves its existing ledger, dispatcher and counters. Recreated WebViews instead create fresh frontend hosts.
+
+Save IDs are consecutive sequences within a manager lifetime. Native admission reserves bounded result capacity and advances a constant-space high-water mark together. Identical retained duplicates share their original result; changed payloads fail. Expired or evicted IDs never become new writes. Completed results expire after ten minutes or oldest-completed capacity eviction. Pending writes are not evicted or canceled by closing the manager. A transport timeout is an unconfirmed result, not rollback. Native transaction uncertainty remains a separate error.
+
+All approved numerical bounds are listed in the [fixture budget table](../../docs/plugins/application-integration-plan.md#approved-fixture-budgets). They are not release defaults. The eight resource-setting defaults and policies remain unchanged.
+
+## Shared adapters and cleanup
+
+The fixture compiles shared modules directly; it does not expose a public Rust registry SDK. Source entry points are:
+
+- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, ordinary schema-2 opening, explicit bounded upgrade opening and no fallback initialization.
+- [`worker.rs`](../../src-tauri/src/plugin_registry/worker.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
+- [`command_resource_settings.rs`](../../src-tauri/src/plugin_registry/command_resource_settings.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
+- [`campaign.rs`](src-tauri/src/campaign.rs), [`owned.rs`](src-tauri/src/owned.rs) and [`replacement.rs`](src-tauri/src/replacement.rs): disposable ownership, startup, draining and explicit replacement.
+- [`router.rs`](src-tauri/src/router.rs), [`commands.rs`](src-tauri/src/commands.rs), [`policy.rs`](src-tauri/src/policy.rs), [`wire.rs`](src-tauri/src/wire.rs) and [`transport.rs`](src-tauri/src/transport.rs): stable routing, authorization, strict DTOs, result retention and acknowledged delivery.
+- [`shutdown.rs`](src-tauri/src/shutdown.rs), [`shutdown_commands.rs`](src-tauri/src/shutdown_commands.rs) and [`shutdown_window.rs`](src-tauri/src/shutdown_window.rs): cleanup observation, exclusive native commands and dedicated status-window authority.
+- [`shutdown_campaign.rs`](src-tauri/src/shutdown_campaign.rs): isolated shutdown scenarios and bounded evidence.
+- [`upgrade.rs`](src-tauri/src/upgrade.rs) and [`upgrade_data.rs`](src-tauri/src/upgrade_data.rs): native-only upgrade scenarios, shared-schema preparation and logical preservation evidence.
+- [`upgrade_backup.rs`](../../src-tauri/src/plugin_registry/upgrade_backup.rs): bounded non-overwriting backup evidence.
+- [`run.mjs`](run.mjs) and [`platform.mjs`](platform.mjs): platform artifact selection, preflight, build, seed, twelve packaged campaigns, unchanged report validators and owned cleanup.
+- [`process_launcher_windows.rs`](src-tauri/src/process_launcher_windows.rs): Windows Job Object containment, bounded output and awaited process-tree cleanup.
+- [`environment_probe.rs`](src-tauri/src/bin/environment_probe.rs) and [`environment_probe_linux.rs`](src-tauri/src/environment_probe_linux.rs): Linux GTK/WebKitGTK library/version checks, display connection and explicit unavailability reporting.
+
+A failed opening preserves its original typed error separately from its cleanup receipt. Awaiting that receipt observes worker completion. Initial database-open failures already close their partial connection in the store helper; no failed connection is reconstructed or magically retained. Maintenance failures that actually return owned resources follow the existing recovery-only retention policy. Dropping an opening attempt or owner requests cleanup but does not certify completion.
+
+Normal exit is intercepted until attachment tasks, the native scheduler, admitted saves/results, settings operations/delivery/watchers and registry cleanup finish. Location ownership survives that cleanup. Closure notification is not drain completion. Shared `drain_settings` first waits for wire-admitted save results, then calls `settings.shutdown()`. Normal shutdown, setup-error cleanup and replacement cleanup all use this ordering so a reserved save can still enter the coordinator.
+
+The approved [shutdown interface](../../docs/plugins/application-integration-plan.md#implemented-fixture-shutdown-interface) is implemented in a dedicated plugin-free `shutdown.html` WebView with its own native document lifetime. It appears after two seconds, or immediately on failure. Ordinary manager/workspace authority stays closed. Only the actual shutdown caller can use its four commands, through strict 4 KiB JSON payloads. It retains at most one progress channel and one confirmation token, valid for 30 seconds.
+
+Keep waiting has default focus. Force quit opens a separate confirmation with this exact warning: “Unfinished changes may not be saved. A transaction may already have committed without a delivered response.” Cancel, Escape and closing the panel discard the token and keep waiting. Native prevents status-window closure while cleanup remains unfinished. There is no automatic force termination. Completed cleanup atomically claims normal completion before writing its report or requesting exit. If force termination wins, the normal path writes no normal result. Real failed cleanup remains unfinished in the status UI with manual Force quit available; it never automatically exits. Channel callback invocation and destruction are panic-isolated outside state locks. Confirmed force termination records failed/incomplete evidence before exit code `2`. Neither force termination nor waiting proves rollback. Four packaged reload stages verify shutdown-window destruction/recreation, a fresh lifetime and progress channel, Keep waiting focus, and old-session/token denial. The cancellation check dispatches the dialog's `cancel` event; it does not send an OS-level Escape keystroke. The full production shutdown interface remains planned.
+
+## Limits
+
+This fixture imports no external plugin package. Its resource asset is verified and inert. It implements no production installer, permission grants, recovery actions, application launch forwarding, first-run publication or upgrade-backup retention policy. Normal application data and startup remain untouched.
+
+Production publication qualification is blocked. Windows research remains deferred. macOS fixture results cannot qualify Windows, Linux, macOS 13.3, device power-loss behavior or production release settings. Current validation belongs in the changelog, not an inferred PASS from implemented campaign code.

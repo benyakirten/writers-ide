@@ -1,4 +1,4 @@
-import { Fragment } from 'prosemirror-model';
+import { Fragment, type Node } from 'prosemirror-model';
 import { schema } from './schema';
 
 export const mediumPage = schema.node('page', null, [
@@ -193,40 +193,48 @@ const paginationCases = [
 	{ name: 'Several overflowing source pages', pages: multiplePages },
 ];
 
-/** Source-case numbers survive reflow; they are deliberately not physical page numbers. */
-export const paginationSampleDocument = schema.node(
-	'doc',
-	null,
-	Array.from({ length: 2 }, (_, round) =>
-		paginationCases.flatMap((sample, caseIndex) => {
-			const caseNumber = String(round * paginationCases.length + caseIndex + 1).padStart(2, '0');
-			let paragraphNumber = 0;
-			return sample.pages.map((page, pageIndex) => {
-				const blocks = Array.from(page.content.content).map((block) => {
-					if (block.type.name !== 'paragraph' || block.content.size === 0) {
-						return block;
-					}
-					paragraphNumber++;
-					const label = schema.text(`[${caseNumber}.${String(paragraphNumber).padStart(2, '0')}] `);
-					return block.copy(Fragment.from(label).append(block.content));
-				});
-				if (pageIndex === 0) {
-					blocks.unshift(
-						schema.node(
-							'paragraph',
-							null,
-							schema.text(
-								`CASE ${caseNumber} — ${sample.name}. Paragraph labels identify source order, not page numbers.`,
-							),
-						),
-					);
-				}
-				// Isolate cases, while allowing content to flow between source pages inside a case.
-				if (pageIndex === sample.pages.length - 1 && blocks.at(-1)?.type.name !== 'pageEnd') {
-					blocks.push(schema.node('pageEnd'));
-				}
-				return schema.node('page', null, blocks);
-			});
-		}),
-	).flat(),
+function buildCasePages(
+	sample: (typeof paginationCases)[number],
+	caseIndex: number,
+	round: number,
+) {
+	const caseNumber = String(round * paginationCases.length + caseIndex + 1).padStart(2, '0');
+	let paragraphNumber = 0;
+	function labelParagraph(block: Node) {
+		if (block.type.name !== 'paragraph' || block.content.size === 0) {
+			return block;
+		}
+		paragraphNumber++;
+		const label = schema.text(`[${caseNumber}.${String(paragraphNumber).padStart(2, '0')}] `);
+		return block.copy(Fragment.from(label).append(block.content));
+	}
+	function buildPage(page: Node, pageIndex: number) {
+		const sourceBlocks = Array.from(page.content.content);
+		const blocks = sourceBlocks.map(labelParagraph);
+		if (pageIndex === 0) {
+			blocks.unshift(
+				schema.node(
+					'paragraph',
+					null,
+					schema.text(
+						`CASE ${caseNumber} — ${sample.name}. Paragraph labels identify source order, not page numbers.`,
+					),
+				),
+			);
+		}
+		// Isolate cases, while allowing content to flow between source pages inside a case.
+		if (pageIndex === sample.pages.length - 1 && blocks.at(-1)?.type.name !== 'pageEnd') {
+			blocks.push(schema.node('pageEnd'));
+		}
+		return schema.node('page', null, blocks);
+	}
+	return sample.pages.map(buildPage);
+}
+
+const sampleRounds = Array.from({ length: 2 }, (_, round) =>
+	paginationCases.flatMap((sample, caseIndex) => buildCasePages(sample, caseIndex, round)),
 );
+const samplePages = sampleRounds.flat();
+
+/** Source-case numbers survive reflow; they are deliberately not physical page numbers. */
+export const paginationSampleDocument = schema.node('doc', null, samplePages);

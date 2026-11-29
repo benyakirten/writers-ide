@@ -1,0 +1,58 @@
+{
+	"blocked": {
+		"format_version": 1,
+		"files": {
+			"entry.js": {
+				"byte_length": 201,
+				"sha256": "4551efc641134ccf4ac218695a01f8324459960d13c94124ce21586947340742"
+			},
+			"manifest.toml": {
+				"byte_length": 808,
+				"sha256": "a7c84b80c689cd6ee53270223c57181a1436e060e7463cc82f79589d2e607e8c"
+			}
+		}
+	},
+	"consumers": {
+		"format_version": 1,
+		"files": {
+			"entry.js": {
+				"byte_length": 196,
+				"sha256": "e3979ec6324740afdaaf325042f5686a2f4d2d53926de40bfc2ddfb9d8d3da90"
+			},
+			"manifest.toml": {
+				"byte_length": 2098,
+				"sha256": "6e837657f36ae58466dc1c7bd459a6c3eb3346d69817bb713f46da09b168a387"
+			}
+		}
+	},
+	"extras": {
+		"format_version": 1,
+		"files": {
+			"entry.js": {
+				"byte_length": 178,
+				"sha256": "2c8583a4883b19b2897a262c2b06d40e690139cf64e7784ce27498f9b2961f9d"
+			},
+			"manifest.toml": {
+				"byte_length": 749,
+				"sha256": "2d4f4fae196d80c9c434542b03ef257a46ffba76f961889cc788c6abd98d3b1b"
+			},
+			"style.css": {
+				"byte_length": 47,
+				"sha256": "bbb943d9a38188264a8fe7fb1cd7c79517c4704c4d0524360acf3882993ad565"
+			}
+		}
+	},
+	"services": {
+		"format_version": 1,
+		"files": {
+			"entry.js": {
+				"byte_length": 1073,
+				"sha256": "2b00ce6d6c4a135ac8aaadeb33f7b4d75564a1d29a316054cc4c24af1e835547"
+			},
+			"manifest.toml": {
+				"byte_length": 917,
+				"sha256": "53a3e126901b78f5fa60713224c8353ad4dd7abaf93cdf7d5572e9ff1f87e56c"
+			}
+		}
+	}
+}

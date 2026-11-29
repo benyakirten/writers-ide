@@ -48,35 +48,78 @@ export async function selectionOffsets(editor: Locator) {
 }
 
 export async function selectTextRange(editor: Locator, anchor: number, focus: number) {
-	await editor.evaluate(
-		async (root, offsets) => {
-			const point = (offset: number): [Node, number] => {
-				const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-				let node = walker.nextNode();
-				while (node) {
-					if (offset <= node.textContent!.length) {
-						return [node, offset];
+	async function setRange() {
+		await editor.evaluate(
+			async (root, offsets) => {
+				const point = (offset: number): [Node, number] => {
+					const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+					let node = walker.nextNode();
+					while (node) {
+						if (offset <= node.textContent!.length) {
+							return [node, offset];
+						}
+						offset -= node.textContent!.length;
+						node = walker.nextNode();
 					}
-					offset -= node.textContent!.length;
-					node = walker.nextNode();
+					throw new Error('Selection offset is outside the document');
+				};
+				const start = point(offsets.anchor);
+				const end = point(offsets.focus);
+				const selection = window.getSelection()!;
+				if (
+					selection.anchorNode === start[0] &&
+					selection.anchorOffset === start[1] &&
+					selection.focusNode === end[0] &&
+					selection.focusOffset === end[1]
+				) {
+					return;
 				}
-				throw new Error('Selection offset is outside the document');
-			};
-			const start = point(offsets.anchor);
-			const end = point(offsets.focus);
-			await new Promise<void>((resolve) => {
-				document.addEventListener('selectionchange', () => queueMicrotask(resolve), { once: true });
-				window.getSelection()!.setBaseAndExtent(...start, ...end);
-			});
-		},
-		{ anchor, focus },
-	);
-	await expect.poll(() => selectionOffsets(editor)).toEqual({ anchor, focus, collapsed: false });
+				await new Promise<void>((resolve) => {
+					document.addEventListener('selectionchange', () => queueMicrotask(resolve), {
+						once: true,
+					});
+					window.getSelection()!.setBaseAndExtent(...start, ...end);
+				});
+			},
+			{ anchor, focus },
+		);
+	}
+	// Reflow can replace endpoint nodes while selectionchange is being delivered.
+	// Repeat only range setup, resolving against the current DOM on each attempt.
+	await expect
+		.poll(async () => {
+			await setRange();
+			return selectionOffsets(editor);
+		})
+		.toEqual({ anchor, focus, collapsed: false });
 }
 
-export async function replaceDocument(page: Page, editor: Locator, text: string) {
-	await editor.focus();
-	await page.keyboard.press('ControlOrMeta+a');
-	await page.keyboard.insertText(text);
-	await expect.poll(() => editor.textContent()).toBe(text);
+export async function replaceDocument(editor: Locator, text: string) {
+	// The editor must process select-all before startup reflow can rewrite the DOM range.
+	await editor.press('ControlOrMeta+a');
+	const currentText = (await editor.textContent())!;
+	if (currentText.length > 0) {
+		await expect
+			.poll(() => selectionOffsets(editor))
+			.toEqual({
+				anchor: 0,
+				focus: currentText.length,
+				collapsed: false,
+			});
+	}
+	await editor.fill(text);
+	await expect(editor).toBeFocused();
+	await expect
+		.poll(async () => {
+			const actual = await editor.textContent();
+			return { matches: actual === text, length: actual?.length, prefix: actual?.slice(0, 80) };
+		})
+		.toMatchObject({ matches: true, length: text.length });
+	await expect
+		.poll(() => selectionOffsets(editor))
+		.toEqual({
+			anchor: text.length,
+			focus: text.length,
+			collapsed: true,
+		});
 }

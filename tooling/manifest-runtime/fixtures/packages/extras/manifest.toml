@@ -1,0 +1,28 @@
+manifest_version = 1
+[package]
+namespace = "fixture"
+name = "extras"
+display_name = "Extra fixture components"
+description = "Keeps a healthy sibling beside unsupported stylesheet delivery."
+version = "1.0.0"
+
+[[components]]
+id = "styled"
+display_name = "Stylesheet requirement"
+description = "Membership is validated but no stylesheet is loaded."
+kind = "frontend"
+entry = "entry.js"
+styles = ["style.css"]
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+capabilities = []
+
+[[components]]
+id = "healthy"
+display_name = "Healthy sibling"
+description = "Has no dependencies or native requirements."
+kind = "frontend"
+entry = "entry.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+capabilities = []

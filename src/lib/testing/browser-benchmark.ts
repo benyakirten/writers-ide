@@ -7,23 +7,23 @@ export interface BrowserBenchmark<Result extends BenchmarkResult = BenchmarkResu
 	verify(result: Result): void | Promise<void>;
 }
 
-export interface BenchmarkOptions {
+export type BenchmarkOptions = {
 	variants: string[];
 	warmups?: number;
 	samples?: number;
-}
+};
 
-export interface BenchmarkSample {
+export type BenchmarkSample = {
 	variant: string;
 	durationMs: number;
 	result: BenchmarkResult;
-}
+};
 
-export interface BenchmarkReport {
+export type BenchmarkReport = {
 	samples: BenchmarkSample[];
 	summaries: Record<string, { medianMs: number; minMs: number; maxMs: number }>;
 	environment: { userAgent: string; devicePixelRatio: number; viewport: [number, number] };
-}
+};
 
 declare global {
 	interface Window {
@@ -48,9 +48,10 @@ export function installBenchmark<Result extends BenchmarkResult>(
 			if (running) {
 				throw new Error('A benchmark is already running.');
 			}
+			const uniqueVariants = new Set(variants);
 			if (
 				variants.length === 0 ||
-				new Set(variants).size !== variants.length ||
+				uniqueVariants.size !== variants.length ||
 				!Number.isInteger(warmups) ||
 				warmups < 0 ||
 				warmups > 100 ||
@@ -84,10 +85,9 @@ export function installBenchmark<Result extends BenchmarkResult>(
 				}
 				const summaries: BenchmarkReport['summaries'] = Object.create(null);
 				for (const variant of variants) {
-					const times = measurements
-						.filter((sample) => sample.variant === variant)
-						.map((sample) => sample.durationMs)
-						.sort((a, b) => a - b);
+					const variantMeasurements = measurements.filter((sample) => sample.variant === variant);
+					const times = variantMeasurements.map((sample) => sample.durationMs);
+					times.sort((a, b) => a - b);
 					const middle = Math.floor(times.length / 2);
 					const medianMs =
 						times.length % 2 === 0 ? (times[middle - 1] + times[middle]) / 2 : times[middle];
