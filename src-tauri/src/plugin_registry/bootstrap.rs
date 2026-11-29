@@ -30,7 +30,7 @@ pub(crate) enum BootstrapFailure {
 impl SelectedRegistry {
     /// Run on blocking host work. The host prepares only the stable parent and
     /// supplies its own root. Selection failures never spawn a registry worker.
-    /// This schema-2-only adapter never chooses an upgrade backup destination.
+    /// This current-schema-only adapter never chooses an upgrade backup destination.
     pub(crate) fn begin(
         root: &Path,
         limits: RegistryLimits,

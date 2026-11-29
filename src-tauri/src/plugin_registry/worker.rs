@@ -722,6 +722,30 @@ impl RegistryHandle {
         })
         .await
     }
+    pub(crate) async fn read_enablement(&self) -> Result<EnablementSnapshot> {
+        self.submit(true, Store::read_enablement).await
+    }
+    pub(crate) async fn apply_enablement_batch(
+        &self,
+        stamp: EnablementStamp,
+        edits: Vec<EnablementEdit>,
+    ) -> Result<EnablementBatchResult> {
+        self.submit(false, move |store| {
+            store.apply_enablement_batch(stamp, edits)
+        })
+        .await
+    }
+    pub(crate) async fn set_blocked_activation_policy(
+        &self,
+        stamp: EnablementStamp,
+        expected: BlockedActivationPolicy,
+        policy: BlockedActivationPolicy,
+    ) -> Result<BlockedActivationPolicyResult> {
+        self.submit(false, move |store| {
+            store.set_blocked_activation_policy(stamp, expected, policy)
+        })
+        .await
+    }
     pub(crate) async fn read_settings(&self) -> Result<HostSettings> {
         self.submit(true, Store::read_settings).await
     }
@@ -814,6 +838,10 @@ impl RegistryHandle {
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "enablement_worker_tests.rs"]
+mod enablement_tests;
 
 #[cfg(test)]
 #[path = "opening_upgrade_tests.rs"]

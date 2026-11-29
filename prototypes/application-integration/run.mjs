@@ -76,7 +76,7 @@ async function awaitGroupCleanup(group) {
 const resultMarker = 'APPLICATION_INTEGRATION_RESULT ';
 const ownerMarker = '.application-integration-owner.json';
 export const requiredStages = Object.freeze([
-	'strict-schema2-owned-startup',
+	'strict-schema3-owned-startup',
 	'native-inert-resource-requester-policy',
 	'second-process-ownership-refusal',
 	'two-native-initial-acknowledgments',
@@ -134,7 +134,7 @@ export function parseReport(output, runId, policy) {
 		report.cleanupComplete !== true ||
 		report.fixture?.resourcePolicy !== policy ||
 		report.fixture?.publicationAttempted !== false ||
-		report.fixture?.preseededSchema !== 2 ||
+		report.fixture?.preseededSchema !== 3 ||
 		!Array.isArray(report.nativeStages) ||
 		report.nativeStages.length > 128 ||
 		!report.nativeStages.every((stage) => typeof stage.name === 'string' && stage.ok === true)
@@ -291,7 +291,7 @@ function upgradeReady(scenario) {
 	return scenario === 'upgrade' || scenario === 'current';
 }
 function upgradeSourceSchema(scenario) {
-	return scenario === 'current' ? 2 : scenario === 'unknown' ? 3 : 1;
+	return scenario === 'current' ? 3 : scenario === 'unknown' ? 4 : 1;
 }
 
 export function parseUpgradeReport(output, runId, scenario) {
@@ -355,7 +355,7 @@ export function parseUpgradeReport(output, runId, scenario) {
 	};
 	if (
 		proof?.sourceSchemaBefore !== upgradeSourceSchema(scenario) ||
-		proof.sourceSchemaAfter !== (ready ? 2 : upgradeSourceSchema(scenario)) ||
+		proof.sourceSchemaAfter !== (ready ? 3 : upgradeSourceSchema(scenario)) ||
 		proof.backupCount !== counts[scenario] ||
 		!Number.isSafeInteger(proof.backupBytes) ||
 		(scenario === 'upgrade'
@@ -381,7 +381,7 @@ export function parseUpgradeReport(output, runId, scenario) {
 	const expectedRefusalReason = ready
 		? null
 		: scenario === 'unknown'
-			? 'registry recovery required: unsupported registry schema version 3'
+			? 'registry recovery required: unsupported registry schema version 4'
 			: scenario === 'occupied'
 				? 'registry limit exceeded: upgrade backup refused: unknown attempt output'
 				: 'registry limit exceeded: upgrade backup refused: backup evidence reservation does not fit';
@@ -845,7 +845,7 @@ async function main() {
 				const seed = JSON.parse(seedLine[0].slice('APPLICATION_INTEGRATION_SEED '.length));
 				if (
 					seed.runId !== runId ||
-					seed.schema !== 2 ||
+					seed.schema !== 3 ||
 					seed.closed !== true ||
 					seed.preseeded !== true ||
 					seed.publicationAttempted !== false

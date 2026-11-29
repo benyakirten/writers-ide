@@ -46,7 +46,7 @@ fn creates_exact_schema_and_required_rows_atomically() {
 #[test]
 fn rejects_unknown_schema_version_changed_schema_catalog_and_sequences() {
     for alteration in [
-        "UPDATE registry_metadata SET schema_version=3",
+        "UPDATE registry_metadata SET schema_version=4",
         "DROP TRIGGER artifact_components_owner_update",
         "DELETE FROM native_permissions WHERE operation='external.open'",
         "INSERT INTO native_permissions VALUES ('unknown','unknown')",
@@ -201,6 +201,80 @@ const RESOURCE_COLUMNS: [(&str, i64); 8] = [
 ];
 
 #[test]
+fn enablement_defaults_constraints_and_explicit_domain_validation() {
+    let connection = database();
+    let saved: (i64, String) = connection
+        .query_row(
+            "SELECT enablement_review_revision,blocked_activation_policy FROM host_settings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(saved, (0, "automatic".into()));
+    for assignment in [
+        "enablement_review_revision=-1",
+        "enablement_review_revision=NULL",
+        "enablement_review_revision=1.5",
+        "enablement_review_revision='invalid'",
+        "enablement_review_revision=9223372036854775808",
+        "blocked_activation_policy='Automatic'",
+        "blocked_activation_policy=''",
+        "blocked_activation_policy=NULL",
+        "blocked_activation_policy=x'01'",
+    ] {
+        assert!(
+            connection
+                .execute_batch(&format!("UPDATE host_settings SET {assignment}"))
+                .is_err(),
+            "{assignment}"
+        );
+    }
+    connection.execute(
+        "UPDATE host_settings SET enablement_review_revision=?1,blocked_activation_policy='manual'",
+        [i64::MAX],
+    ).unwrap();
+    validate(&connection).unwrap();
+
+    for assignment in [
+        "enablement_review_revision=-1",
+        "blocked_activation_policy='invalid'",
+    ] {
+        let connection = database();
+        connection
+            .execute_batch("PRAGMA ignore_check_constraints=ON")
+            .unwrap();
+        connection
+            .execute_batch(&format!("UPDATE host_settings SET {assignment}"))
+            .unwrap();
+        for result in [
+            validate(&connection),
+            validate_live(&connection),
+            validate_supported(&connection).map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(RegistryError::RecoveryRequired(message)) if message == "invalid stored enablement settings"),
+                "{assignment}"
+            );
+        }
+    }
+}
+
+#[test]
+fn schema_two_baseline_is_recognized_but_never_accepted_as_current() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    initialize_v2(&mut connection).unwrap();
+    assert_eq!(validate_supported(&connection).unwrap(), 2);
+    assert!(validate(&connection).is_err());
+    assert!(connection
+        .prepare("SELECT enablement_review_revision FROM host_settings")
+        .is_err());
+    connection
+        .execute_batch("UPDATE registry_metadata SET schema_version=3")
+        .unwrap();
+    assert!(validate_supported(&connection).is_err());
+}
+
+#[test]
 fn resource_defaults_and_independent_safe_integer_constraints() {
     let connection = database();
     for (column, default) in RESOURCE_COLUMNS {
@@ -269,12 +343,12 @@ fn supported_validation_keeps_exact_version_specific_definitions() {
         .unwrap();
     assert!(validate_supported(&old).is_err());
     let connection = database();
-    assert_eq!(validate_supported(&connection).unwrap(), 2);
+    assert_eq!(validate_supported(&connection).unwrap(), VERSION);
     connection
         .execute_batch("UPDATE registry_metadata SET schema_version=1")
         .unwrap();
     assert!(validate_supported(&connection).is_err());
-    for version in [3_i64, i64::MAX] {
+    for version in [VERSION + 1, i64::MAX] {
         connection
             .execute("UPDATE registry_metadata SET schema_version=?1", [version])
             .unwrap();
@@ -286,7 +360,7 @@ fn supported_validation_keeps_exact_version_specific_definitions() {
 }
 
 #[test]
-fn supported_validation_bounds_v1_and_v2_and_never_repairs_settings() {
+fn supported_validation_bounds_all_versions_and_never_repairs_settings() {
     let limits = RegistryLimits {
         integrity: crate::plugin_integrity::IntegrityLimits::default(),
         max_rows: 3,
@@ -295,7 +369,7 @@ fn supported_validation_bounds_v1_and_v2_and_never_repairs_settings() {
         max_location_bytes: 1000,
         max_review_items: 3,
     };
-    for version in [1, VERSION] {
+    for version in [1, 2, VERSION] {
         let mut connection = Connection::open_in_memory().unwrap();
         initialize_version(&mut connection, version).unwrap();
         assert_eq!(

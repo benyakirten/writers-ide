@@ -48,7 +48,7 @@ function report(policy = 'strict-baseline') {
 		fixture: {
 			resourcePolicy: policy,
 			publicationAttempted: false,
-			preseededSchema: 2,
+			preseededSchema: 3,
 			nativeSourceSha256: 'b'.repeat(64),
 			frontendDistSha256: 'c'.repeat(64),
 			replacement: {
@@ -105,6 +105,18 @@ test('requires every current stage and lower-revision frontend replacement', () 
 	const value = report();
 	value.fixture.replacement.frontendReattached = false;
 	assert.throws(() => parse(value), /replacement/);
+});
+test('schema-2 campaign evidence cannot validate current schema-3 startup', () => {
+	const staleSchema = report();
+	staleSchema.fixture.preseededSchema = 2;
+	assert.throws(() => parse(staleSchema));
+	const staleStage = report();
+	staleStage.nativeStages = staleStage.nativeStages.map((stage) =>
+		stage.name === 'strict-schema3-owned-startup'
+			? { name: 'strict-schema2-owned-startup', ok: true }
+			: stage,
+	);
+	assert.throws(() => parse(staleStage), /Required native stage/);
 });
 test('denial policy requires an allowed workspace positive control and manager/probe denial', () => {
 	const value = report('requester-denial');
@@ -289,7 +301,7 @@ const refusalUpgradeStages = [
 ];
 function upgradeReport(scenario) {
 	const ready = ['upgrade', 'current'].includes(scenario);
-	const schema = scenario === 'current' ? 2 : scenario === 'unknown' ? 3 : 1;
+	const schema = scenario === 'current' ? 3 : scenario === 'unknown' ? 4 : 1;
 	return {
 		version: 1,
 		runId,
@@ -308,7 +320,7 @@ function upgradeReport(scenario) {
 		},
 		upgrade: {
 			sourceSchemaBefore: schema,
-			sourceSchemaAfter: ready ? 2 : schema,
+			sourceSchemaAfter: ready ? 3 : schema,
 			backupCount: {
 				upgrade: 1,
 				current: 2,
@@ -355,7 +367,7 @@ function upgradeReport(scenario) {
 			refusalReason: ready
 				? null
 				: scenario === 'unknown'
-					? 'registry recovery required: unsupported registry schema version 3'
+					? 'registry recovery required: unsupported registry schema version 4'
 					: scenario === 'occupied'
 						? 'registry limit exceeded: upgrade backup refused: unknown attempt output'
 						: 'registry limit exceeded: upgrade backup refused: backup evidence reservation does not fit',
@@ -389,6 +401,19 @@ test('all six upgrade outcomes preserve native success versus expected refusal',
 			assert.throws(() => parseUpgrade(failed));
 		}
 	}
+});
+test('schema-2 upgrade targets and schema-3 unknown-version evidence are stale', () => {
+	for (const scenario of ['upgrade', 'current']) {
+		const value = upgradeReport(scenario);
+		value.upgrade.sourceSchemaAfter = 2;
+		assert.throws(() => parseUpgrade(value));
+	}
+	const unknown = upgradeReport('unknown');
+	unknown.upgrade.sourceSchemaBefore = 3;
+	unknown.upgrade.sourceSchemaAfter = 3;
+	unknown.upgrade.refusalReason =
+		'registry recovery required: unsupported registry schema version 3';
+	assert.throws(() => parseUpgrade(unknown));
 });
 test('upgrade reports reject wrong outcomes, hashes, schemas, bounds and preservation evidence', () => {
 	for (const scenario of upgradeScenarios) {

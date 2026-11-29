@@ -48,7 +48,7 @@ fn policy_requires_positive_limits_within_approved_fixture_ceiling() {
 
 #[test]
 fn current_opens_with_two_full_attempts_unknown_creates_no_evidence() {
-    let (_dir, root, _path, policy) = fixture(2);
+    let (_dir, root, _path, policy) = fixture(schema::VERSION);
     fs::create_dir(&policy.directory).unwrap();
     for n in 1..=2 {
         let attempt = policy.directory.join(format!("attempt-{n}"));
@@ -123,6 +123,8 @@ fn fixture(version: i64) -> (tempfile::TempDir, PathBuf, PathBuf, UpgradeBackupP
     c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
     if version == 1 {
         schema::initialize_v1(&mut c).unwrap();
+    } else if version == 2 {
+        schema::initialize_v2(&mut c).unwrap();
     } else {
         schema::initialize(&mut c).unwrap();
     }
@@ -174,13 +176,36 @@ fn reject(root: &Path, policy: UpgradeBackupPolicy) -> RegistryError {
     error
 }
 #[test]
+fn selected_schema_two_upgrade_keeps_one_exact_source_attempt() {
+    let (_dir, root, path, policy) = fixture(2);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "UPDATE host_settings SET command_max_caller_pending=9,command_resource_revision=17",
+        )
+        .unwrap();
+    connection.close().unwrap();
+    let evidence = policy.directory.clone();
+    let mut selected = begin(&root, policy);
+    let session = run(selected.opening.complete()).unwrap_or_else(|f| panic!("{}", f.error));
+    assert_eq!(version(&path), schema::VERSION);
+    let source = Connection::open(evidence.join("attempt-1").join(DATABASE)).unwrap();
+    assert_eq!(schema::validate_supported(&source).unwrap(), 2);
+    let resources = run(session.handle.read_command_resource_settings()).unwrap();
+    assert_eq!(resources.settings.max_caller_pending, 9);
+    assert_eq!(resources.revision.value(), 17);
+    assert_eq!(fs::read_dir(evidence).unwrap().count(), 1);
+    run(session.owner.shutdown()).unwrap();
+}
+
+#[test]
 fn selected_upgrade_preserves_valid_v1_backup_before_ready() {
     let (_dir, root, path, policy) = fixture(1);
     let evidence = policy.directory.clone();
     let mut selected = begin(&root, policy);
     let session = run(selected.opening.complete()).unwrap_or_else(|f| panic!("{}", f.error));
     assert_eq!(version(&evidence.join("attempt-1").join(DATABASE)), 1);
-    assert_eq!(version(&path), 2);
+    assert_eq!(version(&path), schema::VERSION);
     let saved = run(session.handle.read_command_resource_settings()).unwrap();
     assert_eq!(saved.revision.value(), 0);
     assert_eq!(
@@ -266,11 +291,11 @@ fn empty_failed_attempts_consume_slots_without_pruning() {
 }
 #[test]
 fn current_skips_full_or_malformed_evidence_unknown_refuses_without_backup() {
-    for v in [2, 99] {
+    for v in [schema::VERSION, 99] {
         let (_dir, root, path, policy) = fixture(v);
         fs::write(&policy.directory, b"not even a directory").unwrap();
         let evidence = policy.directory.clone();
-        if v == 2 {
+        if v == schema::VERSION {
             let c = Connection::open(&path).unwrap();
             c.execute_batch(
                 "UPDATE host_settings SET command_max_caller_pending=9,command_resource_revision=3",

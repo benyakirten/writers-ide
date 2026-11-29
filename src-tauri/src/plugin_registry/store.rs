@@ -9,12 +9,15 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::{
     fs::{File, OpenOptions},
     path::Path,
+    sync::Arc,
 };
 
 #[path = "store_command_settings.rs"]
 mod command_settings;
 #[path = "store_decisions.rs"]
 mod decisions;
+#[path = "store_enablement.rs"]
+mod enablement;
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
@@ -38,6 +41,7 @@ pub(crate) struct Store {
     connection: Connection,
     _ownership: File,
     limits: RegistryLimits,
+    enablement_association: Arc<()>,
     recovery: std::cell::Cell<Option<StoreRecovery>>,
     #[cfg(test)]
     fail_rollback: bool,
@@ -64,6 +68,7 @@ impl Store {
             connection,
             _ownership: ownership,
             limits,
+            enablement_association: Arc::new(()),
             recovery: std::cell::Cell::new(None),
             #[cfg(test)]
             fail_rollback: false,
@@ -126,6 +131,7 @@ impl Store {
             connection,
             _ownership: ownership,
             limits,
+            enablement_association: Arc::new(()),
             recovery: std::cell::Cell::new(None),
             #[cfg(test)]
             fail_rollback: false,
@@ -145,6 +151,7 @@ impl Store {
             connection,
             _ownership,
             limits,
+            enablement_association,
             recovery,
             #[cfg(test)]
             fail_rollback,
@@ -157,6 +164,7 @@ impl Store {
                     connection,
                     _ownership,
                     limits,
+                    enablement_association,
                     recovery,
                     #[cfg(test)]
                     fail_rollback,
@@ -550,7 +558,12 @@ impl Store {
                 .execute_batch("BEGIN IMMEDIATE")
                 .map_err(RegistryError::from),
         )?;
-        match self.record_live_result(operation(&self.connection, &self.limits)) {
+        let result = (|| {
+            let value = operation(&self.connection, &self.limits)?;
+            enablement::advance_revision(&self.connection)?;
+            Ok(value)
+        })();
+        match self.record_live_result(result) {
             Ok(value) => {
                 if let Err(error) = self.connection.execute_batch("COMMIT") {
                     self.recovery.set(Some(StoreRecovery::TransactionUncertain));

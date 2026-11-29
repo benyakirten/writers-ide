@@ -8,7 +8,11 @@ const TABLES: &[(&str, &[&str])] = &[
     ("sqlite_sequence", &["name"]),
     (
         "host_settings",
-        &["permission_mode", "repair_conflict_policy"],
+        &[
+            "permission_mode",
+            "repair_conflict_policy",
+            "blocked_activation_policy",
+        ],
     ),
     ("packages", &["namespace", "name"]),
     ("components", &["local_id"]),
@@ -125,6 +129,13 @@ pub(super) fn preflight(c: &Connection, limits: &RegistryLimits) -> Result<()> {
     })
 }
 pub(super) fn bounds(c: &Connection, limits: &RegistryLimits) -> Result<()> {
+    let version: Option<i64> = c
+        .query_row(
+            "SELECT schema_version FROM registry_metadata WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
     let mut total = 0_u64;
     for (table, columns) in TABLES {
         let count: i64 = c.query_row(
@@ -137,6 +148,13 @@ pub(super) fn bounds(c: &Connection, limits: &RegistryLimits) -> Result<()> {
         }
         // Bound individual values before SUM or allocating strings/BLOBs.
         for column in *columns {
+            // Recognized older snapshots are checked before working-copy migration.
+            if *table == "host_settings"
+                && *column == "blocked_activation_policy"
+                && matches!(version, Some(1 | 2))
+            {
+                continue;
+            }
             let maximum = match (*table, *column) {
                 ("project_registrations", "path_bytes" | "directory_identity_bytes") => {
                     limits.max_location_bytes

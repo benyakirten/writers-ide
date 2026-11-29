@@ -93,7 +93,7 @@ impl RefusalKind {
         // Match exact inner messages, never Display text or broad substrings.
         match error {
             registry::RegistryError::RecoveryRequired(message)
-                if message == "unsupported registry schema version 3" =>
+                if message == "unsupported registry schema version 4" =>
             {
                 Some(Self::UnsupportedSchema)
             }
@@ -161,7 +161,7 @@ impl Evidence {
         let after_version = version(&self.path).ok();
         self.stage(
             "upgrade-schema-version",
-            after_version == Some(if ready { 2 } else { self.before_version }),
+            after_version == Some(if ready { 3 } else { self.before_version }),
         );
         let inventory = evidence(parent);
         let retained = inventory
@@ -532,7 +532,7 @@ mod tests {
         use registry::RegistryError;
         let cases = [
             (
-                RegistryError::RecoveryRequired("unsupported registry schema version 3".into()),
+                RegistryError::RecoveryRequired("unsupported registry schema version 4".into()),
                 RefusalKind::UnsupportedSchema,
                 "unsupported-schema",
             ),
@@ -582,10 +582,10 @@ mod tests {
             RegistryError::Unavailable(
                 "upgrade backup refused: backup evidence reservation does not fit".into(),
             ),
-            RegistryError::LimitExceeded("unsupported registry schema version 3".into()),
-            RegistryError::RecoveryRequired("unsupported registry schema version 4".into()),
+            RegistryError::LimitExceeded("unsupported registry schema version 4".into()),
+            RegistryError::RecoveryRequired("unsupported registry schema version 3".into()),
             RegistryError::RecoveryRequired(
-                "unsupported registry schema version 3: unrelated failure".into(),
+                "unsupported registry schema version 4: unrelated failure".into(),
             ),
             RegistryError::LimitExceeded(
                 "upgrade backup refused: unknown attempt output suffix".into(),
@@ -601,7 +601,7 @@ mod tests {
         use registry::RegistryError;
         for (error, expected_kind, expected_stage) in [
             (
-                RegistryError::RecoveryRequired("unsupported registry schema version 3".into()),
+                RegistryError::RecoveryRequired("unsupported registry schema version 4".into()),
                 Some("unsupported-schema"),
                 true,
             ),
@@ -637,7 +637,7 @@ mod tests {
                 ),
                 path,
                 retained: BTreeMap::new(),
-                before_version: 3,
+                before_version: 4,
                 stages: vec![],
                 settings: Value::Null,
                 refusal_kind: RefusalKind::from_error(&error),

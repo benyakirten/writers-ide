@@ -87,6 +87,74 @@ fn settings(connection: &Connection) -> Vec<Value> {
 }
 
 #[test]
+fn schema_two_upgrade_preserves_resource_values_and_exact_source_backup() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    schema::initialize_v2(&mut connection).unwrap();
+    populate(&connection);
+    connection.execute_batch("UPDATE host_settings SET command_max_caller_pending=9,command_max_payload_bytes=12345,command_resource_revision=9223372036854775807").unwrap();
+    let original = settings(&connection);
+    let original_rows = unrelated(&connection);
+    let original_namespace = namespace(&connection);
+    let directory = tempfile::tempdir().unwrap();
+    let backup = directory.path().join("v2.sqlite");
+    upgrade_to_current(&mut connection, &backup, &limits()).unwrap();
+    schema::validate(&connection).unwrap();
+    let upgraded = settings(&connection);
+    assert_eq!(&upgraded[..original.len()], original.as_slice());
+    assert_eq!(
+        &upgraded[original.len()..],
+        &[Value::Integer(0), Value::Text("automatic".into())]
+    );
+    assert_eq!(unrelated(&connection), original_rows);
+    assert_eq!(namespace(&connection), original_namespace);
+    let source = Connection::open(&backup).unwrap();
+    assert_eq!(schema::validate_supported(&source).unwrap(), 2);
+    assert_eq!(settings(&source), original);
+    assert_eq!(unrelated(&source), original_rows);
+
+    connection.execute_batch("UPDATE host_settings SET enablement_review_revision=9223372036854775807,blocked_activation_policy='manual'").unwrap();
+    let current = settings(&connection);
+    let backup_bytes = std::fs::read(&backup).unwrap();
+    upgrade_to_current(&mut connection, &backup, &limits()).unwrap();
+    upgrade_restore_copy(&mut connection, &limits()).unwrap();
+    assert_eq!(settings(&connection), current);
+    assert_eq!(std::fs::read(&backup).unwrap(), backup_bytes);
+}
+
+#[test]
+fn schema_two_target_failure_rolls_back_and_keeps_original_backup() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    schema::initialize_v2(&mut connection).unwrap();
+    populate(&connection);
+    let original = settings(&connection);
+    let original_rows = unrelated(&connection);
+    let directory = tempfile::tempdir().unwrap();
+    let backup = directory.path().join("v2.sqlite");
+    let reject = |connection: &Connection, limits: &RegistryLimits| {
+        store::validate_snapshot(connection, limits)?;
+        Err(RegistryError::RecoveryRequired(
+            "injected schema-three rejection".into(),
+        ))
+    };
+    assert!(execute_supported(
+        &mut connection,
+        supported_chain(2).unwrap(),
+        &backup,
+        &limits(),
+        reject
+    )
+    .is_err());
+    assert_eq!(schema::validate_supported(&connection).unwrap(), 2);
+    assert_eq!(settings(&connection), original);
+    assert_eq!(unrelated(&connection), original_rows);
+    assert!(connection.is_autocommit());
+    let source = Connection::open(backup).unwrap();
+    assert_eq!(schema::validate_supported(&source).unwrap(), 2);
+    assert_eq!(settings(&source), original);
+}
+
+#[test]
 fn real_upgrade_preserves_all_unrelated_data_namespace_choices_and_backup() {
     let mut connection = v1();
     populate(&connection);
@@ -97,7 +165,10 @@ fn real_upgrade_preserves_all_unrelated_data_namespace_choices_and_backup() {
     let backup = dir.path().join("pre-upgrade.sqlite");
     upgrade_to_current(&mut connection, &backup, &limits()).unwrap();
     store::validate_snapshot(&connection, &limits()).unwrap();
-    assert_eq!(schema::validate_supported(&connection).unwrap(), 2);
+    assert_eq!(
+        schema::validate_supported(&connection).unwrap(),
+        schema::VERSION
+    );
     assert_eq!(unrelated(&connection), original_rows);
     assert_eq!(namespace(&connection), original_namespace);
     assert_eq!(&settings(&connection)[..3], original_settings.as_slice());
@@ -105,7 +176,7 @@ fn real_upgrade_preserves_all_unrelated_data_namespace_choices_and_backup() {
     let mut fresh = Connection::open_in_memory().unwrap();
     schema::initialize(&mut fresh).unwrap();
     assert_eq!(&settings(&connection)[3..], &settings(&fresh)[3..]);
-    // Exact-schema validation compares all table, index and trigger SQL with fresh v2.
+    // Exact-schema validation compares all definitions with the current baseline.
     schema::validate(&connection).unwrap();
     let old = Connection::open(&backup).unwrap();
     assert_eq!(schema::validate_supported(&old).unwrap(), 1);
@@ -204,7 +275,7 @@ fn backup_failure_prevents_real_upgrade_and_preserves_existing_destination() {
 
 #[test]
 fn unsupported_or_invalid_sources_and_over_budget_rows_never_create_backup() {
-    for version in [0_i64, -1, 3, i64::MAX] {
+    for version in [0_i64, -1, schema::VERSION + 1, i64::MAX] {
         let mut connection = v1();
         connection
             .execute_batch("PRAGMA ignore_check_constraints=ON")

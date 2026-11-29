@@ -14,11 +14,28 @@ struct Migration {
     sql: &'static str,
 }
 
-const SUPPORTED: [Migration; 1] = [Migration {
-    from: 1,
-    to: 2,
-    sql: include_str!("migration_v1_to_v2.sql"),
-}];
+const SUPPORTED: [Migration; 2] = [
+    Migration {
+        from: 1,
+        to: 2,
+        sql: include_str!("migration_v1_to_v2.sql"),
+    },
+    Migration {
+        from: 2,
+        to: 3,
+        sql: include_str!("migration_v2_to_v3.sql"),
+    },
+];
+
+fn supported_chain(original: i64) -> Result<&'static [Migration]> {
+    let start = SUPPORTED.iter().position(|step| step.from == original);
+    match start {
+        Some(start) => Ok(&SUPPORTED[start..]),
+        None => Err(RegistryError::RecoveryRequired(
+            "no recognized migration chain".into(),
+        )),
+    }
+}
 
 /// The caller supplies an explicit non-overwriting pre-upgrade backup destination.
 /// A validated current database needs no backup or mutation.
@@ -28,12 +45,13 @@ pub(super) fn upgrade_to_current(
     limits: &RegistryLimits,
 ) -> Result<()> {
     prepare_upgrade(connection, limits)?;
-    if store::validate_supported_snapshot(connection, limits)? == schema::VERSION {
+    let original = store::validate_supported_snapshot(connection, limits)?;
+    if original == schema::VERSION {
         return Ok(());
     }
     execute_supported(
         connection,
-        &SUPPORTED,
+        supported_chain(original)?,
         backup,
         limits,
         store::validate_snapshot,
@@ -51,11 +69,12 @@ pub(super) fn upgrade_to_current_bounded(
     if original == schema::VERSION {
         return Ok(());
     }
-    validate_chain(original, &SUPPORTED, limits)?;
+    let steps = supported_chain(original)?;
+    validate_chain(original, steps, limits)?;
     backup.backup(connection)?;
     apply_chain(
         connection,
-        &SUPPORTED,
+        steps,
         original,
         limits,
         store::validate_snapshot,
@@ -73,10 +92,11 @@ pub(super) fn upgrade_restore_copy(
     if original == schema::VERSION {
         return Ok(());
     }
-    validate_chain(original, &SUPPORTED, limits)?;
+    let steps = supported_chain(original)?;
+    validate_chain(original, steps, limits)?;
     apply_chain(
         connection,
-        &SUPPORTED,
+        steps,
         original,
         limits,
         store::validate_snapshot,
@@ -199,14 +219,14 @@ mod tests {
         schema::initialize(&mut c).unwrap();
         c
     }
-    // Version 3 is a test fixture only, not a registered production migration.
+    // The next version is a test fixture, not a registered production migration.
     fn target(c: &Connection, _: &RegistryLimits) -> Result<()> {
         let version: i64 =
             c.query_row("SELECT schema_version FROM registry_metadata", [], |r| {
                 r.get(0)
             })?;
         let value: i64 = c.query_row("SELECT value FROM migration_probe", [], |r| r.get(0))?;
-        if version != 3 || value != 7 {
+        if version != schema::VERSION + 1 || value != 7 {
             return Err(RegistryError::RecoveryRequired(
                 "test target invalid".into(),
             ));
@@ -214,7 +234,7 @@ mod tests {
         Ok(())
     }
     fn first() -> Migration {
-        Migration { from: 2, to: 3, sql: "CREATE TABLE migration_probe(value INTEGER); INSERT INTO migration_probe VALUES(7);" }
+        Migration { from: schema::VERSION, to: schema::VERSION + 1, sql: "CREATE TABLE migration_probe(value INTEGER); INSERT INTO migration_probe VALUES(7);" }
     }
     #[test]
     fn backs_up_before_upgrade_and_preserves_old_schema() {
@@ -229,7 +249,7 @@ mod tests {
             old.query_row("SELECT schema_version FROM registry_metadata", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
-            2
+            schema::VERSION
         );
     }
     #[test]
@@ -237,8 +257,8 @@ mod tests {
         let mut c = database();
         let dir = tempfile::tempdir().unwrap();
         let bad = Migration {
-            from: 3,
-            to: 4,
+            from: schema::VERSION + 1,
+            to: schema::VERSION + 2,
             sql: "INSERT INTO table_that_does_not_exist VALUES(1);",
         };
         assert!(execute_supported(
@@ -273,8 +293,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backup = dir.path().join("backup");
         let wrong = Migration {
-            from: 3,
-            to: 4,
+            from: schema::VERSION + 1,
+            to: schema::VERSION + 2,
             sql: "SELECT 1",
         };
         assert!(execute_supported(&mut c, &[wrong], &backup, &limits(), target).is_err());

@@ -135,7 +135,7 @@ The runner snapshots the prebuilt Windows launcher into `artifacts/supervisor/pr
 
 On POSIX, every subprocess leader exit triggers termination of its isolated process group. Bounded live-process verification must complete before the runner can remove scratch. Inert zombie/dead process entries do not block cleanup because they cannot execute or retain open files. A live survivor or failed cleanup fails the run.
 
-The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. On Windows, native command arguments use the namespace-prefixed path spelling returned by Rust canonicalization. Node ownership and cleanup checks keep their original canonical path spelling. Both the seed and campaign still require an exact canonical, non-link parent and a matching marker. For the original integration/shutdown campaigns, the seed prepares two closed schema-2 databases and matching selectors there. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
+The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. On Windows, native command arguments use the namespace-prefixed path spelling returned by Rust canonicalization. Node ownership and cleanup checks keep their original canonical path spelling. Both the seed and campaign still require an exact canonical, non-link parent and a matching marker. The integration/shutdown campaigns prepare two closed schema-3 databases and matching selectors there. The seed uses shared initialization and includes the shared enablement model. Native and runner evidence require schema 3, including `strict-schema3-owned-startup` and `preseededSchema: 3`. See the [compatibility status](../../docs/plugins/application-integration-plan.md#schema-3-compatibility-status). Source and compatibility tests are updated, but local portable checks passed and packaged schema-3 campaigns remain unverified. Earlier packaged results do not validate this shared-schema change. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
 
 The runner executes twelve campaigns in separate disposable processes. Two check resource policies:
 
@@ -168,11 +168,13 @@ The current UTM guests are ARM64. Their results are useful platform evidence, bu
 
 The runner supplies `--upgrade-scenario` to the seed and native executable. It never exposes that control to a frontend. The seed uses shared schema definitions and prepares identity, allocation and permission sentinel records. Each process uses a separate owned parent.
 
+The table describes the current schema-3 fixture requirements, not completed packaged validation. The unknown-schema input uses unsupported version `4`.
+
 | Scenario     | Required outcome                                                                                                                           |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `upgrade`    | Schema-1 backup, schema-2 source, common records preserved, resource defaults at revision `0`, real frontend readiness and clean reopening |
-| `current`    | Nondefault limits and revision `3` preserved; no backup added even when evidence is full                                                   |
-| `unknown`    | Unsupported schema `3` refused with no ready service or backup                                                                             |
+| `upgrade`    | Schema-1 backup, schema-3 target, common records preserved, resource defaults at revision `0`, real frontend readiness and clean reopening |
+| `current`    | Schema 3; nondefault resource limits and resource revision `3` preserved; no backup added even when evidence is full                       |
+| `unknown`    | Unsupported schema `4` refused with no ready service or backup                                                                             |
 | `occupied`   | Unknown retained output obstructs evidence inventory; nothing overwritten                                                                  |
 | `count-full` | Two retained attempts prevent another reservation                                                                                          |
 | `bytes-full` | Existing evidence plus the required new reservation exceeds the byte budget                                                                |
@@ -201,7 +203,7 @@ All approved numerical bounds are listed in the [fixture budget table](../../doc
 
 The fixture compiles shared modules directly; it does not expose a public Rust registry SDK. Source entry points are:
 
-- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, ordinary schema-2 opening, explicit bounded upgrade opening and no fallback initialization.
+- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, ordinary current-schema opening without migration, explicit bounded upgrade opening and no fallback initialization.
 - [`worker.rs`](../../src-tauri/src/plugin_registry/worker.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
 - [`command_resource_settings.rs`](../../src-tauri/src/plugin_registry/command_resource_settings.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
 - [`campaign.rs`](src-tauri/src/campaign.rs), [`owned.rs`](src-tauri/src/owned.rs) and [`replacement.rs`](src-tauri/src/replacement.rs): disposable ownership, startup, draining and explicit replacement.

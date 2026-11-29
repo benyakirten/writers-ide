@@ -17,12 +17,12 @@ fn main() {
         if let Some(scenario) = parent.upgrade_scenario {
                     plugin_registry::seed_input(&parent.root(), Some(scenario)).map_err(|e| e.to_string())?;
                     upgrade_data::seed_evidence(&parent.parent, scenario).map_err(|e| e.to_string())?;
-                    println!("APPLICATION_INTEGRATION_SEED {}", serde_json::json!({"version":1,"runId":parent.run_id,"upgradeScenario":scenario.name(),"schema":if scenario == owned::UpgradeScenario::Current {2} else if scenario == owned::UpgradeScenario::Unknown {3} else {1},"closed":true,"preseeded":true,"publicationAttempted":false}));
+                    println!("APPLICATION_INTEGRATION_SEED {}", serde_json::json!({"version":1,"runId":parent.run_id,"upgradeScenario":scenario.name(),"schema":if scenario == owned::UpgradeScenario::Current {3} else if scenario == owned::UpgradeScenario::Unknown {4} else {1},"closed":true,"preseeded":true,"publicationAttempted":false}));
                     return Ok(());
                 }
                 plugin_registry::seed(&parent.root()).map_err(|e| e.to_string())?;
         plugin_registry::seed(&parent.replacement_root()).map_err(|e| e.to_string())?;
-        println!("APPLICATION_INTEGRATION_SEED {{\"schema\":2,\"closed\":true,\"preseeded\":true,\"replacementPreseeded\":true,\"replacementRevision\":\"0\",\"publicationAttempted\":false,\"runId\":\"{}\"}}", parent.run_id);
+        println!("APPLICATION_INTEGRATION_SEED {{\"schema\":3,\"closed\":true,\"preseeded\":true,\"replacementPreseeded\":true,\"replacementRevision\":\"0\",\"publicationAttempted\":false,\"runId\":\"{}\"}}", parent.run_id);
         Ok(())
     });
     if let Err(error) = result {

@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-**Owner-approved P1–P7; planner-only stage implemented internally.** The planner captures bounded fixture inputs, previews choice and runtime impact, and compares review freshness. It does not save choices or execute the preview. Stages 2–4 require separate approval of their data, API and lifecycle contracts.
+**Owner-approved P1–P7; planner-only stage implemented internally.** The planner captures bounded fixture inputs, previews choice and runtime impact, and compares review freshness. It does not save choices or execute the preview. The separate native storage stage is also approved and implemented under [S1–S6](enablement-persistence-review.md). Live coordination and normal application integration still require approval.
 
 This guide concerns application-owned management, not a new plugin-author API. A saved choice says that a component should be enabled. It does not say that its prerequisites pass or that an instance is running. The internal planner turns supplied choices, selected package declarations and current prerequisites into a reviewable change plan.
 
@@ -28,11 +28,11 @@ These policies are already approved. They are not requests to decide them again.
 
 | Area                          | Implemented                                                                                                                                                                            | Missing for this layer                                                                                                                                          |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Durable choices               | The Rust registry stores application choices and explicit project overrides. A missing registry override means Inherit. The planner requires explicit fixture coverage.                | A coherent production planning snapshot and an atomic multi-choice operation.                                                                                   |
+| Durable choices               | The Rust registry stores application choices and explicit project overrides. A missing registry override means Inherit. The planner requires explicit fixture coverage.                | A complete production planning snapshot joining durable and live observations. The native coherent read and atomic batch are implemented under S1–S6.           |
 | Default initialization        | Selection initializes missing choices. Initial selection can use manifest defaults; update-added components start disabled. Existing choices survive updates and uninstall.            | Application review and runtime reconciliation. Reinstalling an unconfigured identity still needs the existing first-configuration rules.                        |
-| Single-choice updates         | `EnablementChange` checks installation identity, a selected or staged declaration, and the expected old value.                                                                         | Reviewed cross-package batches and protection against intervening choice changes away and back.                                                                 |
+| Single-choice updates         | `EnablementChange` checks installation identity, a selected or staged declaration, and the expected old value.                                                                         | Live consent binding. The new selected-artifact batch uses a shared revision to reject intervening mutations, including changes away and back.                  |
 | Scope and permissions         | The registry stores scope baselines/reviews, permission decisions and denials.                                                                                                         | Application activation enforcement and live native authorization. Stored approval is not an activation credential.                                              |
-| Blocked-activation preference | Automatic/manual behavior is approved.                                                                                                                                                 | Persistence, a typed update API, distribution and a management toggle. It is not a field in the current `HostSettings`.                                         |
+| Blocked-activation preference | Automatic/manual policy persistence and stamped updates are implemented separately from `HostSettings`.                                                                                | Distribution, runtime reconciliation and a management toggle.                                                                                                   |
 | Manifest analysis             | Rust validates verified manifests and resolves required/optional compatibility.                                                                                                        | A production owner supplying those results for the exact selected accepted artifacts. Registry declarations alone do not contain the complete dependency graph. |
 | Runtime execution             | The component host orders required activation, checks publication, rolls back failed setup and plans dependent-first removal. The separate planner previews starts/stops and blockers. | Production saved-intent management, execution reconciliation and structured application-level failure observation.                                              |
 | Window/project mapping        | The trusted fixture owns slots, genuine opening references and closure-wide admission.                                                                                                 | Live admission updates. Its catalog, choices and entry bindings are immutable.                                                                                  |
@@ -42,14 +42,16 @@ Two consistency limits are important:
 1. `package_details` and `project_details` are each transactional, but separate calls are not one coherent planning read.
 2. Installation revision does not advance when choices or permission decisions change. An expected old boolean cannot detect a choice changing from Enabled to Disabled and back to Enabled.
 
+The new `read_enablement` operation supplies one transactional durable slice. A fresh service-bound stamp and shared revision cover both choices and permissions. See the [native caller and owned result contract](enablement-persistence-review.md#internal-rust-caller-setup-and-owned-results). That slice does not join live owners or validated dependency graphs.
+
 The existing registry remains the durable choice store. The planner adds no parallel frontend database and does not persist runtime activation IDs.
 
 ## Approved responsibility boundaries
 
-P1–P7 approve the planner-only implementation and preserve these boundaries. The later persistence and coordination contracts still need separate review:
+P1–P7 approve the planner-only implementation and preserve these boundaries. S1–S6 separately approve the implemented storage contract. Live coordination still needs review:
 
 - A private application planner consumes a captured input and returns data describing impact. It does not import modules, write settings or invoke callbacks.
-- The registry remains authoritative for durable choices and policy records. A future reviewed commit operation would validate and save a complete batch in one transaction.
+- The registry remains authoritative for durable choices and policy records. The internal stamped batch validates selected-artifact choices and saves them in one transaction. It does not certify live consent.
 - An application coordinator would associate those durable records with window owners and genuine project openings. It would reconcile runtime effects after a confirmed save.
 - The existing component host remains the execution engine. It does not learn persistence, package-version policy or management consent.
 - Application-owned management UI would display a plan and collect the appropriate consent. A plan object is not a permission grant or native credential.
@@ -66,7 +68,7 @@ The planning-only stage is not a completed production service. Its input is supp
 
 **Implemented first-stage input contract:** capture one complete, immutable test snapshot containing:
 
-- A source-association identifier and a monotonically advancing fixture revision. These are test provenance, not implemented registry revisions.
+- A source-association identifier and a monotonically advancing fixture revision. These are test provenance, not adapters to the separate native registry revision.
 - The full supplied selected catalog and matching resolution, bound to exact artifact identity, complete release version and fingerprint. Fixture artifact labels do not claim production installation or acceptance.
 - The complete bounded set of persistent project registrations and windows. Every live opening identifies its window and persistent registration. Opening metadata is not a reconstructed `ProjectReference` that an executor may pass to the host.
 - An explicit application choice for each selected component, or an explicit Unconfigured state. Unconfigured produces a configuration blocker; it does not fall back to `default_enabled`. Existing registry selection-time initialization remains responsible for first defaults.
@@ -287,11 +289,11 @@ The planning-only first stage describes this distinction. It does not implement 
 ## Delivery stages and remaining approval gates
 
 1. **Planner and review comparison — approved and implemented internally:** capture/copy inputs; resolve effective choices; compose required enablement and dependent-stop impact; report blockers and compare freshness. No writes, callbacks, public SDK exports or default-app changes.
-2. **Registry consistency and policy persistence:** design and approve coherent reads, atomic reviewed choice batches, freshness revisions and the blocked-activation preference. Define error and unknown-outcome behavior before implementation.
+2. **Registry consistency and policy persistence — approved and implemented internally:** [S1–S6](enablement-persistence-review.md) provide a bounded coherent durable read, service-bound revisions, atomic selected-artifact choice batches, retry-policy persistence, schema-3 migration and write-outcome rules. Local native and unit validation passed. Packaged schema-3 campaigns remain unverified. This does not certify live runtime impact or connect the planner to Rust.
 3. **Opt-in live coordination and controls:** approve admission changes, window/project association, reconciliation, UI review and setting distribution. Prove save/execution separation and failure recovery with the existing host.
 4. **Normal application migration:** review startup ownership and integration separately. External loading and native authorization remain behind their existing gates.
 
-Approval of the first stage does not approve stages 2–4 or settle their open data, API and lifecycle choices.
+Approval and implementation of the first two stages do not approve stages 3–4 or settle their open data, API and lifecycle choices.
 
 ## First-stage test coverage
 

@@ -29,7 +29,11 @@ CREATE TABLE host_settings (
     command_max_window_bytes INTEGER NOT NULL DEFAULT 134217728
         CHECK (command_max_window_bytes BETWEEN 1 AND 9007199254740991),
     command_resource_revision INTEGER NOT NULL DEFAULT 0
-        CHECK (command_resource_revision >= 0)
+        CHECK (command_resource_revision >= 0),
+    enablement_review_revision INTEGER NOT NULL DEFAULT 0
+        CHECK (enablement_review_revision >= 0),
+    blocked_activation_policy TEXT NOT NULL DEFAULT 'automatic'
+        CHECK (blocked_activation_policy IN ('automatic', 'manual'))
 ) STRICT;
 
 CREATE TABLE packages (

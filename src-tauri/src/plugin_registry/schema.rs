@@ -5,13 +5,15 @@ use super::{
     model::RegistryLimits,
 };
 
-pub(crate) const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 3;
 const SQL: &str = include_str!("schema.sql");
 const SQL_V1: &str = include_str!("schema_v1.sql");
+const SQL_V2: &str = include_str!("schema_v2.sql");
 
 fn supported_sql(version: i64) -> Result<&'static str> {
     match version {
         1 => Ok(SQL_V1),
+        2 => Ok(SQL_V2),
         VERSION => Ok(SQL),
         _ => Err(RegistryError::RecoveryRequired(format!(
             "unsupported registry schema version {version}"
@@ -50,6 +52,11 @@ pub(crate) fn initialize(connection: &mut Connection) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn initialize_v1(connection: &mut Connection) -> Result<()> {
     initialize_version(connection, 1)
+}
+
+#[cfg(test)]
+pub(crate) fn initialize_v2(connection: &mut Connection) -> Result<()> {
+    initialize_version(connection, 2)
 }
 
 fn initialize_version(connection: &mut Connection, version: i64) -> Result<()> {
@@ -213,7 +220,7 @@ fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
             )));
         }
     }
-    if version == VERSION {
+    if version >= 2 {
         // Check persisted domains explicitly: integrity_check alone is not a
         // reliable guard for values written with CHECK constraints disabled.
         require_absent(
@@ -239,6 +246,18 @@ fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
                 OR command_resource_revision < 0
              LIMIT 1",
             "invalid stored command resource settings",
+        )?;
+    }
+    if version >= 3 {
+        require_absent(
+            connection,
+            "SELECT 1 FROM host_settings WHERE
+                typeof(enablement_review_revision) <> 'integer'
+                OR enablement_review_revision < 0
+                OR typeof(blocked_activation_policy) <> 'text'
+                OR blocked_activation_policy NOT IN ('automatic', 'manual')
+             LIMIT 1",
+            "invalid stored enablement settings",
         )?;
     }
     let count: i64 = connection.query_row(
@@ -553,7 +572,7 @@ fn machine_identifier(value: &str) -> bool {
 }
 
 // Missing tables are unknown evidence, not an empty known history. Only exact
-// v1 table definitions are interpreted; no unknown layouts are guessed.
+// recognized version's table definitions are interpreted; no unknown layouts are guessed.
 fn evidence_table(
     connection: &Connection,
     expected: &Connection,
@@ -606,7 +625,6 @@ pub(crate) fn inspect_restore_evidence(
 ) -> Result<RestoreEvidence> {
     limits.validate()?;
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(SQL)?;
     let mut evidence = RestoreEvidence {
         complete: true,
         ..RestoreEvidence::default()
@@ -616,7 +634,7 @@ pub(crate) fn inspect_restore_evidence(
     // Inspect the version independently of namespace decoding or exact table
     // shape. A readable newer/unsupported version must never enter loss recovery.
     let metadata_exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='registry_metadata')", [], |row| row.get(0))?;
-    let mut version_known = false;
+    let mut known_version = None;
     if metadata_exists {
         let mut columns = connection.prepare("PRAGMA table_info(registry_metadata)")?;
         let mut rows = columns.query([])?;
@@ -662,7 +680,7 @@ pub(crate) fn inspect_restore_evidence(
                             "unsupported current registry schema version {version}"
                         )));
                     }
-                    version_known = true;
+                    known_version = Some(version);
                 } else {
                     evidence.complete = false;
                 }
@@ -670,7 +688,10 @@ pub(crate) fn inspect_restore_evidence(
             evidence.complete &= count == 1;
         }
     }
-    evidence.complete &= version_known;
+    evidence.complete &= known_version.is_some();
+    // Shared history definitions also allow independent evidence recovery when
+    // the version is unreadable. A readable version selects its exact baseline.
+    expected.execute_batch(supported_sql(known_version.unwrap_or(VERSION))?)?;
     if evidence_table(connection, &expected, "registry_metadata", limits)? {
         let mut statement = connection
             .prepare("SELECT singleton,identity_namespace FROM registry_metadata LIMIT ?1")?;

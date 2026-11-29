@@ -136,7 +136,7 @@ fn occupied_backup_or_unknown_schema_never_exposes_a_ready_service() {
     assert_eq!(version(&path), 1);
     let connection = Connection::open(&path).unwrap();
     connection
-        .execute_batch("UPDATE registry_metadata SET schema_version=3")
+        .execute_batch("UPDATE registry_metadata SET schema_version=4")
         .unwrap();
     connection.close().unwrap();
     let unused = directory.path().join("unused.sqlite");
@@ -151,7 +151,62 @@ fn occupied_backup_or_unknown_schema_never_exposes_a_ready_service() {
         Err(RegistryError::RecoveryRequired(_))
     ));
     assert!(!unused.exists());
-    assert_eq!(version(&path), 3);
+    assert_eq!(version(&path), 4);
+}
+
+#[test]
+fn schema_two_owned_open_upgrades_then_current_reopen_preserves_manual_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("registry");
+    let lease = LocationLease::acquire(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("registry.sqlite");
+    let mut connection = Connection::open(&path).unwrap();
+    schema::initialize_v2(&mut connection).unwrap();
+    connection
+        .execute_batch(
+            "UPDATE host_settings SET command_max_caller_pending=9,command_resource_revision=17",
+        )
+        .unwrap();
+    connection.close().unwrap();
+    let backup = directory.path().join("v2.sqlite");
+    let session = run(Registry::open_owned_with_upgrade(
+        lease.clone(),
+        path.clone(),
+        backup.clone(),
+        limits(),
+        crate::plugin_registry::RegistryCapacity::with_observers(4, 4, 4).unwrap(),
+    ))
+    .unwrap();
+    let resources = run(session.handle.read_command_resource_settings()).unwrap();
+    assert_eq!(resources.settings.max_caller_pending, 9);
+    assert_eq!(resources.revision.value(), 17);
+    assert_eq!(version(&backup), 2);
+    assert_eq!(version(&path), schema::VERSION);
+    run(session.owner.shutdown()).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch("UPDATE host_settings SET enablement_review_revision=73,blocked_activation_policy='manual'").unwrap();
+    connection.close().unwrap();
+    let bytes = std::fs::read(&backup).unwrap();
+    let reopened = run(Registry::open_owned_with_upgrade(
+        lease,
+        path.clone(),
+        backup.clone(),
+        limits(),
+        crate::plugin_registry::RegistryCapacity::with_observers(4, 4, 4).unwrap(),
+    ))
+    .unwrap();
+    run(reopened.owner.shutdown()).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    let saved: (i64, String) = connection
+        .query_row(
+            "SELECT enablement_review_revision,blocked_activation_policy FROM host_settings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(saved, (73, "manual".into()));
+    assert_eq!(std::fs::read(&backup).unwrap(), bytes);
 }
 
 #[test]
