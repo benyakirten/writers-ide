@@ -192,7 +192,7 @@ The browser test panel is application-owned fixture UI, not a security-isolated 
 
 ### L7. Native bridge remains separately gated
 
-3A adds no enablement IPC and changes no isolated native integration protocol. S1–S6 tests remain the evidence for real durable storage. Before 3B implementation, review these contracts together:
+3A adds no enablement IPC and changes no isolated native integration protocol. S1–S6 tests remain the evidence for real durable storage. The [B1–B9 native-bridge proposal](enablement-native-review.md) now addresses the next review, including the operation/participant state model. Those proposals are not implementation approval. Before 3B implementation, review these contracts together:
 
 - Actual-caller management roles, plugin-free fixed entries, document-lifetime attachments and native-owned review records.
 - Retaining opaque native stamps in Rust. Frontend review/action IDs need bounded transport contracts; never convert the signed-64-bit native revision into a planner number.

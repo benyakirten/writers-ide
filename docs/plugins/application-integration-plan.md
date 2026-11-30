@@ -12,6 +12,8 @@ The implemented [registry lifecycle](registry-implementation-review.md#lifecycle
 
 The separate [resource-loading prototype](resource-loading-investigation.md) demonstrates isolated packaging, explicit capabilities and native window/resource associations. Its macOS results do not establish settings authorization for this fixture. Registry cleanup requires separately awaited draining.
 
+The next [native enablement bridge review](enablement-native-review.md) proposes a separate enablement campaign in this fixture. Its B1–B9 planning, membership, execution, receipt and budget contracts are not part of the approval recorded here and are not implemented. Existing campaign behavior and evidence remain separate.
+
 ## Approved scope
 
 | Decision            | Approved choice                                                                                                                 | Main tradeoff                                                                  |
