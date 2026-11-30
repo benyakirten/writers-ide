@@ -160,6 +160,7 @@ function snapshot(source = graph(), choice: ApplicationChoice = 'disabled'): Inp
 				openingId: opening.id,
 				status: 'inactive' as const,
 				activationId: null,
+				unavailableRequiredPublications: [],
 				history: { blocked: false, setup: 'not-run' as const },
 			}));
 		}),
@@ -638,6 +639,179 @@ describe('dependent impact and activation ordering', () => {
 		expect(result.starts).toEqual([]);
 		expect(codes(result, provider)).toContain('static');
 		expect(codes(result)).toContain('static');
+	});
+});
+
+describe('required publication observations', () => {
+	function publicationLoss(applicationProvider = false): Input {
+		const input = snapshot(graph(applicationProvider), 'enabled');
+		activateAll(input);
+		const providerProject = applicationProvider ? null : 'a';
+		const activeProvider = instance(input, provider, 'w1', providerProject);
+		const consumerRow = input.instances.find(
+			(row) => instanceKey(row) === instanceKey(instance(input)),
+		)!;
+		consumerRow.unavailableRequiredPublications = [
+			{ alias: 'provider', activationId: activeProvider.activationId! },
+		];
+		return input;
+	}
+
+	it.each([false, true])(
+		'stops only consumers and dependents of publication loss (application provider: %s)',
+		(applicationProvider) => {
+			const input = publicationLoss(applicationProvider);
+			const result = planner(input).preview({ kind: 'recheck' });
+			const consumerRow = result.instances.find(
+				(row) => instanceKey(row) === instanceKey(instance(input)),
+			)!;
+			expect(consumerRow.blockers).toEqual([
+				{
+					code: 'required-publication',
+					alias: 'provider',
+					provider: { ...provider, projectId: applicationProvider ? null : 'a' },
+				},
+			]);
+			expect(result.stops).toEqual([target(instance(input, leaf)), target(instance(input))]);
+			expect(result.starts).toEqual([]);
+			expect(context(result).blockers).toEqual([]);
+			const dependent = result.instances.find(
+				(row) => instanceKey(row) === instanceKey(instance(input, leaf)),
+			)!;
+			expect(dependent.blockers).toEqual([
+				{
+					code: 'required-provider',
+					provider: { ...consumer, projectId: 'a' },
+				},
+			]);
+			const otherWindow = result.instances.filter((row) => row.windowId === 'w2');
+			expect(otherWindow.every((row) => row.blockers.length === 0 && row.action === 'none')).toBe(
+				true,
+			);
+		},
+	);
+
+	it('cannot bypass missing publication with Retry or restart its healthy provider', () => {
+		const input = publicationLoss();
+		const consumerRow = input.instances.find(
+			(row) => instanceKey(row) === instanceKey(instance(input)),
+		)!;
+		consumerRow.status = 'inactive';
+		consumerRow.activationId = null;
+		consumerRow.history = { blocked: true, setup: 'failed' };
+		input.retryPolicy = 'manual';
+		const result = planner(input).preview({ kind: 'retry', instance: target(consumerRow) });
+		expect(result.starts).toEqual([]);
+		expect(result.stops).toEqual([]);
+		const retried = result.instances.find((row) => instanceKey(row) === instanceKey(consumerRow))!;
+		expect(retried.blockers.map((row) => row.code)).toEqual(['required-publication']);
+	});
+
+	it.each(['inactive', 'failed'] as const)(
+		'allows provider-first cold recovery without a publication observation for %s providers',
+		(status) => {
+			const input = snapshot(graph(), 'enabled');
+			for (const row of input.instances) {
+				row.status = status;
+			}
+			const result = planner(input).preview(projectRequest(leaf));
+			expect(result.starts).toEqual([
+				target(instance(input, provider)),
+				target(instance(input)),
+				target(instance(input, provider, 'w2')),
+				target(instance(input, consumer, 'w2')),
+				target(instance(input, leaf)),
+				target(instance(input, leaf, 'w2')),
+			]);
+			expect(
+				result.instances.every(
+					(row) => !row.blockers.some((blocker) => blocker.code === 'required-publication'),
+				),
+			).toBe(true);
+		},
+	);
+
+	it('rejects stale provider activations and observations borrowed from another window or opening', () => {
+		for (const activationId of [
+			'ended-activation',
+			instance(publicationLoss(), provider, 'w2').activationId!,
+			instance(publicationLoss(), provider, 'w1', 'b').activationId!,
+		]) {
+			const input = publicationLoss();
+			const consumerRow = input.instances.find(
+				(row) => row.unavailableRequiredPublications.length !== 0,
+			)!;
+			consumerRow.unavailableRequiredPublications[0].activationId = activationId;
+			expect(() => planner(input)).toThrow('exact active provider activation');
+		}
+	});
+
+	it.each(['inactive', 'failed'] as const)(
+		'rejects publication absence attributed to an %s provider',
+		(status) => {
+			const input = publicationLoss();
+			const providerRow = input.instances.find(
+				(row) => instanceKey(row) === instanceKey(instance(input, provider)),
+			)!;
+			providerRow.status = status;
+			providerRow.activationId = null;
+			expect(() => planner(input)).toThrow('exact active provider activation');
+		},
+	);
+
+	it('rejects optional, unknown, duplicate and statically invalid publication aliases', () => {
+		const optionalCatalog = catalog([
+			declaration(provider),
+			declaration(consumer, 'project', [dependency(provider, true)]),
+		]);
+		const optionalInput = snapshot(optionalCatalog, 'enabled');
+		activateAll(optionalInput);
+		const optionalConsumer = optionalInput.instances.find((row) => row.componentId === 'consumer')!;
+		optionalConsumer.unavailableRequiredPublications = [
+			{ alias: 'provider', activationId: instance(optionalInput, provider).activationId! },
+		];
+		expect(() => planner(optionalInput)).toThrow('required dependency alias');
+		const unknown = publicationLoss();
+		unknown.instances.find(
+			(row) => row.unavailableRequiredPublications.length !== 0,
+		)!.unavailableRequiredPublications[0].alias = 'unknown';
+		expect(() => planner(unknown)).toThrow('required dependency alias');
+		const duplicate = publicationLoss();
+		const publications = duplicate.instances.find(
+			(row) => row.unavailableRequiredPublications.length !== 0,
+		)!.unavailableRequiredPublications;
+		publications.push({ ...publications[0] });
+		expect(() => planner(duplicate)).toThrow('duplicate record');
+		const incompatible = publicationLoss();
+		const resolution = incompatible.catalog.resolution.components.find(
+			(row) => row.componentId === 'consumer',
+		)!;
+		resolution.dependencies[0].issues = [{ code: 'provider-blocked' }];
+		expect(() => planner(incompatible)).toThrow();
+	});
+
+	it('copies and freezes publication entries and includes them in planning-fact comparison', () => {
+		const input = publicationLoss();
+		const owner = planner(input);
+		const reviewed = owner.preview({ kind: 'recheck' });
+		const captured = owner.snapshot.instances.find(
+			(row) => row.unavailableRequiredPublications.length !== 0,
+		)!;
+		const original = input.instances.find(
+			(row) => row.unavailableRequiredPublications.length !== 0,
+		)!;
+		expect(captured.unavailableRequiredPublications).not.toBe(
+			original.unavailableRequiredPublications,
+		);
+		expect(captured.unavailableRequiredPublications[0]).not.toBe(
+			original.unavailableRequiredPublications[0],
+		);
+		assertFrozen(captured.unavailableRequiredPublications);
+		original.unavailableRequiredPublications = [];
+		expect(captured.unavailableRequiredPublications).toHaveLength(1);
+		expect(() => owner.compare(reviewed, planner(input))).toThrow('Inconsistent planning facts');
+		input.source.revision++;
+		expect(owner.compare(reviewed, planner(input)).status).toBe('review-required');
 	});
 });
 

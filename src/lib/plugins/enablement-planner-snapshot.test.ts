@@ -129,6 +129,7 @@ function fixture(
 				openingId: opening.id,
 				status: 'inactive' as const,
 				activationId: null,
+				unavailableRequiredPublications: [],
 				history: { blocked: false, setup: 'not-run' as const },
 			}));
 		}),
@@ -216,6 +217,56 @@ describe('enablement snapshot capture', () => {
 		expect(result.prerequisites).toHaveLength(3);
 		expect(result.instances).toHaveLength(4);
 		expect(result.instances.filter((value) => value.projectId === 'project-1')).toEqual([]);
+	});
+	it('requires an explicit publication list and rejects malformed publication entries without invoking accessors', () => {
+		const malformed: unknown[] = [
+			undefined,
+			null,
+			{},
+			[{ alias: 'required' }],
+			[{ activationId: 'activation' }],
+			[{ alias: 'required', activationId: 'activation', extra: true }],
+			[{ alias: '', activationId: 'activation' }],
+			[{ alias: 'required', activationId: null }],
+			[{ alias: 'a'.repeat(257), activationId: 'activation' }],
+			[{ alias: 'required', activationId: 'é'.repeat(129) }],
+			[{ alias: '\ud800', activationId: 'activation' }],
+			Array.from({ length: 65 }, () => ({ alias: 'required', activationId: 'activation' })),
+		];
+		for (const publications of malformed) {
+			const input = fixture();
+			set(input, ['instances', 0, 'unavailableRequiredPublications'], publications);
+			expect(() => capture(input)).toThrow();
+		}
+		const missing = fixture();
+		delete record(missing.instances[0]).unavailableRequiredPublications;
+		expect(() => capture(missing)).toThrow('unknown or missing field');
+		let calls = 0;
+		const getter = () => {
+			calls++;
+			return 'required';
+		};
+		for (const field of ['alias', 'activationId']) {
+			const input = fixture();
+			const publication = { alias: 'required', activationId: 'activation' };
+			Object.defineProperty(publication, field, { get: getter });
+			set(input, ['instances', 0, 'unavailableRequiredPublications'], [publication]);
+			expect(() => capture(input)).toThrow('missing or accessor field');
+		}
+		for (const mode of ['sparse', 'accessor', 'extra']) {
+			const input = fixture();
+			const publications = [{ alias: 'required', activationId: 'activation' }];
+			if (mode === 'sparse') {
+				delete publications[0];
+			} else if (mode === 'accessor') {
+				Object.defineProperty(publications, '0', { get: getter });
+			} else {
+				record(publications).extra = true;
+			}
+			set(input, ['instances', 0, 'unavailableRequiredPublications'], publications);
+			expect(() => capture(input)).toThrow();
+		}
+		expect(calls).toBe(0);
 	});
 	it('copies and freezes all nested input without freezing caller data', () => {
 		const input = fixture();

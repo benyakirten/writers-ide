@@ -18,6 +18,10 @@ export type EnablementGate = 'scope-review' | 'permission' | 'entry-unavailable'
 export type EnablementInstance = EnablementInstanceTarget & {
 	readonly status: 'inactive' | 'active' | 'failed';
 	readonly activationId: string | null;
+	readonly unavailableRequiredPublications: readonly {
+		readonly alias: string;
+		readonly activationId: string;
+	}[];
 	readonly history: {
 		readonly blocked: boolean;
 		readonly setup: 'not-run' | 'succeeded' | 'failed';
@@ -83,6 +87,11 @@ export type EnablementBlocker =
 				| 'styles-unavailable'
 				| 'manual-retry'
 				| 'activation-failed';
+	  }
+	| {
+			readonly code: 'required-publication';
+			readonly alias: string;
+			readonly provider: EnablementContextTarget;
 	  }
 	| { readonly code: 'static'; readonly reasons: readonly ManifestRuntimeBlocker[] }
 	| { readonly code: 'required-provider'; readonly provider: EnablementContextTarget };

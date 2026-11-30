@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-**Owner-approved P1–P7; planner-only stage implemented internally.** The planner captures bounded fixture inputs, previews choice and runtime impact, and compares review freshness. It does not save choices or execute the preview. The separate native storage stage is also approved and implemented under [S1–S6](enablement-persistence-review.md). Live coordination and normal application integration still require approval.
+**Owner-approved P1–P7; planner-only stage implemented internally.** The planner captures bounded fixture inputs, previews choice and runtime impact, and compares review freshness. It does not save choices or execute the preview. The separate native storage stage is also approved and implemented under [S1–S6](enablement-persistence-review.md). The [L1–L7 live fixture](enablement-live-review.md) is also approved and implemented for in-process execution with an explicit in-memory source. Native/multi-WebView coordination and normal application integration still require separate approval.
 
 This guide concerns application-owned management, not a new plugin-author API. A saved choice says that a component should be enabled. It does not say that its prerequisites pass or that an instance is running. The internal planner turns supplied choices, selected package declarations and current prerequisites into a reviewable change plan.
 
@@ -26,16 +26,16 @@ These policies are already approved. They are not requests to decide them again.
 
 ## Existing implementation and gaps
 
-| Area                          | Implemented                                                                                                                                                                            | Missing for this layer                                                                                                                                          |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Durable choices               | The Rust registry stores application choices and explicit project overrides. A missing registry override means Inherit. The planner requires explicit fixture coverage.                | A complete production planning snapshot joining durable and live observations. The native coherent read and atomic batch are implemented under S1–S6.           |
-| Default initialization        | Selection initializes missing choices. Initial selection can use manifest defaults; update-added components start disabled. Existing choices survive updates and uninstall.            | Application review and runtime reconciliation. Reinstalling an unconfigured identity still needs the existing first-configuration rules.                        |
-| Single-choice updates         | `EnablementChange` checks installation identity, a selected or staged declaration, and the expected old value.                                                                         | Live consent binding. The new selected-artifact batch uses a shared revision to reject intervening mutations, including changes away and back.                  |
-| Scope and permissions         | The registry stores scope baselines/reviews, permission decisions and denials.                                                                                                         | Application activation enforcement and live native authorization. Stored approval is not an activation credential.                                              |
-| Blocked-activation preference | Automatic/manual policy persistence and stamped updates are implemented separately from `HostSettings`.                                                                                | Distribution, runtime reconciliation and a management toggle.                                                                                                   |
-| Manifest analysis             | Rust validates verified manifests and resolves required/optional compatibility.                                                                                                        | A production owner supplying those results for the exact selected accepted artifacts. Registry declarations alone do not contain the complete dependency graph. |
-| Runtime execution             | The component host orders required activation, checks publication, rolls back failed setup and plans dependent-first removal. The separate planner previews starts/stops and blockers. | Production saved-intent management, execution reconciliation and structured application-level failure observation.                                              |
-| Window/project mapping        | The trusted fixture owns slots, genuine opening references and closure-wide admission.                                                                                                 | Live admission updates. Its catalog, choices and entry bindings are immutable.                                                                                  |
+| Area                          | Implemented                                                                                                                                                                           | Missing for this layer                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Durable choices               | The Rust registry stores application choices and explicit project overrides. A missing registry override means Inherit. The planner requires explicit fixture coverage.               | A complete production planning snapshot joining durable and live observations. The native coherent read and atomic batch are implemented under S1–S6.           |
+| Default initialization        | Selection initializes missing choices. Initial selection can use manifest defaults; update-added components start disabled. Existing choices survive updates and uninstall.           | Production application review and reconciliation. The live fixture requires explicit choices, not default fallback.                                             |
+| Single-choice updates         | `EnablementChange` checks installation identity, a selected or staged declaration, and the expected old value.                                                                        | Live consent binding. The new selected-artifact batch uses a shared revision to reject intervening mutations, including changes away and back.                  |
+| Scope and permissions         | The registry stores scope baselines/reviews, permission decisions and denials.                                                                                                        | Application activation enforcement and live native authorization. Stored approval is not an activation credential.                                              |
+| Blocked-activation preference | Rust persists Automatic/Manual separately from `HostSettings`. The live fake source and coordinator implement policy writes and rechecks in memory.                                   | Production distribution, runtime integration and a persistent management toggle.                                                                                |
+| Manifest analysis             | Rust validates verified manifests and resolves required/optional compatibility.                                                                                                       | A production owner supplying those results for the exact selected accepted artifacts. Registry declarations alone do not contain the complete dependency graph. |
+| Runtime execution             | The host orders required activation and removal, validates publication and reports structured setup. The live fixture reconciles reviewed memory choices with exact-instance history. | Production saved-intent management and durable/live coordination across actual windows.                                                                         |
+| Window/project mapping        | The original manifest fixture retains immutable choices. The separate live fixture updates admission around stable slots and genuine openings.                                        | Native-window lifecycle, complete production acquisition and distributed consent.                                                                               |
 
 Two consistency limits are important:
 
@@ -48,11 +48,11 @@ The existing registry remains the durable choice store. The planner adds no para
 
 ## Approved responsibility boundaries
 
-P1–P7 approve the planner-only implementation and preserve these boundaries. S1–S6 separately approve the implemented storage contract. Live coordination still needs review:
+P1–P7 approve the pure planner. S1–S6 approve the separate implemented storage contract. L1–L7 approve the internal in-process live fixture. These boundaries remain in force:
 
 - A private application planner consumes a captured input and returns data describing impact. It does not import modules, write settings or invoke callbacks.
 - The registry remains authoritative for durable choices and policy records. The internal stamped batch validates selected-artifact choices and saves them in one transaction. It does not certify live consent.
-- An application coordinator would associate those durable records with window owners and genuine project openings. It would reconcile runtime effects after a confirmed save.
+- The internal live coordinator associates an explicit fake source with logical windows and genuine project openings. It reconciles after confirmed memory writes. Connecting real durable records and actual windows remains a separate native integration design.
 - The existing component host remains the execution engine. It does not learn persistence, package-version policy or management consent.
 - Application-owned management UI would display a plan and collect the appropriate consent. A plan object is not a permission grant or native credential.
 
@@ -101,16 +101,11 @@ Under this policy, re-enabling the provider lets eligible blocked consumers retu
 
 The first stage supports comparing a reviewed preview with newly captured inputs. It exposes no executable token and does not commit anything atomically.
 
-For this stage, require the same supplied source association and fixture revision. The test owner must advance that revision whenever any fact used to compute choice or runtime impact changes, including changes away and back. A changed association or revision conservatively requires another preview/review, even if the resulting choice deltas happen to match. Differing planning facts under an unchanged revision are inconsistent input and must be rejected. These checks cannot discover an intervening change if the source supplies neither history nor a changed revision. Native revision ownership remains a later decision.
+For this stage, require the same supplied source association and fixture revision. The test owner must advance that revision whenever any fact used to compute choice or runtime impact changes, including changes away and back. A changed association or revision conservatively requires another preview/review, even if the resulting choice deltas happen to match. Differing planning facts under an unchanged revision are inconsistent input and must be rejected. These checks cannot discover an intervening change if the source supplies neither history nor a changed revision. S1–S6 separately implement native shared revision ownership. The live fixture retains its own fake-source stamp and planning generation; neither is a native stamp.
 
 Selected-project switching is not a planning input for a request already bound to registrations/openings. Diagnostic details that do not affect review or execution eligibility can update separately. Neither event should silently retarget a plan.
 
-Before a later persistence/execution stage, decide:
-
-- Whether a new registry-wide planning revision or finer-grained revisions cover the complete relevant read set.
-- How service replacement invalidates every plan associated with the old service.
-- Which live-window/opening changes alter reviewed impact and require renewed consent.
-- How one atomic registry operation validates and saves all approved choice changes.
+The [native storage guide](enablement-persistence-review.md) defines shared revisions, service-bound stamps and atomic choice batches. The [live fixture guide](enablement-live-review.md#l4-review-freshness-and-action-admission) defines source replacement, live-generation invalidation and reviewed in-process execution. Joining these contracts across actual windows remains part of the separately gated native bridge.
 
 Do not implement a reviewed plan by looping over `set_enablement`. A mid-loop conflict would leave a partially saved plan. Installation revision alone is not enough to validate review freshness.
 
@@ -130,7 +125,7 @@ After a confirmed save, runtime failure should not silently undo durable choices
 
 A provider's failed setup can block a consumer whose callback never ran. Do not report that as the consumer's own activation exception. Conversely, a later prerequisite event must not bypass the failed provider's explicit-retry requirement.
 
-An explicit Retry request targets one window/opening instance, not every healthy instance of the component. Its preview must identify any failed required providers that also need a new attempt. The supplied input must say whether an instance previously stopped at a prerequisite blocker or ran and failed its callback. A manual-retry latch for a resolved blocker is also explicit input; it cannot be inferred from `disabled` or `failed`. First-stage tests supply these facts. Designing their production observation and retention is part of the later coordination stage.
+An explicit Retry request targets one window/opening instance, not every healthy instance of the component. Its preview must identify any failed required providers that also need a new attempt. The supplied input must say whether an instance previously stopped at a prerequisite blocker or ran and failed its callback. A manual-retry latch for a resolved blocker is also explicit input; it cannot be inferred from `disabled` or `failed`. Planner tests supply these facts. The [live fixture](enablement-live-review.md#l3-structured-setup-and-required-publication-observation) derives them from structured host observations. Production acquisition remains separate.
 
 Preview permission and review requirements as blockers. Do not grant permissions, acknowledge scope changes or treat the fixture's null native groups as successful authorization.
 
@@ -138,14 +133,7 @@ Preview permission and review requirements as blockers. Do not grant permissions
 
 **Approved and preserved:** keep the immutable manifest fixture and the default bundled host unchanged in the first stage. Do not recreate window assemblies to apply choices. That would revoke healthy contexts and leases, reset services and potentially discard command-accounting lifetimes.
 
-A later execution design must settle:
-
-- Live slot admission and withdrawal without restarting unrelated components.
-- Optional dependencies whose descriptors captured an unavailable provider at registration time.
-- Cross-window coordination and per-window acknowledgements or failures.
-- Event coalescing outside synchronous host callbacks, cancellation and stale completions.
-- Closure of projects/windows while a reviewed action is pending.
-- Storage and distribution of the installation-wide blocked-activation preference.
+The [approved live fixture](enablement-live-review.md) implements stable slot reservation, compatible optional-provider transitions, exact-instance setup history, coalesced rechecks and departure during pending actions. It preserves the immutable manifest fixture and does not recreate healthy hosts. Its retry policy is stored only in memory. Real-window distribution, native acknowledgements and complete durable/live acquisition remain separate work.
 
 Package-wide toggles also remain outside the first stage. There is no persisted package-enabled mask. Implementing Disable package by setting every component choice to false would violate preservation on re-enable. The mask or alternative composition needs its own reviewed data model.
 
@@ -190,9 +178,11 @@ The test owner supplies **every** field below. There are no implicit defaults. `
 | `instances`     | Exactly one observation per application-component/window pair and project-component/live-opening pair. See the history contract below. Unopened projects have contexts but no runtime observations.                                                                                                                                                         |
 | `retryPolicy`   | Exactly `automatic` or `manual`. This supplies fixture policy; the planner neither persists it nor subscribes to host events.                                                                                                                                                                                                                               |
 
-An instance observation contains its full instance target, `status: 'inactive' | 'active' | 'failed'`, `activationId: string | null`, and `history: { blocked: boolean, setup: 'not-run' | 'succeeded' | 'failed' }`. Active observations require a nonnull activation ID and successful setup. Inactive and failed observations require a null activation ID. The coarse `status` does not determine setup history. The caller separately records prior prerequisite blockage and whether this instance's own setup ran and succeeded or failed. A consumer blocked by its provider's failure is not automatically a consumer setup failure.
+An instance observation contains its full instance target, `status: 'inactive' | 'active' | 'failed'`, `activationId: string | null`, **required** `unavailableRequiredPublications: { alias: string, activationId: string }[]`, and `history: { blocked: boolean, setup: 'not-run' | 'succeeded' | 'failed' }`. Active observations require a nonnull activation ID and successful setup. Inactive and failed observations require a null activation ID. The coarse `status` does not determine setup history. The caller separately records prior prerequisite blockage and whether this instance's own setup ran and succeeded or failed. A consumer blocked by its provider's failure is not automatically a consumer setup failure.
 
-For non-active instances, failed setup creates `activation-failed`. Otherwise, prior blockage with manual policy creates `manual-retry`. Active healthy instances ignore those retry latches. Explicit Retry includes enabled required providers in the same window/opening and bypasses these history latches for the selected closure only. It does not bypass disabled intent, static incompatibility, prerequisite gates, native requirements or styles. The planner does not create or update history; production observation and retention need the later coordination design.
+`unavailableRequiredPublications` is always present, using `[]` when none are missing. Each entry identifies a resolved required dependency alias whose exact compatible provider is active but lacks a required API/command publication. `activationId` belongs to that provider, not the consumer. Capture permits at most 64 unique aliases and validates the provider's exact window/opening and current activation. Unknown, optional, statically invalid, duplicate or stale entries reject. Inactive/failed providers are not publication observations; their absence must not block a valid provider-first cold start. The live owner derives this array from `host.unavailableRequiredPublications(slotId)`, not error strings or source prerequisite claims. This field describes a live provider activation; it is not part of the source's durable prerequisite contexts or setup history. A source-only snapshot with empty `windows` and `instances` has no instance rows to fill. See [private host observation setup](command-dispatcher.md#private-setup-and-publication-observations). Publication loss is included in planning-fact comparison.
+
+For non-active instances, failed setup creates `activation-failed`. Otherwise, prior blockage with manual policy creates `manual-retry`. Active healthy instances ignore those retry latches. Explicit Retry includes enabled required providers in the same window/opening and bypasses these history latches for the selected closure only. It does not bypass disabled intent, static incompatibility, prerequisite gates, native requirements or styles. The planner does not create or update history. The internal live owner records it; production observation and transport remain separately gated.
 
 Capture rejects missing/unknown fields, duplicate identities, invalid references, incomplete coverage and excess bounds. It copies/freezes nested data without freezing caller-owned inputs. It rejects non-plain records, accessors, symbols and sparse/extended arrays. Set-like planner collections are sorted for comparison; supplied catalog ordering remains significant. Descriptor inspection avoids ordinary getters, but is not a sandbox for JavaScript Proxy traps. Do not pass untrusted executable objects to this internal fixture API.
 
@@ -216,7 +206,7 @@ The returned `EnablementPreview` is deeply frozen. Its fields are:
 | `starts`, `stops`   | Instance targets in provider-first start order and dependent-first stop order. No callback runs.                                                                                                                                                                                                                       |
 | `requiresConsent`   | True when additional required-provider choice edits or active required-dependent cascade stops need review. It does not record actual consent or permission acknowledgement.                                                                                                                                           |
 
-`EnablementBlocker` uses `code`. Simple codes are `disabled`, `unconfigured`, `scope-review`, `permission`, `entry-unavailable`, `native-unavailable`, `styles-unavailable`, `manual-retry` and `activation-failed`. A `static` blocker carries the supplied catalog `reasons`. A `required-provider` blocker carries its provider context target. Required blockers propagate to consumers; optional edges neither enable providers nor add required starts or consent. Declared native permissions and styles remain unavailable in this planner even when the supplied prerequisite gates are empty. Adapter/task diagnostics are not planner input fields and must not be converted to invented activation failures.
+`EnablementBlocker` uses `code`. Simple codes are `disabled`, `unconfigured`, `scope-review`, `permission`, `entry-unavailable`, `native-unavailable`, `styles-unavailable`, `manual-retry` and `activation-failed`. A `static` blocker carries the supplied catalog `reasons`. A `required-provider` blocker carries its provider context target. A `required-publication` blocker carries `alias` and `provider`, also a provider context target. It is instance-specific and cannot be bypassed by Retry. It can stop a consumer while leaving its healthy provider active. Required blockers propagate to consumers; optional edges neither enable providers nor add required starts or consent. Declared native permissions and styles remain unavailable in this planner even when the supplied prerequisite gates are empty. Adapter/task diagnostics are not planner input fields and must not be converted to invented activation failures.
 
 ## Review provenance and revisions
 
@@ -224,7 +214,7 @@ Call `originalPlanner.compare(issuedPreview, currentPlanner)` with the **origina
 
 The comparison returns `{ status, reason, preview }`. `status` is `unchanged` or `review-required`. `reason` is `same-input`, `association-changed` or `revision-changed`. `preview` is newly computed against the current captured input. A changed association requires review even if its revision restarts at zero. Within one association, a lower revision throws. A higher revision requires review even when final values match, including a recorded change away and back. Equal revisions with differing planning facts throw rather than claiming freshness. A now-invalid request, such as Retry for a closed opening, also throws during recapture.
 
-The fixture owner must advance revision for every planning-relevant change. This includes artifacts, full versions/fingerprints, declarations, choices, prerequisites, registrations/openings, runtime status/activation identity/history and retry policy. Package/component display names and descriptions, and project/window names, are excluded from planning-fact comparison. A presentation-only update can therefore return `unchanged` with refreshed labels. Catalog ordering is retained and compared. Selected-project UI state is not an input and cannot retarget a request.
+The fixture owner must advance revision for every planning-relevant change. This includes artifacts, full versions/fingerprints, declarations, choices, prerequisites, registrations/openings, runtime status/activation identity/history, unavailable required publications and retry policy. Package/component display names and descriptions, and project/window names, are excluded from planning-fact comparison. A presentation-only update can therefore return `unchanged` with refreshed labels. Catalog ordering is retained and compared. Selected-project UI state is not an input and cannot retarget a request.
 
 These checks cannot detect hidden intervening changes if the supplier neither advances revision nor supplies their history. Fixture association/revision values are not registry installation revisions or native service credentials. Comparison neither commits a plan nor closes the race between review and a future save/execution operation.
 
@@ -274,26 +264,26 @@ If Lexicon is application-scoped instead, the preview proposes an application-wi
 
 Index is an application component. Required consumers are active in project A and project B across two windows.
 
-The preview shows the Index choice change and all affected active consumers. After consent and a future confirmed save, each host must stop consumers before its Index instance. Under P3, the consumers keep their enabled choices and become blocked. A project that is not open keeps its choice too; it will remain blocked when opened while Index is disabled.
+The preview shows the Index choice change and all affected active consumers. After consent and a confirmed save, each host must stop consumers before its Index instance. Under P3, the consumers keep their enabled choices and become blocked. A project that is not open keeps its choice too; it will remain blocked when opened while Index is disabled.
 
 No required dependent may keep running merely because it is not in the currently selected project.
 
-### Failure after a future confirmed save
+### Failure after a confirmed save
 
 The user approves enabling Grammar and Lexicon. The durable choices are saved, but Lexicon throws during activation.
 
 Lexicon is failed in that host/opening. Grammar is blocked by its failed requirement; its callback need not have run. Saved choices remain Enabled. Unrelated healthy components continue. An unrelated settings event must not retry Lexicon automatically. The owner must explicitly retry the failed activation. A choice-change request alone does not clear failed setup history.
 
-The planning-only first stage describes this distinction. It does not implement the save or execution sequence.
+The pure planner describes this distinction without executing it. The separate live fixture implements it for memory writes and logical windows. A production durable save/execution sequence remains unimplemented.
 
 ## Delivery stages and remaining approval gates
 
 1. **Planner and review comparison — approved and implemented internally:** capture/copy inputs; resolve effective choices; compose required enablement and dependent-stop impact; report blockers and compare freshness. No writes, callbacks, public SDK exports or default-app changes.
 2. **Registry consistency and policy persistence — approved and implemented internally:** [S1–S6](enablement-persistence-review.md) provide a bounded coherent durable read, service-bound revisions, atomic selected-artifact choice batches, retry-policy persistence, schema-3 migration and write-outcome rules. Local native and unit validation passed. Packaged schema-3 campaigns remain unverified. This does not certify live runtime impact or connect the planner to Rust.
-3. **Opt-in live coordination and controls:** approve admission changes, window/project association, reconciliation, UI review and setting distribution. Prove save/execution separation and failure recovery with the existing host.
+3. **Opt-in live coordination — 3A approved and implemented internally:** [L1–L7](enablement-live-review.md) define an in-process execution fixture with an explicit fake source, stable structural slots, structured setup/publication observation, exact-instance Retry history, reviewed reconciliation and bounded action ownership. The [browser fixture](enablement-live-review.md#browser-fixture-and-preservation-scope) implements controls and preservation checks with a synthetic graph and two logical owners in one page. It uses independent real workspace registries and activation-independent document/history state, not the full singleton workbench or real native windows. Core review corrections are complete. Final local focused tests, full unit pipeline, repeated live browser tests, fixture Svelte checking and repository lint passed. The existing whole-app typecheck limitation remains separate. Native/multi-WebView integration remains a separately reviewed, unimplemented 3B slice.
 4. **Normal application migration:** review startup ownership and integration separately. External loading and native authorization remain behind their existing gates.
 
-Approval and implementation of the first two stages do not approve stages 3–4 or settle their open data, API and lifecycle choices.
+Approval of the planner, native storage and bounded 3A fixture does not approve the 3B bridge or stage-4 migration. Those still need data, API, transport and lifecycle decisions.
 
 ## First-stage test coverage
 

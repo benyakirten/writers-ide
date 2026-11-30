@@ -244,6 +244,21 @@ pnpm exec vitest run src/lib/plugins/application-command-resource-settings.svelt
 
 The package suite includes coordinator/client, reservation and dispatcher tests. The application tests cover opt-in injection, initial admission, updates, lowered limits, unfinished cancellation, disconnects, explicit reattachment and disposal. Neither fake delivery nor browser unit tests validate production multi-window IPC. The Rust coordinator has separate real-worker tests. Internal lifecycle observation, live-store invalidation and the native settings validity watcher are implemented. The separate application-integration fixture now adds frontend transport and native window notifications. Production IPC/window integration remains absent. Production saved-settings loading, IPC, startup, UI, default bundled-host migration, external loading and publication remain separately gated. See the [cumulative validation record](docs/plugins/change-log.md#resource-settings-persistence-and-distribution) for results and outstanding checks.
 
+### Internal live enablement checks
+
+The [live enablement guide](docs/plugins/enablement-live-review.md#internal-caller-setup-and-inputs) documents the owner-approved internal in-process fixture. Its source requires a valid complete planner snapshot with empty `windows` and `instances`; the coordinator supplies live observations. Use Node 26 on `PATH` and run from the repository root:
+
+```sh
+pnpm exec vitest run src/lib/plugins/enablement-live.test.ts src/lib/plugins/enablement-planner.test.ts src/lib/plugins/enablement-planner-snapshot.test.ts
+pnpm --filter @writers-ide/plugins test
+pnpm --filter @writers-ide/plugins check
+pnpm test:enablement-live:build
+pnpm test:enablement-live
+pnpm test:enablement-live --project=webkit
+```
+
+The core suite's real catalog handoff needs the [locked Rust producer dependencies](docs/plugins/manifest-runtime-plan.md#setup-and-validation-commands). The separate [browser fixture](e2e/fixtures/enablement-live/README.md) uses a synthetic graph, two logical owners in one page, real hosts with independent injected workspace registries, and activation-independent ProseMirror document/history state. The build command builds only that fixture. The browser command builds, serves and tests it in Chromium and WebKit through `playwright.enablement-live.config.ts`. Run it explicitly with its dedicated server. The default `playwright.config.ts` excludes `plugin-enablement-live.test.ts`; run the dedicated command alongside app e2e. Browser checks do not establish full singleton-workbench integration, Rust persistence, native IPC or multi-WebView behavior. See the [cumulative validation record](docs/plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for final local focused, full-unit-pipeline and browser results, plus the existing whole-app typecheck limitation.
+
 ### Isolated application-integration fixture
 
 The [prototype README](prototypes/application-integration/README.md) documents the approved, implemented fixture and its limits. It does not use normal app data or change production startup, CSP, capabilities or the default host. Use Node 26 on `PATH`. Run these commands from the repository root:

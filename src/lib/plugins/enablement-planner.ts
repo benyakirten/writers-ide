@@ -346,6 +346,20 @@ function planInstances(
 	for (const instance of instances.values()) {
 		const observed = instance.preview.observed;
 		const blockers = [...instance.preview.blockers];
+		const context = contexts.get(contextKey(observed))!;
+		for (const publication of observed.unavailableRequiredPublications) {
+			const edge = context.component.dependencies.find(
+				(value) => value.alias === publication.alias,
+			)!;
+			const provider = instance.required.find(
+				(value) => componentKey(value.preview) === componentKey(edge.provider),
+			)!;
+			blockers.push({
+				code: 'required-publication',
+				alias: publication.alias,
+				provider: contexts.get(contextKey(provider.preview))!.target,
+			});
+		}
 		if (observed.status !== 'active' && !explicit.has(instance)) {
 			if (observed.history.setup === 'failed') {
 				blockers.push({ code: 'activation-failed' });

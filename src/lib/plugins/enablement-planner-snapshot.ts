@@ -171,13 +171,29 @@ function prerequisite(value: unknown): EnablementSnapshot['prerequisites'][numbe
 	);
 	return { ...context(row), blockers: sortedUnique(blockers, (value) => value) };
 }
+function unavailablePublication(
+	value: unknown,
+): EnablementSnapshot['instances'][number]['unavailableRequiredPublications'][number] {
+	const row = object(value, ['alias', 'activationId']);
+	return { alias: text(row.alias), activationId: text(row.activationId) };
+}
 function observation(value: unknown): EnablementSnapshot['instances'][number] {
-	const row = object(value, [...instanceFields, 'status', 'activationId', 'history']);
+	const row = object(value, [
+		...instanceFields,
+		'status',
+		'activationId',
+		'unavailableRequiredPublications',
+		'history',
+	]);
 	const history = object(row.history, ['blocked', 'setup']);
 	const result: EnablementSnapshot['instances'][number] = {
 		...instance(row),
 		status: choice(row.status, ['inactive', 'active', 'failed']),
 		activationId: nullableId(row.activationId),
+		unavailableRequiredPublications: sortedUnique(
+			array(row.unavailableRequiredPublications, 64, unavailablePublication),
+			(value) => value.alias,
+		),
 		history: {
 			blocked: boolean(history.blocked),
 			setup: choice(history.setup, ['not-run', 'succeeded', 'failed']),
@@ -330,6 +346,39 @@ export function captureEnablementSnapshot(
 	}
 	coverage(result.prerequisites, contexts, contextKey);
 	coverage(result.instances, instances, instanceKey);
+	const observationEntries = result.instances.map((value) => [instanceKey(value), value] as const);
+	const observations = new Map(observationEntries);
+	for (const observed of result.instances) {
+		const component = components.get(componentKey(observed))!;
+		const resolved = catalog.resolution.components.find(
+			(value) => componentKey(value) === componentKey(observed),
+		)!;
+		for (const publication of observed.unavailableRequiredPublications) {
+			const edge = component.dependencies.find((value) => value.alias === publication.alias);
+			const resolution = resolved.dependencies.find((value) => value.alias === publication.alias);
+			if (
+				!edge ||
+				edge.optional ||
+				!resolution ||
+				resolution.issues.length !== 0 ||
+				(resolution.binding !== 'same-window' && resolution.binding !== 'same-project-opening')
+			) {
+				fail('unavailable publication requires a resolved required dependency alias');
+			}
+			const sameWindow = resolution.binding === 'same-window';
+			const provider = observations.get(
+				instanceKey({
+					...edge.provider,
+					projectId: sameWindow ? null : observed.projectId,
+					windowId: observed.windowId,
+					openingId: sameWindow ? null : observed.openingId,
+				}),
+			);
+			if (provider?.status !== 'active' || provider.activationId !== publication.activationId) {
+				fail('unavailable publication requires the exact active provider activation');
+			}
+		}
+	}
 	for (const window of result.windows) {
 		const slots = result.instances.filter((value) => value.windowId === window.id);
 		if (slots.length > limits.slotsPerWindow) {
