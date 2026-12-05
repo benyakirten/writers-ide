@@ -650,6 +650,181 @@ fn refresh_cannot_hot_replace_the_fixed_registration_population() {
     });
 }
 #[test]
+fn full_ordinary_budget_preserves_renewal_and_stop_capacity() {
+    run(async {
+        let f = Fixture::start().await;
+        let (session, attachment) = f.member("w", false);
+        let retained = EnablementBroker::retained(&f.broker.lock()).unwrap();
+        let budget = f.broker.reserve_work(NORMAL_CAP - retained).unwrap();
+        assert!(f.broker.reserve_work(1).is_err());
+        assert_eq!(
+            EnablementBroker::retained(&f.broker.lock()).unwrap(),
+            NORMAL_CAP
+        );
+        let payload = json!({"version":1,"session":session,"service":f.broker.service,"operation":{"kind":"renew","attachment":attachment,"challenge":"12345678-1234-1234-1234-123456789abc"}}).to_string();
+        let renewed = f.broker.request("w", &payload, None).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&renewed).unwrap()["valid"],
+            true
+        );
+        assert_eq!(
+            EnablementBroker::retained(&f.broker.lock()).unwrap(),
+            NORMAL_CAP
+        );
+        f.broker.stop_admission();
+        assert!(f.broker.lock().stopping);
+        assert!(!f.broker.lock().members["w"].available);
+        drop(budget);
+        assert_eq!(f.broker.lock().reserved.load(Ordering::Acquire), 0);
+        f.stop().await;
+    });
+}
+
+#[test]
+fn oversized_observation_growth_keeps_the_last_facts_and_closes_admission() {
+    run(async {
+        let f = Fixture::start().await;
+        let (session, attachment) = f.member("w", false);
+        let before = f.broker.lock().members["w"].observation.clone().unwrap();
+        let observation = f.observation("w", 2);
+        let bytes = protocol::encoded_len(&observation, OBSERVATION_CAP).unwrap();
+        let retained = EnablementBroker::retained(&f.broker.lock()).unwrap();
+        let budget = f
+            .broker
+            .reserve_work(NORMAL_CAP - retained - bytes + 1)
+            .unwrap();
+        let error = f
+            .broker
+            .participant(
+                "w",
+                &session,
+                Operation::Observe {
+                    attachment,
+                    observation,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error["code"], "encoded-budget");
+        {
+            let state = f.broker.lock();
+            let member = &state.members["w"];
+            assert!(Arc::ptr_eq(member.observation.as_ref().unwrap(), &before));
+            assert!(member.observation_fault);
+            assert!(!member.available);
+        }
+        drop(budget);
+        f.stop().await;
+    });
+}
+
+#[test]
+fn full_budget_refuses_confirmation_without_consuming_sequence_or_writing() {
+    run(async {
+        let f = Fixture::start().await;
+        f.member("w", true);
+        let review = f.review().await;
+        let before = f.session.handle.read_enablement().await.unwrap();
+        let retained = EnablementBroker::retained(&f.broker.lock()).unwrap();
+        let budget = f.broker.reserve_work(NORMAL_CAP - retained).unwrap();
+        let error = f
+            .broker
+            .confirm(
+                "manager",
+                &f.manager,
+                review["review"].as_str().unwrap(),
+                "1",
+                true,
+                "budget-refusal",
+            )
+            .unwrap_err();
+        assert_eq!(error["code"], "encoded-budget");
+        {
+            let state = f.broker.lock();
+            assert!(state.lane.is_none());
+            assert_eq!(state.manager_highwater[&f.manager], 0);
+            assert!(state.receipts.is_empty());
+        }
+        drop(budget);
+        let after = f.session.handle.read_enablement().await.unwrap();
+        assert!(before.stamp.same_provenance(&after.stamp));
+        f.stop().await;
+    });
+}
+
+#[test]
+fn report_budget_exhaustion_preserves_saved_receipt_and_terminates_unfinished() {
+    run(async {
+        let f = Fixture::start().await;
+        let (session, attachment) = f.member("w", true);
+        let request = json!({"kind":"application-choice","component":{"packageId":enablement_catalog::PACKAGE_ID,"componentId":"provider"},"choice":"enabled"});
+        let raw = f
+            .broker
+            .begin_review("manager", &f.manager, request, None)
+            .await
+            .unwrap();
+        let review: Value = serde_json::from_str(&raw).unwrap();
+        let pending = f
+            .broker
+            .confirm(
+                "manager",
+                &f.manager,
+                review["review"].as_str().unwrap(),
+                "1",
+                true,
+                "saved-budget-fallback",
+            )
+            .unwrap();
+        progress(|| {
+            f.broker.lock().members["w"]
+                .prepared
+                .as_ref()
+                .is_some_and(|p| p.dispatched)
+        })
+        .await;
+        let report = report(&f);
+        let (source, revision, retained) = {
+            let state = f.broker.lock();
+            assert_eq!(state.receipts[0].durable["kind"], "saved");
+            (
+                state.generation.to_string(),
+                state.revision.clone(),
+                EnablementBroker::retained(&state).unwrap(),
+            )
+        };
+        let budget = f.broker.reserve_work(NORMAL_CAP - retained).unwrap();
+        let error = f
+            .broker
+            .participant(
+                "w",
+                &session,
+                Operation::Applied {
+                    attachment,
+                    action: pending["action"].as_str().unwrap().into(),
+                    sequence: "1".into(),
+                    source,
+                    revision,
+                    report,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error["code"], "encoded-budget");
+        progress(|| f.broker.lock().receipts[0].completed.is_some()).await;
+        {
+            let state = f.broker.lock();
+            assert_eq!(state.receipts[0].durable["kind"], "saved");
+            assert_eq!(state.receipts[0].admission, "admitted");
+            assert_eq!(
+                state.receipts[0].runtime["members"]["w"]["kind"],
+                "unfinished"
+            );
+            assert!(EnablementBroker::retained(&state).unwrap() <= TOTAL_CAP);
+        }
+        drop(budget);
+        f.stop().await;
+    });
+}
+
+#[test]
 fn typed_uncertainty_does_not_change_when_the_service_later_becomes_invalid() {
     use super::super::operations::native_outcome;
     use crate::plugin_registry::RegistryError;

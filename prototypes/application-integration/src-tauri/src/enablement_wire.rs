@@ -195,6 +195,28 @@ pub(crate) fn next(value: i64) -> Reply<i64> {
         .ok_or_else(|| fail("counter-exhausted"))
 }
 
+pub(crate) fn encoded_len<T: Serialize>(value: &T, cap: usize) -> Reply<usize> {
+    struct Counter {
+        bytes: usize,
+        cap: usize,
+    }
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.cap.saturating_sub(self.bytes) {
+                return Err(std::io::Error::other("encoded limit"));
+            }
+            self.bytes += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter { bytes: 0, cap };
+    serde_json::to_writer(&mut counter, value).map_err(|_| fail("encoded-limit"))?;
+    Ok(counter.bytes)
+}
+
 // A bounded writer stops serialization, rather than checking an unbounded allocation afterward.
 pub(crate) fn encode<T: Serialize>(value: &T, cap: usize) -> Reply<String> {
     struct Output {
@@ -221,7 +243,31 @@ pub(crate) fn encode<T: Serialize>(value: &T, cap: usize) -> Reply<String> {
     String::from_utf8(output.bytes).map_err(|_| fail("invalid-message"))
 }
 
-pub(crate) fn parse(raw: &str) -> Reply<Request> {
+pub(crate) fn essential(raw: &str) -> Reply<bool> {
+    if raw.len() > OBSERVATION_CAP || !raw.trim_start().starts_with('{') {
+        return Err(fail("encoded-limit"));
+    }
+    if raw.len() > CONTROL_CAP {
+        return Ok(false);
+    }
+    #[derive(Deserialize)]
+    struct Class {
+        operation: ClassOperation,
+    }
+    #[derive(Deserialize)]
+    struct ClassOperation {
+        kind: String,
+    }
+    // Only a control-sized header is inspected before reserving the DTO budget.
+    // Large data messages do not run the graph preflight until after reservation.
+    let class: Class = serde_json::from_str(raw).map_err(|_| fail("invalid-message"))?;
+    Ok(matches!(
+        class.operation.kind.as_str(),
+        "renew" | "prepareAck" | "statusAck" | "retireAck" | "release" | "openingUpdate"
+    ))
+}
+
+fn preflight(raw: &str) -> Reply<String> {
     if raw.len() > OBSERVATION_CAP || !raw.trim_start().starts_with('{') {
         return Err(fail("encoded-limit"));
     }
@@ -249,6 +295,11 @@ pub(crate) fn parse(raw: &str) -> Reply<Request> {
     if raw.len() > cap {
         return Err(fail("encoded-limit"));
     }
+    Ok(class.operation.kind)
+}
+
+pub(crate) fn parse(raw: &str) -> Reply<Request> {
+    preflight(raw)?;
     let request: Request = serde_json::from_str(raw).map_err(|_| fail("invalid-message"))?;
     if request.version != 1 || request.session.len() > 256 {
         return Err(fail("invalid-message"));
@@ -333,6 +384,16 @@ mod bounded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn counting_serialization_matches_escaped_utf8_at_the_exact_cap() {
+        for text in ["", "plain", "é\\\"\n\u{0000}", "\\\\\\\\"] {
+            let value = serde_json::json!({"payload":text.repeat(100)});
+            let encoded = encode(&value, CONTROL_CAP).unwrap();
+            assert_eq!(encoded_len(&value, encoded.len()).unwrap(), encoded.len());
+            assert!(encoded_len(&value, encoded.len() - 1).is_err());
+        }
+    }
+
     #[test]
     fn rejects_duplicates_unknown_roles_and_noncanonical_counters() {
         for raw in [

@@ -92,6 +92,11 @@ impl Fixture {
     }
     async fn stop(self) {
         self.broker.shutdown().await;
+        {
+            let state = self.broker.lock();
+            assert_eq!(state.reserved.load(std::sync::atomic::Ordering::Acquire), 0);
+            assert!(EnablementBroker::retained(&state).unwrap() <= TOTAL_CAP);
+        }
         self.settings.shutdown().await;
         self.session.owner.shutdown().await.unwrap();
     }
@@ -539,14 +544,15 @@ fn member_cap_and_encoded_reservation_refuse_without_leaking_lane() {
         f.member("b", false);
         f.broker.authority.register("c", Role::Workspace).unwrap();
         assert!(f.broker.register("c").is_err());
-        f.broker.lock().reserved = TOTAL_CAP;
+        let retained = EnablementBroker::retained(&f.broker.lock()).unwrap();
+        let budget = f.broker.reserve_work(NORMAL_CAP - retained).unwrap();
         assert!(f
             .broker
             .begin_review("manager", &f.manager, json!({"kind":"recheck"}), None)
             .await
             .is_err());
         assert!(f.broker.lock().lane.is_none());
-        f.broker.lock().reserved = 0;
+        drop(budget);
         f.stop().await;
     });
 }

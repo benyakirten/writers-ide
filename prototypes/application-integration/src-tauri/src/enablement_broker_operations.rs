@@ -7,6 +7,8 @@ struct OwnedTask {
     broker: Arc<EnablementBroker>,
     action: String,
     finished: bool,
+    budget: Option<WorkBudget>,
+    review: Option<Arc<Review>>,
 }
 impl OwnedTask {
     fn finish(mut self) {
@@ -36,10 +38,11 @@ impl Drop for OwnedTask {
             }
             self.broker.finish_action(&self.action, Some(json!({"kind":if admitted {"completion-outcome-unknown"} else {"not-admitted"}})), "unfinished");
         }
+        drop(self.review.take());
+        drop(self.budget.take());
         let mut state = self.broker.lock();
         if state.lane.as_deref() == Some(&self.action) {
             state.lane = None;
-            state.reserved = 0;
             let now = Instant::now();
             let source = state.generation.to_string();
             let revision = state.revision.clone();
@@ -58,6 +61,25 @@ impl Drop for OwnedTask {
         self.broker.changed.notify_waiters();
     }
 }
+pub(super) struct WorkBudget {
+    counter: Arc<std::sync::atomic::AtomicUsize>,
+    bytes: usize,
+}
+impl WorkBudget {
+    fn shrink(&mut self, bytes: usize) {
+        assert!(bytes <= self.bytes);
+        self.counter
+            .fetch_sub(self.bytes - bytes, std::sync::atomic::Ordering::AcqRel);
+        self.bytes = bytes;
+    }
+}
+impl Drop for WorkBudget {
+    fn drop(&mut self) {
+        self.counter
+            .fetch_sub(self.bytes, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 pub(super) struct ResponseBudget<'a> {
     broker: &'a EnablementBroker,
     bytes: usize,
@@ -79,7 +101,7 @@ impl EnablementBroker {
         key: Option<(String, String)>,
     ) -> Reply<ResponseBudget<'_>> {
         let mut state = self.lock();
-        if bytes > 0 && Self::retained(&state)?.saturating_add(bytes) > TOTAL_CAP {
+        if bytes > 0 && Self::retained(&state)?.saturating_add(bytes) > NORMAL_CAP {
             return Err(fail("encoded-budget"));
         }
         if key.as_ref().is_some_and(|key| state.waiters.contains(key)) {
@@ -93,6 +115,27 @@ impl EnablementBroker {
             broker: self,
             bytes,
             key,
+        })
+    }
+    pub(super) fn reserve_emergency(
+        &self,
+        bytes: usize,
+        outbound: bool,
+    ) -> Reply<ResponseBudget<'_>> {
+        let mut state = self.lock();
+        let cap = if outbound {
+            TOTAL_CAP
+        } else {
+            TOTAL_CAP - 64 * 1024
+        };
+        if Self::retained(&state)?.saturating_add(bytes) > cap {
+            return Err(fail("encoded-budget"));
+        }
+        state.transport_reserved += bytes;
+        Ok(ResponseBudget {
+            broker: self,
+            bytes,
+            key: None,
         })
     }
     fn preview_plan(
@@ -121,8 +164,8 @@ impl EnablementBroker {
         capture: &CapturedCatalog,
         expected: Option<&EnablementStamp>,
     ) -> Reply<()> {
-        protocol::encode(&capture.planning["catalog"], 2 * 1024 * 1024)?;
-        protocol::encode(&capture.planning, 4 * 1024 * 1024)?;
+        protocol::encoded_len(&capture.planning["catalog"], 2 * 1024 * 1024)?;
+        protocol::encoded_len(&capture.planning, 4 * 1024 * 1024)?;
         let compatible = {
             let state = self.lock();
             capture.catalog_id == state.catalog.catalog_id
@@ -163,7 +206,6 @@ impl EnablementBroker {
             if state.receipts.len() >= 32 {
                 let Some(index) = state.receipts.iter().position(|r| r.completed.is_some()) else {
                     state.lane = None;
-                    state.reserved = 0;
                     state.tasks -= 1;
                     return;
                 };
@@ -189,6 +231,8 @@ impl EnablementBroker {
             broker: broker.clone(),
             action: action.clone(),
             finished: false,
+            budget: None,
+            review: None,
         };
         self.runtime.spawn(async move {
             let outcome = broker.automatic_capture(&action, inputs.0, inputs.1).await;
@@ -208,21 +252,17 @@ impl EnablementBroker {
         members: BTreeMap<String, (String, String, i64)>,
         generation: i64,
     ) -> Reply<()> {
-        let capture = self
-            .bounded(
-                async {
-                    enablement_catalog::capture(&self.registry)
-                        .await
-                        .map(Arc::new)
-                        .map_err(|_| fail("capture-failed"))
-                },
-                Instant::now() + PREPARE_TTL,
-            )
+        let (capture, _capture_budget) = self
+            .bounded(self.capture_reserved(), Instant::now() + PREPARE_TTL)
             .await?;
         self.validate_catalog_refresh(&capture, None)?;
-        let snapshot = self.snapshot(&capture, &members, generation)?;
+        let (snapshot, snapshot_budget) = self.snapshot(&capture, &members, generation)?;
         let request = json!({"kind":"recheck"});
+        let mut planning_budget = self.planning_budget(&snapshot)?;
         let plan = Self::preview_plan(&snapshot, &request, None)?;
+        drop(snapshot);
+        drop(snapshot_budget);
+        planning_budget.shrink(protocol::encoded_len(&plan, 1024 * 1024)? + CONTROL_CAP * 16);
         if !capture
             .durable
             .stamp
@@ -243,42 +283,95 @@ impl EnablementBroker {
         };
         self.prepare_execute("", action, &review).await
     }
-    fn retained(state: &BrokerState) -> Reply<usize> {
-        // CapturedCatalog retains both its public planning Value and the mapping's
-        // owned planning Value. They are distinct allocations, not Arc aliases.
-        let mut bytes = 2 * protocol::encode(&state.catalog.planning, 4 * 1024 * 1024)?.len();
+    fn review_bytes(review: &Review) -> Reply<usize> {
+        Ok(
+            2 * protocol::encoded_len(&review.capture.planning, 4 * 1024 * 1024)?
+                + protocol::encoded_len(&review.plan, 1024 * 1024)?
+                + protocol::encoded_len(&review.request, CONTROL_CAP)?
+                + protocol::encoded_len(&review.members, CONTROL_CAP * 4)?
+                + CONTROL_CAP,
+        )
+    }
+    pub(super) fn retained(state: &BrokerState) -> Reply<usize> {
+        // Separate projection allocations count separately. Shared Arc references
+        // may be conservatively charged again; they never receive a byte discount.
+        let mut bytes =
+            2 * protocol::encoded_len(&state.catalog.planning, 4 * 1024 * 1024)? + CONTROL_CAP * 4;
         for member in state.members.values() {
+            bytes += CONTROL_CAP * 4; // bounded document, attachment and opening metadata
             if let Some(observation) = &member.observation {
-                bytes = bytes
-                    .checked_add(protocol::encode(&**observation, OBSERVATION_CAP)?.len())
-                    .ok_or_else(|| fail("encoded-limit"))?;
+                bytes += protocol::encoded_len(&**observation, OBSERVATION_CAP)?;
             }
-            if let Some(p) = member.prepared.as_ref().filter(|_| state.reserved == 0) {
-                bytes += protocol::encode(&p.targets, 1024 * 1024)?.len();
+            if let Some(p) = &member.prepared {
+                bytes += protocol::encoded_len(&p.targets, 1024 * 1024)? + CONTROL_CAP;
                 if let Some(report) = &p.applied {
-                    bytes += protocol::encode(report, RESULT_CAP)?.len();
+                    bytes += protocol::encoded_len(report, RESULT_CAP)?;
                 }
             }
         }
         if let Some(review) = &state.review {
-            bytes += protocol::encode(&review.plan, 1024 * 1024)?.len();
-            bytes += 2 * protocol::encode(&review.capture.planning, 4 * 1024 * 1024)?.len();
+            bytes += Self::review_bytes(review)?;
         }
+        // Reserve terminal/fallback capacity even while the write is pending.
+        // Later report construction cannot take this capacity from another receipt.
         for receipt in &state.receipts {
-            bytes += receipt.payload.len() + protocol::encode(&receipt.value(), RESULT_CAP)?.len();
+            bytes += receipt.payload.len() + RESULT_CAP + CONTROL_CAP;
         }
-        Ok(bytes + state.reserved + state.transport_reserved)
+        Ok(bytes
+            + state.reserved.load(std::sync::atomic::Ordering::Acquire)
+            + state.transport_reserved)
+    }
+    fn reserve_work_locked(&self, state: &BrokerState, bytes: usize) -> Reply<WorkBudget> {
+        if Self::retained(state)?.saturating_add(bytes) > NORMAL_CAP {
+            return Err(fail("encoded-budget"));
+        }
+        state
+            .reserved
+            .fetch_add(bytes, std::sync::atomic::Ordering::AcqRel);
+        Ok(WorkBudget {
+            counter: state.reserved.clone(),
+            bytes,
+        })
+    }
+    pub(super) fn reserve_work(&self, bytes: usize) -> Reply<WorkBudget> {
+        self.reserve_work_locked(&self.lock(), bytes)
+    }
+    async fn capture_reserved(&self) -> Reply<(Arc<CapturedCatalog>, WorkBudget)> {
+        let mut budget = self.reserve_work(CAPTURE_CAP)?;
+        let capture = enablement_catalog::capture(&self.registry)
+            .await
+            .map_err(|_| fail("capture-failed"))?;
+        budget.shrink(2 * protocol::encoded_len(&capture.planning, 4 * 1024 * 1024)?);
+        Ok((Arc::new(capture), budget))
+    }
+    fn adopt_catalog(
+        state: &mut BrokerState,
+        catalog: Arc<CapturedCatalog>,
+        mut budget: WorkBudget,
+    ) {
+        // Transfer the same immutable allocation from task reservation to state
+        // accounting under the broker lock. There is no uncharged handoff window.
+        budget.shrink(0);
+        state.catalog = catalog;
+    }
+    fn planning_budget(&self, snapshot: &Value) -> Reply<WorkBudget> {
+        // Includes the planner's normalized copy, per-context/instance copies,
+        // escaped identity keys and output construction. The bounded graph has
+        // at most 32 contexts/instances; 512 copies is a conservative workspace
+        // ceiling, not an expansion of the accepted capture or review wire caps.
+        let bytes = protocol::encoded_len(snapshot, CAPTURE_CAP)?;
+        self.reserve_work(bytes.saturating_mul(512).saturating_add(2 * 1024 * 1024))
     }
     fn reserve_lane(&self, state: &mut BrokerState, id: &str) -> Reply<()> {
         self.usable(state)?;
         if state.lane.is_some() {
             return Err(fail("busy"));
         }
-        if Self::retained(state)? + ACTION_RESERVATION > TOTAL_CAP {
+        if Self::retained(state)? + RESULT_CAP + 2 * CONTROL_CAP > NORMAL_CAP {
             return Err(fail("encoded-budget"));
         }
         state.lane = Some(id.into());
-        state.reserved = ACTION_RESERVATION;
+
         state.tasks += 1;
         Ok(())
     }
@@ -370,12 +463,13 @@ impl EnablementBroker {
         capture: &CapturedCatalog,
         expected: &BTreeMap<String, (String, String, i64)>,
         generation: i64,
-    ) -> Reply<Value> {
+    ) -> Reply<(Value, WorkBudget)> {
         let state = self.lock();
         self.usable(&state)?;
         if state.generation != generation || Self::complete_members(&state)? != *expected {
             return Err(fail("capture-changed"));
         }
+        let mut budget = self.reserve_work_locked(&state, CAPTURE_CAP)?;
         let mut snapshot = capture.planning.clone();
         // The reference planner's source revision is a safe numeric fixture field,
         // not a native revision codec. Encode all native provenance in its opaque
@@ -407,10 +501,10 @@ impl EnablementBroker {
             windows.push(json!({"id":label,"name":label,"openings":openings}));
             instances.extend(observation.instances.iter().cloned());
         }
-        snapshot["windows"] = json!(windows);
-        snapshot["instances"] = json!(instances);
-        protocol::encode(&snapshot, CAPTURE_CAP)?;
-        Ok(snapshot)
+        snapshot["windows"] = Value::Array(windows);
+        snapshot["instances"] = Value::Array(instances);
+        budget.shrink(protocol::encoded_len(&snapshot, CAPTURE_CAP)?);
+        Ok((snapshot, budget))
     }
     pub(super) async fn begin_review(
         self: &Arc<Self>,
@@ -440,6 +534,8 @@ impl EnablementBroker {
             broker: broker.clone(),
             action: id.clone(),
             finished: false,
+            budget: None,
+            review: None,
         };
         tokio::spawn(async move {
             let work = broker.capture_review(
@@ -461,7 +557,6 @@ impl EnablementBroker {
                 let mut state = broker.lock();
                 if state.lane.as_deref() == Some(&id) {
                     state.lane = None;
-                    state.reserved = 0;
                 }
             }
             let _ = send.send(result);
@@ -479,14 +574,13 @@ impl EnablementBroker {
         provenance: (BTreeMap<String, (String, String, i64)>, i64),
     ) -> Reply<String> {
         let (members, generation) = provenance;
-        let capture = Arc::new(
-            enablement_catalog::capture(&self.registry)
-                .await
-                .map_err(|_| fail("capture-failed"))?,
-        );
+        let (capture, _capture_budget) = self.capture_reserved().await?;
         self.validate_catalog_refresh(&capture, None)?;
-        let snapshot = self.snapshot(&capture, &members, generation)?;
+        let (snapshot, snapshot_budget) = self.snapshot(&capture, &members, generation)?;
+        let _planning_budget = self.planning_budget(&snapshot)?;
         let plan = Self::preview_plan(&snapshot, &request, policy)?;
+        drop(snapshot);
+        drop(snapshot_budget);
         self.authority
             .authorize(label, manager, 1, Some(Role::Manager))?;
         let result = protocol::encode(
@@ -511,7 +605,7 @@ impl EnablementBroker {
             self.authority
                 .authorize(label, session, 1, Some(Role::Workspace))?;
         }
-        state.review = Some(Arc::new(Review {
+        let review = Arc::new(Review {
             id,
             manager: manager.into(),
             request,
@@ -521,7 +615,11 @@ impl EnablementBroker {
             generation,
             expires: Instant::now() + REVIEW_TTL,
             policy,
-        }));
+        });
+        if Self::retained(&state)?.saturating_add(Self::review_bytes(&review)?) > NORMAL_CAP {
+            return Err(fail("encoded-budget"));
+        }
+        state.review = Some(review);
         Ok(result)
     }
     // One scheduler wakes all bounded acquisition/preparation/reporting waits.
@@ -573,6 +671,7 @@ impl EnablementBroker {
         .await
     }
     fn reserve_receipt(
+        &self,
         state: &mut BrokerState,
         session: &str,
         sequence: i64,
@@ -612,7 +711,11 @@ impl EnablementBroker {
                 .ok_or_else(|| fail("receipt-capacity"))?;
             state.receipts.remove(index);
         }
-        // Only called after the caller has checked lane and reserved result capacity.
+        if Self::retained(state)?.saturating_add(RESULT_CAP + CONTROL_CAP + payload.len())
+            > NORMAL_CAP
+        {
+            return Err(fail("encoded-budget"));
+        }
         state.manager_highwater.insert(session.into(), sequence);
         state.receipts.push_back(Receipt {
             manager: session.into(),
@@ -638,7 +741,7 @@ impl EnablementBroker {
     ) -> Reply<Value> {
         let sequence = counter(sequence)?;
         let action = random_marker();
-        let review = {
+        let (review, review_budget) = {
             let mut state = self.lock();
             let now = Instant::now();
             state.receipts.retain(|r| {
@@ -679,12 +782,12 @@ impl EnablementBroker {
             {
                 return Err(fail("review-changed"));
             }
+            let review_budget = self.reserve_work_locked(&state, Self::review_bytes(&review)?)?;
             self.reserve_lane(&mut state, &action)?;
             if let Err(error) =
-                Self::reserve_receipt(&mut state, session, sequence, payload, &action)
+                self.reserve_receipt(&mut state, session, sequence, payload, &action)
             {
                 state.lane = None;
-                state.reserved = 0;
                 state.tasks -= 1;
                 return Err(error);
             }
@@ -692,7 +795,7 @@ impl EnablementBroker {
                 receipt.operation =
                     json!({"review":review.id,"request":review.request,"policy":review.policy});
             }
-            review
+            (review, review_budget)
         };
         let broker = self.clone();
         let label = label.to_owned();
@@ -700,10 +803,18 @@ impl EnablementBroker {
             broker: broker.clone(),
             action: action.clone(),
             finished: false,
+            budget: Some(review_budget),
+            review: Some(review),
         };
         let result = json!({"kind":"pending","action":action,"sequence":sequence.to_string()});
         tokio::spawn(async move {
-            let outcome = broker.prepare_execute(&label, &action, &review).await;
+            let outcome = broker
+                .prepare_execute(
+                    &label,
+                    &action,
+                    guard.review.as_deref().expect("retained review"),
+                )
+                .await;
             if let Err(error) = outcome {
                 broker.finish_action(
                     &action,
@@ -711,25 +822,19 @@ impl EnablementBroker {
                     "unfinished",
                 );
             }
-            drop(review);
             guard.finish();
         });
         Ok(result)
     }
     async fn prepare_execute(&self, label: &str, action: &str, review: &Review) -> Reply<()> {
         if Instant::now() >= review.expires {
-            let capture = self
-                .bounded(
-                    async {
-                        enablement_catalog::capture(&self.registry)
-                            .await
-                            .map_err(|_| fail("capture-failed"))
-                    },
-                    Instant::now() + PREPARE_TTL,
-                )
+            let (capture, _capture_budget) = self
+                .bounded(self.capture_reserved(), Instant::now() + PREPARE_TTL)
                 .await?;
             self.validate_catalog_refresh(&capture, None)?;
-            let snapshot = self.snapshot(&capture, &review.members, review.generation)?;
+            let (snapshot, _snapshot_budget) =
+                self.snapshot(&capture, &review.members, review.generation)?;
+            let _planning_budget = self.planning_budget(&snapshot)?;
             let plan = Self::preview_plan(&snapshot, &review.request, review.policy)?;
             if !capture
                 .durable
@@ -740,6 +845,7 @@ impl EnablementBroker {
                 return Err(fail("renewed-review-required"));
             }
         }
+        let _execution_budget = self.reserve_work(EXECUTION_SCRATCH)?;
         let deadline = Instant::now() + PREPARE_TTL;
         let deliveries = {
             let mut state = self.lock();
@@ -756,6 +862,7 @@ impl EnablementBroker {
                     json!({"review":review.id,"request":review.request,"policy":review.policy});
             }
             let mut deliveries = Vec::new();
+            let mut prepared_capacity = NORMAL_CAP.saturating_sub(Self::retained(&state)?);
             for (label, m) in &mut state.members {
                 let sequence = next(m.issued)?;
                 let targets = review.plan["instances"]
@@ -770,7 +877,12 @@ impl EnablementBroker {
                     .clone()
                     .ok_or_else(|| fail("unattached-member"))?;
                 let envelope = json!({"version":1,"kind":"prepare","service":self.service,"document":label,"attachment":attachment,"action":action,"sequence":sequence.to_string(),"generation":m.generation.to_string(),"source":review.generation.to_string(),"revision":review.capture.durable.stamp.revision().value().to_string(),"catalog":review.capture.catalog_id,"targets":targets,"fenceMs":5000});
-                protocol::encode(&envelope, 1024 * 1024)?;
+                protocol::encoded_len(&envelope, 1024 * 1024)?;
+                let prepared_bytes = protocol::encoded_len(&targets, 1024 * 1024)? + CONTROL_CAP;
+                if prepared_bytes > prepared_capacity {
+                    return Err(fail("encoded-budget"));
+                }
+                prepared_capacity -= prepared_bytes;
                 deliveries.push((
                     m.events.clone().ok_or_else(|| fail("unattached-member"))?,
                     envelope,
@@ -967,17 +1079,10 @@ impl EnablementBroker {
                 // The durable result is queryable now, independently of this refresh and reports.
                 if wrote {
                     let refreshed = self
-                        .bounded(
-                            async {
-                                enablement_catalog::capture(&self.registry)
-                                    .await
-                                    .map_err(|_| fail("capture-failed"))
-                            },
-                            Instant::now() + PREPARE_TTL,
-                        )
+                        .bounded(self.capture_reserved(), Instant::now() + PREPARE_TTL)
                         .await;
                     match refreshed {
-                        Ok(catalog) => {
+                        Ok((catalog, _capture_budget)) => {
                             if self
                                 .validate_catalog_refresh(&catalog, stamp.as_ref())
                                 .is_err()
@@ -985,7 +1090,7 @@ impl EnablementBroker {
                                 self.finish_action(action, None, "unfinished");
                                 return Ok(());
                             }
-                            self.lock().catalog = Arc::new(catalog);
+                            Self::adopt_catalog(&mut self.lock(), catalog, _capture_budget);
                         }
                         Err(_) => {
                             self.finish_action(action, None, "unfinished");
@@ -1063,16 +1168,9 @@ impl EnablementBroker {
     }
     async fn refresh_after_failure(&self) {
         let refreshed = self
-            .bounded(
-                async {
-                    enablement_catalog::capture(&self.registry)
-                        .await
-                        .map_err(|_| fail("capture-failed"))
-                },
-                Instant::now() + PREPARE_TTL,
-            )
+            .bounded(self.capture_reserved(), Instant::now() + PREPARE_TTL)
             .await;
-        if let Ok(catalog) = &refreshed {
+        if let Ok((catalog, _)) = &refreshed {
             if self.validate_catalog_refresh(catalog, None).is_err() {
                 return;
             }
@@ -1080,7 +1178,7 @@ impl EnablementBroker {
         let deliveries = {
             let mut state = self.lock();
             match refreshed {
-                Ok(catalog) => {
+                Ok((catalog, _capture_budget)) => {
                     if catalog
                         .durable
                         .stamp
@@ -1094,7 +1192,7 @@ impl EnablementBroker {
                         state.invalid = true;
                     }
                     state.revision = catalog.durable.stamp.revision().value().to_string();
-                    state.catalog = Arc::new(catalog);
+                    Self::adopt_catalog(&mut state, catalog, _capture_budget);
                     state.dirty = true;
                     state
                         .members
@@ -1207,10 +1305,13 @@ impl EnablementBroker {
             (state.generation.to_string(), state.revision.clone())
         };
         let value = json!({"version":1,"kind":if advance {"advanceAndApply"}else{"apply"},"service":self.service,"document":label,"attachment":p.attachment,"action":action,"sequence":p.sequence.to_string(),"generation":p.generation.to_string(),"catalog":review.capture.catalog_id,"preparedSource":review.generation.to_string(),"preparedRevision":review.capture.durable.stamp.revision().value().to_string(),"source":source,"revision":revision,"request":review.request,"policy":review.policy,"changes":review.plan["changes"],"targets":p.targets,"retryAllowances":if review.request["kind"]=="retry" {starts.clone()}else{vec![]},"starts":starts,"stops":stops,"instances":review.plan["instances"].as_array().ok_or_else(||fail("invalid-plan"))?.iter().filter(|v|v["windowId"]==label).cloned().collect::<Vec<_>>(),"extendsFence":false});
-        protocol::encode(&value, 1024 * 1024)?;
+        protocol::encoded_len(&value, 1024 * 1024)?;
         Ok(value)
     }
     fn finish_action(&self, action: &str, durable: Option<Value>, fallback: &str) {
+        // Completion may run during unwinding, after execution scratch was dropped.
+        // If report copies cannot be reserved, use the already-reserved small receipt.
+        let report_budget = self.reserve_work(RESULT_CAP * 8).ok();
         let deliveries = {
             let mut state = self.lock();
             let mut runtime = BTreeMap::new();
@@ -1222,6 +1323,7 @@ impl EnablementBroker {
                         label.clone(),
                         p.applied
                             .as_ref()
+                            .filter(|_| report_budget.is_some())
                             .map(|r| json!({"kind":"reported","report":r}))
                             .unwrap_or_else(|| json!({"kind":fallback})),
                     );
@@ -1267,7 +1369,7 @@ impl EnablementBroker {
                         }
                     }
                     r.runtime = json!({"kind":"terminal","members":runtime});
-                    if protocol::encode(&r.value(), RESULT_CAP).is_err() {
+                    if protocol::encoded_len(&r.value(), RESULT_CAP).is_err() {
                         r.runtime = json!({"kind":"unfinished","reason":"report-limit"});
                     }
                     r.completed = Some(Instant::now());
@@ -1298,7 +1400,7 @@ impl EnablementBroker {
         let sequence = counter(sequence)?;
         let action = random_marker();
         let permit: SettingsWritePermit;
-        let deliveries = {
+        let (deliveries, resource_budget) = {
             let mut state = self.lock();
             self.authority
                 .authorize(label, session, 1, Some(Role::Manager))?;
@@ -1317,16 +1419,16 @@ impl EnablementBroker {
                 }
                 return Ok(r.value());
             }
+            let resource_budget = self.reserve_work_locked(&state, EXECUTION_SCRATCH)?;
             let authority = self.authority.lock();
             authorize_locked(&authority, label, session, Role::Manager)?;
             let successor_generation = next(state.generation)?;
             next(successor_generation)?;
             self.reserve_lane(&mut state, &action)?;
             if let Err(error) =
-                Self::reserve_receipt(&mut state, session, sequence, payload, &action)
+                self.reserve_receipt(&mut state, session, sequence, payload, &action)
             {
                 state.lane = None;
-                state.reserved = 0;
                 state.tasks -= 1;
                 return Err(error);
             }
@@ -1338,14 +1440,15 @@ impl EnablementBroker {
             let receipt = state.receipts.back_mut().expect("reserved");
             receipt.admission = "admitted";
             receipt.operation = json!({"kind":"resourceSave","expectedRevision":expected,"settings":crate::wire::Limits::from(&settings)});
-            state
+            let deliveries = state
                 .members
                 .values_mut()
                 .filter_map(|m| {
                     m.available = false;
                     m.events.clone()
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (deliveries, resource_budget)
         };
         let source = self.lock().generation.to_string();
         let broker = self.clone();
@@ -1353,6 +1456,8 @@ impl EnablementBroker {
             broker: broker.clone(),
             action: action.clone(),
             finished: false,
+            budget: Some(resource_budget),
+            review: None,
         };
         let value = json!({"kind":"pending","action":action,"sequence":sequence.to_string()});
         tokio::spawn(async move {
@@ -1394,17 +1499,10 @@ impl EnablementBroker {
             let may_refresh = broker.registry.is_service_valid() && !broker.lock().invalid;
             if may_refresh {
                 let refreshed = broker
-                    .bounded(
-                        async {
-                            enablement_catalog::capture(&broker.registry)
-                                .await
-                                .map_err(|_| fail("capture-failed"))
-                        },
-                        Instant::now() + PREPARE_TTL,
-                    )
+                    .bounded(broker.capture_reserved(), Instant::now() + PREPARE_TTL)
                     .await;
                 match refreshed {
-                    Ok(catalog) => {
+                    Ok((catalog, _capture_budget)) => {
                         if broker.validate_catalog_refresh(&catalog, None).is_err() {
                             broker.finish_action(&action, None, "unfinished");
                             guard.finish();
@@ -1412,7 +1510,7 @@ impl EnablementBroker {
                         }
                         let mut state = broker.lock();
                         state.revision = catalog.durable.stamp.revision().value().to_string();
-                        state.catalog = Arc::new(catalog);
+                        Self::adopt_catalog(&mut state, catalog, _capture_budget);
                         if let Ok(generation) = next(state.generation) {
                             state.generation = generation;
                         } else {

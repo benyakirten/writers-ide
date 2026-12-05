@@ -29,7 +29,9 @@ const REVIEW_TTL: Duration = Duration::from_secs(60);
 const PREPARE_TTL: Duration = Duration::from_secs(5);
 const REPORT_TTL: Duration = Duration::from_secs(10);
 const RECEIPT_TTL: Duration = Duration::from_secs(600);
-const ACTION_RESERVATION: usize = 20 * 1024 * 1024;
+const ESSENTIAL_RESERVE: usize = 320 * 1024;
+const NORMAL_CAP: usize = TOTAL_CAP - ESSENTIAL_RESERVE;
+const EXECUTION_SCRATCH: usize = 6 * 1024 * 1024;
 
 pub(crate) struct EnablementBroker {
     registry: RegistryHandle,
@@ -41,6 +43,7 @@ pub(crate) struct EnablementBroker {
     changed: Arc<Notify>,
     controls: tokio::sync::Semaphore,
     establishments: tokio::sync::Semaphore,
+    essentials: tokio::sync::Semaphore,
 }
 struct BrokerState {
     stopping: bool,
@@ -58,7 +61,7 @@ struct BrokerState {
     scheduler: bool,
     cleanup_failed: bool,
     dirty: bool,
-    reserved: usize,
+    reserved: Arc<std::sync::atomic::AtomicUsize>,
     transport_reserved: usize,
     waiters: std::collections::BTreeSet<(String, String)>,
     automatic_sequence: i64,
@@ -238,7 +241,7 @@ impl EnablementBroker {
                 scheduler: true,
                 cleanup_failed: false,
                 dirty: false,
-                reserved: 0,
+                reserved: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 transport_reserved: 0,
                 waiters: std::collections::BTreeSet::new(),
                 automatic_sequence: 0,
@@ -246,6 +249,7 @@ impl EnablementBroker {
             changed: Arc::new(Notify::new()),
             controls: tokio::sync::Semaphore::new(16),
             establishments: tokio::sync::Semaphore::new(4),
+            essentials: tokio::sync::Semaphore::new(16),
         });
         let mut scheduler_exit = BackgroundExit::new(&broker, false, None);
         std::thread::spawn(move || {
@@ -369,6 +373,9 @@ impl EnablementBroker {
         {
             return Err(fail("membership-refused"));
         }
+        if Self::retained(&state)?.saturating_add(CONTROL_CAP * 4) > NORMAL_CAP {
+            return Err(fail("encoded-budget"));
+        }
         let now = Instant::now();
         state.review = None;
         state.members.insert(
@@ -483,7 +490,17 @@ impl EnablementBroker {
         Ok(())
     }
     fn send(&self, channel: &Channel<String>, value: Value) -> Reply<()> {
-        let raw = protocol::encode(&value, 1024 * 1024)?;
+        let essential = matches!(
+            value["kind"].as_str(),
+            Some("stop" | "release" | "invalidate")
+        );
+        let cap = if essential { CONTROL_CAP } else { 1024 * 1024 };
+        let _budget = if essential {
+            self.reserve_emergency(2 * cap, true)?
+        } else {
+            self.reserve_response(2 * cap, None)?
+        };
+        let raw = protocol::encode(&value, cap)?;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| channel.send(raw))) {
             Ok(result) => result.map_err(|_| fail("transport-unavailable")),
             Err(payload) => {
@@ -546,6 +563,21 @@ impl EnablementBroker {
         payload: &str,
         events: Option<Channel<String>>,
     ) -> Reply<String> {
+        let essential = protocol::essential(payload)?;
+        let _essential_waiter = if essential {
+            Some(
+                self.essentials
+                    .try_acquire()
+                    .map_err(|_| fail("essential-capacity"))?,
+            )
+        } else {
+            None
+        };
+        let _input_budget = if essential {
+            self.reserve_emergency(4 * CONTROL_CAP, false)?
+        } else {
+            self.reserve_response(payload.len().saturating_mul(4) + 2 * CONTROL_CAP, None)?
+        };
         let request = protocol::parse(payload)?;
         let _waiter = if matches!(
             request.operation,

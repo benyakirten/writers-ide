@@ -175,6 +175,10 @@ impl EnablementBroker {
                 if observation.instances.len() > 16 || observation.openings.len() > 2 {
                     return Err(fail("population-limit"));
                 }
+                let bytes = protocol::encoded_len(&observation, OBSERVATION_CAP)?;
+                if Self::retained(&state)?.saturating_add(bytes) > NORMAL_CAP {
+                    return Err(fail("encoded-budget"));
+                }
                 let current = observation.source == state.generation.to_string()
                     && observation.revision == state.revision
                     && observation.catalog == state.catalog.catalog_id;
@@ -351,7 +355,17 @@ impl EnablementBroker {
                 if source != state.generation.to_string() || revision != state.revision {
                     return Err(fail("stale-source"));
                 }
-                protocol::encode(&report, RESULT_CAP)?;
+                let report_bytes = protocol::encoded_len(&report, RESULT_CAP)?;
+                if Self::retained(&state)?.saturating_add(report_bytes) > NORMAL_CAP {
+                    let member = self.member(&mut state, label, session, &attachment)?;
+                    member.available = false;
+                    if let Some(prepared) = &mut member.prepared {
+                        prepared.accepted = Some(false);
+                    }
+                    drop(state);
+                    self.changed.notify_waiters();
+                    return Err(fail("encoded-budget"));
+                }
                 let durable_known = state.receipts.iter().any(|r| {
                     r.action == action
                         && ["saved", "not-needed"]
