@@ -21,6 +21,10 @@ mod transitions;
 mod upgrade_backup;
 mod worker;
 
+#[cfg(any(test, feature = "registry-worker-faults"))]
+#[allow(unused_imports)]
+pub(crate) use worker::{EnablementWriteKind, RegistryWorkerFault, RegistryWorkerFaultGuard};
+
 // Internal host adapters remain disconnected from normal application startup.
 #[allow(unused_imports)]
 pub(crate) use self::{

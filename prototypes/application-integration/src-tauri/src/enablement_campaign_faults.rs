@@ -63,7 +63,14 @@ impl Driver<'_> {
                     rows.as_array()
                         .is_some_and(|rows| rows.iter().all(|m| m["document"] != label))
                 });
-                host_gone && member_gone && self.app.get_webview_window(label).is_none()
+                let destroyed = self
+                    .app
+                    .state::<Arc<windows::Terminations>>()
+                    .confirmed(&session);
+                host_gone
+                    && member_gone
+                    && destroyed
+                    && self.app.get_webview_window(label).is_none()
             },
             "native document termination was not confirmed",
         )

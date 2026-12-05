@@ -22,8 +22,14 @@ use super::{
 #[path = "opening_attempt_tests.rs"]
 mod opening_attempt_tests;
 
+#[cfg(any(test, feature = "registry-worker-faults"))]
+#[path = "worker_faults.rs"]
+mod faults;
 #[path = "lifecycle.rs"]
 pub(crate) mod lifecycle;
+#[cfg(any(test, feature = "registry-worker-faults"))]
+pub(crate) use faults::{EnablementWriteKind, RegistryWorkerFault, RegistryWorkerFaultGuard};
+
 use super::location::LocationLease;
 use lifecycle::{LifecycleData, LifecyclePhase, RegistryControl};
 
@@ -37,6 +43,8 @@ struct Operation<F, T> {
     read: bool,
     run: F,
     reply: oneshot::Sender<Result<T>>,
+    #[cfg(any(test, feature = "registry-worker-faults"))]
+    fault: Option<RegistryWorkerFault>,
 }
 impl<F, T> Work for Operation<F, T>
 where
@@ -50,9 +58,29 @@ where
         if self.read && self.reply.is_closed() {
             return;
         }
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        let commit_fault = self.fault == Some(RegistryWorkerFault::DeferredConstraintCommitFailure);
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        if commit_fault {
+            if let Err(error) = store.fixture_prepare_commit_failure() {
+                let _ = self.reply.send(Err(error));
+                return;
+            }
+        }
         let result = (self.run)(store);
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        let result = if commit_fault {
+            let cleanup = store.fixture_clear_commit_failure();
+            result.and_then(|value| cleanup.map(|()| value))
+        } else {
+            result
+        };
         if let Some(cause) = store.recovery() {
             shared.invalidate(cause);
+        }
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        if self.fault == Some(RegistryWorkerFault::DropWriteCompletion) {
+            return;
         }
         let _ = self.reply.send(result);
     }
@@ -67,6 +95,8 @@ struct State {
     accepting: bool,
     queue: VecDeque<Box<dyn Work>>,
     lifecycle: LifecycleData,
+    #[cfg(any(test, feature = "registry-worker-faults"))]
+    fault: Option<Arc<faults::ArmedFault>>,
 }
 struct Shared {
     #[cfg(test)]
@@ -514,6 +544,8 @@ impl Registry {
                 accepting: false,
                 queue: VecDeque::new(),
                 lifecycle: LifecycleData::new(),
+                #[cfg(any(test, feature = "registry-worker-faults"))]
+                fault: None,
             }),
             wake: Condvar::new(),
             capacity: capacity.queue,
@@ -671,6 +703,28 @@ impl RegistryHandle {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T> + Send + 'static,
     {
+        self.submit_targeted(
+            read,
+            run,
+            #[cfg(any(test, feature = "registry-worker-faults"))]
+            None,
+        )
+        .await
+    }
+
+    async fn submit_targeted<T, F>(
+        &self,
+        read: bool,
+        run: F,
+        #[cfg(any(test, feature = "registry-worker-faults"))] target: Option<(
+            EnablementWriteKind,
+            EnablementStamp,
+        )>,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    {
         let (reply, receive) = oneshot::channel();
         {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -687,9 +741,28 @@ impl RegistryHandle {
                     "registry queue is full".into(),
                 ));
             }
-            state
-                .queue
-                .push_back(Box::new(Operation { read, run, reply }));
+            #[cfg(any(test, feature = "registry-worker-faults"))]
+            let fault = {
+                let matches = state.fault.as_ref().is_some_and(|arm| {
+                    target.as_ref().is_some_and(|(kind, stamp)| {
+                        arm.kind == *kind && arm.stamp.same_provenance(stamp)
+                    })
+                });
+                if matches {
+                    let arm = state.fault.take().expect("matched fault arm");
+                    arm.admitted.store(true, Ordering::SeqCst);
+                    Some(arm.fault)
+                } else {
+                    None
+                }
+            };
+            state.queue.push_back(Box::new(Operation {
+                read,
+                run,
+                reply,
+                #[cfg(any(test, feature = "registry-worker-faults"))]
+                fault,
+            }));
             self.shared.wake.notify_one();
         }
         receive.await.unwrap_or_else(|_| {
@@ -730,9 +803,14 @@ impl RegistryHandle {
         stamp: EnablementStamp,
         edits: Vec<EnablementEdit>,
     ) -> Result<EnablementBatchResult> {
-        self.submit(false, move |store| {
-            store.apply_enablement_batch(stamp, edits)
-        })
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        let target = Some((EnablementWriteKind::Batch, stamp.clone()));
+        self.submit_targeted(
+            false,
+            move |store| store.apply_enablement_batch(stamp, edits),
+            #[cfg(any(test, feature = "registry-worker-faults"))]
+            target,
+        )
         .await
     }
     pub(crate) async fn set_blocked_activation_policy(
@@ -741,9 +819,14 @@ impl RegistryHandle {
         expected: BlockedActivationPolicy,
         policy: BlockedActivationPolicy,
     ) -> Result<BlockedActivationPolicyResult> {
-        self.submit(false, move |store| {
-            store.set_blocked_activation_policy(stamp, expected, policy)
-        })
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        let target = Some((EnablementWriteKind::BlockedActivationPolicy, stamp.clone()));
+        self.submit_targeted(
+            false,
+            move |store| store.set_blocked_activation_policy(stamp, expected, policy),
+            #[cfg(any(test, feature = "registry-worker-faults"))]
+            target,
+        )
         .await
     }
     pub(crate) async fn read_settings(&self) -> Result<HostSettings> {

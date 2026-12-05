@@ -145,6 +145,56 @@ fn abandoned_gate_capacity_is_reusable_and_shutdown_releases_an_admitted_gate() 
 }
 
 #[test]
+fn real_worker_faults_retain_admitted_uncertainty_and_prevent_replay() {
+    use crate::plugin_registry::RegistryWorkerFault;
+    for (fault, expected) in [
+        (
+            RegistryWorkerFault::DeferredConstraintCommitFailure,
+            "transaction-outcome-unknown",
+        ),
+        (
+            RegistryWorkerFault::DropWriteCompletion,
+            "completion-outcome-unknown",
+        ),
+    ] {
+        run(async move {
+            let f = Fixture::start_mode(true).await;
+            f.broker.lock().dirty = false;
+            let ticket = f.broker.campaign_arm_write_fault(fault).unwrap();
+            let (review, action) = begin(&f).await;
+            progress(|| {
+                f.broker
+                    .campaign_receipt(&action)
+                    .is_ok_and(|r| r["terminal"] == true)
+            })
+            .await;
+            let receipt = f.broker.campaign_receipt(&action).unwrap();
+            assert_eq!(receipt["admission"], "admitted");
+            assert_eq!(receipt["durable"]["kind"], expected);
+            assert_eq!(ticket.observation()["action"], action);
+            assert_eq!(ticket.observation()["armed"], true);
+            assert_eq!(ticket.observation()["admitted"], true);
+            assert_eq!(f.broker.result(&f.manager, "1").unwrap(), receipt);
+            assert_eq!(
+                f.broker
+                    .confirm("manager", &f.manager, &review, "1", true, "cutoff-fault")
+                    .unwrap(),
+                receipt
+            );
+            assert!(f.broker.lock().invalid);
+            assert_eq!(
+                f.broker
+                    .begin_review("manager", &f.manager, json!({"kind":"recheck"}), None)
+                    .await
+                    .unwrap_err()["code"],
+                "unavailable"
+            );
+            f.stop().await;
+        });
+    }
+}
+
+#[test]
 fn native_expiry_uses_retirement_highwater_and_releases_only_completed_details() {
     run(async {
         let f = Fixture::start_mode(true).await;

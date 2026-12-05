@@ -6,6 +6,7 @@ pub mod enablement_campaign;
 mod enablement_catalog;
 mod enablement_commands;
 pub mod enablement_planner;
+mod enablement_router;
 mod enablement_wire;
 #[cfg(test)]
 mod native_tests;

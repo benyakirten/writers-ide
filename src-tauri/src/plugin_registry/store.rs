@@ -178,6 +178,30 @@ impl Store {
         &self.connection
     }
 
+    #[cfg(any(test, feature = "registry-worker-faults"))]
+    pub(super) fn fixture_prepare_commit_failure(&self) -> Result<()> {
+        self.connection.execute_batch(
+            "CREATE TEMP TABLE fixture_fault_parent (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE fixture_fault_child (
+                 parent INTEGER REFERENCES fixture_fault_parent(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TEMP TRIGGER fixture_fault_commit
+             AFTER UPDATE OF enablement_review_revision ON host_settings
+             BEGIN INSERT INTO fixture_fault_child VALUES (1); END;",
+        )?;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "registry-worker-faults"))]
+    pub(super) fn fixture_clear_commit_failure(&self) -> Result<()> {
+        self.connection.execute_batch(
+            "DROP TRIGGER fixture_fault_commit;
+             DROP TABLE fixture_fault_child;
+             DROP TABLE fixture_fault_parent;",
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn backup(&self, destination: &Path) -> Result<()> {
         self.ensure_available()?;
         super::recovery::backup_database_observed(&self.connection, destination, |error| {

@@ -51,10 +51,10 @@ export const enablementStages = Object.freeze({
 		'duplicate-confirmation',
 		'duplicate-delivery',
 		'lost-terminal-setup-history',
-		'transaction-uncertainty',
+		'transaction-completion-uncertainty',
 		'receipt-expiry',
 		'full-budgets',
-		'shutdown-replacement',
+		'shutdown-service-replacement',
 		'awaited-broker-settings-registry-cleanup',
 	]),
 });
@@ -140,10 +140,10 @@ export function parseEnablementReport(output, runId, scenario) {
 		throw new Error('Missing actual role observations');
 	}
 	if (scenario === 'faults') {
-		validateEnablementFaultProgress(report);
-		throw new Error('Enablement fault evidence remains incomplete; PASS is disabled');
+		validateEnablementFaults(report);
+	} else {
+		validateEnablementNormal(report);
 	}
-	validateEnablementNormal(report);
 	return report;
 }
 
@@ -430,6 +430,574 @@ export function validateEnablementFaultProgress(report) {
 			);
 		}
 	}
+}
+
+function nativeId(value) {
+	return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+}
+function faultRefusal(value, code) {
+	enablementProof(value?.ok === false && value.error?.code === code, `expected ${code} refusal`);
+}
+function faultDurable(value) {
+	enablementProof(
+		nativeId(value?.service) &&
+			canonicalCounter(value.revision) &&
+			typeof value.providerChoice === 'boolean',
+		'current durable service/revision/choice',
+	);
+}
+function faultReview(value) {
+	enablementProof(
+		value?.kind === 'review' &&
+			nativeId(value.review) &&
+			canonicalCounter(value.source) &&
+			canonicalCounter(value.revision) &&
+			value.expiresInMs === 60000 &&
+			['instances', 'changes', 'starts', 'stops'].every((key) => Array.isArray(value.plan?.[key])),
+		'retained native review schema',
+	);
+}
+function faultBinding(action) {
+	faultReview(action?.review);
+	const receipt = action.receipt;
+	enablementProof(
+		nativeId(receipt?.action) &&
+			canonicalCounter(receipt.sequence) &&
+			receipt.sequence !== '0' &&
+			receipt.terminal === true &&
+			receipt.operation?.review === action.review.review &&
+			action.confirmation?.kind === 'confirm' &&
+			action.confirmation.review === action.review.review &&
+			action.confirmation.sequence === receipt.sequence &&
+			action.confirmation.consent === true &&
+			sameJson(action.durableObserved?.durable, receipt.durable),
+		'exact terminal action/review/confirmation/sequence binding',
+	);
+	return receipt;
+}
+function faultSaved(action) {
+	const receipt = faultBinding(action);
+	enablementAction(action, 'saved');
+	enablementProof(canonicalCounter(receipt.durable.revision), 'saved stamped revision');
+	return receipt;
+}
+function faultRoles(rows) {
+	const documents = ['manager', 'probe', 'workspace-a', 'workspace-b'];
+	enablementProof(Array.isArray(rows) && rows.length === 4, 'four role observations');
+	const names = rows.map((row) => row.document).sort();
+	enablementProof(sameJson(names, documents), 'exact native document roles');
+	for (const row of rows) {
+		const role = row.document.startsWith('workspace-') ? 'workspace' : row.document;
+		const expected =
+			role === 'manager'
+				? ['enablement-manager-native-catalog']
+				: ['review', 'confirm', 'resourceSave'].map((kind) => `enablement-${role}-denied-${kind}`);
+		if (role === 'workspace') {
+			expected.push(
+				'enablement-workspace-real-host',
+				'enablement-workspace-native-openings',
+				'enablement-workspace-complete-observation',
+			);
+		}
+		enablementProof(
+			Array.isArray(row.cases) && row.cases.every((entry) => entry.ok === true),
+			'role checks passed',
+		);
+		const actual = row.cases.map((entry) => entry.name).sort();
+		expected.sort();
+		enablementProof(sameJson(actual, expected), 'actual role-specific checks');
+	}
+}
+function faultDrain(row, final = false) {
+	enablementProof(
+		row &&
+			['brokerDrained', 'settingsDrained', 'attachmentSchedulerJoined', 'registryClosed'].every(
+				(key) => row[key] === true,
+			) &&
+			row.registryError === null &&
+			(final ? row.allRoundsClean === true : row.locationOwnerDropped === true && row.ok === true),
+		'awaited broker/settings/registry/location drain',
+	);
+}
+function faultDocuments(rows) {
+	enablementProof(Array.isArray(rows) && rows.length === 4, 'complete document lifetimes');
+	const names = rows.map((row) => row.document).sort();
+	const sessions = rows.map((row) => row.session);
+	enablementProof(
+		sameJson(names, ['manager', 'probe', 'workspace-a', 'workspace-b']) &&
+			sessions.every(nativeId) &&
+			new Set(sessions).size === 4,
+		'exact distinct native document lifetimes',
+	);
+}
+function faultMembers(status, fresh = false) {
+	enablementProof(
+		nativeId(status?.service) &&
+			canonicalCounter(status.source) &&
+			canonicalCounter(status.revision) &&
+			typeof status.invalid === 'boolean' &&
+			status.stopping === false &&
+			status.cleanupFailed === false &&
+			Array.isArray(status.members) &&
+			status.members.length === 2,
+		'native service status',
+	);
+	const names = status.members.map((row) => row.document).sort();
+	enablementProof(
+		sameJson(names, ['workspace-a', 'workspace-b']),
+		'exact native workspace members',
+	);
+	for (const member of status.members) {
+		enablementProof(
+			nativeId(member.session) &&
+				nativeId(member.attachment) &&
+				Array.isArray(member.openings) &&
+				member.openings.length === (member.document === 'workspace-a' ? 2 : 1),
+			'member lifetime/attachment/openings',
+		);
+		for (const opening of member.openings) {
+			enablementProof(
+				nativeId(opening.ticket) &&
+					typeof opening.opening === 'string' &&
+					opening.opening.length > 0 &&
+					typeof opening.project === 'string' &&
+					(!fresh || opening.state === 'live'),
+				'native opening identities',
+			);
+		}
+		const tickets = member.openings.map((row) => row.ticket);
+		const openings = member.openings.map((row) => row.opening);
+		enablementProof(
+			new Set(tickets).size === member.openings.length &&
+				new Set(openings).size === member.openings.length,
+			'distinct opening identities',
+		);
+	}
+}
+function faultOwnerBindings(owners, status) {
+	for (const owner of owners) {
+		const member = status.members.find((row) => row.document === owner.document);
+		enablementProof(
+			owner.attachment === member?.attachment && owner.service === status.service,
+			'exact snapshot service/member attachment',
+		);
+		const openings = owner.observation.openings;
+		enablementProof(Array.isArray(openings), 'complete owner openings');
+		const keys = (rows) =>
+			rows.map(({ ticket, opening, project }) => JSON.stringify([ticket, opening, project])).sort();
+		enablementProof(sameJson(keys(openings), keys(member.openings)), 'exact live owner openings');
+	}
+}
+function faultNoReplay(before, after, service) {
+	for (const rows of [before, after]) {
+		enablementProof(Array.isArray(rows) && rows.length === 2, 'two setup snapshots');
+		const names = rows.map((row) => row.document).sort();
+		enablementProof(sameJson(names, ['workspace-a', 'workspace-b']), 'exact setup owners');
+		for (const row of rows) {
+			enablementProof(
+				row.service === service &&
+					nativeId(row.attachment) &&
+					row.attempts &&
+					typeof row.attempts === 'object' &&
+					!Array.isArray(row.attempts) &&
+					Object.values(row.attempts).every((count) => Number.isSafeInteger(count) && count >= 0) &&
+					row.observation?.catalog ===
+						'application-integration-enablement-b2-v1:1718103934b71d42ffb58ceff53f4252083911e4a6f27906b148c01d2234ee31' &&
+					canonicalCounter(row.observation.source) &&
+					canonicalCounter(row.observation.revision) &&
+					canonicalCounter(row.observation.generation) &&
+					canonicalCounter(row.observation.highwater) &&
+					Array.isArray(row.observation.instances) &&
+					row.observation.instances.length === (row.document === 'workspace-a' ? 13 : 8),
+				'service-bound setup counters/population',
+			);
+		}
+	}
+	for (const old of before) {
+		const current = after.find((row) => row.document === old.document);
+		enablementProof(
+			old.attachment === current.attachment && sameJson(old.attempts, current.attempts),
+			'no setup replay or attachment replacement',
+		);
+	}
+}
+
+// Full campaign validation is separate from the five independently usable native progress probes.
+export function validateEnablementFaults(report) {
+	enablementProof(
+		Array.isArray(report.stages) &&
+			report.stages.length === enablementStages.faults.length &&
+			report.stages.every(
+				(stage) =>
+					stage?.ok === true &&
+					stage.evidence &&
+					typeof stage.evidence === 'object' &&
+					!Array.isArray(stage.evidence),
+			),
+		'all required fault stages passed',
+	);
+	const names = report.stages.map((stage) => stage.name).sort();
+	enablementProof(
+		sameJson(names, [...enablementStages.faults].sort()) &&
+			Array.isArray(report.errors) &&
+			report.errors.length === 0 &&
+			report.error === null,
+		'complete fault evidence without retained errors',
+	);
+	validateEnablementFaultProgress(report);
+	const stages = Object.fromEntries(report.stages.map((stage) => [stage.name, stage.evidence]));
+	faultRoles(report.observations);
+	const unattached = stages['unattached-member'];
+	faultRefusal(unattached?.refusal, 'incomplete-member');
+	enablementProof(
+		nativeId(unattached.nativeStatus?.service) &&
+			unattached.nativeStatus.members?.length === 2 &&
+			unattached.nativeStatus.members.some((row) => row.document === 'workspace-a') &&
+			unattached.nativeStatus.members.some(
+				(row) => row.document === 'workspace-b' && row.attachment === null,
+			),
+		'actual unattached workspace',
+	);
+	const aba = stages['source-aba'];
+	faultReview(aba?.review);
+	faultRefusal(aba.refusal, 'stale-review');
+	const away = faultSaved(aba.away);
+	const back = faultSaved(aba.back);
+	enablementProof(
+		away.action !== back.action &&
+			BigInt(back.sequence) === BigInt(away.sequence) + 1n &&
+			BigInt(back.durable.revision) === BigInt(away.durable.revision) + 1n &&
+			away.operation.request?.choice === 'disabled' &&
+			back.operation.request?.choice === 'enabled',
+		'source ABA uses separate stamped writes',
+	);
+	const live = stages['live-aba'];
+	faultReview(live?.review);
+	faultRefusal(live.refusal, 'stale-review');
+	enablementProof(
+		live.transition?.document === 'workspace-a' &&
+			live.transition.service === unattached.nativeStatus.service &&
+			canonicalCounter(live.transition.observation?.generation) &&
+			live.transition.observation.planningCurrent === true &&
+			live.transition.observation.recorderHealthy === true &&
+			live.transition.observation.instances?.length === 13,
+		'live ABA complete observation',
+	);
+	const noop = stages['resource-noop-invalidation'];
+	faultReview(noop?.review);
+	faultRefusal(noop.refusal, 'stale-review');
+	const resource = noop.write;
+	enablementProof(
+		resource?.receipt?.terminal === true &&
+			resource.receipt.admission === 'admitted' &&
+			nativeId(resource.receipt.action) &&
+			canonicalCounter(resource.receipt.sequence) &&
+			resource.receipt.operation?.kind === 'resourceSave' &&
+			resource.receipt.operation.expectedRevision === resource.before?.revision &&
+			resource.receipt.durable?.kind === 'saved' &&
+			canonicalCounter(resource.before?.revision) &&
+			sameJson(resource.before, resource.after) &&
+			canonicalCounter(noop.after?.revision) &&
+			noop.after.revision !== noop.review.revision,
+		'real resource no-op invalidates old review',
+	);
+	const duplicate = stages['duplicate-confirmation'];
+	const original = faultSaved(duplicate?.original);
+	enablementProof(
+		sameJson(original, duplicate.duplicate),
+		'duplicate returns exact retained terminal receipt',
+	);
+	const delivery = stages['duplicate-delivery'];
+	faultSaved(delivery?.action);
+	enablementProof(
+		sameJson(delivery.action, duplicate.original),
+		'same duplicate confirmation/delivery action',
+	);
+	enablementOwners(delivery.before);
+	enablementOwners(delivery.after);
+	enablementProof(
+		sameJson(original.operation.request, {
+			kind: 'project-choice',
+			component: { packageId: '@enablement/fixture', componentId: 'editor' },
+			projectId: 'project-1',
+			choice: 'inherit',
+		}),
+		'exact duplicate-delivery project action',
+	);
+	for (const before of delivery.before) {
+		const after = delivery.after.find((owner) => owner.document === before.document);
+		const opening = before.observation.openings.find((row) => row.project === 'project-1');
+		enablementProof(
+			opening && before.attempts && after.attempts,
+			'duplicate setup counter population',
+		);
+		const key = `editor:${opening.opening}`;
+		const expected = { ...before.attempts, [key]: (before.attempts[key] ?? 0) + 1 };
+		enablementProof(
+			sameJson(after.attempts, expected),
+			'duplicate delivery starts each exact editor only once',
+		);
+	}
+	faultRefusal(stages['late-ack']?.response, 'stale-application');
+	const expired = faultBinding(stages['preparation-expiry']?.action);
+	enablementProof(
+		expired.admission === 'not-admitted' &&
+			expired.durable?.kind === 'not-admitted' &&
+			expired.durable.error?.code === 'prepare-expired' &&
+			sameJson(expired.operation.request, { kind: 'recheck' }),
+		'preparation expiry typed non-admission',
+	);
+	const history = stages['lost-terminal-setup-history'];
+	faultSaved(history?.action);
+	faultRefusal(history.response, 'lost-setup-history');
+	enablementProof(
+		history.action.receipt.runtime.members['workspace-a'].report.instances.some(
+			(row) => row.componentId === 'provider' && row.outcome === 'own-setup-failed',
+		),
+		'real failed setup precedes lost history rejection',
+	);
+	const frozen = stages['frozen-member'];
+	enablementProof(
+		frozen?.freeze?.denied === true &&
+			frozen.freeze.before &&
+			sameJson(frozen.freeze.before, frozen.freeze.after) &&
+			frozen.freeze.owner?.document === 'workspace-a' &&
+			frozen.nativeStatus?.members?.length === 2 &&
+			frozen.nativeStatus.members.some(
+				(row) => row.document === 'workspace-a' && row.available === false,
+			),
+		'frozen actual member cannot admit work',
+	);
+	validateEnablementReplacement(stages);
+	faultDrain(stages['awaited-broker-settings-registry-cleanup'], true);
+}
+
+function validateEnablementReplacement(stages) {
+	const cases = stages['transaction-completion-uncertainty']?.cases;
+	const rounds = stages['shutdown-service-replacement']?.rounds;
+	enablementProof(
+		Array.isArray(cases) && cases.length === 2 && Array.isArray(rounds) && rounds.length === 3,
+		'two uncertainty cases and three controlled replacements',
+	);
+	const services = new Set();
+	const sessions = new Set();
+	const attachments = new Set();
+	const tickets = new Set();
+	const openings = new Set();
+	const actions = new Set();
+	enablementProof(
+		rounds[0].oldStatus?.service === stages['full-budgets'].before.service,
+		'first replacement retires original campaign service',
+	);
+	for (let index = 0; index < rounds.length; index++) {
+		const row = rounds[index];
+		const previous = index === 0 ? null : cases[index - 1];
+		const phase = ['after-stale-member', 'after-transaction', 'after-completion'][index];
+		enablementProof(
+			row.phase === phase && row.ok === true && row.historicalOutcomeResolved === false,
+			'ordered replacements reread current facts, not historical resolution',
+		);
+		faultDrain(row.drain);
+		const replacement = row.replacement;
+		faultDrain(replacement?.drain);
+		enablementProof(sameJson(row.drain, replacement.drain), 'same retired service drain');
+		faultDocuments(replacement.oldDocuments);
+		faultDocuments(replacement.destruction?.documents);
+		faultDocuments(replacement.freshDocuments);
+		if (index > 0) {
+			enablementProof(
+				sameJson(replacement.oldDocuments, rounds[index - 1].replacement.freshDocuments),
+				'next round retires the exact installed documents',
+			);
+		}
+		enablementProof(
+			replacement.destruction.nativeDestroyed === true &&
+				sameJson(replacement.oldDocuments, replacement.destruction.documents),
+			'confirmed old native destruction',
+		);
+		faultRoles(replacement.freshObservations);
+		faultMembers(row.oldStatus);
+		faultMembers(row.freshStatus, true);
+		const oldService = row.oldStatus.service;
+		const freshService = row.freshStatus.service;
+		enablementProof(
+			oldService !== freshService &&
+				!services.has(freshService) &&
+				row.freshStatus.invalid === false,
+			'fresh healthy service identity',
+		);
+		if (index > 0) {
+			enablementProof(
+				oldService === rounds[index - 1].freshStatus.service &&
+					sameJson(row.oldStatus, previous.status),
+				'replacement retires exact uncertain service',
+			);
+		}
+		services.add(oldService);
+		services.add(freshService);
+		for (const document of replacement.oldDocuments) {
+			sessions.add(document.session);
+		}
+		for (const member of row.oldStatus.members) {
+			attachments.add(member.attachment);
+			for (const opening of member.openings) {
+				tickets.add(opening.ticket);
+				openings.add(opening.opening);
+			}
+		}
+		for (const document of replacement.freshDocuments) {
+			enablementProof(!sessions.has(document.session), 'no historical document authority reuse');
+			sessions.add(document.session);
+			enablementProof(
+				!replacement.oldDocuments.some((old) => old.session === document.session),
+				'fresh document sessions',
+			);
+		}
+		for (const member of row.freshStatus.members) {
+			enablementProof(
+				!attachments.has(member.attachment),
+				'no historical attachment authority reuse',
+			);
+			attachments.add(member.attachment);
+			for (const opening of member.openings) {
+				enablementProof(
+					!tickets.has(opening.ticket) && !openings.has(opening.opening),
+					'no historical opening authority reuse',
+				);
+				tickets.add(opening.ticket);
+				openings.add(opening.opening);
+			}
+			const old = row.oldStatus.members.find((item) => item.document === member.document);
+			const identity = replacement.freshDocuments.find((item) => item.document === member.document);
+			const retired = replacement.oldDocuments.find((item) => item.document === member.document);
+			enablementProof(
+				member.session === identity.session &&
+					old.session === retired.session &&
+					member.session !== old.session &&
+					member.attachment !== old.attachment,
+				'fresh exact member sessions and attachments',
+			);
+			for (const opening of member.openings) {
+				enablementProof(
+					!row.oldStatus.members.some((item) =>
+						item.openings.some(
+							(oldOpening) =>
+								oldOpening.ticket === opening.ticket || oldOpening.opening === opening.opening,
+						),
+					),
+					'fresh genuine opening identities',
+				);
+			}
+		}
+		faultRefusal(row.staleService, 'stale-service');
+		faultRefusal(row.staleDocument, 'denied');
+		faultRefusal(row.oldResult, 'stale-service');
+		faultDurable(row.recoveredCurrent);
+		enablementProof(
+			row.recoveredCurrent.service === freshService &&
+				sameJson(row.recoveredCurrent, row.afterReplayCurrent),
+			'replay cannot write fresh service',
+		);
+		faultNoReplay(row.beforeReplayOwners, row.afterReplayOwners, freshService);
+		faultOwnerBindings(row.beforeReplayOwners, row.freshStatus);
+		faultOwnerBindings(row.afterReplayOwners, row.freshStatus);
+		const current = row.freshCurrent;
+		enablementProof(
+			current?.version === 1 &&
+				current.service === freshService &&
+				current.catalogId === row.beforeReplayOwners[0].observation.catalog &&
+				current.nextActionSequence === '1' &&
+				current.revision === row.recoveredCurrent.revision &&
+				current.base?.source?.revision === current.revision,
+			'fresh attachment/current reread',
+		);
+		if (previous) {
+			const completion = previous.case === 'completion';
+			const expectedRevision = BigInt(previous.before.revision) + (completion ? 1n : 0n);
+			enablementProof(
+				BigInt(row.recoveredCurrent.revision) === expectedRevision &&
+					row.recoveredCurrent.providerChoice ===
+						(completion ? previous.requestedChoice === 'enabled' : previous.before.providerChoice),
+				'real fault recovered expected revision and choice',
+			);
+		}
+		if (index < cases.length) {
+			const proof = cases[index];
+			const name = ['transaction', 'completion'][index];
+			enablementProof(proof.case === name && proof.ok === true, 'ordered typed uncertainty cases');
+			faultDurable(proof.before);
+			enablementProof(
+				sameJson(proof.before, row.recoveredCurrent) &&
+					proof.requestedChoice === (proof.before.providerChoice ? 'disabled' : 'enabled'),
+				'uncertainty bound to fresh service/current choice',
+			);
+			const receipt = faultBinding(proof.result);
+			faultReview(proof.review);
+			enablementProof(
+				sameJson(proof.review, proof.result.review) &&
+					proof.review.revision === proof.before.revision &&
+					receipt.sequence === '1' &&
+					receipt.operation.request?.kind === 'application-choice' &&
+					sameJson(receipt.operation.request.component, {
+						packageId: '@enablement/fixture',
+						componentId: 'provider',
+					}) &&
+					receipt.operation.request.choice === proof.requestedChoice &&
+					receipt.admission === 'admitted' &&
+					receipt.durable?.kind === `${name}-outcome-unknown` &&
+					proof.fault?.fault === name &&
+					proof.fault.armed === true &&
+					proof.fault.admitted === true &&
+					proof.fault.action === receipt.action &&
+					!actions.has(receipt.action),
+				'exact real fault/action and distinct typed uncertainty',
+			);
+			actions.add(receipt.action);
+			enablementProof(
+				sameJson(proof.query, receipt) && sameJson(proof.duplicate, receipt),
+				'query and duplicate retain same terminal uncertainty',
+			);
+			faultRefusal(proof.newReview, 'unavailable');
+			faultMembers(proof.status);
+			for (const member of proof.status.members) {
+				const installed = row.freshStatus.members.find((item) => item.document === member.document);
+				enablementProof(
+					member.session === installed.session && member.attachment === installed.attachment,
+					'uncertainty uses exact installed member authority',
+				);
+			}
+			enablementProof(
+				proof.status.service === freshService &&
+					proof.status.invalid === true &&
+					receipt.runtime?.kind === 'terminal' &&
+					sameJson(Object.keys(receipt.runtime.members ?? {}).sort(), [
+						'workspace-a',
+						'workspace-b',
+					]) &&
+					Object.values(receipt.runtime.members).every((member) => member.kind === 'unfinished'),
+				'uncertain service suspends starts without invented runtime success',
+			);
+			faultNoReplay(proof.beforeOwners, proof.afterOwners, freshService);
+			faultOwnerBindings(proof.beforeOwners, proof.status);
+			faultOwnerBindings(proof.afterOwners, proof.status);
+		}
+	}
+	const fresh = rounds[2].freshAction;
+	const receipt = faultSaved(fresh);
+	enablementProof(
+		receipt.sequence === '1' &&
+			!actions.has(receipt.action) &&
+			fresh.review.revision === rounds[2].recoveredCurrent.revision &&
+			BigInt(receipt.durable.revision) === BigInt(fresh.review.revision) + 1n &&
+			receipt.operation.request?.kind === 'application-choice' &&
+			sameJson(receipt.operation.request.component, {
+				packageId: '@enablement/fixture',
+				componentId: 'provider',
+			}) &&
+			receipt.operation.request.choice === 'enabled' &&
+			cases.every((proof) => proof.review.review !== fresh.review.review),
+		'new explicit saved action after recovery',
+	);
 }
 
 function validateEnablementNormal(report) {

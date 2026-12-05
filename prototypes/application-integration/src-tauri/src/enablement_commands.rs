@@ -1,5 +1,5 @@
 use crate::{
-    enablement_broker::EnablementBroker,
+    enablement_router::EnablementRouter,
     wire::{self, Reply},
 };
 use std::sync::Arc;
@@ -9,10 +9,11 @@ use tauri::{ipc::Channel, State, WebviewWindow};
 #[tauri::command]
 pub(crate) async fn enablement_control(
     window: WebviewWindow,
-    broker: State<'_, Arc<EnablementBroker>>,
+    router: State<'_, Arc<EnablementRouter>>,
     payload: String,
     events: Channel<String>,
 ) -> Reply<String> {
+    let broker = router.capture();
     let label = window.label().to_owned();
     let role = {
         let state = broker.authority.lock();
@@ -28,5 +29,5 @@ pub(crate) async fn enablement_control(
     if !crate::commands::fixed_url(&url, role.shell()) {
         return Err(wire::error("denied", "Actual fixed entry denied"));
     }
-    broker.inner().request(&label, &payload, Some(events)).await
+    broker.request(&label, &payload, Some(events)).await
 }

@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "worker_fault_tests.rs"]
+mod fault_adapter_tests;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn limits() -> RegistryLimits {
@@ -560,6 +563,7 @@ fn confirmed_commit_survives_lost_delivery_without_service_invalidation() {
         read: false,
         run: move |store: &mut Store| store.apply_enablement_batch(original.stamp, vec![change]),
         reply,
+        fault: None,
     };
     // The operation must run on the SQLite worker even though delivery is abandoned.
     let shared = session.handle.shared.clone();

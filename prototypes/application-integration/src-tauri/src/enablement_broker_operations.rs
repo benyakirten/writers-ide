@@ -522,6 +522,7 @@ impl EnablementBroker {
             let mut state = self.lock();
             self.authority
                 .authorize(label, session, 1, Some(Role::Manager))?;
+            self.usable(&state)?;
             if state.lane.is_some() {
                 return Err(fail("busy"));
             }
@@ -1020,28 +1021,32 @@ impl EnablementBroker {
             review.manager == "@automatic",
         )
         .await;
-        let outcome: Result<Option<EnablementStamp>, RegistryError> =
-            if let Some(policy) = review.policy {
-                let desired = match policy {
-                    RetryPolicy::Automatic => BlockedActivationPolicy::Automatic,
-                    RetryPolicy::Manual => BlockedActivationPolicy::Manual,
-                };
-                self.registry
-                    .set_blocked_activation_policy(
-                        review.capture.durable.stamp.clone(),
-                        review.capture.durable.blocked_activation_policy,
-                        desired,
-                    )
-                    .await
-                    .map(|r| Some(r.stamp))
-            } else if !edits.is_empty() {
-                self.registry
-                    .apply_enablement_batch(review.capture.durable.stamp.clone(), edits)
-                    .await
-                    .map(|r| Some(r.stamp))
-            } else {
-                Ok(None)
+        let fault_binding = self.campaign_bind_write_fault(action, review, !edits.is_empty());
+        let outcome: Result<Option<EnablementStamp>, RegistryError> = if fault_binding.is_err() {
+            Err(RegistryError::Unavailable(
+                "fixture worker fault could not be armed".into(),
+            ))
+        } else if let Some(policy) = review.policy {
+            let desired = match policy {
+                RetryPolicy::Automatic => BlockedActivationPolicy::Automatic,
+                RetryPolicy::Manual => BlockedActivationPolicy::Manual,
             };
+            self.registry
+                .set_blocked_activation_policy(
+                    review.capture.durable.stamp.clone(),
+                    review.capture.durable.blocked_activation_policy,
+                    desired,
+                )
+                .await
+                .map(|r| Some(r.stamp))
+        } else if !edits.is_empty() {
+            self.registry
+                .apply_enablement_batch(review.capture.durable.stamp.clone(), edits)
+                .await
+                .map(|r| Some(r.stamp))
+        } else {
+            Ok(None)
+        };
         match outcome {
             Err(error) => {
                 let kind = native_outcome(&error);

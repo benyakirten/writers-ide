@@ -2,17 +2,17 @@
 
 ## Status and scope
 
-**Owner-approved B1–B9; implementation in progress.** The owner approved the decisions and bounded fixture implementation with “Yes.” P1–P7, S1–S6 and L1–L7 remain approved. The decisions below concern the native bridge, not a change to those policies. Approval does not mean every contract is implemented or validated. See [implementation status and caller setup](#implementation-status-and-caller-setup).
+**Owner-approved B1–B9; bounded fixture implemented and locally validated on macOS.** The owner approved the decisions and bounded fixture implementation with “Yes.” P1–P7, S1–S6 and L1–L7 remain approved. The decisions below concern the native bridge, not a change to those policies. Local fixture validation does not establish production readiness or Windows/Linux execution. See [implementation status and caller setup](#implementation-status-and-caller-setup).
 
 The approved scope is a new enablement campaign in the **existing isolated application-integration fixture**. It uses a plugin-free manager, two actual workspace WebViews, real registry storage and the real component host. It does not change normal application startup, publish packages, load external code or grant plugin-native authority.
 
 Existing settings, upgrade, replacement and shutdown campaigns remain supported. Their recorded results do not validate the new campaign. The default app, immutable manifest fixture and in-process 3A fixture remain separate.
 
-## Verified gaps
+## Integration boundaries
 
 The registry already supplies coherent enablement reads, opaque service-bound stamps, atomic selected-artifact choice batches and retry-policy storage. The 3A owner supplies long-lived hosts, setup/publication observations, Retry history and safety stops. Neither is an existing distributed adapter.
 
-The native fixture currently serves an inert verified resource. Its ordinary seed does not contain selected frontend artifacts and their complete manifests. Workspace frontend code registers its fixed components directly. New selected fixture inputs and runtime mapping are necessary.
+The existing resource-settings campaigns serve an inert verified resource and register fixed workspace components directly. The separate enablement campaigns use selected fixture artifacts, complete manifests and a trusted static runtime mapping. Their results are not interchangeable.
 
 The fixture already checks the actual calling WebView, fixed entry, native role and document-lifetime session. Settings attachments, exact delivery acknowledgements and native-owned save receipts are useful precedents. They are not complete enablement membership, consent or execution records.
 
@@ -288,7 +288,7 @@ B1–B9 and bounded fixture implementation are approved. Any new architecture/AP
 
 The isolated fixture now has a Rust planner, selected-artifact catalog, native broker and role-specific frontend adapters. The manager submits semantic requests to Rust. It imports neither the reference TypeScript planner nor the runtime owner. Workspaces retain real hosts and project references. Guarded resource settings require a broker-issued permit. Normal startup and the legacy campaigns do not use this enablement broker.
 
-This is a partial implementation. The packaged macOS normal campaign has passed its thirteen stages. The faults campaign is not complete and cannot report PASS. Scoped aggregate encoded accounting is implemented. The packaged campaign now also exercises native cutoff gates, completed-receipt expiry and full ordinary-budget refusal. Transaction/completion uncertainty injection and shutdown/service-replacement proof remain incomplete. Native errors now retain typed uncertainty at their origin. These are requirements to finish, not relaxed contracts. Windows/Linux enablement execution is unverified. The [changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) records validation separately from prior stages.
+The bounded fixture and its two packaged campaigns are implemented and locally validated on macOS. The normal campaign passed thirteen stages. The faults campaign passed eighteen stages, including actual transaction/completion uncertainty and controlled shutdown/service replacement. Scoped aggregate encoded accounting, native cutoff gates, completed-receipt expiry and full ordinary-budget refusal are covered. Native errors retain typed uncertainty at their origin. These results do not establish production readiness. Windows/Linux enablement execution is unverified. The [changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) records validation separately from prior stages.
 
 ### Approved typed native uncertainty
 
@@ -310,7 +310,7 @@ Execution reserves 6 MiB of temporary construction capacity before preparation. 
 
 Incoming data reserves capacity before DTO decoding. Observation/report replacement checks prospective retained growth before storing it. If an applied report cannot fit after a save, the native task retains the saved outcome and finishes that member as unfinished. Terminal report construction has a separate scoped reservation. If that reservation is unavailable, completion uses the already-reserved small receipt without copying full reports.
 
-Ordinary work cannot consume the final 320 KiB. Sixteen immediate lifecycle requests each have up to 16 KiB of reserved capacity. A further 64 KiB remains available for bounded stop, invalidation and release delivery. These are subdivisions of the existing 32 MiB cap, not additional budget. Normal response and input guards release capacity on return, refusal or cancellation. Essential traffic has its own sixteen-entry admission class and does not wait behind an occupied action lane. Native tests cover exact boundaries, refusal before sequence consumption/write, retained observation faults, saved-but-unfinished reporting and renewal/stop under a full ordinary budget. The packaged ordinary-budget exhaustion probe is implemented and locally validated. Transaction/completion uncertainty and shutdown/service-replacement injections remain incomplete.
+Ordinary work cannot consume the final 320 KiB. Sixteen immediate lifecycle requests each have up to 16 KiB of reserved capacity. A further 64 KiB remains available for bounded stop, invalidation and release delivery. These are subdivisions of the existing 32 MiB cap, not additional budget. Normal response and input guards release capacity on return, refusal or cancellation. Essential traffic has its own sixteen-entry admission class and does not wait behind an occupied action lane. Native tests cover exact boundaries, refusal before sequence consumption/write, retained observation faults, saved-but-unfinished reporting and renewal/stop under a full ordinary budget. The packaged ordinary-budget exhaustion probe is implemented and locally validated. The packaged campaign also validates real transaction/completion uncertainty and controlled shutdown/service replacement.
 
 ### Native-only campaign fault controls
 
@@ -322,17 +322,25 @@ Receipt ageing is restricted to completed receipts while the action lane is idle
 
 The budget probe retains a real work reservation that fills ordinary capacity. A manager review must be refused before sequence consumption. Workspace renewal must still succeed through reserved essential capacity. The reservation releases through its normal scoped owner. The campaign checks native durable facts before and after the refusal.
 
-Five new evidence groups check participant closure on both sides of admission, manager destruction after admission, receipt expiry and full budgets. Each closed label is recreated only after native destruction is confirmed. It receives a new session, attachment, host and genuine opening references. A replacement manager cannot confirm the old review. The runner has structural validators and negative tests for these evidence groups. This partial validation does not enable the aggregate faults PASS.
+Five new evidence groups check participant closure on both sides of admission, manager destruction after admission, receipt expiry and full budgets. Each closed label is recreated only after native destruction is confirmed. It receives a new session, attachment, host and genuine opening references. A replacement manager cannot confirm the old review. The runner has structural validators and negative tests for these evidence groups. This helper validates only those five groups. Aggregate faults PASS additionally requires the uncertainty and replacement evidence described below.
 
-### Open shared-native fault adapter decision
+### Approved shared-native fault adapter and replacement routing
 
 The remaining uncertainty tests need a real native failure source. The packaged fixture cannot call the registry's `cfg(test)` worker hooks. Returning a constructed `OutcomeUnknown` from the settings executor would not prove transaction poisoning or loss of a real committed operation's completion.
 
-The recommended addition is a narrowly typed worker fault adapter compiled only into the isolated fixture. Its native owner could arm one real deferred-constraint commit failure or one dropped write-completion delivery. The broker would reserve its existing exclusive lane before arming a fault. The adapter would run only on that exact service and expose no SQL, arbitrary callback or IPC entry. Normal registry/application builds would not compile the adapter. Existing display text, uncertainty tags, source invalidation and admitted-write rules would remain unchanged.
+The owner approved a narrowly typed worker fault adapter compiled only into the isolated fixture and native tests. Its native owner can arm one real deferred-constraint commit failure or one dropped write-completion delivery. The broker reserves its existing exclusive lane before arming the worker. The adapter binds the exact service, write kind and durable stamp. It exposes no SQL, arbitrary callback or IPC entry. Normal application builds exclude the adapter. Existing display text, uncertainty tags, source invalidation and admitted-write rules remain unchanged.
 
-The campaign would also need controlled replacement of the enablement command route. Use a stable native router, following the existing `HostRouter` pattern. Each command would retain its captured broker across awaits. Replacement would require retiring and draining the exact old broker/settings/registry, confirming old WebView destruction, and reopening the owned disposable registry before installing new service/document identities. No automatic recovery loop or production startup change is proposed.
+The owner also approved controlled replacement of the enablement command route through a stable native router, following the existing `HostRouter` pattern. Each command retains its captured broker across awaits. Replacement requires retiring and draining the exact old broker/settings/registry, confirming old WebView destruction, and reopening the owned disposable registry before installing new service/document identities. There is no automatic recovery loop or production startup change.
 
-These additions change a shared internal native test contract and fixture routing ownership. They require owner approval before implementation. They would allow the final uncertainty and shutdown/replacement stages to use genuine manager invocations rather than fabricated responses or headless substitutes.
+These approved additions change a shared internal native test contract and fixture routing ownership. Their implementation and local packaged validation are complete. The uncertainty and shutdown/replacement stages use genuine manager invocations rather than fabricated responses or headless substitutes. Detailed validation results belong in the changelog.
+
+The prototype's Cargo manifest enables `registry-worker-faults`. The main application's manifest does not define or enable that feature. Shared native unit tests can also compile the adapter through `cfg(test)`. A native campaign ticket selects the next explicit saved action. The broker binds the worker fault only after obtaining its exclusive lane and admitting that action. The worker consumes it only for the exact service, write kind and durable stamp. Dropping an unadmitted worker guard cancels the arm; an admitted operation retains its fault independently. Reads and no-write passes do not consume it.
+
+A deferred foreign-key constraint makes the real SQLite commit fail. Existing store recovery invalidates the registry and reports transaction uncertainty. The completion probe executes the actual write and drops its response. This reports completion uncertainty without falsely invalidating the registry store. Both outcomes suspend broker starts. Queries and duplicate confirmations return the original terminal receipt without replaying setup or the write.
+
+`EnablementRouter` is stable Tauri state. Each command captures one broker before awaiting. Three replacement rounds drain the exact broker, settings and registry in order, then confirm native destruction of every old document. Lifetime tracking is independent of authorization revocation. Only then does the campaign open the disposable registry and install fresh services, sessions, attachments and opening references. A scoped native transition prevents the automatic last-window exit from permanently stopping replacement routing. Explicit exit decisions remain stopping decisions. Failure resets the scope and preserves cleanup ownership.
+
+The fresh service rejects old service/document authority. Its read establishes current durable facts, not a resolved historical outcome. The controlled fault expectations separately verify rollback after the injected commit failure and a committed successor after dropped completion. A final fresh explicit action proves recovered admission. `validateEnablementFaults` checks these bindings, ordered cleanup, identity changes, replay refusals and durable revisions before the runner can report faults PASS.
 
 ### Run the fixture
 
@@ -348,7 +356,7 @@ node prototypes/application-integration/run.mjs --enablement=normal
 node prototypes/application-integration/run.mjs --enablement=faults
 ```
 
-The runner builds and launches the packaged fixture against owned disposable data. Each selector creates a separate invocation. Do not combine selectors or run frontend rebuilds concurrently with native compilation: Tauri embeds the generated assets during compilation. The faults command currently returns a failed result because required evidence remains incomplete. Preserve that result; it is not an expected PASS. The argument-free runner retains its twelve existing campaign meanings.
+The runner builds and launches the packaged fixture against owned disposable data. Each selector creates a separate invocation. Do not combine selectors or run frontend rebuilds concurrently with native compilation: Tauri embeds the generated assets during compilation. Both selectors require their complete native evidence and successful awaited cleanup. Missing or malformed fault evidence fails the run even when individual probes succeeded. The argument-free runner retains its twelve existing campaign meanings.
 
 ### Native ownership and frontend calls
 
@@ -363,7 +371,9 @@ The manager obtains an opaque review with `review` or `policyReview`, confirms t
 - `prototypes/application-integration/src-tauri/src/enablement_planner.rs` and `enablement-parity.test.mjs`: native planning and independent TypeScript parity.
 - `prototypes/application-integration/src-tauri/src/enablement_catalog.rs` and `enablement-packages/fixture/`: selected registry/artifact validation and closed seed inputs.
 - `prototypes/application-integration/src-tauri/src/enablement_broker.rs`, `enablement_broker_operations.rs`, `enablement_broker_participants.rs` and `enablement_wire.rs`: native admission, observations, receipts, fences and bounded protocol.
-- `prototypes/application-integration/src-tauri/src/enablement_campaign.rs` and `enablement_campaign_driver.rs`: fixture composition and campaign evidence.
+- `prototypes/application-integration/src-tauri/src/enablement_campaign.rs`, `enablement_campaign_driver.rs`, `enablement_campaign_lifecycle.rs` and `enablement_campaign_replacement.rs`: fixture composition, owned service rounds and campaign evidence.
+- `prototypes/application-integration/src-tauri/src/enablement_router.rs` and `enablement_router_tests.rs`: captured command routes and controlled replacement lifetime.
+- `src-tauri/src/plugin_registry/worker_faults.rs` and `worker_fault_tests.rs`: fixture/test-only typed worker faults and actual SQLite/completion regressions.
 - `prototypes/application-integration/frontend/enablement-manager.mjs`, `enablement-workspace.mjs` and `enablement-owner.mjs`: separate manager display, real workspace adapter and restrictive local execution guards.
 - `src-tauri/src/plugin_registry/command_resource_settings.rs`: guarded resource-save execution seam. Existing unguarded fixture construction retains its prior semantics.
 

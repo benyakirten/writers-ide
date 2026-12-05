@@ -4,9 +4,9 @@
 
 **Owner-approved L1–L7; stage 3A implemented internally.** The owner approved these decisions and bounded implementation with “Yes.” [P1–P7](enablement-plan.md) and [S1–S6](enablement-persistence-review.md) remain approved and implemented. This guide describes the private in-process execution contracts, not a plugin-author API or production manager.
 
-The pure planner describes choice and runtime impact. The live coordinator applies reviewed changes through long-lived real component hosts. Its explicit fake source saves choices **to memory only**. Rust durable storage remains a separate implementation with separate tests. There is no enablement bridge between them.
+The pure planner describes choice and runtime impact. The live coordinator applies reviewed changes through long-lived real component hosts. Its explicit fake source saves choices **to memory only**. Rust durable storage remains a separate implementation with separate tests. This in-process fixture has no enablement bridge between them; the separate 3B fixture supplies the native integration.
 
-Stage **3B**, native and real multi-WebView integration, has [approved contracts and partial fixture implementation](enablement-native-review.md#implementation-status-and-caller-setup). Normal startup, default bundled-host migration, external loading, native authorization and package-wide controls are excluded. Two logical windows in one JavaScript process are not two native windows. Browser controls and workspace-preservation coverage have a separate fixture; their validation must be recorded separately from unit results in the [cumulative changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+Stage **3B**, native and real multi-WebView integration, has [approved contracts and an implemented bounded fixture](enablement-native-review.md#implementation-status-and-caller-setup). Normal startup, default bundled-host migration, external loading, native authorization and package-wide controls are excluded. Two logical windows in one JavaScript process are not two native windows. Browser controls and workspace-preservation coverage have a separate fixture; their validation must be recorded separately from unit results in the [cumulative changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
 
 ## Internal caller setup and inputs
 
@@ -192,7 +192,7 @@ The browser test panel is application-owned fixture UI, not a security-isolated 
 
 ### L7. Native bridge remains separately gated
 
-3A adds no enablement IPC and changes no isolated native integration protocol. S1–S6 tests remain the evidence for real durable storage. The owner separately approved [B1–B9 native-bridge contracts](enablement-native-review.md), including the operation/participant state model. Their fixture implementation is incomplete. They cover these responsibilities:
+3A adds no enablement IPC and changes no isolated native integration protocol. S1–S6 tests remain the evidence for real durable storage. The owner separately approved [B1–B9 native-bridge contracts](enablement-native-review.md), including the operation/participant state model. The separate bounded 3B fixture is now implemented. It covers these responsibilities:
 
 - Actual-caller management roles, plugin-free fixed entries, document-lifetime attachments and native-owned review records.
 - Retaining opaque native stamps in Rust. Frontend review/action IDs need bounded transport contracts; never convert the signed-64-bit native revision into a planner number.
@@ -203,6 +203,8 @@ The browser test panel is application-owned fixture UI, not a security-isolated 
 - Independent encoded/aggregate byte limits, operation/subscriber caps, deadlines, leases, shutdown and recovery.
 
 A native stamp cannot certify live consent by itself. SQLite commits and JavaScript lifecycle effects are not one transaction. Separate B1–B9 approval covers the bounded distributed fixture, not production rollout.
+
+The [approved shared-native fault adapter and stable replacement router](enablement-native-review.md#approved-shared-native-fault-adapter-and-replacement-routing) are implemented in that separate fixture. The prototype enables the adapter through a fixture-only Cargo feature; normal production builds exclude it. Local packaged macOS normal and faults campaigns passed with awaited cleanup. They include real transaction/completion uncertainty and three controlled replacement rounds. See the [validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for exact results. This does not add native behavior to 3A or establish production readiness. Windows/Linux enablement execution is unverified. Normal startup, the default host, native credentials and external loading remain gated.
 
 ## Browser fixture and preservation scope
 

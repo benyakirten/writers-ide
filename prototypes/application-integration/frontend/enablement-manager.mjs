@@ -1,5 +1,6 @@
+import { Channel } from '@tauri-apps/api/core';
 import { installHarness } from './enablement-harness.mjs';
-import { control, PACKAGE_ID } from './enablement-wire.mjs';
+import { control, decode, PACKAGE_ID } from './enablement-wire.mjs';
 import { defaults, payload } from './wire.mjs';
 import { button, element, invoke, report, start, status } from './ui.mjs';
 
@@ -238,6 +239,15 @@ export async function run() {
 		}
 	}
 	async function campaignRequest(request) {
+		if (request.kind === 'retiredRequest') {
+			const payload = JSON.stringify({
+				version: 1,
+				session: request.session ?? identity.session,
+				service: request.service,
+				operation: request.operation,
+			});
+			return decode(await invoke('enablement_control', { payload, events: new Channel() }));
+		}
 		if (request.kind === 'initial') {
 			return initial;
 		}

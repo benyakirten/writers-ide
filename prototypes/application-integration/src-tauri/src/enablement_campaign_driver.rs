@@ -12,6 +12,14 @@ pub(super) struct Evidence {
     retained_bytes: usize,
 }
 impl Evidence {
+    pub(super) fn new() -> Self {
+        Self {
+            stages: vec![],
+            errors: vec![],
+            persistence: None,
+            retained_bytes: 0,
+        }
+    }
     pub(super) fn check(
         &mut self,
         name: &str,
@@ -33,19 +41,19 @@ impl Evidence {
         }
     }
 }
-struct Driver<'a> {
-    app: &'a tauri::AppHandle,
-    host: &'a Arc<Host>,
-    broker: &'a Arc<EnablementBroker>,
-    mailbox: &'a mailbox::Mailbox,
+pub(super) struct Driver<'a> {
+    pub(super) app: &'a tauri::AppHandle,
+    pub(super) host: &'a Arc<Host>,
+    pub(super) broker: &'a Arc<EnablementBroker>,
+    pub(super) mailbox: &'a mailbox::Mailbox,
 }
 impl Driver<'_> {
-    async fn raw(&self, document: &str, request: Value) -> Result<Value, String> {
+    pub(super) async fn raw(&self, document: &str, request: Value) -> Result<Value, String> {
         self.mailbox
             .call(self.app, self.host, document, request)
             .await
     }
-    async fn call(&self, document: &str, request: Value) -> Result<Value, String> {
+    pub(super) async fn call(&self, document: &str, request: Value) -> Result<Value, String> {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let result = self.raw(document, request.clone()).await?;
@@ -60,7 +68,7 @@ impl Driver<'_> {
             campaign::pause(100).await;
         }
     }
-    async fn idle(&self) -> Result<Value, String> {
+    pub(super) async fn idle(&self) -> Result<Value, String> {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let status = self.call("manager", json!({"kind":"status"})).await?;
@@ -92,7 +100,7 @@ impl Driver<'_> {
             campaign::pause(100).await;
         }
     }
-    async fn snapshots(&self) -> Result<Value, String> {
+    pub(super) async fn snapshots(&self) -> Result<Value, String> {
         Ok(json!([
             self.call("workspace-a", json!({"kind":"snapshot"})).await?,
             self.call("workspace-b", json!({"kind":"snapshot"})).await?
@@ -136,7 +144,7 @@ impl Driver<'_> {
             campaign::pause(100).await;
         }
     }
-    async fn choice(&self, component: &str, choice: &str) -> Result<Value, String> {
+    pub(super) async fn choice(&self, component: &str, choice: &str) -> Result<Value, String> {
         self.execute(json!({"kind":"review","request":{"kind":"application-choice","component":{"packageId":"@enablement/fixture","componentId":component},"choice":choice}})).await
     }
     async fn project(&self, component: &str, project: &str, choice: &str) -> Result<Value, String> {
@@ -219,12 +227,7 @@ pub(super) async fn run(
     mailbox: &mailbox::Mailbox,
     faults: bool,
 ) -> Evidence {
-    let mut evidence = Evidence {
-        stages: vec![],
-        errors: vec![],
-        persistence: None,
-        retained_bytes: 0,
-    };
+    let mut evidence = Evidence::new();
     let driver = Driver {
         app,
         host,
@@ -647,7 +650,6 @@ async fn faults_run(driver: &Driver<'_>, evidence: &mut Evidence) -> Result<(), 
                         .any(|m| m["document"] == "workspace-a" && m["available"] == false)
             }),
     )?;
-    // Unsupported fault seams remain explicit failures, never synthetic successful observations.
-    evidence.errors.push("Transaction/completion uncertainty and shutdown/replacement injections remain incomplete; no manufactured outcomes are accepted".into());
+
     Ok(())
 }
