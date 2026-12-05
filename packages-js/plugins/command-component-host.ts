@@ -48,6 +48,12 @@ export type PresentationRecord<Presentation = unknown> = {
 	| { readonly kind: 'view'; readonly contribution: ViewContribution<Presentation> }
 );
 
+export type SetupObservation = {
+	readonly slotId: string;
+	readonly attemptId: string;
+	readonly phase: 'entered' | 'succeeded' | 'failed';
+};
+
 type Snapshot = {
 	readonly slotId: string;
 	readonly status: Entry['status'];
@@ -58,6 +64,7 @@ type Options = NonNullable<Parameters<typeof createCommandDispatcher>[0]> & {
 	readonly locale: PluginLocale;
 	readonly workQueue?: WorkQueue;
 	readonly workerModules?: (identity: ActivationIdentity) => WorkerModuleSource | null;
+	readonly recordSetup?: (event: SetupObservation) => void;
 };
 let nextInstance = 0;
 
@@ -79,6 +86,8 @@ export class CommandComponentHost<Presentation = unknown> {
 	readonly #locale: PluginLocale;
 	readonly #workQueue: WorkQueue;
 	readonly #workerModules: Options['workerModules'];
+	readonly #recordSetup: Options['recordSetup'];
+	#setupObservationHealthy = true;
 	readonly #apis = new ComponentApiManager(this.#entries, (callback) => this.#callback(callback));
 	readonly #projects = new ComponentProjectRegistry();
 	readonly #connections = new ComponentProjectConnections(
@@ -92,14 +101,16 @@ export class CommandComponentHost<Presentation = unknown> {
 		},
 	);
 	readonly #listeners = new Set<(snapshot: readonly Snapshot[]) => void>();
+	readonly #invalidationListeners = new Set<() => void>();
 	#busy = false;
 	#callbacks = 0;
 	#cleanupCallbacks = 0;
 	#disposed = false;
 
 	constructor(options: Options) {
-		const { locale, workQueue, workerModules, ...dispatcherOptions } = options;
+		const { locale, workQueue, workerModules, recordSetup, ...dispatcherOptions } = options;
 		this.#workerModules = workerModules;
+		this.#recordSetup = recordSetup;
 		this.#locale = locale;
 		this.#workQueue = workQueue ?? new WorkQueue();
 		// Dispatcher diagnostics also run inside the lifecycle mutation guard.
@@ -114,6 +125,9 @@ export class CommandComponentHost<Presentation = unknown> {
 
 	openProject(id: string, name: string): ProjectReference {
 		return this.#mutate(() => this.#projects.open(id, name));
+	}
+	projectReference(openingId: string): ProjectReference | undefined {
+		return this.#projects.reference(openingId);
 	}
 	selectProject(reference: ProjectReference | null): void {
 		this.#mutate(() => this.#projects.select(reference));
@@ -166,6 +180,42 @@ export class CommandComponentHost<Presentation = unknown> {
 				})
 			: undefined;
 	}
+	get setupObservationHealthy(): boolean {
+		return this.#setupObservationHealthy;
+	}
+	unavailableRequiredPublications(slotId: string): readonly {
+		readonly alias: string;
+		readonly providerSlot: string;
+		readonly activationId: string;
+	}[] {
+		const entry = this.#entry(slotId);
+		const unavailable = [];
+		for (const dependency of entry.descriptor.dependencies) {
+			if (
+				dependency.binding === 'selected-project' ||
+				dependency.binding === 'unavailable' ||
+				dependency.optional
+			) {
+				continue;
+			}
+			const provider = this.#entries.get(dependency.providerSlot);
+			if (
+				provider?.status === 'active' &&
+				provider.activation?.phase === 'active' &&
+				compatible(provider, dependency) &&
+				!published(provider, dependency)
+			) {
+				unavailable.push(
+					Object.freeze({
+						alias: dependency.alias,
+						providerSlot: dependency.providerSlot,
+						activationId: provider.activation.id,
+					}),
+				);
+			}
+		}
+		return Object.freeze(unavailable);
+	}
 	list(): readonly Snapshot[] {
 		return Object.freeze([...this.#entries.keys()].map((id) => this.get(id)!));
 	}
@@ -178,6 +228,18 @@ export class CommandComponentHost<Presentation = unknown> {
 		this.#deliver(() => subscription(this.list()));
 		return () => {
 			this.#listeners.delete(subscription);
+		};
+	}
+
+	subscribeInvalidation(listener: () => void): Dispose {
+		if (this.#disposed) {
+			throw new Error('Component host is disposed');
+		}
+		const subscription = () => listener();
+		this.#invalidationListeners.add(subscription);
+		this.#deliver(subscription);
+		return () => {
+			this.#invalidationListeners.delete(subscription);
 		};
 	}
 
@@ -306,6 +368,7 @@ export class CommandComponentHost<Presentation = unknown> {
 			}
 			this.#dispatcher.dispose();
 			this.#listeners.clear();
+			this.#invalidationListeners.clear();
 		});
 	}
 
@@ -334,6 +397,11 @@ export class CommandComponentHost<Presentation = unknown> {
 				for (const listener of [...this.#listeners]) {
 					if (this.#listeners.has(listener)) {
 						this.#deliver(() => listener(this.list()));
+					}
+				}
+				for (const listener of [...this.#invalidationListeners]) {
+					if (this.#invalidationListeners.has(listener)) {
+						this.#deliver(listener);
 					}
 				}
 				for (const listener of this.#presentationListeners) {
@@ -530,6 +598,20 @@ export class CommandComponentHost<Presentation = unknown> {
 		} satisfies TaskService);
 	}
 
+	#observeSetup(slotId: string, attemptId: string, phase: SetupObservation['phase']): void {
+		if (!this.#recordSetup) {
+			return;
+		}
+		try {
+			const event = Object.freeze({ slotId, attemptId, phase });
+			const result = this.#callback(() => this.#recordSetup!(event));
+			synchronous(result);
+		} catch {
+			// Coordination failure must not become a plugin failure or retain sink errors.
+			this.#setupObservationHealthy = false;
+		}
+	}
+
 	#start(entry: Entry<Presentation>): void {
 		nextInstance++;
 		const id = `command-component-activation-${nextInstance}`;
@@ -564,6 +646,7 @@ export class CommandComponentHost<Presentation = unknown> {
 					errors.push('cleanup-failed');
 				},
 			);
+		this.#observeSetup(entry.descriptor.slotId, id, 'entered');
 		try {
 			const tasks = this.#tasks(activation, () => errors.push('task-failed'), owned);
 			const locale = createActivationLocale({
@@ -634,6 +717,12 @@ export class CommandComponentHost<Presentation = unknown> {
 			entry.errors.push('activation-failed');
 			this.#bindingsChanged();
 			throw error;
+		} finally {
+			this.#observeSetup(
+				entry.descriptor.slotId,
+				id,
+				activation.phase === 'active' ? 'succeeded' : 'failed',
+			);
 		}
 	}
 

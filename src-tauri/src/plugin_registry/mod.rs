@@ -1,6 +1,7 @@
 //! Internal persistent plugin records. No Tauri commands, installation or native authority.
 mod bootstrap;
 pub(crate) mod command_resource_settings;
+mod enablement_model;
 mod error;
 mod generation;
 mod location;
@@ -13,18 +14,22 @@ mod publication_probe;
 #[cfg(test)]
 mod qualification_evidence;
 mod recovery;
-mod schema;
-mod selector;
+pub(crate) mod schema;
+pub(crate) mod selector;
 mod store;
 mod transitions;
 mod upgrade_backup;
 mod worker;
 
+#[cfg(any(test, feature = "registry-worker-faults"))]
+#[allow(unused_imports)]
+pub(crate) use worker::{EnablementWriteKind, RegistryWorkerFault, RegistryWorkerFaultGuard};
+
 // Internal host adapters remain disconnected from normal application startup.
 #[allow(unused_imports)]
 pub(crate) use self::{
     bootstrap::{BootstrapFailure, SelectedRegistry, SelectedRegistryOpening},
-    error::{RegistryError, Result},
+    error::{OutcomeUncertainty, RegistryError, Result},
     location::{LocationAcquireError, LocationLease},
     model::*,
     preparation::*,

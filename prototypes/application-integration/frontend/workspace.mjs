@@ -5,6 +5,10 @@ import { createWorkspaceTransport } from './workspace-transport.mjs';
 import { boot, button, element, invoke, report, start, status } from './ui.mjs';
 
 boot(async () => {
+	if (globalThis.__ENABLEMENT_FIXTURE__) {
+		const mode = await import('./enablement-workspace.mjs');
+		return mode.run();
+	}
 	const identity = await start('workspace');
 	element('h1', 'Settings-integrated workspace fixture');
 	element(

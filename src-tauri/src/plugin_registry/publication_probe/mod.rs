@@ -252,7 +252,7 @@ async fn publish(
     drop(file);
     control.at(Phase::BeforeReplace)?;
     let uncertain = |error: io::Error| {
-        RegistryError::OutcomeUnknown(format!("probe selector publication: {error}"))
+        RegistryError::publication_unknown(format!("probe selector publication: {error}"))
     };
     platform::replace_selector(&temporary, &lease.root().join(ACTIVE), replace)
         .map_err(uncertain)?;

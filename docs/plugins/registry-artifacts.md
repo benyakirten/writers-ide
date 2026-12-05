@@ -1,6 +1,6 @@
 # Registry review 1: artifacts and installation transitions
 
-**Status: owner-approved internal foundation, implemented / unmerged.** This guide describes artifact records and installation transitions in the native registry. The owner approved the assembled schema and bounded internal slice. The real publisher, import tracker, loader and management UI remain absent.
+**Status: owner-approved internal foundation, implemented.** This guide describes artifact records and installation transitions in the native registry. The owner approved the assembled schema and bounded internal slice. The real publisher, import tracker, loader and management UI remain absent.
 
 The registry is the application's SQLite database for plugin installations and user decisions. An **artifact** is one accepted, immutable copy of a package. A repair creates a new artifact even when its contents match an existing copy. Package files live outside SQLite.
 
@@ -17,7 +17,7 @@ These requirements are not new questions:
 - Repair and keep the update is the default repair preference. A pending repaired copy becomes previous when the staged update is selected.
 - Selection is not activation or native permission. Dependencies, component choices, scope review and permission checks still apply.
 
-The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [`schema.sql`](../../src-tauri/src/plugin_registry/schema.sql) define physical constraints. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
+The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [`20261205122619_create_registry.sql`](../../src-tauri/src/plugin_registry/migrations/20261205122619_create_registry.sql) define physical constraints. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
 
 ## Implemented accepted-artifact columns
 
@@ -33,7 +33,7 @@ Use this complete initial `accepted_artifacts` column set:
 | `display_name`             | `TEXT NOT NULL`. Accepted package display name from the verified manifest.                                                     | Approved.                                            |
 | `description`              | `TEXT NOT NULL`. Accepted package description from the verified manifest.                                                      | Approved.                                            |
 
-**Approved:** reference version history through a composite foreign key from `(package_id, version)` to `package_version_history(package_id, version)`. Keep package and complete version directly on the artifact; do not introduce a separate history-row ID for this reference. The SQL is implemented in `schema.sql`.
+**Approved:** reference version history through a composite foreign key from `(package_id, version)` to `package_version_history(package_id, version)`. Keep package and complete version directly on the artifact; do not introduce a separate history-row ID for this reference. The SQL is implemented in `migrations/20261205122619_create_registry.sql`.
 
 The unique `(package_id, id)` key lets installation references enforce package ownership. The ID remains globally unique within the registry.
 
@@ -69,7 +69,7 @@ This is an on-disk layout, not the public module URL scheme. Deriving a path nei
 
 ## Implemented keys and reference constraints
 
-**Approved for installation pointers:** both Rust and SQLite enforce that selected, staged, previous and pending-repair artifacts belong to the installation state's package. Rust provides an understandable validation error. Database constraints also reject mismatched references. The SQL is implemented in `schema.sql`. The artifact-component ownership trigger is separately approved below.
+**Approved for installation pointers:** both Rust and SQLite enforce that selected, staged, previous and pending-repair artifacts belong to the installation state's package. Rust provides an understandable validation error. Database constraints also reject mismatched references. The SQL is implemented in `migrations/20261205122619_create_registry.sql`. The artifact-component ownership trigger is separately approved below.
 
 Use exact, case-sensitive comparisons for canonical identifiers, component IDs, version strings and accepted paths. Do not trim or normalize values during persistence. Rust validates manifest identifiers, SemVer and package-relative paths before acceptance. SQLite enforces storage types, required values, uniqueness and relationships.
 

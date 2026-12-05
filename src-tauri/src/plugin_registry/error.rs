@@ -2,6 +2,25 @@ use std::{error::Error, fmt};
 
 pub(crate) type Result<T> = std::result::Result<T, RegistryError>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutcomeUncertainty {
+    Transaction,
+    Completion,
+    Publication,
+}
+
+#[derive(Debug)]
+pub(crate) struct UnknownOutcome {
+    pub(crate) kind: OutcomeUncertainty,
+    message: String,
+}
+
+impl fmt::Display for UnknownOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum RegistryError {
     InvalidInput(String),
@@ -12,7 +31,30 @@ pub(crate) enum RegistryError {
     Unavailable(String),
     Storage(Box<dyn Error + Send + Sync>),
     RecoveryRequired(String),
-    OutcomeUnknown(String),
+    OutcomeUnknown(UnknownOutcome),
+}
+
+impl RegistryError {
+    pub(crate) fn transaction_unknown(message: String) -> Self {
+        Self::OutcomeUnknown(UnknownOutcome {
+            kind: OutcomeUncertainty::Transaction,
+            message,
+        })
+    }
+
+    pub(crate) fn completion_unknown(message: String) -> Self {
+        Self::OutcomeUnknown(UnknownOutcome {
+            kind: OutcomeUncertainty::Completion,
+            message,
+        })
+    }
+
+    pub(crate) fn publication_unknown(message: String) -> Self {
+        Self::OutcomeUnknown(UnknownOutcome {
+            kind: OutcomeUncertainty::Publication,
+            message,
+        })
+    }
 }
 
 impl fmt::Display for RegistryError {
@@ -49,5 +91,37 @@ impl From<rusqlite::Error> for RegistryError {
 impl From<std::io::Error> for RegistryError {
     fn from(error: std::io::Error) -> Self {
         Self::Storage(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uncertainty_kind_is_explicit_and_display_text_is_unchanged() {
+        for (kind, error) in [
+            (
+                OutcomeUncertainty::Transaction,
+                RegistryError::transaction_unknown("native diagnostic".into()),
+            ),
+            (
+                OutcomeUncertainty::Completion,
+                RegistryError::completion_unknown("native diagnostic".into()),
+            ),
+            (
+                OutcomeUncertainty::Publication,
+                RegistryError::publication_unknown("native diagnostic".into()),
+            ),
+        ] {
+            assert!(
+                matches!(&error, RegistryError::OutcomeUnknown(outcome) if outcome.kind == kind)
+            );
+            assert_eq!(
+                error.to_string(),
+                "registry outcome unknown: native diagnostic"
+            );
+            assert!(error.source().is_none());
+        }
     }
 }

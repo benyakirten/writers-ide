@@ -1,4 +1,4 @@
-//! Fixture-only bounded upgrades. No publication, recovery UI or native commands.
+//! Fixture-only current-schema opening and unknown-schema refusal. No publication, recovery UI or native commands.
 use crate::{
     campaign, commands,
     owned::{OwnedParent, UpgradeScenario},
@@ -84,8 +84,6 @@ fn evidence(parent: &OwnedParent) -> Result<BTreeMap<String, (u64, String)>, Str
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum RefusalKind {
     UnsupportedSchema,
-    OccupiedEvidence,
-    EvidenceCapacity,
 }
 impl RefusalKind {
     pub(crate) fn from_error(error: &registry::RegistryError) -> Option<Self> {
@@ -93,34 +91,19 @@ impl RefusalKind {
         // Match exact inner messages, never Display text or broad substrings.
         match error {
             registry::RegistryError::RecoveryRequired(message)
-                if message == "unsupported registry schema version 3" =>
+                if message
+                    == &format!(
+                        "unsupported registry schema version {}",
+                        registry::schema::VERSION + 1
+                    ) =>
             {
                 Some(Self::UnsupportedSchema)
-            }
-            registry::RegistryError::LimitExceeded(message)
-                if message == "upgrade backup refused: unknown attempt output" =>
-            {
-                Some(Self::OccupiedEvidence)
-            }
-            registry::RegistryError::LimitExceeded(message)
-                if message
-                    == "upgrade backup refused: backup evidence reservation does not fit" =>
-            {
-                Some(Self::EvidenceCapacity)
             }
             _ => None,
         }
     }
     pub(crate) fn matches_scenario(self, scenario: UpgradeScenario) -> bool {
-        matches!(
-            (self, scenario),
-            (Self::UnsupportedSchema, UpgradeScenario::Unknown)
-                | (Self::OccupiedEvidence, UpgradeScenario::Occupied)
-                | (
-                    Self::EvidenceCapacity,
-                    UpgradeScenario::CountFull | UpgradeScenario::BytesFull
-                )
-        )
+        self == Self::UnsupportedSchema && scenario == UpgradeScenario::Unknown
     }
 }
 struct Evidence {
@@ -161,7 +144,12 @@ impl Evidence {
         let after_version = version(&self.path).ok();
         self.stage(
             "upgrade-schema-version",
-            after_version == Some(if ready { 2 } else { self.before_version }),
+            after_version
+                == Some(if ready {
+                    registry::schema::VERSION
+                } else {
+                    self.before_version
+                }),
         );
         let inventory = evidence(parent);
         let retained = inventory
@@ -180,21 +168,12 @@ impl Evidence {
             "upgrade-backup-bounds",
             count <= 2 && bytes <= 16 * 1024 * 1024,
         );
-        let backup = parent
-            .parent
-            .join("registry-upgrade-backups/attempt-1/registry.sqlite");
-        let backup_ok = if scenario == UpgradeScenario::Upgrade && ready {
-            version(&backup) == Ok(1)
-                && upgrade_data::logical(&backup, true)
-                    .is_ok_and(|v| upgrade_data::logical_sha256(&v) == self.baseline)
-        } else {
-            inventory.as_ref().is_ok_and(|v| v == &self.retained)
-        };
+        let backup_ok = inventory.as_ref().is_ok_and(|v| v == &self.retained);
         self.stage("upgrade-backup-evidence", backup_ok);
         self.stage("upgrade-awaited-cleanup", cleanup);
         let checks = self.stages.iter().all(|s| s["ok"] == true);
         let ok = ready && cleanup && checks;
-        let report = json!({"version":1,"runId":parent.run_id,"upgradeScenario":scenario.name(),"startupOutcome":if ready {"ready"} else {"refused"},"cleanupComplete":cleanup,"ok":ok,"nativeStages":self.stages,"fixture":{"nativeSourceSha256":env!("FIXTURE_NATIVE_SHA256"),"frontendDistSha256":env!("FIXTURE_FRONTEND_SHA256"),"publicationAttempted":false},"upgrade":{"sourceSchemaBefore":self.before_version,"sourceSchemaAfter":after_version,"backupCount":count,"backupBytes":bytes,"maxBackupCount":2,"maxDatabaseBytes":8*1024*1024,"maxEvidenceBytes":16*1024*1024,"auxiliaryReservationBytes":512*1024,"commonRecordsPreserved":after.is_ok_and(|v|upgrade_data::logical_sha256(&v)==self.baseline),"retainedEvidencePreserved":retained,"backupValidated":backup_ok,"settings":self.settings,"refusalReason":error,"refusalKind":self.refusal_kind,"occupiedCase":"unknown retained output obstructs policy inventory; no overwrite or race hook"}});
+        let report = json!({"version":1,"runId":parent.run_id,"upgradeScenario":scenario.name(),"startupOutcome":if ready {"ready"} else {"refused"},"cleanupComplete":cleanup,"ok":ok,"nativeStages":self.stages,"fixture":{"nativeSourceSha256":env!("FIXTURE_NATIVE_SHA256"),"frontendDistSha256":env!("FIXTURE_FRONTEND_SHA256"),"publicationAttempted":false},"upgrade":{"sourceSchemaBefore":self.before_version,"sourceSchemaAfter":after_version,"backupCount":count,"backupBytes":bytes,"maxBackupCount":2,"maxDatabaseBytes":8*1024*1024,"maxEvidenceBytes":16*1024*1024,"auxiliaryReservationBytes":512*1024,"commonRecordsPreserved":after.is_ok_and(|v|upgrade_data::logical_sha256(&v)==self.baseline),"retainedEvidencePreserved":retained,"backupValidated":backup_ok,"settings":self.settings,"refusalReason":error,"refusalKind":self.refusal_kind}});
         record(parent, &report) && ok
     }
 }
@@ -334,15 +313,9 @@ pub fn run(parent: OwnedParent) {
                 std::process::exit(1);
             }
         };
-    let current = parent.upgrade_scenario == Some(UpgradeScenario::Current);
     proof.stage(
         "upgrade-authoritative-settings",
-        if current {
-            saved.revision.value() == 3 && saved.settings.max_caller_pending == 9
-        } else {
-            saved.revision.value() == 0
-                && saved.settings == registry::CommandResourceSettings::default()
-        },
+        saved.revision.value() == 3 && saved.settings.max_caller_pending == 9,
     );
     proof.settings = json!({"revision":saved.revision.value().to_string(),"limits":crate::wire::Limits::from(&saved.settings)});
     let settings = match tauri::async_runtime::block_on(SettingsOwner::start(
@@ -530,49 +503,18 @@ mod tests {
     #[test]
     fn refusal_classification_requires_exact_typed_error_and_expected_scenario() {
         use registry::RegistryError;
-        let cases = [
-            (
-                RegistryError::RecoveryRequired("unsupported registry schema version 3".into()),
-                RefusalKind::UnsupportedSchema,
-                "unsupported-schema",
-            ),
-            (
-                RegistryError::LimitExceeded(
-                    "upgrade backup refused: unknown attempt output".into(),
-                ),
-                RefusalKind::OccupiedEvidence,
-                "occupied-evidence",
-            ),
-            (
-                RegistryError::LimitExceeded(
-                    "upgrade backup refused: backup evidence reservation does not fit".into(),
-                ),
-                RefusalKind::EvidenceCapacity,
-                "evidence-capacity",
-            ),
-        ];
-        for (error, expected, wire) in cases {
-            assert_eq!(RefusalKind::from_error(&error), Some(expected));
-            assert_eq!(serde_json::to_value(expected).unwrap(), wire);
-            for scenario in [
-                UpgradeScenario::Upgrade,
-                UpgradeScenario::Current,
-                UpgradeScenario::Unknown,
-                UpgradeScenario::Occupied,
-                UpgradeScenario::CountFull,
-                UpgradeScenario::BytesFull,
-            ] {
-                let matches = match scenario {
-                    UpgradeScenario::Unknown => expected == RefusalKind::UnsupportedSchema,
-                    UpgradeScenario::Occupied => expected == RefusalKind::OccupiedEvidence,
-                    UpgradeScenario::CountFull | UpgradeScenario::BytesFull => {
-                        expected == RefusalKind::EvidenceCapacity
-                    }
-                    _ => false,
-                };
-                assert_eq!(expected.matches_scenario(scenario), matches);
-            }
-        }
+        let error = RegistryError::RecoveryRequired(format!(
+            "unsupported registry schema version {}",
+            registry::schema::VERSION + 1
+        ));
+        let expected = RefusalKind::UnsupportedSchema;
+        assert_eq!(RefusalKind::from_error(&error), Some(expected));
+        assert_eq!(
+            serde_json::to_value(expected).unwrap(),
+            "unsupported-schema"
+        );
+        assert!(expected.matches_scenario(UpgradeScenario::Unknown));
+        assert!(!expected.matches_scenario(UpgradeScenario::Current));
         for error in [
             RegistryError::Unavailable("bounded upgrade backup is busy or locked".into()),
             RegistryError::LimitExceeded("busy".into()),
@@ -582,10 +524,10 @@ mod tests {
             RegistryError::Unavailable(
                 "upgrade backup refused: backup evidence reservation does not fit".into(),
             ),
-            RegistryError::LimitExceeded("unsupported registry schema version 3".into()),
-            RegistryError::RecoveryRequired("unsupported registry schema version 4".into()),
+            RegistryError::LimitExceeded("unsupported registry schema version 2".into()),
+            RegistryError::RecoveryRequired("unsupported registry schema version 1".into()),
             RegistryError::RecoveryRequired(
-                "unsupported registry schema version 3: unrelated failure".into(),
+                "unsupported registry schema version 2: unrelated failure".into(),
             ),
             RegistryError::LimitExceeded(
                 "upgrade backup refused: unknown attempt output suffix".into(),
@@ -601,7 +543,7 @@ mod tests {
         use registry::RegistryError;
         for (error, expected_kind, expected_stage) in [
             (
-                RegistryError::RecoveryRequired("unsupported registry schema version 3".into()),
+                RegistryError::RecoveryRequired("unsupported registry schema version 2".into()),
                 Some("unsupported-schema"),
                 true,
             ),
@@ -609,7 +551,7 @@ mod tests {
                 RegistryError::LimitExceeded(
                     "upgrade backup refused: unknown attempt output".into(),
                 ),
-                Some("occupied-evidence"),
+                None,
                 false,
             ),
             (RegistryError::Unavailable("busy".into()), None, false),
@@ -637,7 +579,7 @@ mod tests {
                 ),
                 path,
                 retained: BTreeMap::new(),
-                before_version: 3,
+                before_version: registry::schema::VERSION + 1,
                 stages: vec![],
                 settings: Value::Null,
                 refusal_kind: RefusalKind::from_error(&error),

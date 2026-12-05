@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-**D1–D6 are owner-approved and implemented in an opt-in fixture.** The implementation is internal and unmerged. It changes no public SDK export, normal application startup, native authority or publication gate. The [changelog](change-log.md#manifest-to-runtime-integration) records validation and PR status.
+**D1–D6 are owner-approved and implemented in an opt-in fixture.** The implementation is internal. PR status is recorded in the changelog. It changes no public SDK export, normal application startup, native authority or publication gate. The [changelog](change-log.md#manifest-to-runtime-integration) records validation and PR status.
 
 A package manifest describes components and their dependencies. The Rust parser validates those declarations. The static resolver determines compatibility without executing code. The TypeScript component host instead consumes executable callbacks and dependencies already bound to live component instances. The private fixture producer and application-owned integration layer now connect those boundaries.
 

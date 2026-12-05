@@ -668,6 +668,7 @@ mod tests {
             resource_denial_policy: false,
             shutdown_scenario: Some(ShutdownScenario::Force),
             upgrade_scenario: None,
+            enablement_scenario: None,
         };
         let controller = ShutdownController::new();
         controller.begin();

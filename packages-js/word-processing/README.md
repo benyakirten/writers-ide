@@ -395,7 +395,7 @@ Use the supported API rather than mutating source-owned editor internals. Fronte
 
 ## Part 3C: renderers for existing content
 
-The first rendering slice is implemented and unmerged. A **node view** controls how an existing schema node appears inside the editor. A **mark view** controls the wrapper around marked content. Neither changes the saved document format. Schema serialization still controls copy/paste and serialized HTML; Svelte controls are not manuscript content.
+The first rendering slice is implemented. A **node view** controls how an existing schema node appears inside the editor. A **mark view** controls the wrapper around marked content. Neither changes the saved document format. Schema serialization still controls copy/paste and serialized HTML; Svelte controls are not manuscript content.
 
 Use these connection-owned methods:
 
@@ -573,4 +573,4 @@ Optional `sources.prepareTransaction(transaction)` prepares managed appended tra
 
 This hook maintains host document rules; it is not a plugin permission. The app adapter uses it to normalize page indexes and preserve incoming stored marks, just as it does for root transactions. This keeps appended transactions from bypassing those invariants.
 
-The app dispatch pipeline uses `applyTransaction`. It emits pre-DOM invalidation for every accepted root and appended transaction before updating the view. A filtered root causes neither invalidation nor a DOM update. See the [current transaction and layout flow](../../docs/pagination/context.md#current-transaction-and-layout-flow) and [plugin context](../../docs/plugins/context.md#lifecycle-owned-behaviors-part-3b-implemented--unmerged) for integration details.
+The app dispatch pipeline uses `applyTransaction`. It emits pre-DOM invalidation for every accepted root and appended transaction before updating the view. A filtered root causes neither invalidation nor a DOM update. See the [current transaction and layout flow](../../docs/pagination/context.md#current-transaction-and-layout-flow) and [plugin context](../../docs/plugins/context.md#lifecycle-owned-behaviors-part-3b-implemented) for integration details.

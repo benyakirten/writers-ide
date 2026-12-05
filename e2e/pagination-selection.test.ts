@@ -14,9 +14,29 @@ test('replaces the complete document after focus and browser selection are clear
 }) => {
 	const { editor, viewport } = app;
 	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-	for (const text of [prose.repeat(100), 'Replacement regression: ']) {
+	async function prepareReplacement() {
+		await editor.evaluate(async (root) => {
+			const document = root.ownerDocument;
+			const selection = document.getSelection()!;
+			if (selection.rangeCount === 0) {
+				return;
+			}
+			await new Promise<void>((resolve) => {
+				document.addEventListener('selectionchange', () => queueMicrotask(resolve), {
+					once: true,
+				});
+				selection.removeAllRanges();
+			});
+		});
 		await launcher.focus();
-		await editor.evaluate((root) => root.ownerDocument.getSelection()!.removeAllRanges());
+		return launcher.evaluate((button) => ({
+			focused: button.ownerDocument.activeElement === button && button.ownerDocument.hasFocus(),
+			ranges: button.ownerDocument.getSelection()!.rangeCount,
+		}));
+	}
+	for (const text of [prose.repeat(100), 'Replacement regression: ']) {
+		// Repeat only precondition setup if pending editor work changes focus or selection.
+		await expect.poll(prepareReplacement).toEqual({ focused: true, ranges: 0 });
 		await expect(launcher).toBeFocused();
 		await replaceDocument(editor, text);
 		await expect(editor).toBeFocused();

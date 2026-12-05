@@ -1,6 +1,13 @@
 #![allow(dead_code)]
 pub mod campaign;
 mod commands;
+mod enablement_broker;
+pub mod enablement_campaign;
+mod enablement_catalog;
+mod enablement_commands;
+pub mod enablement_planner;
+mod enablement_router;
+mod enablement_wire;
 #[cfg(test)]
 mod native_tests;
 mod owned;
@@ -17,8 +24,6 @@ mod replacement;
 mod replacement_shell;
 mod resources;
 mod router;
-#[cfg(test)]
-#[allow(clippy::duplicate_mod)]
 mod seed_modules;
 mod shutdown;
 mod shutdown_campaign;
@@ -32,3 +37,8 @@ mod upgrade_tests;
 mod windows;
 mod wire;
 mod workspace_denial;
+
+/// Runs the disposable fixture seed executable with the shared registry implementation.
+pub fn seed_fixture() -> Result<(), String> {
+    seed_modules::run()
+}

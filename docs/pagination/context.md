@@ -2,7 +2,7 @@
 
 This guide explains how the editor currently makes pages. It also records future direction approved by the owner. Future direction is not permission to redesign the implementation. Discuss every significant architectural change with the owner first.
 
-Read [CONTRIBUTING.md](../../CONTRIBUTING.md) for development rules and [project context](../project-context.md) for the broader plan. The [change log](change-log.md) separates merged history from current branch work. Parts 1–2, 3A–3B and Part 3C's first rendering slice below are implemented on `bh/phase-2-plugin-transition`. They are unmerged, with no known PR or merge date.
+Read [CONTRIBUTING.md](../../CONTRIBUTING.md) for development rules and [project context](../project-context.md) for the broader plan. The [change log](change-log.md) records merged history. Shared tasks, feature-owned formatting, word-processing APIs, behaviors and renderers for existing content are implemented. The sections below describe their current contracts and remaining limits.
 
 ## Model and architectural boundary
 
@@ -33,7 +33,7 @@ Links here are relative to this file.
 
 [pagination.plugin.ts](../../src/lib/editor/prosemirror/plugins/pagination.plugin.ts) is an empty keyed plugin with comments about possible work. A plugin key identifies a plugin and its state across editor updates. This file is not the active pagination engine.
 
-The unmerged Part 3A adds private [word-processing contracts and services](../../packages-js/word-processing/README.md). The package has no app imports. The [app adapter](../../src/lib/editor/prosemirror/word-processing.svelte.ts) exposes existing views through `createWordProcessingPlugin(sources = defaultWordProcessingSources)`. It observes views, active tabs and editor updates. It owns API resources, not the views themselves.
+The word-processing provider uses private [word-processing contracts and services](../../packages-js/word-processing/README.md). The package has no app imports. The [app adapter](../../src/lib/editor/prosemirror/word-processing.svelte.ts) exposes existing views through `createWordProcessingPlugin(sources = defaultWordProcessingSources)`. It observes views, active tabs and editor updates. It owns API resources, not the views themselves.
 
 The [route](../../src/routes/+page.svelte) registers the provider and formatting plugin. A **provider** exposes an API for other plugins. Formatting activates its required provider and creates `FormattingService(provider)` for that activation.
 
@@ -76,7 +76,7 @@ Behavior reconciliation means bringing installed plugins into line with current 
 
 Before installing candidate states, the service checks whether sources, plugin lifetimes or editor states changed across views. It tries at most 16 passes to reach a stable configuration. If that fails, it disables the remaining active registrations. The implementation calls this **quarantine**: callbacks stop immediately across views, and physical removal happens when safe.
 
-A failing transaction filter rejects the current transaction. Once disabled, its guard allows later transactions. Disabled append hooks return `null`. State application temporarily keeps its previous value until removal. See the [behavior contracts](../plugins/context.md#lifecycle-owned-behaviors-part-3b-implemented--unmerged) for other callback fallbacks and error reporting.
+A failing transaction filter rejects the current transaction. Once disabled, its guard allows later transactions. Disabled append hooks return `null`. State application temporarily keeps its previous value until removal. See the [behavior contracts](../plugins/context.md#lifecycle-owned-behaviors-part-3b-implemented) for other callback fallbacks and error reporting.
 
 These checks cannot undo arbitrary callback side effects. They cannot interrupt a running CPU loop or an unlimited chain of appended transactions. They are not a sandbox.
 
@@ -164,7 +164,7 @@ Failed jobs remain recorded rather than retrying forever. A new revision allows 
 
 ### Generic work queue
 
-Unmerged task Part 1 moves generic `WorkQueue` mechanics into private `@writers-ide/tasks`. The app keeps its existing queue instance and compatibility exports. The library has no singleton or editor dependency. Pagination invalidation, revisions and catch-up UI remain app-owned.
+Private `@writers-ide/tasks` owns generic `WorkQueue` mechanics. The app keeps its existing queue instance and compatibility exports. The library has no singleton or editor dependency. Pagination invalidation, revisions and catch-up UI remain app-owned.
 
 **Cooperative scheduling** means work voluntarily returns control between small units. Here, synchronous generators yield between steps. The queue advances them on `requestAnimationFrame`, the browser's animation-frame callback.
 
@@ -175,7 +175,7 @@ Unmerged task Part 1 moves generic `WorkQueue` mechanics into private `@writers-
 - Cancellation aborts the signal and closes the generator. If cancellation happens inside `next()`, cleanup waits for that call to return. Work and cleanup errors are isolated; both are retained if both fail.
 - Finished jobs leave the active list. Retained handles still expose status, progress and errors.
 
-### Plugin consumers (Part 1 implemented / unmerged)
+### Plugin consumers
 
 `createApplicationPluginHost` defaults to the app queue. Pagination and plugin cooperative work therefore share one frame budget. A standalone `PluginHost` can receive `workQueue`; otherwise it creates an independent queue.
 
@@ -193,7 +193,7 @@ A Part 3A target is `{ viewId, documentId, revision }`. Its revision is an **edi
 
 The owner approved live `EditorState`/`EditorView` access inside synchronous callbacks, with provider-owned edits. This is a trusted-code contract, not isolation. Do not retain live objects or transactions or dispatch through raw views. Rejecting a Promise-like return cannot undo an already-started async body or raw dispatch. Checking `tr.before === current.state.doc` proves document identity, not the originating state. An old same-document transaction supplied with a fresh target can pass that check while violating the contract. Cleanup never destroys source-owned views. See the [word-processing guide](../../packages-js/word-processing/README.md).
 
-Parts 1–2 and 3A–3B are implemented but unmerged. Part 3C schema/custom content and Part 4 external loading/native enforcement remain separately gated. None authorizes a pagination redesign.
+Shared tasks, feature-owned formatting, word-processing APIs and behaviors are implemented. Part 3C schema/custom content and Part 4 external loading/native enforcement remain separately gated. None authorizes a pagination redesign.
 
 ## Rationale and evidence
 
@@ -245,7 +245,7 @@ Unit tests use jsdom through [vite.config.ts](../../vite.config.ts). jsdom has n
 
 [pagination-selection.svelte.test.ts](../../src/lib/editor/state/pagination-selection.svelte.test.ts) uses the production schema and mocked geometry. It covers carets, forward/reversed ranges, inline atoms, stored marks, empty-page fillers, peer reunion and actual dispatch/index normalization. [pagination-selection.test.ts](../../e2e/pagination-selection.test.ts) checks real caret preservation through overflow and new pages. It also checks ranges through formatting splits, reunion and undo, including exact text and marked-text preservation.
 
-Browser helpers wait for `selectionchange` before formatting. DOM selection can change before ProseMirror receives that event. Range tests also scroll the first page into view and wait for fitting content before recording an undo baseline. Waiting only for currently visible pages can miss an unpaginated offscreen first page after document replacement.
+Browser helpers wait for `selectionchange` before formatting. DOM selection can change before ProseMirror receives that event. The replacement regression also waits for selection clearing to be delivered before focusing a non-editor control. It verifies that control's focus and an empty browser selection together before replacement. Pending editor work may require repeating only this setup; replacement and its resulting content, caret and geometry assertions are not retried. Range tests also scroll the first page into view and wait for fitting content before recording an undo baseline. Waiting only for currently visible pages can miss an unpaginated offscreen first page after document replacement.
 
 The formatting bridge suite lives in [formatting-service.svelte.test.ts](../../src/lib/editor/prosemirror/menu/basic/formatting-service.svelte.test.ts). It covers page boundaries, final `pageEnd`, forward/reversed and full-document selections, peers, separate document/view IDs, stale commands, cleanup, errors and quiet availability queries. [scope-formatting-service.test.ts](../../src/lib/editor/prosemirror/menu/basic/scope-formatting-service.test.ts) covers feature lifecycle. Generic host tests stay feature-neutral.
 

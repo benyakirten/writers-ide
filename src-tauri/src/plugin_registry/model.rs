@@ -1,6 +1,7 @@
 use crate::plugin_integrity::{IntegrityLimits, IntegrityRecord};
 pub(crate) use crate::plugin_manifest::model::ActivationScope;
 
+pub(crate) use super::enablement_model::*;
 use super::error::{RegistryError, Result};
 
 /// All budgets are supplied by the host. There are deliberately no release defaults.

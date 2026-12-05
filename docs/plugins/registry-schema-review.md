@@ -1,6 +1,6 @@
 # Registry schema review
 
-**Status: approved implementation baseline, implemented / unmerged.** This page explains schema version `2` of the internal host registry. Resource-settings Stage A is implemented internally / unmerged. The authoritative executable schema is [`schema.sql`](../../src-tauri/src/plugin_registry/schema.sql). The recognized `1 → 2` migration upgrades an internal unshipped baseline. Production application integration remains absent.
+**Status: approved implementation baseline, implemented.** This page explains schema version `1` of the internal host registry. The authoritative executable definition is [`20261205122619_create_registry.sql`](../../src-tauri/src/plugin_registry/migrations/20261205122619_create_registry.sql). The full 20-table baseline includes resource settings and owner-approved [enablement persistence](enablement-persistence-review.md). The current schema-1 baseline passed local macOS native, Node and packaged default/normal/faults validation. See the [current validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for evidence and remaining limitations. The owner reports passing CI and app verification for this baseline. Per-platform reports have not been independently reviewed. This does not establish production or storage qualification. Production application integration remains absent.
 
 The registry records accepted plugin installations and user decisions. It does not store manuscript contents, plugin-owned data, the project file index or live native credentials. Package files remain in immutable directories outside SQLite. Selection, enablement, scope acknowledgement and native approval are separate facts. None alone authorizes activation.
 
@@ -10,7 +10,7 @@ Read the [registry foundation](registry-foundation.md) for responsibilities and 
 
 The owner approved the [bounded final sign-off](registry-implementation-review.md#final-sign-off-proposal). Approval covers the internal database/integrity slice, not production publication, native location validation or external loading.
 
-The SQL below mirrors the fresh schema. [`schema.rs`](../../src-tauri/src/plugin_registry/schema.rs) executes creation and seed insertion in one transaction. Ordinary opening validates existing storage and never recreates missing required rows. Application startup does not call the registry yet.
+The SQL below mirrors the initial migration. [`schema/mod.rs`](../../src-tauri/src/plugin_registry/schema/mod.rs) uses `migrations::create_schema` for creation and expected-definition validation. Rust inserts namespace and settings rows in the creation transaction. Ordinary opening validates existing storage and never recreates missing required rows. Application startup does not call the registry yet.
 
 This review covers these table families:
 
@@ -35,7 +35,7 @@ There are no persistent management-plan, activation, ticket, token, live-opening
 - `NOT NULL` accompanies non-integer primary keys. SQLite checks can otherwise pass on null results. Nullable fields have explicit shape checks where needed.
 - All foreign keys use restrictive deletion and no cascading updates. Rust performs coherent cleanup explicitly in one transaction. Child-key indexes support parent checks and scoped cleanup; they are not performance claims.
 - Checks constrain stored values. SQLite may losslessly coerce bound values even in `STRICT` tables. Rust must reject incorrectly typed external input before binding it.
-- Installation and project-location revision counters start at `1`. The independent command resource revision starts at `0`. Rust rejects exhaustion before incrementing a signed 64-bit counter; a current-revision resource no-op still succeeds at the maximum.
+- Installation and project-location revision counters start at `1`. The independent command resource revision and shared enablement revision start at `0`. Rust rejects exhaustion before incrementing a signed 64-bit counter. A current-resource-revision no-op leaves that revision unchanged at its maximum, but still advances the shared enablement revision. Shared-revision exhaustion rejects even a resource no-op.
 - No SQL default issues approval or enables a component. Defaults below apply only when deliberately creating a fresh settings row.
 
 Enable foreign keys on every connection before transactions. Journal and synchronization settings are approved operating requirements, not a complete opening or publication protocol:
@@ -52,7 +52,7 @@ The worker must inspect the resulting settings. An in-memory review database can
 
 The required metadata row holds a random 16-byte logical namespace generated in trusted Rust with `getrandom`. A physical registry generation is not this namespace. Public project-ID string encoding and host integration remain open.
 
-`schema_version = 2` identifies the current schema, still with 20 tables. [`schema_v1.sql`](../../src-tauri/src/plugin_registry/schema_v1.sql) retains the internal unshipped version-1 baseline byte-for-byte. Private compiled [`migration_v1_to_v2.sql`](../../src-tauri/src/plugin_registry/migration_v1_to_v2.sql) rebuilds `host_settings` to the exact current definition. Version-aware source, backup and target validators preserve identity, allocation high-water marks, permissions and unrelated data. Ordinary opening validates version 2. Version 1 requires explicit upgrade opening with a host-chosen non-overwriting backup destination. Unknown versions reject. See the [opening contract](registry-implementation-review.md#application-lifecycle-owner).
+`schema_version = 1` identifies the current full 20-table schema. Ordinary and explicit upgrade opening validate the current schema-1 database. Upgrade opening is a no-op for valid current storage: it creates no backup and preserves saved values. Unknown versions and nonmatching definitions reject without a silent reset. No older schema is recognized. Future supported upgrades must complete a validated, non-overwriting SQLite-aware backup before transactional mutation and target validation. See the [opening contract](registry-implementation-review.md#application-lifecycle-owner) and [single-list migration conventions](registry-foundation.md#approved-normal-schema-migration).
 
 ```sql
 CREATE TABLE registry_metadata (
@@ -86,7 +86,11 @@ CREATE TABLE host_settings (
     command_max_window_bytes INTEGER NOT NULL DEFAULT 134217728
         CHECK (command_max_window_bytes BETWEEN 1 AND 9007199254740991),
     command_resource_revision INTEGER NOT NULL DEFAULT 0
-        CHECK (command_resource_revision >= 0)
+        CHECK (command_resource_revision >= 0),
+    enablement_review_revision INTEGER NOT NULL DEFAULT 0
+        CHECK (enablement_review_revision >= 0),
+    blocked_activation_policy TEXT NOT NULL DEFAULT 'automatic'
+        CHECK (blocked_activation_policy IN ('automatic', 'manual'))
 ) STRICT;
 ```
 
@@ -96,7 +100,7 @@ The singleton keys enforce **at most** one row. Rust must require exactly one ro
 
 The eight resource columns require positive JavaScript-safe integers. Their revision is a separate nonnegative SQLite integer, initially zero. Native `CommandResourceSettings` validation enforces the same bounds before SQL conversion. `CommandResourceRevision` uses canonical decimal-string serde. Reads and writes return a complete `CommandResourceSettingsSnapshot`; permission `HostSettings` still has only its original two fields. Resource edits therefore do not alter permission-review comparisons or permission cleanup. See the [implemented resource contract](resource-settings-plan.md#implemented-update-and-conflict-contract).
 
-Restore accepts recognized version-1 and version-2 backups read-only. It upgrades only the owned target copy before history merge and permission quarantine. Version-2 saved limits/revision survive; version 1 receives defaults/revision zero. Secure mode is forced independently. Do not add generic key/value or JSON settings storage. Stage B's fake-source, transport-independent coordinator/client and opt-in ledger integration are authorized and implemented internally / unmerged. They do not change this schema. Production saved-settings loading, window transport, controls and the blocked-activation preference remain unimplemented. Authorization also covers the bounded internal real-registry Rust coordinator, not production integration. It changes no schema. All production and platform qualification gates remain unchanged.
+Restore accepts only current-schema backups read-only and prepares an owned working copy. It preserves saved resource values, the resource revision, blocked-activation policy and shared enablement revision. Existing namespace, history merging and allocation high-water rules remain in force. Restore forces Secure mode and quarantines recovered approvals. The original backup and current database remain unchanged. Do not add generic key/value or JSON settings storage. Stage B's fake-source coordinator/client and opt-in ledger integration are implemented internally. The real-registry Rust coordinator also changes no schema. Every successful ordinary mutation, including accepted no-ops, advances the shared enablement revision once. It is not the command resource revision. Production saved-settings loading, window transport and controls remain unimplemented. All production and platform qualification gates remain unchanged.
 
 ## Stable package, component and version identity
 
@@ -531,14 +535,14 @@ The assembled 20-table schema, `STRICT` storage, restrictive foreign keys, requi
 
 Project columns store versioned binary fields, but supported native path/identity formats and alias matching remain open. `PreparedProject` and the closed-project prerequisite have only test constructors. Byte equality is not a production native identity check. Public project-ID string encoding and mapping remain open.
 
-The settings row stores permission mode, repair-conflict policy, eight command-resource limits and their independent revision. Typed persistence and the real internal `1 → 2` migration are implemented in [Stage A](resource-settings-plan.md). Stage B models distribution and existing-ledger updates with a fake source; see [internal setup and lifetime](resource-settings-plan.md#internal-fixture-setup-and-lifetime). The approved [internal Rust coordinator](resource-settings-plan.md#internal-rust-coordinator-and-remaining-production-integration) now reads/saves through an injected real `RegistryHandle`. Internal registry lifecycle observers and the native settings validity watcher are implemented / unmerged. They add no frontend/source adapter or production IPC/window notifications. Production command/runtime integration still needs lifecycle integration, startup ownership, a frontend/source adapter, saved-settings loading, window transport and a settings menu. Lifecycle/management integration must persist the blocked-activation preference, wire activation behavior and add its toggle. Both are Part 4 completion gates.
+The settings row stores permission mode, repair-conflict policy, eight command-resource limits and their independent revision. Typed persistence and the shared initial-schema migration path are implemented in [Stage A](resource-settings-plan.md). Stage B models distribution and existing-ledger updates with a fake source; see [internal setup and lifetime](resource-settings-plan.md#internal-fixture-setup-and-lifetime). The approved [internal Rust coordinator](resource-settings-plan.md#internal-rust-coordinator-and-remaining-production-integration) now reads/saves through an injected real `RegistryHandle`. Internal registry lifecycle observers and the native settings validity watcher are implemented. They add no frontend/source adapter or production IPC/window notifications. Production command/runtime integration still needs lifecycle integration, startup ownership, a frontend/source adapter, saved-settings loading, window transport and a settings menu. The blocked-activation preference is persisted internally. Lifecycle/management integration must distribute it, wire activation behavior and add its toggle. Both are Part 4 completion gates.
 
-The private migration helper backs up before a reviewed static chain and rolls back failed transactional upgrades. Schema 2 is current. A real internal `1 → 2` migration preserves the unshipped baseline. Ordinary opening accepts version 2; recognized version 1 requires the explicit backup-requiring upgrade opener. Unknown schemas reject. Synthetic failure-chain tests supplement the real migration tests. Production startup remains unwired.
+The private migration helper retains backup-before-mutation and transactional rollback safeguards for future supported steps. Schema 1 is the only recognized baseline. Current-schema opening validates without a backup or reset; unknown versions and nonmatching definitions reject. Synthetic future-step tests cover migration failure and rollback. Backup-budget tests use current databases directly. Production startup remains unwired.
 
 Production numerical defaults, checkpoint scheduling, backup retention, generation selector encoding, durable publication and crash-safe switching remain separate integration work. Tests inject explicit finite bounds. Startup cost and production capacity are not measured. Project forgetting, cross-registry import and interactive history-conflict recovery remain outside this slice.
 
 ## Validation scope
 
-Checked-in [`schema_tests.rs`](../../src-tauri/src/plugin_registry/schema_tests.rs), store, worker and recovery tests replace ad hoc SQL probes as the implementation evidence. They exercise constraints, required rows/objects, domain corruption, transactions, reopen/WAL behavior and restore staging. See the [test map and Cargo commands](registry-implementation-review.md#source-tests-and-validation) and [cumulative validation record](change-log.md#native-registry-design).
+Checked-in [`schema/tests.rs`](../../src-tauri/src/plugin_registry/schema/tests.rs), store, worker and recovery tests replace ad hoc SQL probes as the implementation evidence. They exercise constraints, required rows/objects, domain corruption, transactions, reopen/WAL behavior and restore staging. See the [test map and Cargo commands](registry-implementation-review.md#source-tests-and-validation) and [cumulative validation record](change-log.md#native-registry-design).
 
 Library and real-file SQLite tests do not prove filesystem generation publication, cross-platform durability or packaged Tauri authorization. Application integration remains unimplemented.

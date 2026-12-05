@@ -8,6 +8,7 @@ export default defineConfig({
 		'plugin-dependencies.test.ts',
 		'plugin-presentations.test.ts',
 		'plugin-application-host.test.ts',
+		'plugin-enablement-live.test.ts',
 		'plugin-runtime-profile.test.ts',
 		'**/fixtures/runtime-profile/*.test.mjs',
 		'word-processing.test.ts',

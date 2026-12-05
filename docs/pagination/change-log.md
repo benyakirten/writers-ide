@@ -6,9 +6,21 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-### `bh/phase-2-plugin-transition` — Stage 2 baseline readiness, formatting boundary and shared tasks
+### `bh/create-plugin-enablement-layer` — Browser replacement setup
 
-**Status: In progress / unmerged.** Branch: `bh/phase-2-plugin-transition`. No PR identity or merge date is known.
+**Status: In progress / unmerged.** No PR identity is known. The owner reported macOS and Ubuntu WebKit failing before document replacement because the Plugins launcher lost focus after browser selection was cleared.
+
+The replacement regression now clears selection and waits for `selectionchange` before focusing the launcher. It establishes launcher focus and an empty browser selection together. Only this precondition setup may repeat if pending editor work changes those facts. Document replacement, typing, formatting, undo and their assertions are not retried. Existing focus, text, caret, page-fit and final page-count assertions remain. Production editor and pagination behavior are unchanged.
+
+The exact reported focus failure has not reproduced locally. Before this change, 40 focused WebKit pagination-selection cases passed. A broader 96-case WebKit smoke run passed 95 cases but exposed a separate timeout in `selectWithKeyboard` during the provider-cascade test. This setup correction does not claim to fix that separate intermittent selection wait. After the change, **80 repeated Chromium/WebKit pagination-selection cases** passed with `CI=true`, two workers and no test retries. The complete **24-case Chromium/WebKit smoke suite** also passed with the same worker count. Repository lint and `git diff --check` passed. These are macOS-local results, and the exact reported focus failure remains unreproduced locally. The owner subsequently confirmed that CI and app verification all passed. This is owner-reported confirmation after the correction; no exact run IDs, additional platform details or merge metadata were supplied or inferred. Related native enablement work and owner-reported passing application-integration tests are recorded separately in the [plugin entry](../plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+
+## Merged PRs
+
+### 2026-11-29 — [#81: Stage 2 baseline readiness, formatting boundary and shared tasks](https://github.com/benyakirten/writers-ide/pull/81)
+
+**Status: Merged 2026-11-29.** Branch: `bh/phase-2-plugin-transition`.
+
+Merge evidence: [GitHub PR metadata](https://api.github.com/repos/benyakirten/writers-ide/pulls/81) reports `merged: true`, `merged_at: 2026-11-29T15:45:49Z`, and merge commit `40a058a54dbdf12e47e92494262260b10e06c1ac`.
 
 #### Context
 
@@ -135,11 +147,11 @@ Failure reporting stays separate from removal:
 - Late reports and reports from revoked connections are ignored.
 - Reports use phase `provider`. Reporting does not disable the plugin.
 
-Official and third-party features use the same APIs. They do not provide privileged built-in access or a security sandbox. See [behavior contracts](../plugins/context.md#lifecycle-owned-behaviors-part-3b-implemented--unmerged).
+Official and third-party features use the same APIs. They do not provide privileged built-in access or a security sandbox. See [behavior contracts](../plugins/context.md#lifecycle-owned-behaviors-part-3b-implemented).
 
 **Renderer geometry, Part 3C first slice.** The app's word-processing sources now implement optional `invalidateLayout(viewId)` by calling `PageObserver.invalidate`. Renderer installation/removal requests invalidation after reconfiguration. One lazy resize observer per view tracks registered renderer resources. Inline renderers include a containing layout box. A shared child-list observer refreshes those targets after mounting and page reparenting. The work visits registered resources, not the document model.
 
-Initial size delivery establishes a baseline. Later dimensions and installed-set changes are coalesced into an animation frame. Source notifications, selection changes and renderer reconstruction do not themselves invalidate layout. Provider disposal preserves a final fallback invalidation for live, identity-matching sources. Schema fallback and Svelte boundary recovery preserve document content and history. Pagination algorithms and schema remain unchanged. See the [renderer contracts](../plugins/context.md#existing-content-renderers-part-3c-first-slice-implemented--unmerged).
+Initial size delivery establishes a baseline. Later dimensions and installed-set changes are coalesced into an animation frame. Source notifications, selection changes and renderer reconstruction do not themselves invalidate layout. Provider disposal preserves a final fallback invalidation for live, identity-matching sources. Schema fallback and Svelte boundary recovery preserve document content and history. Pagination algorithms and schema remain unchanged. See the [renderer contracts](../plugins/context.md#existing-content-renderers-part-3c-first-slice-implemented).
 
 **Editorial clarity.** The pagination and docking guides also explain their terms and event flow in shorter sentences.
 
@@ -184,9 +196,7 @@ These results validate the source extraction and existing application, not exter
 
 Initial app validation and a focused repeat hit an intermittent Chromium collapsed-selection timeout while establishing the caret regression's range. Pre-3B dispatch and current dispatch each passed five isolated caret runs. Part 3C's first full app run also encountered the caret timeout: 115 cases passed and one failed. A full repeat passed all 116 cases, and smoke passed all 22, without helper or assertion changes. This does not establish the cause or prove selection timing fixed.
 
-The behavior fixture's structural split is not pagination geometry verification; the separate renderer pagination fixture uses real production geometry. No native or real-IME checks were run. Local validation used Node 24.6.0, below the repository's supported Node 24 range. Trusted callback guards are not security isolation. Part 3C's new-content/schema work and Part 4's loading/security design remain separately gated. No PR or merge date is assigned.
-
-## Merged PRs
+The behavior fixture's structural split is not pagination geometry verification; the separate renderer pagination fixture uses real production geometry. No native or real-IME checks were run. Local validation used Node 24.6.0, below the repository's supported Node 24 range. Trusted callback guards are not security isolation. Part 3C's new-content/schema work and Part 4's loading/security design remain separately gated.
 
 ### 2026-11-08 — [#64: Break prose mirror into pages](https://github.com/benyakirten/writers-ide/pull/64)
 

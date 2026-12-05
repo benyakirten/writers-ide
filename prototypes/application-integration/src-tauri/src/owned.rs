@@ -16,6 +16,7 @@ pub struct OwnedParent {
     pub resource_denial_policy: bool,
     pub shutdown_scenario: Option<ShutdownScenario>,
     pub upgrade_scenario: Option<UpgradeScenario>,
+    pub enablement_scenario: Option<EnablementScenario>,
 }
 impl OwnedParent {
     pub fn arguments() -> Result<Self, String> {
@@ -27,6 +28,7 @@ impl OwnedParent {
         let mut resource_denial_policy = false;
         let mut shutdown_scenario = None;
         let mut upgrade_scenario = None;
+        let mut enablement_scenario = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--parent" if parent.is_none() => parent = args.next().map(PathBuf::from),
@@ -41,6 +43,9 @@ impl OwnedParent {
                     upgrade_scenario = Some(UpgradeScenario::parse(
                         &args.next().ok_or("scenario required")?,
                     )?);
+                }
+                value if value.starts_with("--enablement=") && enablement_scenario.is_none() => {
+                    enablement_scenario = Some(EnablementScenario::parse(&value[13..])?);
                 }
                 "--resource-denial-policy" if !resource_denial_policy => {
                     resource_denial_policy = true
@@ -62,6 +67,15 @@ impl OwnedParent {
         {
             return Err("upgrade scenarios require an exclusive disposable run".into());
         }
+        if enablement_scenario.is_some()
+            && (inspect
+                || resource_denial_policy
+                || shutdown_scenario.is_some()
+                || upgrade_scenario.is_some())
+        {
+            return Err("enablement scenarios require an exclusive disposable run".into());
+        }
+        owned.enablement_scenario = enablement_scenario;
         owned.upgrade_scenario = upgrade_scenario;
         owned.shutdown_scenario = shutdown_scenario;
         Ok(owned)
@@ -94,6 +108,7 @@ impl OwnedParent {
             resource_denial_policy: false,
             shutdown_scenario: None,
             upgrade_scenario: None,
+            enablement_scenario: None,
         })
     }
     pub fn root(&self) -> PathBuf {
@@ -131,37 +146,53 @@ impl ShutdownScenario {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpgradeScenario {
-    Upgrade,
     Current,
     Unknown,
-    Occupied,
-    CountFull,
-    BytesFull,
 }
 impl UpgradeScenario {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
-            "upgrade" => Ok(Self::Upgrade),
             "current" => Ok(Self::Current),
             "unknown" => Ok(Self::Unknown),
-            "occupied" => Ok(Self::Occupied),
-            "count-full" => Ok(Self::CountFull),
-            "bytes-full" => Ok(Self::BytesFull),
+
             _ => Err("unknown upgrade scenario".into()),
         }
     }
     pub fn name(self) -> &'static str {
         match self {
-            Self::Upgrade => "upgrade",
             Self::Current => "current",
             Self::Unknown => "unknown",
-            Self::Occupied => "occupied",
-            Self::CountFull => "count-full",
-            Self::BytesFull => "bytes-full",
         }
     }
     pub fn ready(self) -> bool {
-        matches!(self, Self::Upgrade | Self::Current)
+        self == Self::Current
+    }
+    pub fn source_schema(self) -> i64 {
+        let version = crate::plugin_registry::schema::VERSION;
+        match self {
+            Self::Current => version,
+            Self::Unknown => version + 1,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnablementScenario {
+    Normal,
+    Faults,
+}
+impl EnablementScenario {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "normal" => Ok(Self::Normal),
+            "faults" => Ok(Self::Faults),
+            _ => Err("unknown enablement scenario".into()),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Faults => "faults",
+        }
     }
 }
 pub fn marker(text: &str) -> bool {
@@ -178,6 +209,43 @@ pub fn random_marker() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enablement_arguments_are_exclusive_before_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap();
+        let id = "a".repeat(32);
+        fs::write(
+            path.join(MARKER),
+            format!("{{\"schema\":1,\"runId\":\"{id}\"}}"),
+        )
+        .unwrap();
+        let base = vec![
+            "--parent".into(),
+            path.to_str().unwrap().into(),
+            "--run-id".into(),
+            id,
+        ];
+        for scenario in ["normal", "faults"] {
+            let mut args = base.clone();
+            args.push(format!("--enablement={scenario}"));
+            let parsed = OwnedParent::parse_arguments(args.clone()).unwrap();
+            assert_eq!(parsed.enablement_scenario.unwrap().name(), scenario);
+            for extra in [
+                vec!["--enablement=normal"],
+                vec!["--inspect-ownership"],
+                vec!["--resource-denial-policy"],
+                vec!["--shutdown-scenario", "slow"],
+                vec!["--upgrade-scenario", "current"],
+            ] {
+                let mut mixed = args.clone();
+                mixed.extend(extra.into_iter().map(String::from));
+                assert!(OwnedParent::parse_arguments(mixed).is_err());
+            }
+        }
+        let mut invalid = base;
+        invalid.push("--enablement=unknown".into());
+        assert!(OwnedParent::parse_arguments(invalid).is_err());
+    }
     #[test]
     fn owned_marker_is_mandatory_and_exact() {
         let dir = tempfile::tempdir().unwrap();

@@ -6,7 +6,7 @@ This guide explains how feature toolbars move around the workspace. It covers do
 
 Core docking shipped in [#78](https://github.com/benyakirten/writers-ide/pull/78). [#79](https://github.com/benyakirten/writers-ide/pull/79) merged on 2026-11-13 and removed highlighting from the main floating drop surface. [#80](https://github.com/benyakirten/writers-ide/pull/80) merged on 2026-11-14. It added bundled plugin presentations and preserved capacity for disabled items.
 
-Stage 2 library extraction and feature-neutral presentation props are implemented on `bh/phase-2-plugin-transition`. They are **unmerged, with no known PR or merge date**. The [change log](change-log.md) separates this work from merged history.
+Reusable layout library extraction and feature-neutral presentation props are implemented. The [change log](change-log.md) records their merged history.
 
 This topic covers feature bars, item grouping, edge docking, floating overlays and dragging. It does not cover central tabs or split views. These components are trusted Svelte code running inside the app. They are not an isolated third-party plugin platform. The bundled formatting plugin uses the [plugin host](../plugins/context.md).
 
@@ -85,7 +85,7 @@ Docking auto-scroll is disabled. Reaching an edge target must not scroll the sou
 
 Paths below are repository-relative.
 
-State ownership on the working branch is split as follows:
+State ownership is split as follows:
 
 - Private `@writers-ide/layout` owns reusable registry/capacity mechanics, item/bar state, transfers, floating geometry, feedback and drag/target primitives. Its entry points are `packages-js/layout/index.ts` and `packages-js/layout/src/`. `createWorkbench` receives explicit registry, ID, title and item-factory dependencies. Independent instances do not share app state.
 - `src/lib/editor/state/workbench.svelte.ts` owns the app compatibility instance. Existing state paths adapt or re-export it. The app still owns custom feature rendering and workbench composition.
@@ -104,7 +104,7 @@ Other source entry points:
 
 `src/lib/editor/prosemirror/menu/basic/` owns the bundled formatting plugin. Its horizontal and vertical presentations use copied state summaries and shared controls. `defineSveltePresentation(component, props)` supplies typed, explicit feature props. Components receive the dependencies supplied by the feature. Formatting services belong to that feature.
 
-On the current branch, `createFormattingPlugin()` resolves the required word-processing provider and creates its feature-scoped service per activation. The feature-local scope helper owns subscriptions and revocation. These boundaries do not change placement or capacity rules and do not add general component-state transfer. See [plugin context](../plugins/context.md) and the [feature guide](../../src/lib/editor/prosemirror/menu/basic/README.md).
+`createFormattingPlugin()` resolves the required word-processing provider and creates its feature-scoped service per activation. The feature-local scope helper owns subscriptions and revocation. These boundaries do not change placement or capacity rules and do not add general component-state transfer. See [plugin context](../plugins/context.md) and the [feature guide](../../src/lib/editor/prosemirror/menu/basic/README.md).
 
 Test entry points:
 

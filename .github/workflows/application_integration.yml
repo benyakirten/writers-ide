@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_desktop:
-        description: Run all twelve desktop campaigns after portable checks
+        description: Run eight default scenarios and both enablement campaigns after portable checks
         type: boolean
         required: true
         default: true
@@ -49,6 +49,8 @@ jobs:
         run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Fetch fixture native dependencies
         run: cargo fetch --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+      - name: Fetch manifest-runtime producer dependencies for enablement parity
+        run: cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
       - name: Build fixture frontend and audit import graphs
         run: node prototypes/application-integration/build.mjs
       - name: Prebuild Windows process launcher required by Node subprocess tests
@@ -65,6 +67,10 @@ jobs:
       - name: Fixture tests, including Windows launcher integration tests
         id: fixture-tests
         run: cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets
+      - name: Build native enablement planner probe
+        run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin enablement_planner_probe
+      - name: Enablement runner evidence and cross-language planner parity tests
+        run: node --test prototypes/application-integration/enablement-runner.test.mjs prototypes/application-integration/enablement-parity.test.mjs
       - name: Diagnose Windows fixture test loader failure
         timeout-minutes: 3
         if: failure() && runner.os == 'Windows' && steps.fixture-tests.outcome == 'failure'
@@ -117,7 +123,7 @@ jobs:
         run: cargo clippy --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
 
   desktop:
-    name: All twelve desktop campaigns on ${{ matrix.os }}
+    name: Default and enablement desktop campaigns on ${{ matrix.os }}
     needs: checks
     if: inputs.run_desktop
     runs-on: ${{ matrix.os }}
@@ -166,23 +172,41 @@ jobs:
         run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bins --features custom-protocol
       # The runner checks the real input desktop and installed WebView2 runtime.
       # An unavailable environment must fail, with its result.json retained.
-      - name: Run all twelve Windows desktop campaigns
+      - name: Run eight default Windows desktop scenarios
         if: runner.os == 'Windows'
         run: node prototypes/application-integration/run.mjs
-      - name: Run all twelve Linux desktop campaigns in X11 and D-Bus session
+      - name: Run eight default Linux desktop scenarios in X11 and D-Bus session
         if: runner.os == 'Linux'
         env:
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs
-      - name: Upload this invocation's bounded reports and logs (not qualification proof)
+      - name: Run Windows normal enablement campaign
+        if: runner.os == 'Windows'
+        run: node prototypes/application-integration/run.mjs --enablement=normal
+      - name: Run Windows faults enablement campaign
+        if: runner.os == 'Windows'
+        run: node prototypes/application-integration/run.mjs --enablement=faults
+      - name: Run Linux normal enablement campaign in X11 and D-Bus session
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs --enablement=normal
+      - name: Run Linux faults enablement campaign in X11 and D-Bus session
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs --enablement=faults
+      - name: Upload these invocations' bounded reports and logs (not qualification proof)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: application-integration-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 7
           if-no-files-found: warn
-          # A fresh checkout runs the campaign once. Do not upload scratch databases,
+          # Each selector creates separate invocation evidence. Do not upload scratch databases,
           # extracted applications, bundles, executables or Cargo target directories.
           path: |
             prototypes/application-integration/reports/*/*.json
