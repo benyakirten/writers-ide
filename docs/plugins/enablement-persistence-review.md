@@ -203,13 +203,13 @@ The following are the approved acceptance requirements, not a claim that this do
 Paths are relative to the repository root. These are private implementation entry points, not SDK exports.
 
 - `src-tauri/src/plugin_registry/enablement_model.rs`: owned snapshot/edit/result types, canonical revision serde and opaque stamps.
-- `src-tauri/src/plugin_registry/store_enablement.rs` and `store_enablement_tests.rs`: bounded projection, selected-artifact batches, policy operations and focused regressions.
+- `src-tauri/src/plugin_registry/store/enablement.rs` and `store/enablement_tests.rs`: bounded projection, selected-artifact batches, policy operations and focused regressions.
 
 - `src-tauri/src/plugin_registry/model.rs`: identity types, installation snapshots, two-field `HostSettings`, command-resource revision encoding and `EnablementChange`.
-- `src-tauri/src/plugin_registry/store.rs`: transactional reads, mutation boundary, installation and project operations.
-- `src-tauri/src/plugin_registry/store_decisions.rs`: selected/staged single-choice checks, permission review and scope transitions.
-- `src-tauri/src/plugin_registry/store_command_settings.rs` and `store_command_settings_tests.rs`: separate settings persistence, canonical revisions and conflict tests. Its resource-revision no-op semantics remain distinct from the shared stamp.
-- `src-tauri/src/plugin_registry/worker.rs`, `lifecycle.rs` and `error.rs`: bounded admission, service lifetime, abandoned writes, invalidation and transaction outcomes.
-- `src-tauri/src/plugin_registry/schema.rs`, `schema.sql`, `schema_v1.sql`, `schema_v2.sql`, `migrations.rs`, `migration_v1_to_v2.sql` and `migration_v2_to_v3.sql`: current schema 3, retained exact baselines and recognized upgrade chains.
-- `src-tauri/src/plugin_registry/recovery.rs`, `recovery_command_settings_tests.rs` and `upgrade_backup.rs`: version-aware backup/restore, permission sanitization and retained upgrade attempts.
-- `src-tauri/src/plugin_registry/command_resource_settings.rs` and its tests: confirmed conflict versus failed readback, poisoned-service handling and completion ownership.
+- `src-tauri/src/plugin_registry/store/mod.rs`: transactional reads, mutation boundary, installation and project operations.
+- `src-tauri/src/plugin_registry/store/decisions.rs`: selected/staged single-choice checks, permission review and scope transitions.
+- `src-tauri/src/plugin_registry/store/command_settings.rs` and `store/command_settings_tests.rs`: separate settings persistence, canonical revisions and conflict tests. Its resource-revision no-op semantics remain distinct from the shared stamp.
+- `src-tauri/src/plugin_registry/worker/mod.rs`, `worker/lifecycle/mod.rs` and `error.rs`: bounded admission, service lifetime, abandoned writes, invalidation and transaction outcomes.
+- `src-tauri/src/plugin_registry/schema/mod.rs`, `schemas/schema.sql`, `schemas/schema_v1.sql`, `schemas/schema_v2.sql`, `migrations/mod.rs`, `migrations/20261129154548_resource_settings.sql` and `migrations/20261129205226_enablement_policy.sql`: current schema 3, retained exact baselines and recognized upgrade chains.
+- `src-tauri/src/plugin_registry/recovery/mod.rs`, `recovery/command_settings_tests.rs` and `upgrade_backup/mod.rs`: version-aware backup/restore, permission sanitization and retained upgrade attempts.
+- `src-tauri/src/plugin_registry/command_resource_settings/mod.rs` and its tests: confirmed conflict versus failed readback, poisoned-service handling and completion ownership.

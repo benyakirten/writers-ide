@@ -705,5 +705,4 @@ async fn deliver(exit: DeliveryExit) {
 }
 
 #[cfg(test)]
-#[path = "command_resource_settings_tests.rs"]
 mod tests;

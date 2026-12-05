@@ -383,9 +383,7 @@ fn quarantine_approvals(connection: &Connection) -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "recovery_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "recovery_command_settings_tests.rs"]
 mod command_settings_tests;

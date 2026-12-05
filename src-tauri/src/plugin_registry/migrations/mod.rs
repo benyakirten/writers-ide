@@ -18,12 +18,12 @@ const SUPPORTED: [Migration; 2] = [
     Migration {
         from: 1,
         to: 2,
-        sql: include_str!("migration_v1_to_v2.sql"),
+        sql: include_str!("20261129154548_resource_settings.sql"),
     },
     Migration {
         from: 2,
         to: 3,
-        sql: include_str!("migration_v2_to_v3.sql"),
+        sql: include_str!("20261129205226_enablement_policy.sql"),
     },
 ];
 
@@ -195,7 +195,6 @@ fn apply_chain(
 }
 
 #[cfg(test)]
-#[path = "migrations_stage_a_tests.rs"]
 mod stage_a_tests;
 
 #[cfg(test)]

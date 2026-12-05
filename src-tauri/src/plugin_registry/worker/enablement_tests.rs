@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "worker_fault_tests.rs"]
+#[path = "fault_tests.rs"]
 mod fault_adapter_tests;
 
 const TIMEOUT: Duration = Duration::from_secs(10);

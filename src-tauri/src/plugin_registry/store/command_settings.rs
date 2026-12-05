@@ -104,5 +104,5 @@ fn read(connection: &Connection) -> Result<CommandResourceSettingsSnapshot> {
 }
 
 #[cfg(test)]
-#[path = "store_command_settings_tests.rs"]
+#[path = "command_settings_tests.rs"]
 mod tests;

@@ -114,5 +114,4 @@ pub(super) fn replace_selector(_staging: &Path, _active: &Path, _replace: bool) 
 }
 
 #[cfg(test)]
-#[path = "publication_platform_tests.rs"]
 mod tests;

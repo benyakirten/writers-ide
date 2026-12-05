@@ -318,10 +318,10 @@ pnpm exec vitest run src/lib/plugins/enablement-planner-snapshot.test.ts src/lib
 These are Node-environment planner tests, not browser layout, live management or packaged-runtime validation. See the [cumulative validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for verified results and scope. Existing foundation entry points follow:
 
 - `src-tauri/src/plugin_registry/model.rs`: `EnablementChange`, installation snapshots, scope records and permission data.
-- `src-tauri/src/plugin_registry/schema.sql`: `component_enablement_defaults`, `project_component_overrides` and scope-review tables.
-- `src-tauri/src/plugin_registry/store.rs`: `package_details`, `project_details`, `change_installation` and transaction entry points.
-- `src-tauri/src/plugin_registry/store_decisions.rs`: expected-value enablement updates, scope review and permission decisions.
-- `src-tauri/src/plugin_registry/store_tests.rs` and `worker_tests.rs`: retained choices, overrides, review freshness, transaction rollback and write-lifetime tests.
+- `src-tauri/src/plugin_registry/schemas/schema.sql`: `component_enablement_defaults`, `project_component_overrides` and scope-review tables.
+- `src-tauri/src/plugin_registry/store/mod.rs`: `package_details`, `project_details`, `change_installation` and transaction entry points.
+- `src-tauri/src/plugin_registry/store/decisions.rs`: expected-value enablement updates, scope review and permission decisions.
+- `src-tauri/src/plugin_registry/store/tests.rs` and `worker/tests.rs`: retained choices, overrides, review freshness, transaction rollback and write-lifetime tests.
 - `src/lib/plugins/manifest-runtime-catalog.ts` and `manifest-component-assembly.ts`: fixed fixture capture, admission, slot mapping and immutable-choice limits.
 - `packages-js/plugins/command-component-model.ts`: internal `activationPlan` and `removalPlan` algorithms.
 - `packages-js/plugins/command-component-host.ts`: execution, publication checks, `planDeactivation`, callbacks and teardown.

@@ -16,7 +16,6 @@ use super::{
 };
 
 #[cfg(test)]
-#[path = "selector_tests.rs"]
 mod tests;
 
 pub(super) const ACTIVE: &str = "active";

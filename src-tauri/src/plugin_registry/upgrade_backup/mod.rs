@@ -225,5 +225,4 @@ fn refuse(message: &str) -> RegistryError {
 }
 
 #[cfg(test)]
-#[path = "upgrade_backup_tests.rs"]
 mod tests;

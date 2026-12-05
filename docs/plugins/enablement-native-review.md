@@ -373,16 +373,16 @@ The manager obtains an opaque review with `review` or `policyReview`, confirms t
 - `prototypes/application-integration/src-tauri/src/enablement_broker.rs`, `enablement_broker_operations.rs`, `enablement_broker_participants.rs` and `enablement_wire.rs`: native admission, observations, receipts, fences and bounded protocol.
 - `prototypes/application-integration/src-tauri/src/enablement_campaign.rs`, `enablement_campaign_driver.rs`, `enablement_campaign_lifecycle.rs` and `enablement_campaign_replacement.rs`: fixture composition, owned service rounds and campaign evidence.
 - `prototypes/application-integration/src-tauri/src/enablement_router.rs` and `enablement_router_tests.rs`: captured command routes and controlled replacement lifetime.
-- `src-tauri/src/plugin_registry/worker_faults.rs` and `worker_fault_tests.rs`: fixture/test-only typed worker faults and actual SQLite/completion regressions.
+- `src-tauri/src/plugin_registry/worker/faults.rs` and `worker/fault_tests.rs`: fixture/test-only typed worker faults and actual SQLite/completion regressions.
 - `prototypes/application-integration/frontend/enablement-manager.mjs`, `enablement-workspace.mjs` and `enablement-owner.mjs`: separate manager display, real workspace adapter and restrictive local execution guards.
-- `src-tauri/src/plugin_registry/command_resource_settings.rs`: guarded resource-save execution seam. Existing unguarded fixture construction retains its prior semantics.
+- `src-tauri/src/plugin_registry/command_resource_settings/mod.rs`: guarded resource-save execution seam. Existing unguarded fixture construction retains its prior semantics.
 
 ## Source entry points
 
 Paths are relative to the repository root. The implementation map below separates new fixture code from its existing foundations.
 
-- `src-tauri/src/plugin_registry/enablement_model.rs`, `store_enablement.rs` and `enablement_worker_tests.rs`: durable projection, opaque stamps, batches, policy and lifetime tests.
-- `src-tauri/src/plugin_registry/store.rs`, `worker.rs`, `observation.rs` and `lifecycle.rs`: mutation revision, queue admission and service invalidation. There is no ordinary-commit observer.
+- `src-tauri/src/plugin_registry/enablement_model.rs`, `store/enablement.rs` and `worker/enablement_tests.rs`: durable projection, opaque stamps, batches, policy and lifetime tests.
+- `src-tauri/src/plugin_registry/store/mod.rs`, `worker/mod.rs`, `worker/lifecycle/observation.rs` and `worker/lifecycle/mod.rs`: mutation revision, queue admission and service invalidation. There is no ordinary-commit observer.
 - `src/lib/plugins/enablement-planner.ts`, `enablement-planner-model.ts` and planner/capture tests: reference semantics for native parity.
 - `src/lib/plugins/enablement-live.ts`, `enablement-live-window.ts` and `enablement-live.test.ts`: in-process owner behavior to preserve, not a remote adapter already in place.
 - `packages-js/plugins/command-component-host.ts` and `component-setup-observation.test.ts`: setup recorder health, publication observations and genuine references.

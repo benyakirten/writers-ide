@@ -19,13 +19,10 @@ use super::{
 };
 
 #[cfg(test)]
-#[path = "opening_attempt_tests.rs"]
 mod opening_attempt_tests;
 
 #[cfg(any(test, feature = "registry-worker-faults"))]
-#[path = "worker_faults.rs"]
 mod faults;
-#[path = "lifecycle.rs"]
 pub(crate) mod lifecycle;
 #[cfg(any(test, feature = "registry-worker-faults"))]
 pub(crate) use faults::{EnablementWriteKind, RegistryWorkerFault, RegistryWorkerFaultGuard};
@@ -919,13 +916,10 @@ impl RegistryHandle {
 }
 
 #[cfg(test)]
-#[path = "worker_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "enablement_worker_tests.rs"]
 mod enablement_tests;
 
 #[cfg(test)]
-#[path = "opening_upgrade_tests.rs"]
 mod opening_upgrade_tests;

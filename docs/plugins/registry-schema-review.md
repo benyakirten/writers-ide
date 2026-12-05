@@ -1,6 +1,6 @@
 # Registry schema review
 
-**Status: approved implementation baseline, implemented.** This page explains schema version `3` of the internal host registry. Resource-settings Stage A is implemented internally. The authoritative executable schema is [`schema.sql`](../../src-tauri/src/plugin_registry/schema.sql). The recognized `1 → 2 → 3` and `2 → 3` chains upgrade retained internal baselines. Owner-approved [S1–S6](enablement-persistence-review.md) add the shared enablement revision and blocked-activation policy. Local native and unit validation passed. Packaged schema-3 campaigns remain unverified. Production application integration remains absent.
+**Status: approved implementation baseline, implemented.** This page explains schema version `3` of the internal host registry. Resource-settings Stage A is implemented internally. The authoritative executable schema is [`schema.sql`](../../src-tauri/src/plugin_registry/schemas/schema.sql). The recognized `1 → 2 → 3` and `2 → 3` chains upgrade retained internal baselines. Owner-approved [S1–S6](enablement-persistence-review.md) add the shared enablement revision and blocked-activation policy. Local native and unit validation passed. Packaged schema-3 campaigns remain unverified. Production application integration remains absent.
 
 The registry records accepted plugin installations and user decisions. It does not store manuscript contents, plugin-owned data, the project file index or live native credentials. Package files remain in immutable directories outside SQLite. Selection, enablement, scope acknowledgement and native approval are separate facts. None alone authorizes activation.
 
@@ -10,7 +10,7 @@ Read the [registry foundation](registry-foundation.md) for responsibilities and 
 
 The owner approved the [bounded final sign-off](registry-implementation-review.md#final-sign-off-proposal). Approval covers the internal database/integrity slice, not production publication, native location validation or external loading.
 
-The SQL below mirrors the fresh schema. [`schema.rs`](../../src-tauri/src/plugin_registry/schema.rs) executes creation and seed insertion in one transaction. Ordinary opening validates existing storage and never recreates missing required rows. Application startup does not call the registry yet.
+The SQL below mirrors the fresh schema. [`schema/mod.rs`](../../src-tauri/src/plugin_registry/schema/mod.rs) executes creation and seed insertion in one transaction. Ordinary opening validates existing storage and never recreates missing required rows. Application startup does not call the registry yet.
 
 This review covers these table families:
 
@@ -52,7 +52,7 @@ The worker must inspect the resulting settings. An in-memory review database can
 
 The required metadata row holds a random 16-byte logical namespace generated in trusted Rust with `getrandom`. A physical registry generation is not this namespace. Public project-ID string encoding and host integration remain open.
 
-`schema_version = 3` identifies the current schema, still with 20 tables. [`schema_v1.sql`](../../src-tauri/src/plugin_registry/schema_v1.sql) retains the internal unshipped version-1 baseline byte-for-byte. Private compiled [`migration_v1_to_v2.sql`](../../src-tauri/src/plugin_registry/migration_v1_to_v2.sql) rebuilds `host_settings` to the exact version-2 definition. [`schema_v2.sql`](../../src-tauri/src/plugin_registry/schema_v2.sql) preserves that baseline. [`migration_v2_to_v3.sql`](../../src-tauri/src/plugin_registry/migration_v2_to_v3.sql) adds the shared enablement revision and blocked-activation policy by rebuilding to the exact current definition. Version-aware source, backup and target validators preserve identity, allocation high-water marks, permissions and unrelated data. Ordinary opening validates version 3. Versions 1 and 2 require explicit upgrade opening with a host-chosen non-overwriting backup destination. Unknown versions reject. See the [opening contract](registry-implementation-review.md#application-lifecycle-owner).
+`schema_version = 3` identifies the current schema, still with 20 tables. [`schema_v1.sql`](../../src-tauri/src/plugin_registry/schemas/schema_v1.sql) retains the internal unshipped version-1 baseline byte-for-byte. Private compiled [`20261129154548_resource_settings.sql`](../../src-tauri/src/plugin_registry/migrations/20261129154548_resource_settings.sql) rebuilds `host_settings` to the exact version-2 definition. [`schema_v2.sql`](../../src-tauri/src/plugin_registry/schemas/schema_v2.sql) preserves that baseline. [`20261129205226_enablement_policy.sql`](../../src-tauri/src/plugin_registry/migrations/20261129205226_enablement_policy.sql) adds the shared enablement revision and blocked-activation policy by rebuilding to the exact current definition. Version-aware source, backup and target validators preserve identity, allocation high-water marks, permissions and unrelated data. Ordinary opening validates version 3. Versions 1 and 2 require explicit upgrade opening with a host-chosen non-overwriting backup destination. Unknown versions reject. See the [opening contract](registry-implementation-review.md#application-lifecycle-owner).
 
 ```sql
 CREATE TABLE registry_metadata (
@@ -543,6 +543,6 @@ Production numerical defaults, checkpoint scheduling, backup retention, generati
 
 ## Validation scope
 
-Checked-in [`schema_tests.rs`](../../src-tauri/src/plugin_registry/schema_tests.rs), store, worker and recovery tests replace ad hoc SQL probes as the implementation evidence. They exercise constraints, required rows/objects, domain corruption, transactions, reopen/WAL behavior and restore staging. See the [test map and Cargo commands](registry-implementation-review.md#source-tests-and-validation) and [cumulative validation record](change-log.md#native-registry-design).
+Checked-in [`schema/tests.rs`](../../src-tauri/src/plugin_registry/schema/tests.rs), store, worker and recovery tests replace ad hoc SQL probes as the implementation evidence. They exercise constraints, required rows/objects, domain corruption, transactions, reopen/WAL behavior and restore staging. See the [test map and Cargo commands](registry-implementation-review.md#source-tests-and-validation) and [cumulative validation record](change-log.md#native-registry-design).
 
 Library and real-file SQLite tests do not prove filesystem generation publication, cross-platform durability or packaged Tauri authorization. Application integration remains unimplemented.

@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "lifecycle_invalidation_tests.rs"]
+#[path = "invalidation_tests.rs"]
 mod invalidation;
 
 const TIMEOUT: Duration = Duration::from_secs(10);

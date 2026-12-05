@@ -17,7 +17,7 @@ These requirements are not new questions:
 - Repair and keep the update is the default repair preference. A pending repaired copy becomes previous when the staged update is selected.
 - Selection is not activation or native permission. Dependencies, component choices, scope review and permission checks still apply.
 
-The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [`schema.sql`](../../src-tauri/src/plugin_registry/schema.sql) define physical constraints. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
+The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [`schema.sql`](../../src-tauri/src/plugin_registry/schemas/schema.sql) define physical constraints. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
 
 ## Implemented accepted-artifact columns
 

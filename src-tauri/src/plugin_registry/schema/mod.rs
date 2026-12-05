@@ -6,9 +6,9 @@ use super::{
 };
 
 pub(crate) const VERSION: i64 = 3;
-const SQL: &str = include_str!("schema.sql");
-const SQL_V1: &str = include_str!("schema_v1.sql");
-const SQL_V2: &str = include_str!("schema_v2.sql");
+const SQL: &str = include_str!("../schemas/schema.sql");
+const SQL_V1: &str = include_str!("../schemas/schema_v1.sql");
+const SQL_V2: &str = include_str!("../schemas/schema_v2.sql");
 
 fn supported_sql(version: i64) -> Result<&'static str> {
     match version {
@@ -891,5 +891,4 @@ pub(crate) fn inspect_restore_evidence(
 }
 
 #[cfg(test)]
-#[path = "schema_tests.rs"]
 mod tests;

@@ -12,16 +12,11 @@ use std::{
     sync::Arc,
 };
 
-#[path = "store_command_settings.rs"]
 mod command_settings;
-#[path = "store_decisions.rs"]
 mod decisions;
-#[path = "store_enablement.rs"]
 mod enablement;
 #[cfg(test)]
-#[path = "store_tests.rs"]
 mod tests;
-#[path = "store_validation.rs"]
 mod validation;
 
 pub(crate) enum ArtifactTarget {

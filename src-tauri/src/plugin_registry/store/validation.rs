@@ -100,7 +100,7 @@ pub(super) fn preflight(c: &Connection, limits: &RegistryLimits) -> Result<()> {
     // Schema structure is fixed independently of the host's per-table data-row
     // budget. Even an empty registry needs all indexes and ownership triggers.
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(include_str!("schema.sql"))?;
+    expected.execute_batch(include_str!("../schemas/schema.sql"))?;
     let maximum_objects: i64 =
         expected.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
     let objects: i64 = c.query_row(

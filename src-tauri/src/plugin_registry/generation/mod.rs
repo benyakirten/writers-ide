@@ -18,11 +18,9 @@ use super::{
     store::{self, Store},
 };
 
-#[path = "publisher.rs"]
 pub(super) mod publisher;
 
 #[cfg(test)]
-#[path = "generation_tests.rs"]
 mod tests;
 
 // Keep SQLite preparation and recovery ownership on the caller's registry thread.

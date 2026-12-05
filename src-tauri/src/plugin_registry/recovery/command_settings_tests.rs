@@ -509,7 +509,10 @@ fn failed_working_copy_upgrade_retains_sources_and_never_exposes_ready_store() {
     assert!(catalog_bytes(&current_schema) > v1_catalog_bytes);
     let mut bounded = limits();
     bounded.max_snapshot_bytes = v1_catalog_bytes;
-    assert!(include_str!("migration_v1_to_v2.sql").len() <= bounded.max_snapshot_bytes);
+    assert!(
+        include_str!("../migrations/20261129154548_resource_settings.sql").len()
+            <= bounded.max_snapshot_bytes
+    );
     assert_eq!(
         store::validate_supported_snapshot(&source, &bounded).unwrap(),
         1

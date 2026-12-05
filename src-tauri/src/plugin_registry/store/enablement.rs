@@ -620,5 +620,5 @@ fn read_decision(
 }
 
 #[cfg(test)]
-#[path = "store_enablement_tests.rs"]
+#[path = "enablement_tests.rs"]
 mod tests;

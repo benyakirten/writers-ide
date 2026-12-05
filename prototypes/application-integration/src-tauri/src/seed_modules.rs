@@ -7,9 +7,9 @@ mod location;
 #[allow(unused_imports)]
 #[path = "../../../../src-tauri/src/plugin_registry/model.rs"]
 mod model;
-#[path = "../../../../src-tauri/src/plugin_registry/schema.rs"]
+#[path = "../../../../src-tauri/src/plugin_registry/schema/mod.rs"]
 mod schema;
-#[path = "../../../../src-tauri/src/plugin_registry/selector.rs"]
+#[path = "../../../../src-tauri/src/plugin_registry/selector/mod.rs"]
 mod selector;
 
 pub fn seed_enablement(root: &std::path::Path) -> Result<(), String> {
@@ -47,7 +47,7 @@ pub fn seed_input(
         )
     }) {
         connection.execute_batch(include_str!(
-            "../../../../src-tauri/src/plugin_registry/schema_v1.sql"
+            "../../../../src-tauri/src/plugin_registry/schemas/schema_v1.sql"
         ))?;
         connection.execute(
             "INSERT INTO registry_metadata VALUES(1,1,?1)",

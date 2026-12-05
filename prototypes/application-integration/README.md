@@ -217,15 +217,15 @@ All approved numerical bounds are listed in the [fixture budget table](../../doc
 
 The fixture compiles shared modules directly; it does not expose a public Rust registry SDK. Source entry points are:
 
-- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, ordinary current-schema opening without migration, explicit bounded upgrade opening and no fallback initialization.
-- [`worker.rs`](../../src-tauri/src/plugin_registry/worker.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
-- [`command_resource_settings.rs`](../../src-tauri/src/plugin_registry/command_resource_settings.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
+- [`bootstrap/mod.rs`](../../src-tauri/src/plugin_registry/bootstrap/mod.rs): ownership before strict selector validation, ordinary current-schema opening without migration, explicit bounded upgrade opening and no fallback initialization.
+- [`worker/mod.rs`](../../src-tauri/src/plugin_registry/worker/mod.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
+- [`command_resource_settings/mod.rs`](../../src-tauri/src/plugin_registry/command_resource_settings/mod.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
 - [`campaign.rs`](src-tauri/src/campaign.rs), [`owned.rs`](src-tauri/src/owned.rs) and [`replacement.rs`](src-tauri/src/replacement.rs): disposable ownership, startup, draining and explicit replacement.
 - [`router.rs`](src-tauri/src/router.rs), [`commands.rs`](src-tauri/src/commands.rs), [`policy.rs`](src-tauri/src/policy.rs), [`wire.rs`](src-tauri/src/wire.rs) and [`transport.rs`](src-tauri/src/transport.rs): stable routing, authorization, strict DTOs, result retention and acknowledged delivery.
 - [`shutdown.rs`](src-tauri/src/shutdown.rs), [`shutdown_commands.rs`](src-tauri/src/shutdown_commands.rs) and [`shutdown_window.rs`](src-tauri/src/shutdown_window.rs): cleanup observation, exclusive native commands and dedicated status-window authority.
 - [`shutdown_campaign.rs`](src-tauri/src/shutdown_campaign.rs): isolated shutdown scenarios and bounded evidence.
 - [`upgrade.rs`](src-tauri/src/upgrade.rs) and [`upgrade_data.rs`](src-tauri/src/upgrade_data.rs): native-only upgrade scenarios, shared-schema preparation and logical preservation evidence.
-- [`upgrade_backup.rs`](../../src-tauri/src/plugin_registry/upgrade_backup.rs): bounded non-overwriting backup evidence.
+- [`upgrade_backup/mod.rs`](../../src-tauri/src/plugin_registry/upgrade_backup/mod.rs): bounded non-overwriting backup evidence.
 - [`run.mjs`](run.mjs) and [`platform.mjs`](platform.mjs): platform artifact selection, preflight, build, seed, twelve packaged campaigns, unchanged report validators and owned cleanup.
 - [`process_launcher_windows.rs`](src-tauri/src/process_launcher_windows.rs): Windows Job Object containment, bounded output and awaited process-tree cleanup.
 - [`environment_probe.rs`](src-tauri/src/bin/environment_probe.rs) and [`environment_probe_linux.rs`](src-tauri/src/environment_probe_linux.rs): Linux GTK/WebKitGTK library/version checks, display connection and explicit unavailability reporting.

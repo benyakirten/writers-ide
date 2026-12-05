@@ -236,7 +236,7 @@ Paths are relative to the repository root:
 - `packages-js/plugins/command-component-host.ts` and `component-setup-observation.test.ts`: synchronous setup recording, failure health and required-publication observation.
 - `src/lib/plugins/application-component-host.svelte.ts`: real workspace assembly and recorder forwarding. `manifest-component-assembly.ts` retains the separate immutable-choice fixture.
 - `e2e/fixtures/enablement-live/`, `e2e/plugin-enablement-live.test.ts` and `playwright.enablement-live.config.ts`: synthetic-graph browser controls, independent registries and activation-independent document/history ownership.
-- `src-tauri/src/plugin_registry/enablement_model.rs`, `store_enablement.rs` and `enablement_worker_tests.rs`: separate real durable contracts, not exercised by fake writes.
+- `src-tauri/src/plugin_registry/enablement_model.rs`, `store/enablement.rs` and `worker/enablement_tests.rs`: separate real durable contracts, not exercised by fake writes.
 
 Run focused checks from the repository root with Node 26 on `PATH`. Real catalog generation needs the [locked producer dependencies](manifest-runtime-plan.md#setup-and-validation-commands):
 

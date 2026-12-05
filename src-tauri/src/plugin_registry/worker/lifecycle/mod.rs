@@ -7,7 +7,6 @@ use super::super::{
     location::LocationLease,
 };
 use super::*;
-#[path = "observation.rs"]
 mod observation;
 #[allow(unused_imports)]
 pub(crate) use observation::{
@@ -429,9 +428,7 @@ impl MaintenanceRequest {
 }
 
 #[cfg(test)]
-#[path = "lifecycle_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "publication_lifecycle_tests.rs"]
 mod publication_tests;

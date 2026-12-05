@@ -90,5 +90,4 @@ impl SelectedRegistry {
 }
 
 #[cfg(test)]
-#[path = "bootstrap_tests.rs"]
 mod tests;
