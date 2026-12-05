@@ -106,12 +106,7 @@ impl Store {
         )?;
         // Identify existing storage before changing its journal configuration.
         validation::preflight(&connection, &limits)?;
-        let version = super::schema::validate_supported_with_limits(&connection, &limits)?;
-        if version != super::schema::VERSION && backup.is_none() && bounded.is_none() {
-            return Err(RegistryError::RecoveryRequired(
-                "recognized registry upgrade requires an explicit backup destination".into(),
-            ));
-        }
+        super::schema::validate_supported_with_limits(&connection, &limits)?;
         // Bounded refusal precedes even journal reconfiguration of the source.
         if let Some(bounded) = bounded {
             connection.busy_timeout(std::time::Duration::ZERO)?;
@@ -633,7 +628,7 @@ pub(super) fn validate_snapshot(connection: &Connection, limits: &RegistryLimits
     validation::validate(connection, limits)
 }
 
-/// Recognize retained migration/restore sources without making an old schema ready.
+/// Validate a retained current-schema migration or restore source.
 pub(super) fn validate_supported_snapshot(
     connection: &Connection,
     limits: &RegistryLimits,

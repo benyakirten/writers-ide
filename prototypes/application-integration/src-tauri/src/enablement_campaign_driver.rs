@@ -34,6 +34,7 @@ impl Evidence {
         }
         self.retained_bytes += encoded.len();
         self.stages.push(stage);
+        eprintln!("enablement stage {name}: {passed}");
         if passed {
             Ok(())
         } else {
@@ -441,6 +442,7 @@ async fn normal(driver: &Driver<'_>, evidence: &mut Evidence) -> Result<(), Stri
         .execute(json!({"kind":"policyReview","policy":"automatic"}))
         .await?;
     let automatically_returned = driver.fully_active().await?;
+    eprintln!("enablement normal: final policy action starting");
     let manual_again = driver
         .execute(json!({"kind":"policyReview","policy":"manual"}))
         .await?;
@@ -458,6 +460,7 @@ async fn normal(driver: &Driver<'_>, evidence: &mut Evidence) -> Result<(), Stri
                         && instances(&one_returned).iter().filter(|row| row["windowId"] == "workspace-a" && row["componentId"] == "required" && row["status"] == "active").count() == 1
                         && instances(&automatically_returned).iter().filter(|row| row["componentId"] == "required" && row["projectId"] != "project-2").all(|row| row["status"] == "active"),
     )?;
+    eprintln!("enablement normal: final durable capture starting");
     let final_base = driver.call("manager", json!({"kind":"current"})).await?;
     // Acquire current durable facts, not the manager's startup copy.
     let current = driver

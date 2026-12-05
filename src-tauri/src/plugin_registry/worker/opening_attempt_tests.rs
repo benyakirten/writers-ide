@@ -132,7 +132,7 @@ fn explicit_startup_cancellation_awaits_real_cleanup_and_retains_worker_lease() 
     drop(Store::open(&path, limits()).unwrap());
 }
 #[test]
-fn bounded_upgrade_cancelled_readiness_keeps_cleanup_and_location_ownership() {
+fn bounded_current_open_cancelled_readiness_keeps_cleanup_and_location_ownership() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("registry");
     let lease = LocationLease::acquire(&root).unwrap();
@@ -140,7 +140,7 @@ fn bounded_upgrade_cancelled_readiness_keeps_cleanup_and_location_ownership() {
     let path = root.join("registry.sqlite");
     let mut source = rusqlite::Connection::open(&path).unwrap();
     source.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    crate::plugin_registry::schema::initialize_v1(&mut source).unwrap();
+    crate::plugin_registry::schema::initialize(&mut source).unwrap();
     source.close().unwrap();
     let evidence = dir.path().join("backups");
     let policy = crate::plugin_registry::UpgradeBackupPolicy::new(
@@ -167,7 +167,7 @@ fn bounded_upgrade_cancelled_readiness_keeps_cleanup_and_location_ownership() {
     )
     .unwrap_or_else(|f| panic!("{}", f.error));
     receive.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(evidence.join("attempt-1/registry.sqlite").is_file());
+    assert!(!evidence.exists());
     use std::{
         future::Future,
         task::{Context, Waker},

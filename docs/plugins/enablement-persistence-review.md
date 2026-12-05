@@ -10,7 +10,7 @@ This stage adds private Rust registry operations and tests. It does not connect 
 
 ## Internal Rust caller setup and owned results
 
-These APIs are `pub(crate)` host operations. They are not Tauri commands, frontend adapters or plugin SDK methods. Trusted application Rust code must first obtain a ready `RegistrySession` through the [owned opening contract](registry-implementation-review.md#application-lifecycle-owner). Supply a `LocationLease`, an existing selected database, finite `RegistryLimits` and `RegistryCapacity::with_observers(queue, lifecycle_reader_cap, validity_reader_cap)` with all three caps positive. Use explicit upgrade opening for schema 1 or 2. Unleased create/open helpers are test-only. The application keeps the lifecycle owner, shares the cloneable `RegistryHandle`, and awaits owner shutdown before tearing down its runtime. Enablement adds no coordinator task, subscription or additional owner.
+These APIs are `pub(crate)` host operations. They are not Tauri commands, frontend adapters or plugin SDK methods. Trusted application Rust code must first obtain a ready `RegistrySession` through the [owned opening contract](registry-implementation-review.md#application-lifecycle-owner). Supply a `LocationLease`, an existing selected current-schema database, finite `RegistryLimits` and `RegistryCapacity::with_observers(queue, lifecycle_reader_cap, validity_reader_cap)` with all three caps positive. Unleased create/open helpers are test-only. The application keeps the lifecycle owner, shares the cloneable `RegistryHandle`, and awaits owner shutdown before tearing down its runtime. Enablement adds no coordinator task, subscription or additional owner.
 
 Call `handle.read_enablement().await` before preparing edits. The returned `EnablementSnapshot` owns all its strings, vectors and records. The read transaction has ended before delivery. It is not a cursor, live view or frozen TypeScript planner input. It may already be stale when received.
 
@@ -137,21 +137,21 @@ Keep the existing low-level single-choice operation for its existing trusted sel
 
 ### S4. Persist automatic/manual retry policy separately from permission settings
 
-`BlockedActivationPolicy` has strict `Automatic`/`Manual` variants and one installation-wide persisted value. Default to Automatic on fresh creation and migration. Keep the existing permission-oriented `HostSettings` type unchanged. A constrained column in the existing settings singleton holds the value without making it part of permission-review comparisons.
+`BlockedActivationPolicy` has strict `Automatic`/`Manual` variants and one installation-wide persisted value. Default to Automatic on fresh creation. Preserve saved policy on current-schema opening and restoration. Keep the existing permission-oriented `HostSettings` type unchanged. A constrained column in the existing settings singleton holds the value without making it part of permission-review comparisons.
 
 S1 reads the policy. The private setter checks the expected service stamp and expected old policy in one transaction. It returns the new committed stamp and policy. It validates whole-registry bounds after the tentative update, then advances S2's revision once, including an accepted no-op. Policy text counts toward stored payload limits. A limit failure rolls back the policy and preserves the shared revision. There is no separate policy revision, and this operation does not use `command_resource_revision`.
 
 Automatic means event-driven rechecking after relevant prerequisite changes, not periodic retries. Manual requires explicit Retry after blockers resolve. Neither mode retries activation-code exceptions automatically. Changing policy does not modify choices, retry failed setup or stop healthy instances. This stage only saves it. Subscription, event-driven reconciliation, UI and cross-window distribution remain stage 3.
 
-Restore policy from the backup as ordinary saved configuration. Older recognized backups receive Automatic during working-copy migration. Preserve existing permission sanitization: restore still forces Secure mode and quarantines recovered approvals. Retry policy grants no authority. Missing or invalid policy in a current-schema database is invalid state, not an instruction to silently reset to Automatic.
+Restore policy from the current-schema backup as ordinary saved configuration. Preserve existing permission sanitization: restore still forces Secure mode and quarantines recovered approvals. Retry policy grants no authority. Missing or invalid policy is invalid state, not an instruction to silently reset to Automatic.
 
-### S5. Use a recognized schema upgrade, not ad hoc initialization
+### S5. Use the shared schema and migration path
 
-Schema 3 adds the revision and retry policy through the native-owned `2 → 3` migration. The exact schema-2 baseline is retained for validation. Both the recognized `1 → 2 → 3` chain and direct `2 → 3` opening are supported. Unknown or malformed versions still require recovery.
+Schema 1 includes the shared revision and retry policy in the full initial 20-table definition. Initialization and expected-definition validation use the same ordered migration list through `migrations::create_schema`. Rust seeds namespace and settings rows in the initialization transaction. See [migration conventions](registry-foundation.md#approved-normal-schema-migration).
 
-Reuse existing upgrade ownership and SQLite-aware pre-migration backup. Validate the recognized source, back it up without overwriting, migrate transactionally, then validate the exact target schema and domains before returning a ready service. Already-current opening validates without creating another upgrade backup or resetting policy/revision.
+Ordinary and explicit upgrade opening validate the current schema-1 database. Upgrade opening is a no-op for valid current storage: it creates no backup and preserves saved values. Unknown versions and nonmatching definitions reject without a silent reset. No older schema is recognized. Future supported upgrades must complete a validated, non-overwriting SQLite-aware backup before transactional mutation and target validation.
 
-Update fresh creation, strict schema validation, migration selection, backup validation, restore-source recognition and working-copy upgrade together. Preserve the original backup during restore. Keep existing bounded backup-attempt accounting and non-overwriting retention behavior. Do not add pruning, generation deletion, new app-data paths or production rollout.
+Keep fresh creation, strict schema validation, backup validation and restore-source validation consistent with the shared definition. Preserve the original backup during restore. Keep bounded backup-attempt accounting and non-overwriting retention behavior. Synthetic future-step tests retain migration and rollback safeguards. Do not add pruning, generation deletion, new app-data paths or production rollout.
 
 ### S6. Preserve confirmed outcomes and require recovery for unknown writes
 
@@ -193,8 +193,8 @@ The following are the approved acceptance requirements, not a claim that this do
 - Batch edits validate against original state. A late invalid entry, mismatched artifact, duplicate key, stale before-value or wrong project scope commits nothing. Whole-registry bounds include retained inactive overrides. Batch growth and policy-text growth beyond those bounds roll back both data and the shared revision.
 - Selected targets pass; staged-only targets fail the new batch. Existing single-choice behavior remains tested and revision-covered.
 - Automatic is initialized once. Manual survives reopen and backup/restore. Invalid stored policy fails validation. Policy changes affect no choices or runtime state.
-- Schema-1 opening runs `1 → 2 → 3`, preserving choices/overrides/permission records and adding existing resource defaults, Automatic and shared revision zero. Schema-2 opening preserves custom resource values/revision while adding Automatic and shared revision zero.
-- Schema-1/2 backup restore upgrades only the working copy. Schema-3 restore preserves Manual and the backed-up shared revision, forces Secure and quarantines approvals. Test schema-1/2/3 current-history evidence independently from backup-source recognition. Original backup/current databases remain unchanged.
+- Current-schema opening preserves choices, overrides, permission records, resource settings/revision, retry policy and the shared revision. Unknown versions and nonmatching development databases reject without reset.
+- Current-schema backup restore preserves Manual and the backed-up shared revision, forces Secure and quarantines approvals. Validate current history/allocation evidence independently from the backup source. Original backup/current databases remain unchanged.
 - Backup failures, migration failures and uncertainty preserve evidence and withhold readiness. Current-schema opening does not create needless backups.
 - An admitted stamped batch completes during normal drain. Store invalidation rejects an unstarted batch as known-not-run. Abandoned admitted writes, caller-owned conflict-readback failure, transaction uncertainty and delivery uncertainty retain their distinct outcomes. No test invokes plugin callbacks or claims production IPC authority.
 
@@ -210,6 +210,6 @@ Paths are relative to the repository root. These are private implementation entr
 - `src-tauri/src/plugin_registry/store/decisions.rs`: selected/staged single-choice checks, permission review and scope transitions.
 - `src-tauri/src/plugin_registry/store/command_settings.rs` and `store/command_settings_tests.rs`: separate settings persistence, canonical revisions and conflict tests. Its resource-revision no-op semantics remain distinct from the shared stamp.
 - `src-tauri/src/plugin_registry/worker/mod.rs`, `worker/lifecycle/mod.rs` and `error.rs`: bounded admission, service lifetime, abandoned writes, invalidation and transaction outcomes.
-- `src-tauri/src/plugin_registry/schema/mod.rs`, `schemas/schema.sql`, `schemas/schema_v1.sql`, `schemas/schema_v2.sql`, `migrations/mod.rs`, `migrations/20261129154548_resource_settings.sql` and `migrations/20261129205226_enablement_policy.sql`: current schema 3, retained exact baselines and recognized upgrade chains.
-- `src-tauri/src/plugin_registry/recovery/mod.rs`, `recovery/command_settings_tests.rs` and `upgrade_backup/mod.rs`: version-aware backup/restore, permission sanitization and retained upgrade attempts.
+- `src-tauri/src/plugin_registry/schema/mod.rs`, `migrations/mod.rs` and `migrations/20261205122619_create_registry.sql`: current schema 1, shared initialization/definition validation and synthetic future-step migration tests.
+- `src-tauri/src/plugin_registry/recovery/mod.rs`, `recovery/command_settings_tests.rs` and `upgrade_backup/mod.rs`: current-schema backup/restore, permission sanitization and retained backup-attempt safeguards.
 - `src-tauri/src/plugin_registry/command_resource_settings/mod.rs` and its tests: confirmed conflict versus failed readback, poisoned-service handling and completion ownership.

@@ -14,8 +14,8 @@ mod publication_probe;
 #[cfg(test)]
 mod qualification_evidence;
 mod recovery;
-mod schema;
-mod selector;
+pub(crate) mod schema;
+pub(crate) mod selector;
 mod store;
 mod transitions;
 mod upgrade_backup;

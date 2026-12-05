@@ -139,14 +139,20 @@ impl Round {
             .owners
             .take()
             .expect("round owns its drain exactly once");
+        eprintln!("enablement cleanup: broker drain starting");
         self.broker.stop_admission();
         self.broker.shutdown().await;
+        eprintln!("enablement cleanup: broker drained");
         let broker_drained = self.broker.cleanup_succeeded();
         self.host.stop_admission();
         self.host.drain_attachments().await;
+        eprintln!("enablement cleanup: attachments drained; scheduler join starting");
         let joined = campaign::join_scheduler(owners.scheduler).await;
+        eprintln!("enablement cleanup: scheduler joined; settings drain starting");
         campaign::drain_settings(&self.host, owners.settings).await;
+        eprintln!("enablement cleanup: settings drained; registry shutdown starting");
         let registry_result = owners.session.owner.shutdown().await;
+        eprintln!("enablement cleanup: registry shutdown returned");
         let registry_error = registry_result
             .as_ref()
             .err()

@@ -28,26 +28,15 @@ fn run(future: impl std::future::Future<Output = ()>) {
 }
 
 #[test]
-fn six_upgrade_inputs_use_real_bounded_opening_and_preserve_all_common_records() {
-    for scenario in [
-        UpgradeScenario::Upgrade,
-        UpgradeScenario::Current,
-        UpgradeScenario::Unknown,
-        UpgradeScenario::Occupied,
-        UpgradeScenario::CountFull,
-        UpgradeScenario::BytesFull,
-    ] {
+fn current_and_unknown_inputs_use_real_opening_and_preserve_all_records() {
+    for scenario in [UpgradeScenario::Current, UpgradeScenario::Unknown] {
         let (_dir, parent) = fixture(scenario);
         let path = upgrade_data::database(&parent.root()).unwrap();
         let baseline = upgrade_data::logical(&path, true).unwrap();
         let seed_baseline: upgrade_data::Baseline =
             serde_json::from_slice(&fs::read(parent.parent.join("upgrade-baseline.json")).unwrap())
                 .unwrap();
-        let expected_version = match scenario {
-            UpgradeScenario::Current => 3,
-            UpgradeScenario::Unknown => 4,
-            _ => 1,
-        };
+        let expected_version = scenario.source_schema();
         assert_eq!(seed_baseline.schema_version, expected_version);
         assert!(seed_modules::seed_input(&parent.root(), Some(scenario)).is_err());
         assert_eq!(upgrade_data::logical(&path, true).unwrap(), baseline);
@@ -77,20 +66,15 @@ fn six_upgrade_inputs_use_real_bounded_opening_and_preserve_all_common_records()
                                                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                                             )
                                             .unwrap();
-                    assert_eq!(state, (3, 0, "automatic".into()));
+                    assert_eq!(state, (registry::schema::VERSION, 5, "manual".into()));
                     c.close().unwrap();
                     let saved = session
                         .handle
                         .read_command_resource_settings()
                         .await
                         .unwrap();
-                    if scenario == UpgradeScenario::Current {
-                        assert_eq!(saved.revision.value(), 3);
-                        assert_eq!(saved.settings.max_caller_pending, 9);
-                    } else {
-                        assert_eq!(saved.revision.value(), 0);
-                        assert_eq!(saved.settings, registry::CommandResourceSettings::default());
-                    }
+                    assert_eq!(saved.revision.value(), 3);
+                    assert_eq!(saved.settings.max_caller_pending, 9);
                     session.owner.shutdown().await.unwrap();
                 }
                 Err(failure) => {
@@ -121,25 +105,17 @@ fn six_upgrade_inputs_use_real_bounded_opening_and_preserve_all_common_records()
             baseline,
             "{scenario:?}"
         );
-        let backup = parent
-            .parent
-            .join("registry-upgrade-backups/attempt-1/registry.sqlite");
-        if scenario == UpgradeScenario::Upgrade {
-            assert_eq!(upgrade_data::logical(&backup, true).unwrap(), baseline);
-        }
         if scenario == UpgradeScenario::Unknown {
             assert!(!parent.parent.join("registry-upgrade-backups").exists());
-        }
-        if scenario == UpgradeScenario::Occupied {
-            assert_eq!(
-                fs::read(
-                    parent
-                        .parent
-                        .join("registry-upgrade-backups/attempt-1/occupied-evidence")
-                )
-                .unwrap(),
-                b"retained obstruction; never overwrite"
-            );
+        } else {
+            for name in ["attempt-1", "attempt-2"] {
+                let backup = parent
+                    .parent
+                    .join("registry-upgrade-backups")
+                    .join(name)
+                    .join("registry.sqlite");
+                assert_eq!(fs::metadata(backup).unwrap().len(), 8 * 1024 * 1024);
+            }
         }
         drop(selected);
         assert!(registry::LocationLease::acquire(&parent.root()).is_ok());
@@ -147,12 +123,12 @@ fn six_upgrade_inputs_use_real_bounded_opening_and_preserve_all_common_records()
 }
 
 #[test]
-fn malformed_known_schema3_is_not_an_unsupported_version_or_ready_service() {
-    let (_dir, parent) = fixture(UpgradeScenario::Upgrade);
+fn malformed_current_schema_is_not_an_unsupported_version_or_ready_service() {
+    let (_dir, parent) = fixture(UpgradeScenario::Current);
     let path = upgrade_data::database(&parent.root()).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute_batch("UPDATE registry_metadata SET schema_version=3")
+        .execute_batch("ALTER TABLE host_settings DROP COLUMN blocked_activation_policy")
         .unwrap();
     connection.close().unwrap();
     let baseline = upgrade_data::logical(&path, false).unwrap();
@@ -174,7 +150,7 @@ fn malformed_known_schema3_is_not_an_unsupported_version_or_ready_service() {
         let failure = match selected.opening.complete().await {
             Ok(session) => {
                 session.owner.shutdown().await.unwrap();
-                panic!("schema-1 shape labeled schema 3 must not become ready");
+                panic!("malformed current schema must not become ready");
             }
             Err(failure) => failure,
         };
@@ -189,26 +165,24 @@ fn malformed_known_schema3_is_not_an_unsupported_version_or_ready_service() {
         failure.cleanup.wait().await.unwrap();
     });
     assert_eq!(upgrade_data::logical(&path, false).unwrap(), baseline);
-    assert!(!parent.parent.join("registry-upgrade-backups").exists());
+    let evidence = parent.parent.join("registry-upgrade-backups");
+    assert_eq!(fs::read_dir(&evidence).unwrap().count(), 2);
+    for name in ["attempt-1", "attempt-2"] {
+        let backup = evidence.join(name).join("registry.sqlite");
+        assert_eq!(fs::metadata(backup).unwrap().len(), 8 * 1024 * 1024);
+    }
 }
 
 #[test]
 fn upgrade_cli_is_exact_exclusive_and_rejects_unknown_or_repeated_arguments() {
-    let (_dir, parent) = fixture(UpgradeScenario::Upgrade);
+    let (_dir, parent) = fixture(UpgradeScenario::Current);
     let base = vec![
         "--parent".into(),
         parent.parent.to_str().unwrap().into(),
         "--run-id".into(),
         parent.run_id.clone(),
     ];
-    for name in [
-        "upgrade",
-        "current",
-        "unknown",
-        "occupied",
-        "count-full",
-        "bytes-full",
-    ] {
+    for name in ["current", "unknown"] {
         let mut args = base.clone();
         args.extend(["--upgrade-scenario".into(), name.into()]);
         assert_eq!(
@@ -222,18 +196,22 @@ fn upgrade_cli_is_exact_exclusive_and_rejects_unknown_or_repeated_arguments() {
     }
     for extras in [
         vec!["--upgrade-scenario", "bogus"],
+        vec!["--upgrade-scenario", "upgrade"],
+        vec!["--upgrade-scenario", "occupied"],
+        vec!["--upgrade-scenario", "count-full"],
+        vec!["--upgrade-scenario", "bytes-full"],
         vec!["--upgrade-scenario"],
         vec![
             "--upgrade-scenario",
-            "upgrade",
+            "current",
             "--upgrade-scenario",
             "current",
         ],
-        vec!["--upgrade-scenario", "upgrade", "--inspect-ownership"],
-        vec!["--upgrade-scenario", "upgrade", "--resource-denial-policy"],
+        vec!["--upgrade-scenario", "current", "--inspect-ownership"],
+        vec!["--upgrade-scenario", "current", "--resource-denial-policy"],
         vec![
             "--upgrade-scenario",
-            "upgrade",
+            "current",
             "--shutdown-scenario",
             "slow",
         ],

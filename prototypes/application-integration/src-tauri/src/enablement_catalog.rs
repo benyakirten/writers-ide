@@ -112,7 +112,7 @@ pub(crate) fn fixture_catalog_id() -> Result<String, String> {
     Ok(identity)
 }
 
-/// `path` is the existing, closed, freshly initialized schema-3 SQLite file,
+/// `path` is the existing, closed SQLite file initialized with the current schema,
 /// not its parent, selector root or normal application data directory.
 pub(crate) fn seed(path: &Path, limits: RegistryLimits) -> Result<(), String> {
     seed_data::seed(path, limits)

@@ -146,37 +146,33 @@ impl ShutdownScenario {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpgradeScenario {
-    Upgrade,
     Current,
     Unknown,
-    Occupied,
-    CountFull,
-    BytesFull,
 }
 impl UpgradeScenario {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
-            "upgrade" => Ok(Self::Upgrade),
             "current" => Ok(Self::Current),
             "unknown" => Ok(Self::Unknown),
-            "occupied" => Ok(Self::Occupied),
-            "count-full" => Ok(Self::CountFull),
-            "bytes-full" => Ok(Self::BytesFull),
+
             _ => Err("unknown upgrade scenario".into()),
         }
     }
     pub fn name(self) -> &'static str {
         match self {
-            Self::Upgrade => "upgrade",
             Self::Current => "current",
             Self::Unknown => "unknown",
-            Self::Occupied => "occupied",
-            Self::CountFull => "count-full",
-            Self::BytesFull => "bytes-full",
         }
     }
     pub fn ready(self) -> bool {
-        matches!(self, Self::Upgrade | Self::Current)
+        self == Self::Current
+    }
+    pub fn source_schema(self) -> i64 {
+        let version = crate::plugin_registry::schema::VERSION;
+        match self {
+            Self::Current => version,
+            Self::Unknown => version + 1,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

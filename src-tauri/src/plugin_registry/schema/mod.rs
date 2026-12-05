@@ -2,40 +2,11 @@ use rusqlite::Connection;
 
 use super::{
     error::{RegistryError, Result},
+    migrations,
     model::RegistryLimits,
 };
 
-pub(crate) const VERSION: i64 = 3;
-const SQL: &str = include_str!("../schemas/schema.sql");
-const SQL_V1: &str = include_str!("../schemas/schema_v1.sql");
-const SQL_V2: &str = include_str!("../schemas/schema_v2.sql");
-
-fn supported_sql(version: i64) -> Result<&'static str> {
-    match version {
-        1 => Ok(SQL_V1),
-        2 => Ok(SQL_V2),
-        VERSION => Ok(SQL),
-        _ => Err(RegistryError::RecoveryRequired(format!(
-            "unsupported registry schema version {version}"
-        ))),
-    }
-}
-
-fn supported_version(connection: &Connection) -> Result<i64> {
-    let version = connection
-        .query_row(
-            "SELECT schema_version FROM registry_metadata WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            RegistryError::RecoveryRequired(format!(
-                "registry validation failed: cannot read schema version: {error}"
-            ))
-        })?;
-    supported_sql(version)?;
-    Ok(version)
-}
+pub(crate) const VERSION: i64 = 1;
 pub(crate) const IDENTITY_TABLES: [&str; 3] = ["packages", "components", "project_registrations"];
 
 pub(crate) fn fresh_namespace() -> Result<[u8; 16]> {
@@ -46,20 +17,6 @@ pub(crate) fn fresh_namespace() -> Result<[u8; 16]> {
 }
 
 pub(crate) fn initialize(connection: &mut Connection) -> Result<()> {
-    initialize_version(connection, VERSION)
-}
-
-#[cfg(test)]
-pub(crate) fn initialize_v1(connection: &mut Connection) -> Result<()> {
-    initialize_version(connection, 1)
-}
-
-#[cfg(test)]
-pub(crate) fn initialize_v2(connection: &mut Connection) -> Result<()> {
-    initialize_version(connection, 2)
-}
-
-fn initialize_version(connection: &mut Connection, version: i64) -> Result<()> {
     let namespace = fresh_namespace()?;
     let transaction = connection.transaction()?;
     let objects: i64 = transaction.query_row(
@@ -72,38 +29,34 @@ fn initialize_version(connection: &mut Connection, version: i64) -> Result<()> {
             "initialization requires an empty database".into(),
         ));
     }
-    transaction.execute_batch(supported_sql(version)?)?;
+    migrations::create_schema(&transaction)?;
     transaction.execute(
         "INSERT INTO registry_metadata VALUES (1, ?1, ?2)",
-        rusqlite::params![version, namespace.as_slice()],
+        rusqlite::params![VERSION, namespace.as_slice()],
     )?;
     transaction.execute("INSERT INTO host_settings(singleton) VALUES (1)", [])?;
-    validate_version(&transaction, version)?;
+    validate(&transaction)?;
     transaction.commit()?;
     Ok(())
 }
 
 pub(crate) fn validate(connection: &Connection) -> Result<()> {
-    validate_version(connection, VERSION)
+    validate_inner(connection).map_err(|error| match error {
+        RegistryError::RecoveryRequired(_) => error,
+        _ => RegistryError::RecoveryRequired(format!("registry validation failed: {error}")),
+    })
 }
 
 // Live-store health needs domain evidence, not opening's recovery wrapper around
 // ordinary storage failures. Keep those failures in their original category.
 pub(super) fn validate_live(connection: &Connection) -> Result<()> {
-    validate_inner(connection, VERSION)
+    validate_inner(connection)
 }
 
+/// Current-only alias retained for internal opening and recovery callers.
 pub(crate) fn validate_supported(connection: &Connection) -> Result<i64> {
-    let version = supported_version(connection)?;
-    validate_version(connection, version)?;
-    Ok(version)
-}
-
-fn validate_version(connection: &Connection, version: i64) -> Result<()> {
-    validate_inner(connection, version).map_err(|error| match error {
-        RegistryError::RecoveryRequired(_) => error,
-        _ => RegistryError::RecoveryRequired(format!("registry validation failed: {error}")),
-    })
+    validate(connection)?;
+    Ok(VERSION)
 }
 
 fn text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str> {
@@ -112,9 +65,9 @@ fn text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str> {
         .map_err(|_| RegistryError::RecoveryRequired("invalid stored UTF-8 text".into()))
 }
 
-fn validate_objects(connection: &Connection, version: i64) -> Result<()> {
+fn validate_objects(connection: &Connection) -> Result<()> {
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(supported_sql(version)?)?;
+    migrations::create_schema(&expected)?;
     let query = "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name";
     let count_query =
         "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'";
@@ -172,10 +125,10 @@ fn require_absent(connection: &Connection, query: &str, message: &str) -> Result
     Ok(())
 }
 
-fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
+fn validate_inner(connection: &Connection) -> Result<()> {
     // Compare definitions, not just object names: missing constraints and changed
     // triggers must not turn an unsupported database into a ready registry.
-    validate_objects(connection, version)?;
+    validate_objects(connection)?;
     let mut statement = connection.prepare("PRAGMA integrity_check")?;
     let mut rows = statement.query([])?;
     let mut checked = false;
@@ -203,7 +156,13 @@ fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    if metadata.0 != 1 || metadata.1 != version || !metadata.2 {
+    if metadata.1 != VERSION {
+        return Err(RegistryError::RecoveryRequired(format!(
+            "unsupported registry schema version {}",
+            metadata.1
+        )));
+    }
+    if metadata.0 != 1 || !metadata.2 {
         return Err(RegistryError::RecoveryRequired(
             "unsupported registry version or namespace".into(),
         ));
@@ -220,46 +179,42 @@ fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
             )));
         }
     }
-    if version >= 2 {
-        // Check persisted domains explicitly: integrity_check alone is not a
-        // reliable guard for values written with CHECK constraints disabled.
-        require_absent(
-            connection,
-            "SELECT 1 FROM host_settings WHERE
-                typeof(command_max_caller_pending) <> 'integer'
-                OR command_max_caller_pending NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_provider_pending) <> 'integer'
-                OR command_max_provider_pending NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_window_pending) <> 'integer'
-                OR command_max_window_pending NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_payload_bytes) <> 'integer'
-                OR command_max_payload_bytes NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_payload_depth) <> 'integer'
-                OR command_max_payload_depth NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_payload_entries) <> 'integer'
-                OR command_max_payload_entries NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_component_bytes) <> 'integer'
-                OR command_max_component_bytes NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_max_window_bytes) <> 'integer'
-                OR command_max_window_bytes NOT BETWEEN 1 AND 9007199254740991
-                OR typeof(command_resource_revision) <> 'integer'
-                OR command_resource_revision < 0
-             LIMIT 1",
-            "invalid stored command resource settings",
-        )?;
-    }
-    if version >= 3 {
-        require_absent(
-            connection,
-            "SELECT 1 FROM host_settings WHERE
-                typeof(enablement_review_revision) <> 'integer'
-                OR enablement_review_revision < 0
-                OR typeof(blocked_activation_policy) <> 'text'
-                OR blocked_activation_policy NOT IN ('automatic', 'manual')
-             LIMIT 1",
-            "invalid stored enablement settings",
-        )?;
-    }
+    // Check persisted domains explicitly: integrity_check alone is not a
+    // reliable guard for values written with CHECK constraints disabled.
+    require_absent(
+        connection,
+        "SELECT 1 FROM host_settings WHERE
+            typeof(command_max_caller_pending) <> 'integer'
+            OR command_max_caller_pending NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_provider_pending) <> 'integer'
+            OR command_max_provider_pending NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_window_pending) <> 'integer'
+            OR command_max_window_pending NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_payload_bytes) <> 'integer'
+            OR command_max_payload_bytes NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_payload_depth) <> 'integer'
+            OR command_max_payload_depth NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_payload_entries) <> 'integer'
+            OR command_max_payload_entries NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_component_bytes) <> 'integer'
+            OR command_max_component_bytes NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_max_window_bytes) <> 'integer'
+            OR command_max_window_bytes NOT BETWEEN 1 AND 9007199254740991
+            OR typeof(command_resource_revision) <> 'integer'
+            OR command_resource_revision < 0
+         LIMIT 1",
+        "invalid stored command resource settings",
+    )?;
+    require_absent(
+        connection,
+        "SELECT 1 FROM host_settings WHERE
+            typeof(enablement_review_revision) <> 'integer'
+            OR enablement_review_revision < 0
+            OR typeof(blocked_activation_policy) <> 'text'
+            OR blocked_activation_policy NOT IN ('automatic', 'manual')
+         LIMIT 1",
+        "invalid stored enablement settings",
+    )?;
     let count: i64 = connection.query_row(
         "SELECT count(*) FROM (SELECT 1 FROM native_permissions LIMIT 4)",
         [],
@@ -397,8 +352,8 @@ fn validate_identifiers(connection: &Connection) -> Result<()> {
 }
 
 pub(crate) fn validate_with_limits(connection: &Connection, limits: &RegistryLimits) -> Result<()> {
-    validate_objects(connection, VERSION)?;
-    check_limits(connection, limits, VERSION)?;
+    validate_objects(connection)?;
+    check_limits(connection, limits)?;
     validate(connection)
 }
 
@@ -406,11 +361,8 @@ pub(crate) fn validate_supported_with_limits(
     connection: &Connection,
     limits: &RegistryLimits,
 ) -> Result<i64> {
-    let version = supported_version(connection)?;
-    validate_objects(connection, version)?;
-    check_limits(connection, limits, version)?;
-    validate_version(connection, version)?;
-    Ok(version)
+    validate_with_limits(connection, limits)?;
+    Ok(VERSION)
 }
 
 // The list is the fixed schema contract, not caller-controlled SQL.
@@ -437,10 +389,10 @@ const TABLES: [&str; 20] = [
     "component_scope_acknowledgements",
 ];
 
-fn check_limits(connection: &Connection, limits: &RegistryLimits, version: i64) -> Result<()> {
+fn check_limits(connection: &Connection, limits: &RegistryLimits) -> Result<()> {
     limits.validate()?;
     let expected = Connection::open_in_memory()?;
-    expected.execute_batch(supported_sql(version)?)?;
+    migrations::create_schema(&expected)?;
     let mut total = 0_u64;
     for table in TABLES {
         let count: i64 = connection.query_row(
@@ -572,7 +524,7 @@ fn machine_identifier(value: &str) -> bool {
 }
 
 // Missing tables are unknown evidence, not an empty known history. Only exact
-// recognized version's table definitions are interpreted; no unknown layouts are guessed.
+// current table definitions are interpreted; no unknown layouts are guessed.
 fn evidence_table(
     connection: &Connection,
     expected: &Connection,
@@ -675,7 +627,7 @@ pub(crate) fn inspect_restore_evidence(
                 }
                 bound_evidence_row(row, 1, &mut bytes, limits)?;
                 if let rusqlite::types::ValueRef::Integer(version) = row.get_ref(0)? {
-                    if supported_sql(version).is_err() {
+                    if version != VERSION {
                         return Err(RegistryError::RecoveryRequired(format!(
                             "unsupported current registry schema version {version}"
                         )));
@@ -689,9 +641,9 @@ pub(crate) fn inspect_restore_evidence(
         }
     }
     evidence.complete &= known_version.is_some();
-    // Shared history definitions also allow independent evidence recovery when
-    // the version is unreadable. A readable version selects its exact baseline.
-    expected.execute_batch(supported_sql(known_version.unwrap_or(VERSION))?)?;
+    // Current definitions allow independent evidence recovery when the version
+    // is unreadable. Readable unknown versions were rejected above.
+    migrations::create_schema(&expected)?;
     if evidence_table(connection, &expected, "registry_metadata", limits)? {
         let mut statement = connection
             .prepare("SELECT singleton,identity_namespace FROM registry_metadata LIMIT ?1")?;

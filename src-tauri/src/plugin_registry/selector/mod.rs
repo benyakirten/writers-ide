@@ -18,15 +18,15 @@ use super::{
 #[cfg(test)]
 mod tests;
 
-pub(super) const ACTIVE: &str = "active";
+pub(crate) const ACTIVE: &str = "active";
 const HEADER: &[u8; 16] = b"WIDE-REGISTRY-1\n";
 const RECORD_LENGTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct GenerationId([u8; 16]);
+pub(crate) struct GenerationId([u8; 16]);
 
 impl GenerationId {
-    pub(super) fn random() -> Result<Self> {
+    pub(crate) fn random() -> Result<Self> {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|error| {
             RegistryError::Unavailable(format!("generation randomness: {error}"))
@@ -49,16 +49,16 @@ impl GenerationId {
         name
     }
 
-    pub(super) fn directory(self, lease: &LocationLease) -> PathBuf {
+    pub(crate) fn directory(self, lease: &LocationLease) -> PathBuf {
         lease.root().join(self.name())
     }
 
-    pub(super) fn database_path(self, lease: &LocationLease) -> PathBuf {
+    pub(crate) fn database_path(self, lease: &LocationLease) -> PathBuf {
         self.directory(lease).join("registry.sqlite")
     }
 }
 
-pub(super) fn encode(id: GenerationId) -> [u8; RECORD_LENGTH] {
+pub(crate) fn encode(id: GenerationId) -> [u8; RECORD_LENGTH] {
     let mut bytes = [0; RECORD_LENGTH];
     bytes[..16].copy_from_slice(HEADER);
     bytes[16..32].copy_from_slice(&id.0);
@@ -82,7 +82,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<GenerationId> {
     Ok(GenerationId(id))
 }
 
-pub(super) fn read(lease: &LocationLease) -> Result<GenerationId> {
+pub(crate) fn read(lease: &LocationLease) -> Result<GenerationId> {
     let directory = open_root(lease)?;
     let file = open_regular_file(&directory, ACTIVE)?;
     let mut bytes = Vec::with_capacity(RECORD_LENGTH + 1);
@@ -94,7 +94,7 @@ pub(super) fn read(lease: &LocationLease) -> Result<GenerationId> {
 
 /// Call only while the database is closed or sealed, before opening SQLite.
 /// This validates the owned layout, not database contents or platform durability.
-pub(super) fn validate_generation(lease: &LocationLease, id: GenerationId) -> Result<PathBuf> {
+pub(crate) fn validate_generation(lease: &LocationLease, id: GenerationId) -> Result<PathBuf> {
     {
         let root = open_root(lease)?;
         let generation = open_directory(&root, Path::new(&id.name()), "generation")?;

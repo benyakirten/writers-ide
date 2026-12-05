@@ -103,6 +103,7 @@ pub(crate) fn run(parent: OwnedParent) {
                         evidence
                     }
                 };
+                eprintln!("enablement campaign: driver returned");
                 let observations = observe(&round);
                 if faults && evidence.errors.is_empty() {
                     replacement::run(&handle, &setup_parent, &mut round, &mailbox, &mut cleanup, &mut evidence).await;
@@ -112,10 +113,14 @@ pub(crate) fn run(parent: OwnedParent) {
                 if let Some(expected) = evidence.persistence.take() {
                     // A fresh read establishes current durable facts, never a historical
                     // resolution of an uncertain operation from a retired service.
+                    eprintln!("enablement persistence: registry reopen starting");
                     let reopened = match campaign::opening(&setup_parent).await {
                         Ok((lease, fresh)) => {
+                            eprintln!("enablement persistence: registry reopened; capture starting");
                             let captured = enablement_catalog::capture(&fresh.handle).await;
+                            eprintln!("enablement persistence: capture returned; registry shutdown starting");
                             let closed = fresh.owner.shutdown().await.is_ok();
+                            eprintln!("enablement persistence: registry shutdown returned");
                             cleanup &= closed;
                             drop(lease);
                             match captured {

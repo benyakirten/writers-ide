@@ -1316,7 +1316,7 @@ async function awaitGroupCleanup(group) {
 const resultMarker = 'APPLICATION_INTEGRATION_RESULT ';
 const ownerMarker = '.application-integration-owner.json';
 export const requiredStages = Object.freeze([
-	'strict-schema3-owned-startup',
+	'strict-schema1-owned-startup',
 	'native-inert-resource-requester-policy',
 	'second-process-ownership-refusal',
 	'two-native-initial-acknowledgments',
@@ -1374,7 +1374,7 @@ export function parseReport(output, runId, policy) {
 		report.cleanupComplete !== true ||
 		report.fixture?.resourcePolicy !== policy ||
 		report.fixture?.publicationAttempted !== false ||
-		report.fixture?.preseededSchema !== 3 ||
+		report.fixture?.preseededSchema !== 1 ||
 		!Array.isArray(report.nativeStages) ||
 		report.nativeStages.length > 128 ||
 		!report.nativeStages.every((stage) => typeof stage.name === 'string' && stage.ok === true)
@@ -1499,14 +1499,7 @@ export function parseShutdownReport(output, runId, scenario) {
 	return report;
 }
 
-export const upgradeScenarios = Object.freeze([
-	'upgrade',
-	'current',
-	'unknown',
-	'occupied',
-	'count-full',
-	'bytes-full',
-]);
+export const upgradeScenarios = Object.freeze(['current', 'unknown']);
 const upgradeCommonStages = [
 	'upgrade-common-records-preserved',
 	'upgrade-schema-version',
@@ -1528,10 +1521,10 @@ const upgradeRefusalStages = [
 	'upgrade-ownership-retained-after-cleanup',
 ];
 function upgradeReady(scenario) {
-	return scenario === 'upgrade' || scenario === 'current';
+	return scenario === 'current';
 }
 function upgradeSourceSchema(scenario) {
-	return scenario === 'current' ? 3 : scenario === 'unknown' ? 4 : 1;
+	return scenario === 'current' ? 1 : 2;
 }
 
 export function parseUpgradeReport(output, runId, scenario) {
@@ -1578,29 +1571,14 @@ export function parseUpgradeReport(output, runId, scenario) {
 		throw new Error('Refused upgrade contains ready-service evidence');
 	}
 	const proof = report.upgrade;
-	const counts = {
-		upgrade: 1,
-		current: 2,
-		unknown: 0,
-		occupied: 1,
-		'count-full': 2,
-		'bytes-full': 1,
-	};
-	const retainedBytes = {
-		current: 16 * 1024 * 1024,
-		unknown: 0,
-		occupied: Buffer.byteLength('retained obstruction; never overwrite'),
-		'count-full': 7,
-		'bytes-full': 8 * 1024 * 1024,
-	};
+	const counts = { current: 2, unknown: 0 };
+	const retainedBytes = { current: 16 * 1024 * 1024, unknown: 0 };
 	if (
 		proof?.sourceSchemaBefore !== upgradeSourceSchema(scenario) ||
-		proof.sourceSchemaAfter !== (ready ? 3 : upgradeSourceSchema(scenario)) ||
+		proof.sourceSchemaAfter !== upgradeSourceSchema(scenario) ||
 		proof.backupCount !== counts[scenario] ||
 		!Number.isSafeInteger(proof.backupBytes) ||
-		(scenario === 'upgrade'
-			? proof.backupBytes <= 0 || proof.backupBytes > 8 * 1024 * 1024
-			: proof.backupBytes !== retainedBytes[scenario]) ||
+		proof.backupBytes !== retainedBytes[scenario] ||
 		proof.maxBackupCount !== 2 ||
 		proof.maxDatabaseBytes !== 8 * 1024 * 1024 ||
 		proof.maxEvidenceBytes !== 16 * 1024 * 1024 ||
@@ -1611,31 +1589,21 @@ export function parseUpgradeReport(output, runId, scenario) {
 	) {
 		throw new Error('Invalid upgrade schema, backup or preservation evidence');
 	}
-	const expectedRefusalKind = ready
-		? null
-		: scenario === 'unknown'
-			? 'unsupported-schema'
-			: scenario === 'occupied'
-				? 'occupied-evidence'
-				: 'evidence-capacity';
+	const expectedRefusalKind = ready ? null : 'unsupported-schema';
 	const expectedRefusalReason = ready
 		? null
-		: scenario === 'unknown'
-			? 'registry recovery required: unsupported registry schema version 4'
-			: scenario === 'occupied'
-				? 'registry limit exceeded: upgrade backup refused: unknown attempt output'
-				: 'registry limit exceeded: upgrade backup refused: backup evidence reservation does not fit';
+		: 'registry recovery required: unsupported registry schema version 2';
 	if (proof.refusalKind !== expectedRefusalKind || proof.refusalReason !== expectedRefusalReason) {
 		throw new Error('Invalid upgrade refusal kind or reason');
 	}
 	const expectedSettings = ready
 		? {
-				revision: scenario === 'current' ? '3' : '0',
+				revision: '3',
 				limits: {
 					payload: { maxBytes: 8_388_608, maxDepth: 64, maxEntries: 100_000 },
 					maxComponentBytes: 33_554_432,
 					maxWindowBytes: 134_217_728,
-					maxCallerPending: scenario === 'current' ? 9 : 32,
+					maxCallerPending: 9,
 					maxProviderPending: 64,
 					maxWindowPending: 256,
 				},
@@ -2093,7 +2061,7 @@ async function main() {
 				const seed = JSON.parse(seedLine[0].slice('APPLICATION_INTEGRATION_SEED '.length));
 				if (
 					seed.runId !== runId ||
-					seed.schema !== 3 ||
+					seed.schema !== 1 ||
 					seed.closed !== true ||
 					seed.preseeded !== true ||
 					seed.publicationAttempted !== false ||

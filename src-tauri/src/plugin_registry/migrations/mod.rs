@@ -1,5 +1,5 @@
-//! Recognized internal schema upgrades. The version-1 baseline was never shipped.
-//! Plans are native static definitions, never caller-provided SQL or plugin data.
+//! Ordered native schema migrations, beginning with the full initial schema.
+//! Plans are static definitions, never caller-provided SQL or plugin data.
 use super::{
     error::{RegistryError, Result},
     model::RegistryLimits,
@@ -14,23 +14,40 @@ struct Migration {
     sql: &'static str,
 }
 
-const SUPPORTED: [Migration; 2] = [
-    Migration {
-        from: 1,
-        to: 2,
-        sql: include_str!("20261129154548_resource_settings.sql"),
-    },
-    Migration {
-        from: 2,
-        to: 3,
-        sql: include_str!("20261129205226_enablement_policy.sql"),
-    },
-];
+const MIGRATIONS: [Migration; 1] = [Migration {
+    from: 0,
+    to: 1,
+    sql: include_str!("20261205122619_create_registry.sql"),
+}];
+
+/// Build current definitions from the production migration sequence. The caller
+/// owns the transaction. Namespace and required settings rows are seeded by Rust
+/// initialization, not by this definition-only runner.
+pub(super) fn create_schema(connection: &Connection) -> Result<()> {
+    let mut version = 0_i64;
+    for step in &MIGRATIONS {
+        if step.from != version || version.checked_add(1) != Some(step.to) {
+            return Err(RegistryError::InvalidInput(
+                "invalid schema migration order".into(),
+            ));
+        }
+        version = step.to;
+    }
+    if version != schema::VERSION {
+        return Err(RegistryError::InvalidInput(
+            "schema migration target mismatch".into(),
+        ));
+    }
+    for step in &MIGRATIONS {
+        connection.execute_batch(step.sql)?;
+    }
+    Ok(())
+}
 
 fn supported_chain(original: i64) -> Result<&'static [Migration]> {
-    let start = SUPPORTED.iter().position(|step| step.from == original);
+    let start = MIGRATIONS.iter().position(|step| step.from == original);
     match start {
-        Some(start) => Ok(&SUPPORTED[start..]),
+        Some(start) => Ok(&MIGRATIONS[start..]),
         None => Err(RegistryError::RecoveryRequired(
             "no recognized migration chain".into(),
         )),
@@ -58,7 +75,7 @@ pub(super) fn upgrade_to_current(
     )
 }
 
-/// Bounded fixture opening shares the same recognized chain and rollback path.
+/// Bounded opening currently validates the initial baseline without mutation.
 pub(super) fn upgrade_to_current_bounded(
     connection: &mut Connection,
     backup: &super::upgrade_backup::UpgradeBackupPolicy,
@@ -171,8 +188,14 @@ fn apply_chain(
         }
         for step in steps {
             connection.execute_batch(step.sql)?;
-            if connection.execute("UPDATE registry_metadata SET schema_version=?1 WHERE singleton=1 AND schema_version=?2", rusqlite::params![step.to, step.from])? != 1 {
-                return Err(RegistryError::RecoveryRequired("migration version row changed unexpectedly".into()));
+            let updated = connection.execute(
+                "UPDATE registry_metadata SET schema_version=?1 WHERE singleton=1 AND schema_version=?2",
+                rusqlite::params![step.to, step.from],
+            )?;
+            if updated != 1 {
+                return Err(RegistryError::RecoveryRequired(
+                    "migration version row changed unexpectedly".into(),
+                ));
             }
         }
         validate_target(connection, limits)
@@ -193,9 +216,6 @@ fn apply_chain(
     })?;
     Ok(())
 }
-
-#[cfg(test)]
-mod stage_a_tests;
 
 #[cfg(test)]
 mod tests {
@@ -297,6 +317,194 @@ mod tests {
             sql: "SELECT 1",
         };
         assert!(execute_supported(&mut c, &[wrong], &backup, &limits(), target).is_err());
+        assert!(!backup.exists());
+        schema::validate(&c).unwrap();
+    }
+
+    #[test]
+    fn production_sequence_builds_definitions_without_dynamic_singletons() {
+        let c = Connection::open_in_memory().unwrap();
+        create_schema(&c).unwrap();
+        assert_eq!(MIGRATIONS.len(), 1);
+        assert_eq!((MIGRATIONS[0].from, MIGRATIONS[0].to), (0, schema::VERSION));
+        for table in ["registry_metadata", "host_settings"] {
+            let count: i64 = c
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+        let tables: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name<>'sqlite_sequence'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 20);
+    }
+
+    #[test]
+    fn current_entry_points_preserve_settings_namespace_and_existing_backup() {
+        let mut c = database();
+        c.execute_batch("UPDATE host_settings SET command_max_payload_depth=7, command_resource_revision=11, enablement_review_revision=13, blocked_activation_policy='manual'; INSERT INTO packages(name) VALUES ('kept');").unwrap();
+        let namespace: Vec<u8> = c
+            .query_row(
+                "SELECT identity_namespace FROM registry_metadata",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("occupied.sqlite");
+        std::fs::write(&backup, b"do not overwrite").unwrap();
+        let policy = super::super::upgrade_backup::UpgradeBackupPolicy::new(
+            dir.path().join("absent"),
+            1,
+            1024 * 1024,
+            1024 * 1024,
+        )
+        .unwrap();
+        upgrade_to_current(&mut c, &backup, &limits()).unwrap();
+        upgrade_to_current_bounded(&mut c, &policy, &limits()).unwrap();
+        upgrade_restore_copy(&mut c, &limits()).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"do not overwrite");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let settings: (i64, i64, i64, String) = c.query_row("SELECT command_max_payload_depth,command_resource_revision,enablement_review_revision,blocked_activation_policy FROM host_settings", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
+        assert_eq!(settings, (7, 11, 13, "manual".into()));
+        assert_eq!(
+            c.query_row(
+                "SELECT identity_namespace FROM registry_metadata",
+                [],
+                |row| row.get::<_, Vec<u8>>(0)
+            )
+            .unwrap(),
+            namespace
+        );
+        assert_eq!(
+            c.query_row("SELECT name FROM packages", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "kept"
+        );
+        schema::validate(&c).unwrap();
+    }
+
+    #[test]
+    fn unknown_versions_never_initialize_reset_or_create_backup() {
+        for version in [0, -1, schema::VERSION + 1, schema::VERSION + 2, i64::MAX] {
+            let mut c = database();
+            c.execute_batch("PRAGMA ignore_check_constraints=ON")
+                .unwrap();
+            c.execute("UPDATE registry_metadata SET schema_version=?1", [version])
+                .unwrap();
+            c.execute_batch("PRAGMA ignore_check_constraints=OFF")
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let backup = dir.path().join("backup.sqlite");
+            assert!(upgrade_to_current(&mut c, &backup, &limits()).is_err());
+            assert!(upgrade_restore_copy(&mut c, &limits()).is_err());
+            assert!(!backup.exists());
+            assert_eq!(
+                c.query_row("SELECT schema_version FROM registry_metadata", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+                version
+            );
+        }
+        let mut empty = Connection::open_in_memory().unwrap();
+        assert!(upgrade_restore_copy(&mut empty, &limits()).is_err());
+        assert_eq!(
+            empty
+                .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn invalid_or_over_budget_sources_are_not_repaired_or_backed_up() {
+        for alteration in [
+            "DELETE FROM host_settings",
+            "DROP TRIGGER packages_identity_immutable",
+            "INSERT INTO components(package_id,local_id) VALUES (999,'orphan')",
+            "INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four')",
+        ] {
+            let mut c = database();
+            c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+            c.execute_batch(alteration).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let backup = dir.path().join("backup.sqlite");
+            let mut bounded = limits();
+            bounded.max_rows = 3;
+            assert!(
+                upgrade_to_current(&mut c, &backup, &bounded).is_err(),
+                "{alteration}"
+            );
+            assert!(
+                upgrade_restore_copy(&mut c, &bounded).is_err(),
+                "{alteration}"
+            );
+            assert!(!backup.exists());
+            if alteration == "DELETE FROM host_settings" {
+                assert_eq!(
+                    c.query_row("SELECT count(*) FROM host_settings", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nesting_and_invalid_limits_are_rejected_without_backup() {
+        let mut c = database();
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.sqlite");
+        c.execute_batch("BEGIN").unwrap();
+        assert!(matches!(
+            upgrade_to_current(&mut c, &backup, &limits()),
+            Err(RegistryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            upgrade_restore_copy(&mut c, &limits()),
+            Err(RegistryError::InvalidInput(_))
+        ));
+        c.execute_batch("ROLLBACK").unwrap();
+        let mut invalid = limits();
+        invalid.max_rows = 0;
+        assert!(upgrade_to_current(&mut c, &backup, &invalid).is_err());
+        assert!(!backup.exists());
+        schema::validate(&c).unwrap();
+    }
+
+    #[test]
+    fn future_chains_are_bounded_and_checked_before_backup() {
+        let mut c = database();
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.sqlite");
+        let mut bounded = limits();
+        bounded.max_review_items = 1;
+        let second = Migration {
+            from: schema::VERSION + 1,
+            to: schema::VERSION + 2,
+            sql: "SELECT 1",
+        };
+        assert!(execute_supported(&mut c, &[first(), second], &backup, &bounded, target).is_err());
+        bounded = limits();
+        bounded.max_snapshot_bytes = first().sql.len() - 1;
+        assert!(validate_chain(schema::VERSION, &[first()], &bounded).is_err());
+        assert!(execute_supported(&mut c, &[], &backup, &limits(), target).is_err());
+        let exhausted = Migration {
+            from: i64::MAX,
+            to: i64::MAX,
+            sql: "SELECT 1",
+        };
+        assert!(validate_chain(i64::MAX, &[exhausted], &limits()).is_err());
         assert!(!backup.exists());
         schema::validate(&c).unwrap();
     }

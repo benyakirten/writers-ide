@@ -36,8 +36,8 @@ fn populate(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if version != 3 {
-        return Err("enablement seed requires initialized schema 3".into());
+    if version != crate::plugin_registry::schema::VERSION {
+        return Err("enablement seed requires the initialized current schema".into());
     }
     let mut query = c
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")

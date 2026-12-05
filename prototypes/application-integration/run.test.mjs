@@ -48,7 +48,7 @@ function report(policy = 'strict-baseline') {
 		fixture: {
 			resourcePolicy: policy,
 			publicationAttempted: false,
-			preseededSchema: 3,
+			preseededSchema: 1,
 			nativeSourceSha256: 'b'.repeat(64),
 			frontendDistSha256: 'c'.repeat(64),
 			replacement: {
@@ -106,13 +106,13 @@ test('requires every current stage and lower-revision frontend replacement', () 
 	value.fixture.replacement.frontendReattached = false;
 	assert.throws(() => parse(value), /replacement/);
 });
-test('schema-2 campaign evidence cannot validate current schema-3 startup', () => {
+test('unsupported-schema campaign evidence cannot validate current startup', () => {
 	const staleSchema = report();
 	staleSchema.fixture.preseededSchema = 2;
 	assert.throws(() => parse(staleSchema));
 	const staleStage = report();
 	staleStage.nativeStages = staleStage.nativeStages.map((stage) =>
-		stage.name === 'strict-schema3-owned-startup'
+		stage.name === 'strict-schema1-owned-startup'
 			? { name: 'strict-schema2-owned-startup', ok: true }
 			: stage,
 	);
@@ -300,8 +300,8 @@ const refusalUpgradeStages = [
 	'upgrade-ownership-retained-after-cleanup',
 ];
 function upgradeReport(scenario) {
-	const ready = ['upgrade', 'current'].includes(scenario);
-	const schema = scenario === 'current' ? 3 : scenario === 'unknown' ? 4 : 1;
+	const ready = scenario === 'current';
+	const schema = scenario === 'current' ? 1 : 2;
 	return {
 		version: 1,
 		runId,
@@ -320,23 +320,9 @@ function upgradeReport(scenario) {
 		},
 		upgrade: {
 			sourceSchemaBefore: schema,
-			sourceSchemaAfter: ready ? 3 : schema,
-			backupCount: {
-				upgrade: 1,
-				current: 2,
-				unknown: 0,
-				occupied: 1,
-				'count-full': 2,
-				'bytes-full': 1,
-			}[scenario],
-			backupBytes: {
-				upgrade: 4096,
-				current: 16 * 1024 * 1024,
-				unknown: 0,
-				occupied: 37,
-				'count-full': 7,
-				'bytes-full': 8 * 1024 * 1024,
-			}[scenario],
+			sourceSchemaAfter: schema,
+			backupCount: { current: 2, unknown: 0 }[scenario],
+			backupBytes: { current: 16 * 1024 * 1024, unknown: 0 }[scenario],
 			maxBackupCount: 2,
 			maxDatabaseBytes: 8 * 1024 * 1024,
 			maxEvidenceBytes: 16 * 1024 * 1024,
@@ -346,47 +332,30 @@ function upgradeReport(scenario) {
 			backupValidated: true,
 			settings: ready
 				? {
-						revision: scenario === 'current' ? '3' : '0',
+						revision: '3',
 						limits: {
 							payload: { maxBytes: 8_388_608, maxDepth: 64, maxEntries: 100_000 },
 							maxComponentBytes: 33_554_432,
 							maxWindowBytes: 134_217_728,
-							maxCallerPending: scenario === 'current' ? 9 : 32,
+							maxCallerPending: 9,
 							maxProviderPending: 64,
 							maxWindowPending: 256,
 						},
 					}
 				: null,
-			refusalKind: ready
-				? null
-				: scenario === 'unknown'
-					? 'unsupported-schema'
-					: scenario === 'occupied'
-						? 'occupied-evidence'
-						: 'evidence-capacity',
+			refusalKind: ready ? null : 'unsupported-schema',
 			refusalReason: ready
 				? null
-				: scenario === 'unknown'
-					? 'registry recovery required: unsupported registry schema version 4'
-					: scenario === 'occupied'
-						? 'registry limit exceeded: upgrade backup refused: unknown attempt output'
-						: 'registry limit exceeded: upgrade backup refused: backup evidence reservation does not fit',
-			occupiedCase: 'unknown retained output obstructs policy inventory; no overwrite or race hook',
+				: 'registry recovery required: unsupported registry schema version 2',
 		},
 	};
 }
 function parseUpgrade(value, scenario = value?.upgradeScenario) {
 	return parseUpgradeReport(marker + JSON.stringify(value), runId, scenario);
 }
-test('all six upgrade outcomes preserve native success versus expected refusal', () => {
-	assert.deepEqual(upgradeScenarios, [
-		'upgrade',
-		'current',
-		'unknown',
-		'occupied',
-		'count-full',
-		'bytes-full',
-	]);
+test('current and unknown outcomes preserve native success versus expected refusal', () => {
+	assert.deepEqual(upgradeScenarios, ['current', 'unknown']);
+	assert.equal(2 + shutdownScenarios.length + upgradeScenarios.length, 8);
 	for (const scenario of upgradeScenarios) {
 		const value = upgradeReport(scenario);
 		assert.deepEqual(parseUpgrade(value), value);
@@ -402,18 +371,27 @@ test('all six upgrade outcomes preserve native success versus expected refusal',
 		}
 	}
 });
-test('schema-2 upgrade targets and schema-3 unknown-version evidence are stale', () => {
-	for (const scenario of ['upgrade', 'current']) {
-		const value = upgradeReport(scenario);
-		value.upgrade.sourceSchemaAfter = 2;
-		assert.throws(() => parseUpgrade(value));
+test('removed upgrade scenarios are refused before running a child', async () => {
+	const line = marker + JSON.stringify(upgradeReport('current'));
+	for (const scenario of ['upgrade', 'occupied', 'count-full', 'bytes-full']) {
+		assert.throws(() => parseUpgradeReport(line, runId, scenario));
+		await assert.rejects(
+			executeUpgradeCampaign({
+				scenario,
+				executeChild: async () => assert.fail('removed scenarios must not run a child'),
+			}),
+			/Unknown upgrade scenario/,
+		);
 	}
-	const unknown = upgradeReport('unknown');
-	unknown.upgrade.sourceSchemaBefore = 3;
-	unknown.upgrade.sourceSchemaAfter = 3;
-	unknown.upgrade.refusalReason =
-		'registry recovery required: unsupported registry schema version 3';
-	assert.throws(() => parseUpgrade(unknown));
+});
+test('current and unknown reports require their exact schema versions', () => {
+	for (const scenario of upgradeScenarios) {
+		for (const field of ['sourceSchemaBefore', 'sourceSchemaAfter']) {
+			const value = upgradeReport(scenario);
+			value.upgrade[field] = scenario === 'current' ? 2 : 1;
+			assert.throws(() => parseUpgrade(value));
+		}
+	}
 });
 test('upgrade reports reject wrong outcomes, hashes, schemas, bounds and preservation evidence', () => {
 	for (const scenario of upgradeScenarios) {
@@ -545,7 +523,7 @@ test('upgrade refusal kinds and exact wrapped reasons must agree with the expect
 			value.upgrade.refusalKind = otherProof.refusalKind;
 			assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
 		}
-		if (scenario !== 'upgrade' && scenario !== 'current') {
+		if (scenario !== 'current') {
 			for (const mutate of [
 				(reason) => reason.replace(/^registry [^:]+: /, ''),
 				(reason) => reason + ' ',
@@ -559,8 +537,8 @@ test('upgrade refusal kinds and exact wrapped reasons must agree with the expect
 	}
 });
 
-test('ready upgrades require exact defaults or preserved nondefault revision 3; refusals have no ready settings', () => {
-	for (const scenario of ['upgrade', 'current']) {
+test('current opening requires preserved nondefault revision 3; refusals have no ready settings', () => {
+	for (const scenario of ['current']) {
 		for (const mutate of [
 			(v) => {
 				v.upgrade.settings.revision = '2';
@@ -583,9 +561,9 @@ test('ready upgrades require exact defaults or preserved nondefault revision 3; 
 			assert.throws(() => parseUpgrade(value), /settings/);
 		}
 	}
-	for (const scenario of upgradeScenarios.slice(2)) {
+	for (const scenario of upgradeScenarios.slice(1)) {
 		const value = upgradeReport(scenario);
-		value.upgrade.settings = upgradeReport('upgrade').upgrade.settings;
+		value.upgrade.settings = upgradeReport('current').upgrade.settings;
 		assert.throws(() => parseUpgrade(value));
 		value.upgrade.settings = null;
 		value.nativeStages.push({ name: readyUpgradeStages[0], ok: true });
@@ -593,7 +571,7 @@ test('ready upgrades require exact defaults or preserved nondefault revision 3; 
 	}
 });
 test('upgrade reports require one bounded valid report and a recognized scenario', () => {
-	const line = marker + JSON.stringify(upgradeReport('upgrade'));
+	const line = marker + JSON.stringify(upgradeReport('current'));
 	for (const output of [
 		'',
 		marker + '{',
@@ -601,7 +579,7 @@ test('upgrade reports require one bounded valid report and a recognized scenario
 		line + '\n' + line,
 		marker + ' '.repeat(128 * 1024),
 	]) {
-		assert.throws(() => parseUpgradeReport(output, runId, 'upgrade'));
+		assert.throws(() => parseUpgradeReport(output, runId, 'current'));
 	}
 	assert.throws(() => parseUpgradeReport(line, runId, 'other'));
 });
@@ -712,7 +690,7 @@ test('upgrade failures retain scratch and reject invalid seed, native file, clea
 					seedExecutable: 'seed',
 					parent,
 					runId,
-					scenario: 'upgrade',
+					scenario: 'current',
 					runDirectory,
 					env: process.env,
 					executeChild: async (command) => {
@@ -720,7 +698,7 @@ test('upgrade failures retain scratch and reject invalid seed, native file, clea
 							const seed = {
 								version: 1,
 								runId,
-								upgradeScenario: 'upgrade',
+								upgradeScenario: 'current',
 								schema: 1,
 								closed: true,
 								preseeded: true,
@@ -749,7 +727,7 @@ test('upgrade failures retain scratch and reject invalid seed, native file, clea
 						if (failure === 'child') {
 							throw new Error('Child failed: code=1');
 						}
-						const value = upgradeReport('upgrade');
+						const value = upgradeReport('current');
 						const filename = path.join(parent, 'native-result.json');
 						if (failure === 'native-linked') {
 							await writeFile(path.join(parent, 'other.json'), JSON.stringify(value));

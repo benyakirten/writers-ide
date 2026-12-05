@@ -86,7 +86,7 @@ pub(super) fn backup_database_supported(source: &Connection, destination: &Path)
     backup_validated(
         source,
         destination,
-        true,
+        schema::validate_supported,
         |_| {},
         #[cfg(test)]
         None,
@@ -101,7 +101,7 @@ pub(super) fn backup_database_observed(
     backup_validated(
         source,
         destination,
-        false,
+        |source| schema::validate_live(source).map(|()| schema::VERSION),
         source_error,
         #[cfg(test)]
         None,
@@ -122,13 +122,19 @@ pub(super) fn test_backup_target_fault(
     source_error: impl FnMut(&RegistryError),
     fault: BackupTestFault,
 ) -> Result<()> {
-    backup_validated(source, destination, false, source_error, Some(fault))
+    backup_validated(
+        source,
+        destination,
+        |source| schema::validate_live(source).map(|()| schema::VERSION),
+        source_error,
+        Some(fault),
+    )
 }
 
 fn backup_validated(
     source: &Connection,
     destination: &Path,
-    supported: bool,
+    validate: fn(&Connection) -> Result<i64>,
     mut source_error: impl FnMut(&RegistryError),
     #[cfg(test)] target_fault: Option<BackupTestFault>,
 ) -> Result<()> {
@@ -136,13 +142,7 @@ fn backup_validated(
         .unchecked_transaction()
         .map_err(RegistryError::from)
         .inspect_err(&mut source_error)?;
-    let validate_source = || {
-        if supported {
-            schema::validate_supported(&snapshot)
-        } else {
-            schema::validate_live(&snapshot).map(|()| schema::VERSION)
-        }
-    };
+    let validate_source = || validate(&snapshot);
     let version = validate_source().inspect_err(&mut source_error)?;
     let mut target = claim_destination(destination)?;
     #[cfg(test)]
@@ -268,8 +268,8 @@ pub(crate) fn prepare_restore(
     }
     let mut target = claim_destination(destination)?;
     copy(&source_snapshot, &mut target)?;
-    // Upgrade only the owned working copy. The read-only backup and current
-    // snapshots stay intact, including if upgrade or later preparation fails.
+    // Run the current-schema preparation hook only on the owned working copy.
+    // The read-only backup and current snapshots stay intact on failure.
     super::migrations::upgrade_restore_copy(&mut target, limits)?;
     let transaction = target.transaction()?;
     // Raise the sequences before merging any new package identities. Matching

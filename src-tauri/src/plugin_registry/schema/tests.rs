@@ -260,21 +260,6 @@ fn enablement_defaults_constraints_and_explicit_domain_validation() {
 }
 
 #[test]
-fn schema_two_baseline_is_recognized_but_never_accepted_as_current() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    initialize_v2(&mut connection).unwrap();
-    assert_eq!(validate_supported(&connection).unwrap(), 2);
-    assert!(validate(&connection).is_err());
-    assert!(connection
-        .prepare("SELECT enablement_review_revision FROM host_settings")
-        .is_err());
-    connection
-        .execute_batch("UPDATE registry_metadata SET schema_version=3")
-        .unwrap();
-    assert!(validate_supported(&connection).is_err());
-}
-
-#[test]
 fn resource_defaults_and_independent_safe_integer_constraints() {
     let connection = database();
     for (column, default) in RESOURCE_COLUMNS {
@@ -334,21 +319,10 @@ fn resource_defaults_and_independent_safe_integer_constraints() {
 }
 
 #[test]
-fn supported_validation_keeps_exact_version_specific_definitions() {
-    let mut old = Connection::open_in_memory().unwrap();
-    initialize_v1(&mut old).unwrap();
-    assert_eq!(validate_supported(&old).unwrap(), 1);
-    assert!(validate(&old).is_err());
-    old.execute_batch("UPDATE registry_metadata SET schema_version=2")
-        .unwrap();
-    assert!(validate_supported(&old).is_err());
+fn supported_aliases_accept_only_current_exact_definitions() {
     let connection = database();
     assert_eq!(validate_supported(&connection).unwrap(), VERSION);
-    connection
-        .execute_batch("UPDATE registry_metadata SET schema_version=1")
-        .unwrap();
-    assert!(validate_supported(&connection).is_err());
-    for version in [VERSION + 1, i64::MAX] {
+    for version in [VERSION + 1, VERSION + 2, i64::MAX] {
         connection
             .execute("UPDATE registry_metadata SET schema_version=?1", [version])
             .unwrap();
@@ -360,7 +334,7 @@ fn supported_validation_keeps_exact_version_specific_definitions() {
 }
 
 #[test]
-fn supported_validation_bounds_all_versions_and_never_repairs_settings() {
+fn current_validation_bounds_rows_and_never_repairs_settings() {
     let limits = RegistryLimits {
         integrity: crate::plugin_integrity::IntegrityLimits::default(),
         max_rows: 3,
@@ -369,37 +343,35 @@ fn supported_validation_bounds_all_versions_and_never_repairs_settings() {
         max_location_bytes: 1000,
         max_review_items: 3,
     };
-    for version in [1, 2, VERSION] {
-        let mut connection = Connection::open_in_memory().unwrap();
-        initialize_version(&mut connection, version).unwrap();
-        assert_eq!(
-            validate_supported_with_limits(&connection, &limits).unwrap(),
-            version
-        );
-        assert!(
-            inspect_restore_evidence(&connection, &limits)
-                .unwrap()
-                .complete
-        );
+    let mut connection = Connection::open_in_memory().unwrap();
+    initialize(&mut connection).unwrap();
+    assert_eq!(
+        validate_supported_with_limits(&connection, &limits).unwrap(),
+        VERSION
+    );
+    assert!(
+        inspect_restore_evidence(&connection, &limits)
+            .unwrap()
+            .complete
+    );
+    connection
+        .execute_batch("INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four')")
+        .unwrap();
+    assert!(matches!(
+        validate_supported_with_limits(&connection, &limits),
+        Err(RegistryError::LimitExceeded(_))
+    ));
+    connection
+        .execute_batch("DELETE FROM packages; DELETE FROM host_settings")
+        .unwrap();
+    assert!(validate_supported_with_limits(&connection, &limits).is_err());
+    assert_eq!(
         connection
-            .execute_batch("INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four')")
-            .unwrap();
-        assert!(matches!(
-            validate_supported_with_limits(&connection, &limits),
-            Err(RegistryError::LimitExceeded(_))
-        ));
-        connection
-            .execute_batch("DELETE FROM packages; DELETE FROM host_settings")
-            .unwrap();
-        assert!(validate_supported_with_limits(&connection, &limits).is_err());
-        assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM host_settings", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-    }
+            .query_row("SELECT count(*) FROM host_settings", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

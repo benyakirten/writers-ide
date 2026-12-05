@@ -18,52 +18,24 @@ pub fn populate(c: &Connection, scenario: UpgradeScenario) -> rusqlite::Result<(
         UPDATE sqlite_sequence SET seq=100 WHERE name IN ('packages','components','project_registrations');")?;
     if scenario == UpgradeScenario::Current {
         c.execute_batch(
-            "UPDATE host_settings SET command_max_caller_pending=9,command_resource_revision=3",
+            "UPDATE host_settings SET command_max_caller_pending=9,command_resource_revision=3,enablement_review_revision=5,blocked_activation_policy='manual'",
         )?;
-    }
-    if scenario == UpgradeScenario::BytesFull {
-        // Leave free pages in a valid database. No extra schema object survives.
-        c.execute_batch("CREATE TABLE fixture_padding(bytes BLOB); INSERT INTO fixture_padding VALUES(zeroblob(8000000)); DROP TABLE fixture_padding;")?;
     }
     Ok(())
 }
 pub fn seed_evidence(parent: &Path, scenario: UpgradeScenario) -> std::io::Result<()> {
     let dir = parent.join("registry-upgrade-backups");
-    match scenario {
-        UpgradeScenario::Occupied
-        | UpgradeScenario::CountFull
-        | UpgradeScenario::BytesFull
-        | UpgradeScenario::Current => {
-            fs::create_dir(&dir)?;
-            fs::create_dir(dir.join("attempt-1"))?;
-            match scenario {
-                UpgradeScenario::Occupied => fs::write(
-                    dir.join("attempt-1/occupied-evidence"),
-                    b"retained obstruction; never overwrite",
-                )?,
-                UpgradeScenario::CountFull => {
-                    fs::create_dir(dir.join("attempt-2"))?;
-                    fs::write(dir.join("attempt-2/registry.sqlite"), b"partial")?;
-                }
-                UpgradeScenario::BytesFull | UpgradeScenario::Current => {
-                    let file = fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(dir.join("attempt-1/registry.sqlite"))?;
-                    file.set_len(8 * 1024 * 1024)?;
-                    if scenario == UpgradeScenario::Current {
-                        fs::create_dir(dir.join("attempt-2"))?;
-                        let file = fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(dir.join("attempt-2/registry.sqlite"))?;
-                        file.set_len(8 * 1024 * 1024)?;
-                    }
-                }
-                _ => unreachable!(),
-            }
+    if scenario == UpgradeScenario::Current {
+        fs::create_dir(&dir)?;
+        for name in ["attempt-1", "attempt-2"] {
+            let attempt = dir.join(name);
+            fs::create_dir(&attempt)?;
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(attempt.join("registry.sqlite"))?;
+            file.set_len(8 * 1024 * 1024)?;
         }
-        _ => {}
     }
     Ok(())
 }
@@ -112,9 +84,7 @@ pub fn logical(path: &Path, common_only: bool) -> rusqlite::Result<Logical> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut result = BTreeMap::new();
     for name in names {
-        let columns = if common_only && name == "host_settings" {
-            "singleton,permission_mode,repair_conflict_policy"
-        } else if common_only && name == "registry_metadata" {
+        let columns = if common_only && name == "registry_metadata" {
             "singleton,identity_namespace"
         } else {
             "*"

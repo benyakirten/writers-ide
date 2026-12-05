@@ -1,6 +1,5 @@
 use super::*;
 use crate::plugin_registry::{
-    migrations,
     model::{
         CommandResourceRevision, CommandResourceSettings, CommandResourceSettingsSnapshot,
         PermissionMode, RepairConflictPolicy,
@@ -20,19 +19,12 @@ fn limits() -> RegistryLimits {
     }
 }
 
-fn database(path: &Path, version: i64) -> Connection {
+fn database(path: &Path) -> Connection {
     let mut connection = Connection::open(path).unwrap();
     connection
         .execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
         .unwrap();
-    if version == 1 {
-        schema::initialize_v1(&mut connection).unwrap();
-    } else if version == 2 {
-        schema::initialize_v2(&mut connection).unwrap();
-    } else {
-        assert_eq!(version, schema::VERSION);
-        schema::initialize(&mut connection).unwrap();
-    }
+    schema::initialize(&mut connection).unwrap();
     connection
 }
 
@@ -150,124 +142,80 @@ fn assert_history(connection: &Connection, expected: &[(&str, &str, u8)]) {
 }
 
 #[test]
-fn restore_recognizes_each_source_and_current_evidence_version_independently() {
-    for source_version in [1, 2, schema::VERSION] {
-        for current_version in [1, 2, schema::VERSION] {
-            let dir = tempfile::tempdir().unwrap();
-            let backup_path = dir.path().join("backup.sqlite");
-            let current_path = dir.path().join("current.sqlite");
-            let target_path = dir.path().join("restored.sqlite");
-            let source = database(&backup_path, source_version);
-            source.execute_batch(
+fn restore_preserves_current_settings_and_history_despite_damaged_current_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup_path = dir.path().join("backup.sqlite");
+    let current_path = dir.path().join("current.sqlite");
+    let target_path = dir.path().join("restored.sqlite");
+    let source = database(&backup_path);
+    source.execute_batch(
                 "UPDATE host_settings SET permission_mode='trust';
                  INSERT INTO packages(name) VALUES ('base');
                  INSERT INTO components(package_id,local_id) VALUES (1,'component');
                  INSERT INTO permission_approvals VALUES (1,'external.open','http-https','application',NULL,'explicit');"
             ).unwrap();
-            history(&source, "base", "1.0.0", 1);
-            if source_version >= 2 {
-                set_resources(&source, custom_settings(), i64::MAX);
-            }
-            if source_version == schema::VERSION {
-                source.execute_batch("UPDATE host_settings SET enablement_review_revision=9223372036854775807,blocked_activation_policy='manual'").unwrap();
-            }
-            let current = database(&current_path, current_version);
-            current
-                .execute(
-                    "UPDATE registry_metadata SET identity_namespace=?1",
-                    [namespace(&source)],
-                )
-                .unwrap();
-            history(&current, "later", "2.0.0", 2);
-            // Current evidence recognition is intentionally independent of the
-            // current settings singleton's health and the backup's version.
-            current.execute_batch("DELETE FROM host_settings").unwrap();
-            let backup_bytes = std::fs::read(&backup_path).unwrap();
-            let current_bytes = std::fs::read(&current_path).unwrap();
-            prepare_restore(
-                &backup_path,
-                Some(&current_path),
-                &target_path,
-                false,
-                &limits(),
-            )
-            .unwrap();
-            assert_eq!(std::fs::read(&backup_path).unwrap(), backup_bytes);
-            assert_eq!(std::fs::read(&current_path).unwrap(), current_bytes);
-            let target = open_existing(&target_path).unwrap();
-            store::validate_snapshot(&target, &limits()).unwrap();
-            assert_eq!(namespace(&target), namespace(&source));
-            assert_history(&target, &[("base", "1.0.0", 1), ("later", "2.0.0", 2)]);
-            let settings: (i64, String, String) = target.query_row(
+    history(&source, "base", "1.0.0", 1);
+    set_resources(&source, custom_settings(), i64::MAX);
+    source.execute_batch("UPDATE host_settings SET enablement_review_revision=9223372036854775807,blocked_activation_policy='manual'").unwrap();
+    let current = database(&current_path);
+    current
+        .execute(
+            "UPDATE registry_metadata SET identity_namespace=?1",
+            [namespace(&source)],
+        )
+        .unwrap();
+    history(&current, "later", "2.0.0", 2);
+    // Current evidence recognition is intentionally independent of the
+    // current settings singleton's health.
+    current.execute_batch("DELETE FROM host_settings").unwrap();
+    let backup_bytes = std::fs::read(&backup_path).unwrap();
+    let current_bytes = std::fs::read(&current_path).unwrap();
+    prepare_restore(
+        &backup_path,
+        Some(&current_path),
+        &target_path,
+        false,
+        &limits(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&backup_path).unwrap(), backup_bytes);
+    assert_eq!(std::fs::read(&current_path).unwrap(), current_bytes);
+    let target = open_existing(&target_path).unwrap();
+    store::validate_snapshot(&target, &limits()).unwrap();
+    assert_eq!(namespace(&target), namespace(&source));
+    assert_history(&target, &[("base", "1.0.0", 1), ("later", "2.0.0", 2)]);
+    let settings: (i64, String, String) = target.query_row(
                 "SELECT enablement_review_revision,blocked_activation_policy,permission_mode FROM host_settings",
                 [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
             ).unwrap();
-            let expected = if source_version == schema::VERSION {
-                (i64::MAX, "manual".into(), "secure".into())
-            } else {
-                (0, "automatic".into(), "secure".into())
-            };
-            assert_eq!(settings, expected);
-            let approvals: i64 = target
-                .query_row("SELECT count(*) FROM permission_approvals", [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            let recovered: i64 = target
-                .query_row(
-                    "SELECT had_explicit_approval FROM recovered_permission_approvals",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(approvals, 0);
-            assert_eq!(recovered, 1);
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
-        }
-    }
+    let expected = (i64::MAX, "manual".into(), "secure".into());
+    assert_eq!(settings, expected);
+    let approvals: i64 = target
+        .query_row("SELECT count(*) FROM permission_approvals", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let recovered: i64 = target
+        .query_row(
+            "SELECT had_explicit_approval FROM recovered_permission_approvals",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(approvals, 0);
+    assert_eq!(recovered, 1);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
 }
 
 #[test]
-fn fresh_backup_requires_current_schema_and_invalid_current_policy_is_not_reset() {
-    for version in [1, 2, schema::VERSION] {
-        let dir = tempfile::tempdir().unwrap();
-        let source_path = dir.path().join("source.sqlite");
-        let backup_path = dir.path().join("backup.sqlite");
-        let source = database(&source_path, version);
-        if version < schema::VERSION {
-            assert!(backup_database(&source, &backup_path).is_err());
-            assert!(!backup_path.exists());
-        } else {
-            backup_database(&source, &backup_path).unwrap();
-            let backup = Connection::open(&backup_path).unwrap();
-            backup.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE host_settings SET blocked_activation_policy='invalid'").unwrap();
-            let target = dir.path().join("target.sqlite");
-            assert!(
-                prepare_restore(&backup_path, Some(&source_path), &target, false, &limits())
-                    .is_err()
-            );
-            assert!(!target.exists());
-            let policy: String = backup
-                .query_row(
-                    "SELECT blocked_activation_policy FROM host_settings",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(policy, "invalid");
-        }
-    }
-}
-
-#[test]
-fn v2_restore_preserves_all_backed_up_resource_values_and_revision_but_forces_secure() {
+fn current_restore_preserves_all_backed_up_resource_values_and_revision_but_forces_secure() {
     let dir = tempfile::tempdir().unwrap();
     let current_path = dir.path().join("current.sqlite");
     let backup_path = dir.path().join("backup.sqlite");
     let target_path = dir.path().join("restored.sqlite");
-    let current = database(&current_path, 2);
+    let current = database(&current_path);
     current.execute_batch(
-        "UPDATE host_settings SET permission_mode='trust',repair_conflict_policy='ask-before-replacing-update';",
+        "UPDATE host_settings SET permission_mode='trust',repair_conflict_policy='ask-before-replacing-update',enablement_review_revision=73,blocked_activation_policy='manual';",
     ).unwrap();
     set_resources(&current, custom_settings(), i64::MAX);
     history(&current, "base", "1.0.0", 1);
@@ -277,6 +225,7 @@ fn v2_restore_preserves_all_backed_up_resource_values_and_revision_but_forces_se
     let source_namespace = namespace(&source);
     let backup_bytes = std::fs::read(&backup_path).unwrap();
     set_resources(&current, CommandResourceSettings::default(), 23);
+    current.execute_batch("UPDATE host_settings SET enablement_review_revision=74,blocked_activation_policy='automatic'").unwrap();
     history(&current, "later", "2.0.0", 2);
     let current_contents = contents(&current);
     let current_bytes = std::fs::read(&current_path).unwrap();
@@ -297,6 +246,14 @@ fn v2_restore_preserves_all_backed_up_resource_values_and_revision_but_forces_se
     let target = open_existing(&target_path).unwrap();
     store::validate_snapshot(&target, &limits()).unwrap();
     assert_eq!(namespace(&target), source_namespace);
+    let policy: (i64, String) = target
+        .query_row(
+            "SELECT enablement_review_revision,blocked_activation_policy FROM host_settings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(policy, (73, "manual".into()));
     assert_history(&target, &[("base", "1.0.0", 1), ("later", "2.0.0", 2)]);
     drop(target);
     let mut restored = Store::open(&target_path, limits()).unwrap();
@@ -316,13 +273,12 @@ fn v2_restore_preserves_all_backed_up_resource_values_and_revision_but_forces_se
 }
 
 #[test]
-fn v1_backup_is_read_only_and_restore_upgrades_only_target_preserving_history_and_high_water() {
+fn current_backup_is_read_only_and_restore_preserves_history_and_high_water() {
     let dir = tempfile::tempdir().unwrap();
     let current_path = dir.path().join("current.sqlite");
-    let backup_path = dir.path().join("v1-backup.sqlite");
-    let migration_backup = dir.path().join("pre-upgrade.sqlite");
+    let backup_path = dir.path().join("backup.sqlite");
     let target_path = dir.path().join("restored.sqlite");
-    let mut current = database(&current_path, 1);
+    let current = database(&current_path);
     current
         .execute("UPDATE host_settings SET permission_mode='trust'", [])
         .unwrap();
@@ -331,7 +287,7 @@ fn v1_backup_is_read_only_and_restore_upgrades_only_target_preserving_history_an
     let source = open_existing(&backup_path).unwrap();
     assert_eq!(
         store::validate_supported_snapshot(&source, &limits()).unwrap(),
-        1
+        schema::VERSION
     );
     assert!(source
         .execute("UPDATE host_settings SET permission_mode='secure'", [])
@@ -340,8 +296,6 @@ fn v1_backup_is_read_only_and_restore_upgrades_only_target_preserving_history_an
     let source_namespace = namespace(&source);
     let backup_bytes = std::fs::read(&backup_path).unwrap();
 
-    migrations::upgrade_to_current(&mut current, &migration_backup, &limits()).unwrap();
-    let migration_bytes = std::fs::read(&migration_backup).unwrap();
     set_resources(&current, custom_settings(), 41);
     history(&current, "later", "2.0.0+kept", 2);
     current
@@ -366,10 +320,12 @@ fn v1_backup_is_read_only_and_restore_upgrades_only_target_preserving_history_an
     .unwrap();
 
     assert_eq!(contents(&source), source_contents);
-    assert_eq!(schema::validate_supported(&source).unwrap(), 1);
+    assert_eq!(
+        schema::validate_supported(&source).unwrap(),
+        schema::VERSION
+    );
     assert_eq!(contents(&current), current_contents);
     assert_eq!(std::fs::read(&backup_path).unwrap(), backup_bytes);
-    assert_eq!(std::fs::read(&migration_backup).unwrap(), migration_bytes);
     assert_eq!(std::fs::read(&current_path).unwrap(), current_bytes);
     let target = open_existing(&target_path).unwrap();
     assert_eq!(
@@ -399,18 +355,21 @@ fn v1_backup_is_read_only_and_restore_upgrades_only_target_preserving_history_an
 }
 
 #[test]
-fn invalid_v2_resources_or_missing_settings_reject_before_destination_creation() {
+fn invalid_current_resources_or_missing_settings_reject_before_destination_creation() {
     for invalid_sql in [
         "PRAGMA ignore_check_constraints=ON; UPDATE host_settings SET command_max_payload_bytes=0;",
         "PRAGMA ignore_check_constraints=ON; UPDATE host_settings SET command_max_window_bytes=9007199254740992;",
         "PRAGMA ignore_check_constraints=ON; UPDATE host_settings SET command_resource_revision=-1;",
         "DELETE FROM host_settings;",
+        "PRAGMA ignore_check_constraints=ON; UPDATE host_settings SET blocked_activation_policy='invalid';",
+        "PRAGMA ignore_check_constraints=ON; UPDATE host_settings SET enablement_review_revision=-1;",
+        "UPDATE registry_metadata SET schema_version=999;",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let current_path = dir.path().join("current.sqlite");
         let backup_path = dir.path().join("backup.sqlite");
         let target_path = dir.path().join("restored.sqlite");
-        let current = database(&current_path, 2);
+        let current = database(&current_path);
         set_resources(&current, custom_settings(), 9);
         backup_database_supported(&current, &backup_path).unwrap();
         let damaged = Connection::open(&backup_path).unwrap();
@@ -425,6 +384,9 @@ fn invalid_v2_resources_or_missing_settings_reject_before_destination_creation()
                 schema::validate_supported(&probe),
                 Err(RegistryError::RecoveryRequired(_))
             ));
+            let refused_backup = dir.path().join("refused-backup.sqlite");
+            assert!(matches!(backup_database(&probe, &refused_backup), Err(RegistryError::RecoveryRequired(_))));
+            assert!(!refused_backup.exists());
             drop(probe);
             assert!(matches!(
                 prepare_restore(&backup_path, Some(&current_path), &target_path, acknowledge_loss, &limits()),
@@ -445,7 +407,7 @@ fn invalid_or_future_current_version_never_creates_restore_destination() {
         let current_path = dir.path().join("current.sqlite");
         let backup_path = dir.path().join("backup.sqlite");
         let target_path = dir.path().join("restored.sqlite");
-        let current = database(&current_path, 2);
+        let current = database(&current_path);
         set_resources(&current, custom_settings(), 27);
         backup_database_supported(&current, &backup_path).unwrap();
         current
@@ -488,59 +450,32 @@ fn catalog_bytes(connection: &Connection) -> usize {
 }
 
 #[test]
-fn failed_working_copy_upgrade_retains_sources_and_never_exposes_ready_store() {
+fn restore_resource_limits_reject_before_claiming_destination_and_preserve_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let current_path = dir.path().join("current.sqlite");
-    let backup_path = dir.path().join("v1-backup.sqlite");
-    let target_path = dir.path().join("failed-working-copy.sqlite");
-    let current = database(&current_path, 1);
-    history(&current, "base", "1.0.0", 1);
-    backup_database_supported(&current, &backup_path).unwrap();
-    let source = open_existing(&backup_path).unwrap();
-    let source_contents = contents(&source);
-    let current_contents = contents(&current);
+    let backup_path = dir.path().join("backup.sqlite");
+    let target_path = dir.path().join("target.sqlite");
+    let current = database(&current_path);
+    set_resources(&current, custom_settings(), 41);
+    backup_database(&current, &backup_path).unwrap();
     let backup_bytes = std::fs::read(&backup_path).unwrap();
     let current_bytes = std::fs::read(&current_path).unwrap();
-    let current_schema = database(
-        &dir.path().join("current-reference.sqlite"),
-        schema::VERSION,
-    );
-    let v1_catalog_bytes = catalog_bytes(&source);
-    assert!(catalog_bytes(&current_schema) > v1_catalog_bytes);
+    let source = open_existing(&backup_path).unwrap();
     let mut bounded = limits();
-    bounded.max_snapshot_bytes = v1_catalog_bytes;
-    assert!(
-        include_str!("../migrations/20261129154548_resource_settings.sql").len()
-            <= bounded.max_snapshot_bytes
-    );
-    assert_eq!(
-        store::validate_supported_snapshot(&source, &bounded).unwrap(),
-        1
-    );
-    assert!(matches!(
-        store::validate_snapshot(&current_schema, &bounded),
-        Err(RegistryError::LimitExceeded(_))
-    ));
-
-    assert!(matches!(
-        prepare_restore(
-            &backup_path,
-            Some(&current_path),
-            &target_path,
-            false,
-            &bounded
-        ),
-        Err(RegistryError::LimitExceeded(_))
-    ));
-
-    assert!(target_path.exists());
-    let failed = open_existing(&target_path).unwrap();
-    // Target validation failed inside the migration transaction and rolled it back.
-    assert_eq!(schema::validate_supported(&failed).unwrap(), 1);
-    assert_eq!(contents(&failed), source_contents);
-    assert!(Store::open(&target_path, limits()).is_err());
-    assert_eq!(contents(&source), source_contents);
-    assert_eq!(contents(&current), current_contents);
-    assert_eq!(std::fs::read(&backup_path).unwrap(), backup_bytes);
-    assert_eq!(std::fs::read(&current_path).unwrap(), current_bytes);
+    bounded.max_snapshot_bytes = catalog_bytes(&source) - 1;
+    for acknowledge_loss in [false, true] {
+        assert!(matches!(
+            prepare_restore(
+                &backup_path,
+                Some(&current_path),
+                &target_path,
+                acknowledge_loss,
+                &bounded
+            ),
+            Err(RegistryError::LimitExceeded(_))
+        ));
+        assert!(!target_path.exists());
+        assert_eq!(std::fs::read(&backup_path).unwrap(), backup_bytes);
+        assert_eq!(std::fs::read(&current_path).unwrap(), current_bytes);
+    }
 }
