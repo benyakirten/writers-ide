@@ -271,6 +271,10 @@ pub fn run() {
             return;
         }
     };
+    if parent.enablement_scenario.is_some() {
+        crate::enablement_campaign::run(parent);
+        return;
+    }
     if parent.inspect {
         emit(&inspect(&parent));
         return;
@@ -337,7 +341,7 @@ pub fn run() {
             ),
         );
     });
-    host.stage("strict-schema2-owned-startup", true);
+    host.stage("strict-schema3-owned-startup", true);
     host.stage(
         "native-inert-resource-requester-policy",
         resources.native_policy_check(),
@@ -1237,7 +1241,7 @@ async fn execute_campaign(
     let _ = authority.close_if_complete(&app);
     status_done.store(true, Ordering::Release);
     let _ = status_task.await;
-    let report = json!({"version":1,"ok":native_ok&&!requested.load(Ordering::Acquire),"runId":parent.run_id,"cleanupComplete":cleanup_complete,"nativeStages":stages,"cases":observations,"durationMs":start.elapsed().as_millis(),"cleanupMs":cleanup_start.elapsed().as_millis(),"platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"webviewRuntime":tauri::webview_version().ok()},"fixture":{"crateVersion":env!("CARGO_PKG_VERSION"),"nativeSourceSha256":env!("FIXTURE_NATIVE_SHA256"),"frontendDistSha256":env!("FIXTURE_FRONTEND_SHA256"),"debugAssertions":cfg!(debug_assertions),"resourcePolicy":if parent.resource_denial_policy {"requester-denial"}else{"strict-baseline"},"resourceRequestStatuses":resource_requests,"preseededSchema":2,"replacement":replacement,"publicationAttempted":false,"retainedData":"runner-owned parent; no native deletion"},"gaps":gaps});
+    let report = json!({"version":1,"ok":native_ok&&!requested.load(Ordering::Acquire),"runId":parent.run_id,"cleanupComplete":cleanup_complete,"nativeStages":stages,"cases":observations,"durationMs":start.elapsed().as_millis(),"cleanupMs":cleanup_start.elapsed().as_millis(),"platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"webviewRuntime":tauri::webview_version().ok()},"fixture":{"crateVersion":env!("CARGO_PKG_VERSION"),"nativeSourceSha256":env!("FIXTURE_NATIVE_SHA256"),"frontendDistSha256":env!("FIXTURE_FRONTEND_SHA256"),"debugAssertions":cfg!(debug_assertions),"resourcePolicy":if parent.resource_denial_policy {"requester-denial"}else{"strict-baseline"},"resourceRequestStatuses":resource_requests,"preseededSchema":3,"replacement":replacement,"publicationAttempted":false,"retainedData":"runner-owned parent; no native deletion"},"gaps":gaps});
     // Evidence uses create_new outside registry storage; never overwrite previous evidence.
     let evidence = std::fs::OpenOptions::new()
         .write(true)

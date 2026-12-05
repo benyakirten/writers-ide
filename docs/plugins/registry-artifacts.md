@@ -1,6 +1,6 @@
 # Registry review 1: artifacts and installation transitions
 
-**Status: owner-approved internal foundation, implemented / unmerged.** This guide describes artifact records and installation transitions in the native registry. The owner approved the assembled schema and bounded internal slice. The real publisher, import tracker, loader and management UI remain absent.
+**Status: owner-approved internal foundation, implemented.** This guide describes artifact records and installation transitions in the native registry. The owner approved the assembled schema and bounded internal slice. The real publisher, import tracker, loader and management UI remain absent.
 
 The registry is the application's SQLite database for plugin installations and user decisions. An **artifact** is one accepted, immutable copy of a package. A repair creates a new artifact even when its contents match an existing copy. Package files live outside SQLite.
 
@@ -17,7 +17,7 @@ These requirements are not new questions:
 - Repair and keep the update is the default repair preference. A pending repaired copy becomes previous when the staged update is selected.
 - Selection is not activation or native permission. Dependencies, component choices, scope review and permission checks still apply.
 
-The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [`schema.sql`](../../src-tauri/src/plugin_registry/schema.sql) define physical constraints. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
+The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [`schema.sql`](../../src-tauri/src/plugin_registry/schemas/schema.sql) define physical constraints. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
 
 ## Implemented accepted-artifact columns
 

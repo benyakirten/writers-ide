@@ -1,14 +1,28 @@
+#[path = "../../../../src-tauri/src/plugin_registry/enablement_model.rs"]
+mod enablement_model;
 #[path = "../../../../src-tauri/src/plugin_registry/error.rs"]
 mod error;
 #[path = "../../../../src-tauri/src/plugin_registry/location.rs"]
 mod location;
+#[allow(unused_imports)]
 #[path = "../../../../src-tauri/src/plugin_registry/model.rs"]
 mod model;
-#[path = "../../../../src-tauri/src/plugin_registry/schema.rs"]
+#[path = "../../../../src-tauri/src/plugin_registry/schema/mod.rs"]
 mod schema;
-#[path = "../../../../src-tauri/src/plugin_registry/selector.rs"]
+#[path = "../../../../src-tauri/src/plugin_registry/selector/mod.rs"]
 mod selector;
 
+pub fn seed_enablement(root: &std::path::Path) -> Result<(), String> {
+    seed(root).map_err(|error| error.to_string())?;
+    let lease = location::LocationLease::acquire(root).map_err(|error| error.to_string())?;
+    let selected = selector::read(&lease).map_err(|error| error.to_string())?;
+    let path =
+        selector::validate_generation(&lease, selected).map_err(|error| error.to_string())?;
+    #[cfg(test)]
+    return crate::enablement_campaign::seed(&path);
+    #[cfg(not(test))]
+    application_integration_fixture::enablement_campaign::seed(&path)
+}
 pub fn seed(root: &std::path::Path) -> error::Result<()> {
     seed_input(root, None)
 }
@@ -26,9 +40,14 @@ pub fn seed_input(
         &path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
     )?;
-    if scenario.is_some_and(|s| s != crate::owned::UpgradeScenario::Current) {
+    if scenario.is_some_and(|s| {
+        !matches!(
+            s,
+            crate::owned::UpgradeScenario::Current | crate::owned::UpgradeScenario::Unknown
+        )
+    }) {
         connection.execute_batch(include_str!(
-            "../../../../src-tauri/src/plugin_registry/schema_v1.sql"
+            "../../../../src-tauri/src/plugin_registry/schemas/schema_v1.sql"
         ))?;
         connection.execute(
             "INSERT INTO registry_metadata VALUES(1,1,?1)",
@@ -43,15 +62,15 @@ pub fn seed_input(
     }
     schema::validate_supported(&connection)?;
     if scenario == Some(crate::owned::UpgradeScenario::Unknown) {
-        connection.execute_batch("UPDATE registry_metadata SET schema_version=3")?;
+        connection.execute_batch("UPDATE registry_metadata SET schema_version=4")?;
     }
     connection
         .close()
         .map_err(|(_, e)| error::RegistryError::from(e))?;
     if let Some(scenario) = scenario {
         let version = match scenario {
-            crate::owned::UpgradeScenario::Current => 2,
-            crate::owned::UpgradeScenario::Unknown => 3,
+            crate::owned::UpgradeScenario::Current => schema::VERSION,
+            crate::owned::UpgradeScenario::Unknown => 4,
             _ => 1,
         };
         crate::upgrade_data::write_baseline(&path, version)

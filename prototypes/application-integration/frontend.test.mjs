@@ -193,8 +193,24 @@ test(
 			],
 			{ cwd: repository },
 		);
+		const untracked = await run(
+			'git',
+			[
+				'--no-pager',
+				'ls-files',
+				'-z',
+				'--others',
+				'--exclude-standard',
+				'--',
+				'prototypes/application-integration/frontend',
+			],
+			{ cwd: repository },
+		);
 		const trackedPaths = stdout.split('\0');
-		const sourcePaths = trackedPaths.filter(Boolean);
+		const ownedUntrackedPaths = untracked.stdout.split('\0');
+		const allPaths = [...trackedPaths, ...ownedUntrackedPaths];
+		const uniquePaths = new Set(allPaths.filter(Boolean));
+		const sourcePaths = [...uniquePaths];
 		for (const relative of sourcePaths) {
 			const destination = path.join(root, relative);
 			await mkdir(path.dirname(destination), { recursive: true });

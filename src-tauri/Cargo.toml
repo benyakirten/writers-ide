@@ -32,6 +32,9 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 getrandom = "0.4.3"
 tokio = { version = "1", features = ["sync", "rt"] }
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("registry-worker-faults"))'] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
 

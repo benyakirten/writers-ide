@@ -23,6 +23,8 @@
 		"test:locales": "node --test tooling/locales.test.mjs",
 		"test:tasks": "playwright test --config playwright.tasks.config.ts",
 		"test:plugins": "playwright test --config playwright.plugins.config.ts",
+		"test:enablement-live": "playwright test --config playwright.enablement-live.config.ts",
+		"test:enablement-live:build": "vite build --config e2e/fixtures/enablement-live/vite.config.ts",
 		"build:manifest-runtime": "node tooling/manifest-runtime/generate.mjs",
 		"test:manifest-runtime": "playwright test --config playwright.manifest-runtime.config.ts",
 		"test:manifest-runtime:build": "cargo test --offline --locked --manifest-path tooling/manifest-runtime/Cargo.toml && node --test tooling/manifest-runtime/generate.test.mjs tooling/manifest-runtime/build.test.mjs",

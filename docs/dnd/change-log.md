@@ -4,9 +4,15 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ## In progress
 
-### `bh/phase-2-plugin-transition` — Stage 2 reusable layout and tooltip integration
+None.
 
-**Status: In progress / unmerged.** Branch: `bh/phase-2-plugin-transition`. No PR identity or merge date is known.
+## Merged PRs
+
+### 2026-11-29 — [#81: Stage 2 reusable layout and tooltip integration](https://github.com/benyakirten/writers-ide/pull/81)
+
+**Status: Merged 2026-11-29.** Branch: `bh/phase-2-plugin-transition`.
+
+Merge evidence: [GitHub PR metadata](https://api.github.com/repos/benyakirten/writers-ide/pulls/81) reports `merged: true`, `merged_at: 2026-11-29T15:45:49Z`, and merge commit `40a058a54dbdf12e47e92494262260b10e06c1ac`.
 
 #### Context
 
@@ -75,9 +81,7 @@ Application assembly validation passed all 1,235 application unit tests, 476 SDK
 
 #### Limits
 
-These results do not verify native WebViews, real touch hardware or complete accessibility. Layout persistence and general component-local-state transfer remain unimplemented. The branch remains unmerged with no known PR or merge date.
-
-## Merged PRs
+These results do not verify native WebViews, real touch hardware or complete accessibility. Layout persistence and general component-local-state transfer remain unimplemented.
 
 ### 2026-11-13 — [#78: Add drag and drop support](https://github.com/benyakirten/writers-ide/pull/78)
 

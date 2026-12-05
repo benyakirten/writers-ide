@@ -1,6 +1,6 @@
 # Application integration fixture
 
-This opt-in prototype connects the real Rust registry and settings coordinator to a separate Tauri shell. Its design choices and fixture budgets are owner-approved. It is implemented / unmerged in PR #81. It does not change normal application startup, app-data paths, CSP, capabilities or the default bundled plugin host.
+This opt-in prototype connects the real Rust registry and settings coordinator to a separate Tauri shell. Its design choices and fixture budgets are owner-approved. It is implemented in PR #81. It does not change normal application startup, app-data paths, CSP, capabilities or the default bundled plugin host.
 
 Read the [approved integration guide](../../docs/plugins/application-integration-plan.md) for contracts and production boundaries. Read the [consolidated changelog section](../../docs/plugins/change-log.md#consolidated-application-integration-design) for validation results. Implementation alone does not establish a passing packaged campaign.
 
@@ -53,9 +53,23 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
 The native seed and campaign processes use the fixture directory as their working directory when launched by the runner. Do not manually launch the native executable against an arbitrary path or real app data.
 
+## Native enablement campaigns
+
+The owner separately approved B1–B9 for bounded native enablement in this fixture. Use `node prototypes/application-integration/run.mjs --enablement=normal` or `--enablement=faults` from the repository root. Each selector creates a separate owned invocation and a report with `campaign: 'enablement'`. Do not combine it with another campaign selector. The argument-free runner retains its existing twelve scenarios.
+
+The normal campaign has passed on macOS. It uses the plugin-free manager, two workspace WebViews, real selected-artifact records and trusted static callbacks. It checks reviewed saves, exact-instance Retry, policy, content/undo/placement preservation and controlled-reopen persistence. This does not prove verified executable delivery. The package marker files require LF line endings for their exact-byte integrity checks.
+
+The faults campaign is implemented and has passed locally in packaged macOS execution with awaited cleanup. It does not accept a legacy report or manufactured stage evidence as PASS. Scoped aggregate encoded accounting is implemented, with native boundary and saved-but-unfinished tests. The campaign covers native cutoff closures, receipt expiry, full ordinary-budget exhaustion, real transaction/completion uncertainty and three controlled replacement rounds. Native errors preserve typed uncertainty at their origin; the broker does not infer it from later service validity.
+
+The owner-approved [shared-native fault adapter and stable replacement router](../../docs/plugins/enablement-native-review.md#approved-shared-native-fault-adapter-and-replacement-routing) are implemented. The prototype enables the adapter through a fixture-only Cargo feature. Normal production builds exclude it. Native campaign code arms a fault for the exact service, write kind and durable stamp; it exposes no arbitrary SQL, callback or IPC endpoint. Each command retains its captured broker across awaits. Controlled replacement retires and drains the old broker/settings/registry, confirms old WebView destruction and reopens the owned disposable registry before installing fresh service/document identities. It adds no automatic recovery loop.
+
+These are bounded fixture results, not production readiness or Windows/Linux enablement validation. Windows/Linux enablement execution remains unverified. See [contracts, setup and source entry points](../../docs/plugins/enablement-native-review.md#implementation-status-and-caller-setup) and the [validation record](../../docs/plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for exact results.
+
+Build the frontend before native tests. Do not run a frontend rebuild concurrently with native compilation: Tauri embeds generated assets during compilation. The new private command requires a channel argument for every invoke; the frontend adapter supplies the workspace event channel or an inert control channel. Normal app startup, native plugin credentials and external loading remain unchanged.
+
 ## Packaged campaign
 
-The approved cross-platform runner is implemented / unmerged. Current-code review is complete. The previously recorded macOS campaign passed all twelve scenarios. GitHub's public job pages confirm successful portable checks and all twelve desktop campaigns on Windows and Ubuntu x64 runners. Windows and Ubuntu ARM64 UTM guests also passed all twelve campaigns with the fixture requester-route correction. See the [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links, snapshot attribution and VM reports. These results do not qualify production storage or enable publication. Run commands from the repository root with Node 26 on `PATH`.
+The approved cross-platform runner is implemented. Current-code review is complete. The previously recorded macOS campaign passed all twelve scenarios. GitHub's public job pages confirm successful portable checks and all twelve desktop campaigns on Windows and Ubuntu x64 runners. Windows and Ubuntu ARM64 UTM guests also passed all twelve campaigns with the fixture requester-route correction. See the [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links, snapshot attribution and VM reports. These results do not qualify production storage or enable publication. Run commands from the repository root with Node 26 on `PATH`.
 
 | Platform | Artifact exercised                                                         | Required environment                                                                       |
 | -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -135,7 +149,7 @@ The runner snapshots the prebuilt Windows launcher into `artifacts/supervisor/pr
 
 On POSIX, every subprocess leader exit triggers termination of its isolated process group. Bounded live-process verification must complete before the runner can remove scratch. Inert zombie/dead process entries do not block cleanup because they cannot execute or retain open files. A live survivor or failed cleanup fails the run.
 
-The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. On Windows, native command arguments use the namespace-prefixed path spelling returned by Rust canonicalization. Node ownership and cleanup checks keep their original canonical path spelling. Both the seed and campaign still require an exact canonical, non-link parent and a matching marker. For the original integration/shutdown campaigns, the seed prepares two closed schema-2 databases and matching selectors there. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
+The runner creates a fresh invocation directory under `reports/`. Each campaign gets a separate disposable `scratch/` parent with an exact ownership marker and random run ID. On Windows, native command arguments use the namespace-prefixed path spelling returned by Rust canonicalization. Node ownership and cleanup checks keep their original canonical path spelling. Both the seed and campaign still require an exact canonical, non-link parent and a matching marker. The integration/shutdown campaigns prepare two closed schema-3 databases and matching selectors there. The seed uses shared initialization and includes the shared enablement model. Native and runner evidence require schema 3, including `strict-schema3-owned-startup` and `preseededSchema: 3`. See the [compatibility status](../../docs/plugins/application-integration-plan.md#schema-3-compatibility-status). Source and compatibility tests are updated, but local portable checks passed and packaged schema-3 campaigns remain unverified. Earlier packaged results do not validate this shared-schema change. One is the primary input. The other is the fixed replacement input at saved revision `0`. Preseeding is test preparation, not publication or a publication receipt. Neither seed nor campaign calls publication APIs or qualification bypasses. The six separate upgrade scenarios prepare schema-1, current or unsupported inputs as described below.
 
 The runner executes twelve campaigns in separate disposable processes. Two check resource policies:
 
@@ -168,11 +182,13 @@ The current UTM guests are ARM64. Their results are useful platform evidence, bu
 
 The runner supplies `--upgrade-scenario` to the seed and native executable. It never exposes that control to a frontend. The seed uses shared schema definitions and prepares identity, allocation and permission sentinel records. Each process uses a separate owned parent.
 
+The table describes the current schema-3 fixture requirements, not completed packaged validation. The unknown-schema input uses unsupported version `4`.
+
 | Scenario     | Required outcome                                                                                                                           |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `upgrade`    | Schema-1 backup, schema-2 source, common records preserved, resource defaults at revision `0`, real frontend readiness and clean reopening |
-| `current`    | Nondefault limits and revision `3` preserved; no backup added even when evidence is full                                                   |
-| `unknown`    | Unsupported schema `3` refused with no ready service or backup                                                                             |
+| `upgrade`    | Schema-1 backup, schema-3 target, common records preserved, resource defaults at revision `0`, real frontend readiness and clean reopening |
+| `current`    | Schema 3; nondefault resource limits and resource revision `3` preserved; no backup added even when evidence is full                       |
+| `unknown`    | Unsupported schema `4` refused with no ready service or backup                                                                             |
 | `occupied`   | Unknown retained output obstructs evidence inventory; nothing overwritten                                                                  |
 | `count-full` | Two retained attempts prevent another reservation                                                                                          |
 | `bytes-full` | Existing evidence plus the required new reservation exceeds the byte budget                                                                |
@@ -201,15 +217,15 @@ All approved numerical bounds are listed in the [fixture budget table](../../doc
 
 The fixture compiles shared modules directly; it does not expose a public Rust registry SDK. Source entry points are:
 
-- [`bootstrap.rs`](../../src-tauri/src/plugin_registry/bootstrap.rs): ownership before strict selector validation, ordinary schema-2 opening, explicit bounded upgrade opening and no fallback initialization.
-- [`worker.rs`](../../src-tauri/src/plugin_registry/worker.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
-- [`command_resource_settings.rs`](../../src-tauri/src/plugin_registry/command_resource_settings.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
+- [`bootstrap/mod.rs`](../../src-tauri/src/plugin_registry/bootstrap/mod.rs): ownership before strict selector validation, ordinary current-schema opening without migration, explicit bounded upgrade opening and no fallback initialization.
+- [`worker/mod.rs`](../../src-tauri/src/plugin_registry/worker/mod.rs): `Registry::begin_owned`, `RegistryOpening`, `OpeningFailure` and separate awaited cleanup.
+- [`command_resource_settings/mod.rs`](../../src-tauri/src/plugin_registry/command_resource_settings/mod.rs): the real settings coordinator and multiple independent `SettingsAssociation::closed().await` waiters.
 - [`campaign.rs`](src-tauri/src/campaign.rs), [`owned.rs`](src-tauri/src/owned.rs) and [`replacement.rs`](src-tauri/src/replacement.rs): disposable ownership, startup, draining and explicit replacement.
 - [`router.rs`](src-tauri/src/router.rs), [`commands.rs`](src-tauri/src/commands.rs), [`policy.rs`](src-tauri/src/policy.rs), [`wire.rs`](src-tauri/src/wire.rs) and [`transport.rs`](src-tauri/src/transport.rs): stable routing, authorization, strict DTOs, result retention and acknowledged delivery.
 - [`shutdown.rs`](src-tauri/src/shutdown.rs), [`shutdown_commands.rs`](src-tauri/src/shutdown_commands.rs) and [`shutdown_window.rs`](src-tauri/src/shutdown_window.rs): cleanup observation, exclusive native commands and dedicated status-window authority.
 - [`shutdown_campaign.rs`](src-tauri/src/shutdown_campaign.rs): isolated shutdown scenarios and bounded evidence.
 - [`upgrade.rs`](src-tauri/src/upgrade.rs) and [`upgrade_data.rs`](src-tauri/src/upgrade_data.rs): native-only upgrade scenarios, shared-schema preparation and logical preservation evidence.
-- [`upgrade_backup.rs`](../../src-tauri/src/plugin_registry/upgrade_backup.rs): bounded non-overwriting backup evidence.
+- [`upgrade_backup/mod.rs`](../../src-tauri/src/plugin_registry/upgrade_backup/mod.rs): bounded non-overwriting backup evidence.
 - [`run.mjs`](run.mjs) and [`platform.mjs`](platform.mjs): platform artifact selection, preflight, build, seed, twelve packaged campaigns, unchanged report validators and owned cleanup.
 - [`process_launcher_windows.rs`](src-tauri/src/process_launcher_windows.rs): Windows Job Object containment, bounded output and awaited process-tree cleanup.
 - [`environment_probe.rs`](src-tauri/src/bin/environment_probe.rs) and [`environment_probe_linux.rs`](src-tauri/src/environment_probe_linux.rs): Linux GTK/WebKitGTK library/version checks, display connection and explicit unavailability reporting.
