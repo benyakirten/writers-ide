@@ -362,6 +362,8 @@ node prototypes/application-integration/run.mjs --enablement=normal
 node prototypes/application-integration/run.mjs --enablement=faults
 ```
 
+The parity suite compiles the TypeScript reference through `parity/reference.mjs`. That builder explicitly selects the standalone fixture `tsconfig.json`; disabling Vite config discovery alone does not disable TypeScript config discovery. A regression builds the real planner from a temporary source copy whose root config extends unavailable `$app/tsconfig`. The copy has no generated SvelteKit files, locale runtime or linked dependencies. No app build or SvelteKit sync is needed for this reference build.
+
 The runner builds and launches the packaged fixture against owned disposable data. Each selector creates a separate invocation. Do not combine selectors or run frontend rebuilds concurrently with native compilation: Tauri embeds the generated assets during compilation. Both selectors require their complete native evidence and successful awaited cleanup. Missing or malformed fault evidence fails the run even when individual probes succeeded. The argument-free runner has eight default campaigns. Separate enablement selectors retain 13 normal and 18 faults stages. See the [current validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for current macOS evidence and retained failures.
 
 ### Native ownership and frontend calls

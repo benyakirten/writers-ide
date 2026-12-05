@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { before, after, test } from 'node:test';
-import { build } from 'vite';
+import { loadReferencePlanner } from './parity/reference.mjs';
 import { generateManifestRuntimeCatalog } from '../../tooling/manifest-runtime/generate.mjs';
 import {
 	cases,
@@ -33,31 +33,7 @@ let scratch;
 let producer;
 
 before(async () => {
-	// Use the installed Vite pipeline, without the app's startup or executable entries.
-	const bundle = await build({
-		configFile: false,
-		root: repository,
-		logLevel: 'error',
-		build: {
-			write: false,
-			minify: false,
-			target: 'esnext',
-			lib: {
-				entry: path.join(repository, 'src/lib/plugins/enablement-planner.ts'),
-				formats: ['es'],
-				fileName: 'reference',
-			},
-		},
-	});
-	const outputs = Array.isArray(bundle) ? bundle : [bundle];
-	const chunks = outputs
-		.flatMap((output) => output.output)
-		.filter((output) => output.type === 'chunk');
-	assert.equal(chunks.length, 1);
-	const reference = await import(
-		`data:text/javascript;base64,${Buffer.from(chunks[0].code).toString('base64')}`
-	);
-	Planner = reference.EnablementPlanner;
+	Planner = await loadReferencePlanner(repository);
 	scratch = await mkdtemp(path.join(os.tmpdir(), 'enablement-parity-'));
 	producer = await generateManifestRuntimeCatalog({ outFile: path.join(scratch, 'catalog.json') });
 });
@@ -93,6 +69,30 @@ function rejects(input, request, name) {
 	const result = native(input, request);
 	assert.deepEqual(result, { ok: false, error: { code: 'invalid-enablement-input' } }, name);
 }
+
+test('reference planner builds without generated SvelteKit configuration', async (t) => {
+	const root = await mkdtemp(path.join(os.tmpdir(), 'enablement-parity-clean-'));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const source = path.join(root, 'src/lib/plugins');
+	await mkdir(source, { recursive: true });
+	for (const file of [
+		'enablement-planner.ts',
+		'enablement-planner-model.ts',
+		'enablement-planner-snapshot.ts',
+		'manifest-runtime-catalog.ts',
+	]) {
+		await copyFile(path.join(repository, 'src/lib/plugins', file), path.join(source, file));
+	}
+	await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({ extends: '$app/tsconfig' }));
+	for (const generated of ['.svelte-kit', 'node_modules', 'src/lib/paraglide']) {
+		await assert.rejects(access(path.join(root, generated)), { code: 'ENOENT' });
+	}
+	const CleanPlanner = await loadReferencePlanner(root);
+	const input = snapshot(graph(true), 'enabled');
+	const request = recheck;
+	const clean = new CleanPlanner(input, input.catalog.caseId).preview(request);
+	assert.deepEqual(clean, reference(input, request));
+});
 
 test('shared synthetic graphs match exact complete previews', () => {
 	for (const entry of cases()) {
