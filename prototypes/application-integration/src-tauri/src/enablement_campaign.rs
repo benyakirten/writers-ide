@@ -82,11 +82,13 @@ pub(crate) fn run(parent: OwnedParent) {
         }
     };
     let host = Host::new(settings.operations(), settings.association());
-    let broker = match tauri::async_runtime::block_on(EnablementBroker::start(
-        session.handle.clone(),
-        host.clone(),
-        authority,
-    )) {
+    let broker = match tauri::async_runtime::block_on(async {
+        if scenario == crate::owned::EnablementScenario::Faults {
+            EnablementBroker::start_faults(session.handle.clone(), host.clone(), authority).await
+        } else {
+            EnablementBroker::start(session.handle.clone(), host.clone(), authority).await
+        }
+    }) {
         Ok(value) => value,
         Err(error) => {
             tauri::async_runtime::block_on(settings.shutdown());
@@ -123,7 +125,7 @@ pub(crate) fn run(parent: OwnedParent) {
         ])
         .setup(move |app| {
             for (label, role) in [("manager", Role::Manager), ("workspace-a", Role::Workspace), ("workspace-b", Role::Workspace), ("probe", Role::Probe)] {
-                windows::create(app.handle(), &setup_host, &setup_broker, label, role, scenario.name())?;
+                windows::create(app.handle(), &setup_host, &setup_broker, label, role, scenario.name(), scenario == crate::owned::EnablementScenario::Faults && label == "workspace-b")?;
             }
             let handle = app.handle().clone();
             let (settings, session, location, scheduler) = setup_owners.lock().unwrap_or_else(|e| e.into_inner()).take().expect("single enablement owner");
@@ -138,7 +140,7 @@ pub(crate) fn run(parent: OwnedParent) {
                     if ready { break; }
                     campaign::pause(100).await;
                 }
-                let mut evidence = driver::run(&handle, &setup_host, &mailbox, scenario == crate::owned::EnablementScenario::Faults).await;
+                let mut evidence = driver::run(&handle, &setup_host, &setup_broker, &mailbox, scenario == crate::owned::EnablementScenario::Faults).await;
                 setup_broker.stop_admission();
                 setup_broker.shutdown().await;
                 setup_host.stop_admission();

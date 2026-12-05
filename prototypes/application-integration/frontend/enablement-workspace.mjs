@@ -371,6 +371,13 @@ export async function run() {
 		return capture();
 	}
 	async function campaignRequest(request) {
+		if (request.kind === 'renewForBudget') {
+			return client.send({
+				kind: 'renew',
+				attachment: owner.attachment,
+				challenge: crypto.randomUUID(),
+			});
+		}
 		if (request.kind === 'snapshot') {
 			await chain;
 			return capture();

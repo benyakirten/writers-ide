@@ -2,6 +2,8 @@ use super::*;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use tauri::Manager;
+#[path = "enablement_campaign_faults.rs"]
+mod remaining;
 
 pub(super) struct Evidence {
     pub stages: Vec<Value>,
@@ -34,6 +36,7 @@ impl Evidence {
 struct Driver<'a> {
     app: &'a tauri::AppHandle,
     host: &'a Arc<Host>,
+    broker: &'a Arc<EnablementBroker>,
     mailbox: &'a mailbox::Mailbox,
 }
 impl Driver<'_> {
@@ -212,6 +215,7 @@ fn placements(snapshots: &Value) -> Vec<Value> {
 pub(super) async fn run(
     app: &tauri::AppHandle,
     host: &Arc<Host>,
+    broker: &Arc<EnablementBroker>,
     mailbox: &mailbox::Mailbox,
     faults: bool,
 ) -> Evidence {
@@ -221,7 +225,12 @@ pub(super) async fn run(
         persistence: None,
         retained_bytes: 0,
     };
-    let driver = Driver { app, host, mailbox };
+    let driver = Driver {
+        app,
+        host,
+        broker,
+        mailbox,
+    };
     let result = if faults {
         faults_run(&driver, &mut evidence).await
     } else {
@@ -532,6 +541,7 @@ async fn faults_run(driver: &Driver<'_>, evidence: &mut Evidence) -> Result<(), 
         json!({"review":old,"transition":aba,"refusal":refused}),
         refused["ok"] == false && refused["error"]["code"] == "stale-review",
     )?;
+    driver.idle().await?;
     let reviewed = driver
         .call(
             "manager",
@@ -590,6 +600,9 @@ async fn faults_run(driver: &Driver<'_>, evidence: &mut Evidence) -> Result<(), 
         json!({"response":late}),
         late["ok"] == false && late["error"]["code"] == "stale-application",
     )?;
+    remaining::expiry(driver, evidence, &duplicate).await?;
+    remaining::budget(driver, evidence).await?;
+    remaining::cutoffs(driver, evidence).await?;
     driver
         .call("workspace-a", json!({"kind":"prepareExpiry"}))
         .await?;
@@ -635,6 +648,6 @@ async fn faults_run(driver: &Driver<'_>, evidence: &mut Evidence) -> Result<(), 
             }),
     )?;
     // Unsupported fault seams remain explicit failures, never synthetic successful observations.
-    evidence.errors.push("Remaining native fault injections require real cutoff/uncertainty/retention seams; no manufactured outcomes are accepted".into());
+    evidence.errors.push("Transaction/completion uncertainty and shutdown/replacement injections remain incomplete; no manufactured outcomes are accepted".into());
     Ok(())
 }

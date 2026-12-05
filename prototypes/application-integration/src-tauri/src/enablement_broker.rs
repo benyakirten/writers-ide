@@ -17,6 +17,8 @@ use std::{
 use tauri::ipc::Channel;
 use tokio::sync::Notify;
 
+#[path = "enablement_broker_faults.rs"]
+pub(crate) mod faults;
 #[path = "enablement_broker_operations.rs"]
 mod operations;
 #[path = "enablement_broker_participants.rs"]
@@ -44,6 +46,7 @@ pub(crate) struct EnablementBroker {
     controls: tokio::sync::Semaphore,
     establishments: tokio::sync::Semaphore,
     essentials: tokio::sync::Semaphore,
+    faults: Option<faults::Faults>,
 }
 struct BrokerState {
     stopping: bool,
@@ -76,6 +79,7 @@ struct Member {
     observation: Option<Arc<Observation>>,
     observed_attachment: Option<String>,
     refresh_required: bool,
+    retirement_generation: Option<i64>,
     observation_fault: bool,
     status_sequence: i64,
     status_acked: i64,
@@ -199,6 +203,21 @@ impl EnablementBroker {
         authority: Arc<Host>,
         writer: SettingsWriteAuthority,
     ) -> Reply<Arc<Self>> {
+        Self::start_inner(registry, authority, writer, false).await
+    }
+    pub(crate) async fn start_faults(
+        registry: RegistryHandle,
+        authority: Arc<Host>,
+        writer: SettingsWriteAuthority,
+    ) -> Reply<Arc<Self>> {
+        Self::start_inner(registry, authority, writer, true).await
+    }
+    async fn start_inner(
+        registry: RegistryHandle,
+        authority: Arc<Host>,
+        writer: SettingsWriteAuthority,
+        campaign_faults: bool,
+    ) -> Reply<Arc<Self>> {
         if !authority.operations.guarded_by(&writer) {
             return Err(fail("guarded-settings-required"));
         }
@@ -250,6 +269,7 @@ impl EnablementBroker {
             controls: tokio::sync::Semaphore::new(16),
             establishments: tokio::sync::Semaphore::new(4),
             essentials: tokio::sync::Semaphore::new(16),
+            faults: campaign_faults.then(faults::Faults::default),
         });
         let mut scheduler_exit = BackgroundExit::new(&broker, false, None);
         std::thread::spawn(move || {
@@ -390,6 +410,7 @@ impl EnablementBroker {
                 observation: None,
                 observed_attachment: None,
                 refresh_required: true,
+                retirement_generation: None,
                 observation_fault: false,
                 status_sequence: 0,
                 status_acked: 0,

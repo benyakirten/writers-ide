@@ -140,6 +140,7 @@ export function parseEnablementReport(output, runId, scenario) {
 		throw new Error('Missing actual role observations');
 	}
 	if (scenario === 'faults') {
+		validateEnablementFaultProgress(report);
 		throw new Error('Enablement fault evidence remains incomplete; PASS is disabled');
 	}
 	validateEnablementNormal(report);
@@ -270,6 +271,167 @@ function enablementAction(action, durable) {
 		'configuration outcome separately observed',
 	);
 }
+// This validates only the implemented native probes. It never qualifies a full faults PASS.
+export function validateEnablementFaultProgress(report) {
+	const required = [
+		'receipt-expiry',
+		'full-budgets',
+		'participant-close-before-cutoff',
+		'participant-close-after-cutoff',
+		'manager-destroyed-after-admission',
+	];
+	const stages = new Map();
+	for (const stage of report.stages ?? []) {
+		if (!required.includes(stage.name)) {
+			continue;
+		}
+		enablementProof(
+			!stages.has(stage.name) && stage.ok === true && stage.evidence,
+			'unique native fault evidence',
+		);
+		stages.set(stage.name, stage.evidence);
+	}
+	enablementProof(stages.size === required.length, 'complete implemented native fault subset');
+	const expiry = stages.get('receipt-expiry');
+	enablementProof(
+		/^[a-f0-9]{32}$/.test(expiry.original?.action) &&
+			canonicalCounter(expiry.original?.sequence) &&
+			expiry.original.terminal === true,
+		'expired terminal identity',
+	);
+	enablementProof(
+		expiry.aged?.action === expiry.original.action &&
+			expiry.aged.sequence === expiry.original.sequence &&
+			expiry.aged.expiredBy === 'native-receipt-age',
+		'native receipt ageing',
+	);
+	for (const result of [expiry.query, expiry.duplicate]) {
+		enablementProof(
+			result?.ok === false && result.error?.code === 'result-expired',
+			'expiry cannot replay a sequence',
+		);
+	}
+	enablementProof(sameJson(expiry.before, expiry.after), 'expiry performs no durable write');
+	enablementProof(
+		sameJson(enablementOwners(expiry.beforeOwners), enablementOwners(expiry.afterOwners)) &&
+			sameJson(
+				expiry.beforeOwners.map((owner) => owner.attempts),
+				expiry.afterOwners.map((owner) => owner.attempts),
+			),
+		'expiry performs no setup replay',
+	);
+	const budget = stages.get('full-budgets');
+	const reservation = budget.reservation;
+	enablementProof(
+		reservation?.totalCap === 32 * 1024 * 1024 &&
+			reservation.ordinaryCap === reservation.totalCap - 320 * 1024 &&
+			Number.isSafeInteger(reservation.retainedBefore) &&
+			reservation.retainedBefore >= 0 &&
+			Number.isSafeInteger(reservation.reserved) &&
+			reservation.reserved > 0 &&
+			reservation.retainedBefore + reservation.reserved === reservation.ordinaryCap,
+		'real aggregate capacity reservation',
+	);
+	enablementProof(
+		budget.refusal?.ok === false &&
+			budget.refusal.error?.code === 'encoded-budget' &&
+			budget.renewal?.valid === true &&
+			budget.renewal.service === budget.before?.service,
+		'budget refusal preserves essential renewal',
+	);
+	enablementProof(
+		sameJson(budget.before, budget.after) &&
+			canonicalCounter(budget.nextSequenceBefore) &&
+			budget.nextSequenceBefore === budget.nextSequenceAfter,
+		'budget refusal consumes no action or write',
+	);
+	for (const name of required.slice(2)) {
+		const row = stages.get(name);
+		const beforeCutoff = name === 'participant-close-before-cutoff';
+		const document = name === 'manager-destroyed-after-admission' ? 'manager' : 'workspace-b';
+		const point = beforeCutoff ? 'before-admission' : 'after-admission';
+		enablementProof(
+			row.closedDocument === document &&
+				/^[a-f0-9]{32}$/.test(row.closedSession) &&
+				/^[a-f0-9]{32}$/.test(row.replacementSession) &&
+				row.closedSession !== row.replacementSession,
+			'native termination and new lifetime',
+		);
+		enablementProof(
+			row.gate?.point === point &&
+				row.gate.action === row.receipt?.action &&
+				row.gate.action === row.heldReceipt?.action &&
+				/^[a-f0-9]{32}$/.test(row.gate.action) &&
+				row.gate.released === false &&
+				row.gate.finished === false &&
+				row.gate.forcedRelease === false,
+			'actual held native cutoff',
+		);
+		enablementProof(
+			row.finishedGate?.action === row.gate.action &&
+				row.finishedGate.point === point &&
+				row.finishedGate.finished === true &&
+				row.finishedGate.released === true &&
+				row.finishedGate.forcedRelease === false,
+			'explicit gate release without extending fence',
+		);
+		enablementProof(
+			row.confirmation?.review === row.review &&
+				row.receipt.operation?.review === row.review &&
+				row.confirmation?.consent === true &&
+				row.confirmation.sequence === row.receipt.sequence &&
+				row.heldReceipt.sequence === row.receipt.sequence &&
+				canonicalCounter(row.receipt.sequence) &&
+				row.receipt.terminal === true,
+			'retained review/action receipt',
+		);
+		enablementProof(
+			Array.isArray(row.membersAfterClose) &&
+				row.membersAfterClose.length === (document === 'manager' ? 2 : 1) &&
+				row.membersAfterClose.every((member) => member.document !== document),
+			'native membership ends only after document termination',
+		);
+		enablementProof(
+			canonicalCounter(row.before?.revision) &&
+				canonicalCounter(row.after?.revision) &&
+				/^[a-f0-9]{32}$/.test(row.before.service) &&
+				row.before.service === row.after.service &&
+				row.heldReceipt.durable?.kind === 'pending',
+			'bound durable observations',
+		);
+		if (beforeCutoff) {
+			enablementProof(
+				row.heldReceipt.admission === 'preparing' &&
+					row.receipt.admission === 'not-admitted' &&
+					row.receipt.durable?.kind === 'not-admitted' &&
+					sameJson(row.before, row.after),
+				'departure before admission commits nothing',
+			);
+		} else {
+			enablementProof(
+				row.heldReceipt.admission === 'admitted' &&
+					row.receipt.admission === 'admitted' &&
+					row.receipt.durable?.kind === 'saved' &&
+					BigInt(row.after.revision) === BigInt(row.before.revision) + 1n &&
+					row.after.providerChoice === (document === 'manager'),
+				'admitted write survives caller/participant loss',
+			);
+			if (document !== 'manager') {
+				enablementProof(
+					row.receipt.runtime?.members?.[document]?.kind === 'departed',
+					'saved choice does not fabricate departed application',
+				);
+			}
+		}
+		if (document === 'manager') {
+			enablementProof(
+				row.oldReviewRefusal?.ok === false && row.oldReviewRefusal.error?.code === 'stale-review',
+				'replacement manager cannot reuse old consent',
+			);
+		}
+	}
+}
+
 function validateEnablementNormal(report) {
 	const stages = Object.fromEntries(report.stages.map((stage) => [stage.name, stage.evidence]));
 	const roles = stages['role-separation'];

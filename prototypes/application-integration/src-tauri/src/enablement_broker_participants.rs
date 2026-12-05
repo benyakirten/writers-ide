@@ -71,6 +71,7 @@ impl EnablementBroker {
             member.status_deadline = Instant::now() + REPORT_TTL;
             member.observed_attachment = None;
             member.refresh_required = true;
+            member.retirement_generation = None;
             member.retire_acked = None;
             let attachment = random_marker();
             member.attachment = Some(attachment.clone());
@@ -200,6 +201,9 @@ impl EnablementBroker {
                     return Err(fail("attachment-retired"));
                 }
                 if generation < member.generation
+                    || member
+                        .retirement_generation
+                        .is_some_and(|before| generation <= before)
                     || (member.observation_fault && generation <= member.generation)
                     || highwater > member.issued
                     || highwater < member.synchronized
@@ -285,6 +289,7 @@ impl EnablementBroker {
                 member.generation = generation;
                 member.observation_fault = false;
                 member.refresh_required = false;
+                member.retirement_generation = None;
                 member.synchronized = highwater;
                 member.available = current
                     && observation.planning_current
@@ -444,9 +449,15 @@ impl EnablementBroker {
                 {
                     return Err(fail("retirement-refused"));
                 }
+                if member.generation == i64::MAX {
+                    return Err(fail("counter-exhausted"));
+                }
                 member.synchronized = highwater;
                 member.retire_acked = Some((challenge, highwater));
                 member.sync_challenge = None;
+                member.retirement_generation = Some(member.generation);
+                member.refresh_required = true;
+                member.available = false;
                 json!({"kind":"retired","highwater":highwater.to_string()})
             }
             Operation::Release { attachment } => {

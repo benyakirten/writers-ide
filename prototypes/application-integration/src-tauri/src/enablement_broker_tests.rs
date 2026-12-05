@@ -3,6 +3,8 @@ use super::*;
 use crate::plugin_registry::command_resource_settings::{SettingsOwner, SettingsWriteExecutor};
 use crate::plugin_registry::{Registry, RegistryCapacity, RegistryLimits, RegistrySession};
 use std::future::Future;
+#[path = "enablement_broker_fault_tests.rs"]
+mod campaign_faults;
 #[path = "enablement_broker_review_tests.rs"]
 mod review;
 
@@ -44,6 +46,9 @@ struct Fixture {
 }
 impl Fixture {
     async fn start() -> Self {
+        Self::start_mode(false).await
+    }
+    async fn start_mode(faults: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("registry.sqlite");
         let session = Registry::create(
@@ -78,9 +83,12 @@ impl Fixture {
                 .unwrap();
         let host = Host::new(settings.operations(), settings.association());
         let manager = host.register("manager", Role::Manager).unwrap();
-        let broker = EnablementBroker::start(session.handle.clone(), host, authority)
-            .await
-            .unwrap();
+        let broker = if faults {
+            EnablementBroker::start_faults(session.handle.clone(), host, authority).await
+        } else {
+            EnablementBroker::start(session.handle.clone(), host, authority).await
+        }
+        .unwrap();
         broker.register("manager").unwrap();
         Self {
             _dir: dir,

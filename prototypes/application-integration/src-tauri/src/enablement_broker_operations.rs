@@ -321,7 +321,11 @@ impl EnablementBroker {
             + state.reserved.load(std::sync::atomic::Ordering::Acquire)
             + state.transport_reserved)
     }
-    fn reserve_work_locked(&self, state: &BrokerState, bytes: usize) -> Reply<WorkBudget> {
+    pub(super) fn reserve_work_locked(
+        &self,
+        state: &BrokerState,
+        bytes: usize,
+    ) -> Reply<WorkBudget> {
         if Self::retained(state)?.saturating_add(bytes) > NORMAL_CAP {
             return Err(fail("encoded-budget"));
         }
@@ -957,6 +961,12 @@ impl EnablementBroker {
         {
             return Err(fail("empty-choice-batch"));
         }
+        self.campaign_checkpoint(
+            faults::Cutoff::BeforeAdmission,
+            action,
+            review.manager == "@automatic",
+        )
+        .await;
         // Preflight every execution envelope before the broker admission cutoff.
         {
             let mut state = self.lock();
@@ -1004,6 +1014,12 @@ impl EnablementBroker {
             }
         }
         // Nothing after this point may turn caller loss into cancellation of the write.
+        self.campaign_checkpoint(
+            faults::Cutoff::AfterAdmission,
+            action,
+            review.manager == "@automatic",
+        )
+        .await;
         let outcome: Result<Option<EnablementStamp>, RegistryError> =
             if let Some(policy) = review.policy {
                 let desired = match policy {

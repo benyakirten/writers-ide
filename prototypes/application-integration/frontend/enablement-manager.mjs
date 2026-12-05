@@ -148,6 +148,7 @@ export async function run() {
 					status.textContent = `Result unavailable; query the retained operation: ${error.message ?? error.code}`;
 				});
 			}
+			return result;
 		} catch (error) {
 			if (
 				monitor &&
@@ -257,6 +258,11 @@ export async function run() {
 		if (request.kind === 'review') {
 			await build(request.operation);
 			return review;
+		}
+		if (request.kind === 'confirmPending') {
+			consent.checked = true;
+			const accepted = await submit(false);
+			return { review: lastReview, confirmation: lastConfirmation, pending: accepted };
 		}
 		if (request.kind === 'confirm') {
 			consent.checked = true;

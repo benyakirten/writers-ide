@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { enablementSelector, parseEnablementReport, enablementStages } from './run.mjs';
+import {
+	enablementSelector,
+	parseEnablementReport,
+	enablementStages,
+	validateEnablementFaultProgress,
+} from './run.mjs';
 import { EnablementOwner } from './frontend/enablement-owner.mjs';
 import { counter, decode, TRUSTED_CATALOG_ID } from './frontend/enablement-wire.mjs';
 
@@ -115,6 +120,191 @@ test('native counters never pass through JavaScript Number; receiving length is 
 		assert.throws(() => counter(value));
 	}
 	assert.throws(() => decode('{"value":"éé"}', 14));
+});
+
+function faultProgressFixture() {
+	const service = 'c'.repeat(32);
+	const source = { service, revision: '1', providerChoice: true };
+	function owner(document, projects) {
+		const openings = projects.map((project, index) => ({
+			ticket: `${document}-ticket-${index}`,
+			opening: `${document}-opening-${index}`,
+			project,
+		}));
+		const instances = [];
+		function row(componentId, project = null, opening = null) {
+			return {
+				packageId: '@enablement/fixture',
+				componentId,
+				windowId: document,
+				projectId: project,
+				openingId: opening,
+				status: 'inactive',
+				activationId: null,
+				history: { setup: 'not-run', blocked: false },
+				unavailableRequiredPublications: [],
+			};
+		}
+		for (const component of ['provider', 'styles', 'profile']) {
+			instances.push(row(component));
+		}
+		for (const opening of openings) {
+			for (const component of ['required', 'optional', 'editor', 'unreviewed', 'native']) {
+				instances.push(row(component, opening.project, opening.opening));
+			}
+		}
+		return {
+			document,
+			attempts: {},
+			eventFailure: null,
+			observation: {
+				catalog: TRUSTED_CATALOG_ID,
+				source: '0',
+				revision: '1',
+				generation: '1',
+				highwater: '0',
+				entered: false,
+				recorderHealthy: true,
+				planningCurrent: true,
+				openings,
+				instances,
+			},
+		};
+	}
+	const owners = [
+		owner('workspace-a', ['project-1', 'project-2']),
+		owner('workspace-b', ['project-1']),
+	];
+	const expired = { ok: false, error: { code: 'result-expired' } };
+	const stages = [
+		{
+			name: 'receipt-expiry',
+			ok: true,
+			evidence: {
+				original: { action: 'a'.repeat(32), sequence: '1', terminal: true },
+				aged: { action: 'a'.repeat(32), sequence: '1', expiredBy: 'native-receipt-age' },
+				query: expired,
+				duplicate: expired,
+				before: source,
+				after: source,
+				beforeOwners: owners,
+				afterOwners: owners,
+			},
+		},
+		{
+			name: 'full-budgets',
+			ok: true,
+			evidence: {
+				reservation: {
+					totalCap: 32 * 1024 * 1024,
+					ordinaryCap: 32 * 1024 * 1024 - 320 * 1024,
+					retainedBefore: 1024,
+					reserved: 32 * 1024 * 1024 - 320 * 1024 - 1024,
+				},
+				refusal: { ok: false, error: { code: 'encoded-budget' } },
+				renewal: { valid: true, service },
+				before: source,
+				after: source,
+				nextSequenceBefore: '2',
+				nextSequenceAfter: '2',
+			},
+		},
+	];
+	for (const name of [
+		'participant-close-before-cutoff',
+		'participant-close-after-cutoff',
+		'manager-destroyed-after-admission',
+	]) {
+		const before = name === 'participant-close-before-cutoff';
+		const manager = name === 'manager-destroyed-after-admission';
+		const point = before ? 'before-admission' : 'after-admission';
+		const action = 'b'.repeat(32);
+		const review = 'd'.repeat(32);
+		const receipt = {
+			action,
+			sequence: '2',
+			terminal: true,
+			admission: before ? 'not-admitted' : 'admitted',
+			operation: { review },
+			durable: { kind: before ? 'not-admitted' : 'saved' },
+			runtime: { members: { 'workspace-b': { kind: 'departed' } } },
+		};
+		stages.push({
+			name,
+			ok: true,
+			evidence: {
+				closedDocument: manager ? 'manager' : 'workspace-b',
+				closedSession: '5'.repeat(32),
+				replacementSession: '6'.repeat(32),
+				review,
+				confirmation: { review, sequence: '2', consent: true },
+				gate: { point, action, released: false, finished: false, forcedRelease: false },
+				finishedGate: { point, action, released: true, finished: true, forcedRelease: false },
+				heldReceipt: {
+					...receipt,
+					terminal: false,
+					admission: before ? 'preparing' : 'admitted',
+					durable: { kind: 'pending' },
+				},
+				receipt,
+				before: source,
+				after: before ? source : { service, revision: '2', providerChoice: manager },
+				membersAfterClose: manager
+					? [{ document: 'workspace-a' }, { document: 'workspace-b' }]
+					: [{ document: 'workspace-a' }],
+				oldReviewRefusal: manager ? { ok: false, error: { code: 'stale-review' } } : null,
+			},
+		});
+	}
+	return JSON.parse(JSON.stringify({ stages }));
+}
+
+test('native cutoff/expiry/budget evidence is checked without qualifying an incomplete campaign', () => {
+	validateEnablementFaultProgress(faultProgressFixture());
+	const mutations = [
+		(report) => {
+			report.stages[0].evidence.query.ok = true;
+		},
+		(report) => {
+			report.stages[0].evidence.after.revision = '2';
+		},
+		(report) => {
+			report.stages[0].evidence.afterOwners[0].attempts.provider = 1;
+		},
+		(report) => {
+			report.stages[1].evidence.reservation.reserved--;
+		},
+		(report) => {
+			report.stages[1].evidence.renewal.valid = false;
+		},
+		(report) => {
+			report.stages[1].evidence.nextSequenceAfter = '3';
+		},
+		(report) => {
+			report.stages[2].evidence.receipt.admission = 'admitted';
+		},
+		(report) => {
+			report.stages[3].evidence.gate.forcedRelease = true;
+		},
+		(report) => {
+			report.stages[3].evidence.after.revision = '1';
+		},
+		(report) => {
+			report.stages[3].evidence.receipt.runtime.members['workspace-b'].kind = 'reported';
+		},
+		(report) => {
+			report.stages[4].evidence.replacementSession = report.stages[4].evidence.closedSession;
+		},
+		(report) => {
+			report.stages[4].evidence.oldReviewRefusal.ok = true;
+		},
+	];
+	for (const mutate of mutations) {
+		const report = faultProgressFixture();
+		mutate(report);
+		assert.throws(() => validateEnablementFaultProgress(report));
+	}
+	assert.throws(() => parseEnablementReport(output(faultProgressFixture()), runId, 'faults'));
 });
 
 function fixture() {

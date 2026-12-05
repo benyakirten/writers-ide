@@ -650,6 +650,65 @@ fn refresh_cannot_hot_replace_the_fixed_registration_population() {
     });
 }
 #[test]
+fn retirement_ack_requires_a_new_generation_before_preparation_can_resume() {
+    run(async {
+        let f = Fixture::start().await;
+        let (session, attachment) = f.member("w", false);
+        f.broker.lock().dirty = false;
+        let challenge = random_marker();
+        {
+            let mut state = f.broker.lock();
+            let member = state.members.get_mut("w").unwrap();
+            member.sync_challenge = Some(challenge.clone());
+            member.sync_expected = member.synchronized;
+        }
+        f.observe("w", &session, &attachment, 2);
+        let before_ack = f.observation("w", 2);
+        f.broker
+            .participant(
+                "w",
+                &session,
+                Operation::RetireAck {
+                    attachment: attachment.clone(),
+                    challenge,
+                    highwater: "0".into(),
+                },
+            )
+            .unwrap();
+        {
+            let state = f.broker.lock();
+            let member = &state.members["w"];
+            assert!(member.refresh_required);
+            assert_eq!(member.retirement_generation, Some(2));
+            assert!(!member.available);
+        }
+        assert_eq!(
+            f.broker
+                .participant(
+                    "w",
+                    &session,
+                    Operation::Observe {
+                        attachment: attachment.clone(),
+                        observation: before_ack
+                    }
+                )
+                .unwrap_err()["code"],
+            "stale-observation"
+        );
+        assert!(!f.broker.lock().members["w"].available);
+        f.observe("w", &session, &attachment, 3);
+        {
+            let state = f.broker.lock();
+            let member = &state.members["w"];
+            assert!(!member.refresh_required);
+            assert_eq!(member.retirement_generation, None);
+            assert!(member.available);
+        }
+        f.stop().await;
+    });
+}
+
+#[test]
 fn full_ordinary_budget_preserves_renewal_and_stop_capacity() {
     run(async {
         let f = Fixture::start().await;
