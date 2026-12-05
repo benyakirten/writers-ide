@@ -144,6 +144,65 @@ struct BackgroundExit {
     observer: Option<crate::plugin_registry::ServiceValidityObserver>,
     normal: bool,
 }
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatcherPhase {
+    BeforeNotification,
+    BeforeNotificationPoll,
+}
+
+async fn watch_validity(
+    mut watcher_exit: BackgroundExit,
+    wake: Arc<Notify>,
+    #[cfg(test)] mut phase: impl FnMut(WatcherPhase),
+) {
+    enum WaitResult {
+        Finished,
+        Woken,
+    }
+    {
+        let invalidated = watcher_exit
+            .observer
+            .as_mut()
+            .expect("watcher observer")
+            .invalidated();
+        tokio::pin!(invalidated);
+        loop {
+            #[cfg(test)]
+            phase(WatcherPhase::BeforeNotification);
+            // Arm before inspecting state so broadcasts cannot fall between a
+            // stale condition check and creation of the next notification.
+            let notified = wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let result = std::future::poll_fn(|cx| {
+                use std::{future::Future, task::Poll};
+                let Some(broker) = watcher_exit.broker.upgrade() else {
+                    return Poll::Ready(WaitResult::Finished);
+                };
+                let stopping = broker.lock().stopping;
+                if stopping {
+                    return Poll::Ready(WaitResult::Finished);
+                }
+                if invalidated.as_mut().poll(cx).is_ready() {
+                    broker.invalidate("service-retired");
+                    return Poll::Ready(WaitResult::Finished);
+                }
+                #[cfg(test)]
+                phase(WatcherPhase::BeforeNotificationPoll);
+                notified.as_mut().poll(cx).map(|()| WaitResult::Woken)
+            })
+            .await;
+            match result {
+                WaitResult::Finished => break,
+                WaitResult::Woken => continue,
+            }
+        }
+    }
+    watcher_exit.normal = true;
+    drop(watcher_exit);
+}
+
 impl BackgroundExit {
     fn new(
         broker: &Arc<EnablementBroker>,
@@ -288,42 +347,14 @@ impl EnablementBroker {
             scheduler_exit.normal = true;
             drop(scheduler_exit);
         });
-        let mut watcher_exit = BackgroundExit::new(&broker, true, Some(observer));
+        let watcher_exit = BackgroundExit::new(&broker, true, Some(observer));
         let wake = broker.changed.clone();
-        tokio::spawn(async move {
-            {
-                let invalidated = watcher_exit
-                    .observer
-                    .as_mut()
-                    .expect("watcher observer")
-                    .invalidated();
-                tokio::pin!(invalidated);
-                let notified = wake.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                std::future::poll_fn(|cx| {
-                    use std::{future::Future, task::Poll};
-                    let _ = notified.as_mut().poll(cx);
-                    let Some(broker) = watcher_exit.broker.upgrade() else {
-                        return Poll::Ready(());
-                    };
-                    let stopping = broker.lock().stopping;
-                    if stopping {
-                        return Poll::Ready(());
-                    }
-                    if invalidated.as_mut().poll(cx).is_ready() {
-                        broker.invalidate("service-retired");
-                        return Poll::Ready(());
-                    }
-                    notified.set(wake.notified());
-                    let _ = notified.as_mut().poll(cx);
-                    Poll::Pending
-                })
-                .await;
-            }
-            watcher_exit.normal = true;
-            drop(watcher_exit);
-        });
+        tokio::spawn(watch_validity(
+            watcher_exit,
+            wake,
+            #[cfg(test)]
+            |_| {},
+        ));
         Ok(broker)
     }
     fn lock(&self) -> MutexGuard<'_, BrokerState> {

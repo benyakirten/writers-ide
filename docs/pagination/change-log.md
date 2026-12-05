@@ -6,7 +6,13 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-None.
+### `bh/create-plugin-enablement-layer` — Browser replacement setup
+
+**Status: In progress / unmerged.** No PR identity is known. The owner reported macOS and Ubuntu WebKit failing before document replacement because the Plugins launcher lost focus after browser selection was cleared.
+
+The replacement regression now clears selection and waits for `selectionchange` before focusing the launcher. It establishes launcher focus and an empty browser selection together. Only this precondition setup may repeat if pending editor work changes those facts. Document replacement, typing, formatting, undo and their assertions are not retried. Existing focus, text, caret, page-fit and final page-count assertions remain. Production editor and pagination behavior are unchanged.
+
+The exact reported focus failure has not reproduced locally. Before this change, 40 focused WebKit pagination-selection cases passed. A broader 96-case WebKit smoke run passed 95 cases but exposed a separate timeout in `selectWithKeyboard` during the provider-cascade test. This setup correction does not claim to fix that separate intermittent selection wait. After the change, **80 repeated Chromium/WebKit pagination-selection cases** passed with `CI=true`, two workers and no test retries. The complete **24-case Chromium/WebKit smoke suite** also passed with the same worker count. Repository lint and `git diff --check` passed. These macOS-local results do not establish a new Ubuntu CI pass, and the exact reported focus failure remains unreproduced locally. Related native enablement work and owner-reported passing application-integration tests are recorded separately in the [plugin entry](../plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
 
 ## Merged PRs
 

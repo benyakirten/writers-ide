@@ -7,6 +7,8 @@ use std::future::Future;
 mod campaign_faults;
 #[path = "enablement_broker_review_tests.rs"]
 mod review;
+#[path = "enablement_broker_watcher_tests.rs"]
+mod watcher;
 
 fn run(future: impl Future<Output = ()> + Send + 'static) {
     let (send, receive) = std::sync::mpsc::channel();
