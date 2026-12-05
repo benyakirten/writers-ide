@@ -20,7 +20,42 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex, MutexGuard},
 };
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::{oneshot, Notify};
+
+pub(crate) type SettingsWriteFuture =
+    Pin<Box<dyn Future<Output = Result<CommandResourceSettingsSnapshot>> + Send>>;
+pub(crate) type SettingsWriteExecutor = Arc<
+    dyn Fn(CommandResourceRevision, CommandResourceSettings) -> SettingsWriteFuture + Send + Sync,
+>;
+
+/// Keep this minting capability inside the exclusive native write owner.
+#[derive(Clone)]
+pub(crate) struct SettingsWriteAuthority(Arc<()>);
+impl SettingsWriteAuthority {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(()))
+    }
+    pub(crate) fn permit(&self) -> SettingsWritePermit {
+        SettingsWritePermit {
+            authority: self.0.clone(),
+            used: AtomicBool::new(false),
+        }
+    }
+}
+/// Non-cloneable, association-bound and consumed before asynchronous execution.
+pub(crate) struct SettingsWritePermit {
+    authority: Arc<()>,
+    used: AtomicBool,
+}
+struct GuardedWriter {
+    authority: SettingsWriteAuthority,
+    execute: SettingsWriteExecutor,
+}
 
 /// Identity is compared by allocation, not persisted revision or settings values.
 #[derive(Clone, Debug)]
@@ -83,6 +118,7 @@ struct State {
 }
 struct Shared {
     registry: RegistryHandle,
+    writer: Option<GuardedWriter>,
     max_operations: usize,
     max_subscribers: usize,
     state: Mutex<State>,
@@ -284,6 +320,29 @@ impl SettingsOwner {
         max_operations: usize,
         max_subscribers: usize,
     ) -> Result<Self> {
+        Self::start_inner(registry, max_operations, max_subscribers, None).await
+    }
+    pub(crate) async fn start_guarded(
+        registry: RegistryHandle,
+        max_operations: usize,
+        max_subscribers: usize,
+        authority: SettingsWriteAuthority,
+        execute: SettingsWriteExecutor,
+    ) -> Result<Self> {
+        Self::start_inner(
+            registry,
+            max_operations,
+            max_subscribers,
+            Some(GuardedWriter { authority, execute }),
+        )
+        .await
+    }
+    async fn start_inner(
+        registry: RegistryHandle,
+        max_operations: usize,
+        max_subscribers: usize,
+        writer: Option<GuardedWriter>,
+    ) -> Result<Self> {
         if max_operations == 0 || max_subscribers == 0 {
             return Err(RegistryError::InvalidInput(
                 "settings capacities must be positive".into(),
@@ -293,6 +352,7 @@ impl SettingsOwner {
         let saved = registry.read_command_resource_settings().await?;
         let shared = Arc::new(Shared {
             registry,
+            writer,
             max_operations,
             max_subscribers,
             state: Mutex::new(State {
@@ -350,6 +410,36 @@ impl Drop for SettingsOwner {
     }
 }
 impl SettingsOperations {
+    pub(crate) fn guarded_by(&self, authority: &SettingsWriteAuthority) -> bool {
+        self.shared
+            .writer
+            .as_ref()
+            .is_some_and(|writer| Arc::ptr_eq(&writer.authority.0, &authority.0))
+    }
+    /// Construction-time proof binding the settings reader to an exact registry
+    /// service. Equal persisted revisions do not establish that association.
+    pub(crate) async fn guarded_registry_stamp(
+        &self,
+        authority: &SettingsWriteAuthority,
+    ) -> Result<super::EnablementStamp> {
+        if !self.guarded_by(authority) {
+            return Err(RegistryError::InvalidInput(
+                "broker write authority mismatch".into(),
+            ));
+        }
+        let slot = self.shared.reserve()?;
+        let shared = self.shared.clone();
+        let (send, receive) = oneshot::channel();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let result = shared.registry.read_enablement().await;
+            if let Err(error) = &result {
+                shared.read_failure(error);
+            }
+            let _ = send.send(result.map(|snapshot| snapshot.stamp));
+        });
+        receive.await.unwrap_or_else(|_| Err(closed()))
+    }
     pub(crate) async fn read(&self) -> Result<Arc<SettingsSnapshot>> {
         let slot = self.shared.reserve()?;
         let shared = self.shared.clone();
@@ -377,15 +467,47 @@ impl SettingsOperations {
         expected_revision: CommandResourceRevision,
         settings: CommandResourceSettings,
     ) -> Result<SaveOutcome> {
+        self.save_inner(expected_revision, settings, None).await
+    }
+    pub(crate) async fn save_permitted(
+        &self,
+        expected_revision: CommandResourceRevision,
+        settings: CommandResourceSettings,
+        permit: SettingsWritePermit,
+    ) -> Result<SaveOutcome> {
+        self.save_inner(expected_revision, settings, Some(permit))
+            .await
+    }
+    async fn save_inner(
+        &self,
+        expected_revision: CommandResourceRevision,
+        settings: CommandResourceSettings,
+        permit: Option<SettingsWritePermit>,
+    ) -> Result<SaveOutcome> {
+        match (&self.shared.writer, permit) {
+            (Some(writer), Some(permit))
+                if Arc::ptr_eq(&writer.authority.0, &permit.authority)
+                    && !permit.used.swap(true, Ordering::AcqRel) => {}
+            (None, None) => {}
+            _ => {
+                return Err(RegistryError::InvalidInput(
+                    "broker write permit required".into(),
+                ))
+            }
+        }
         let slot = self.shared.reserve()?;
         let shared = self.shared.clone();
         let (send, receive) = oneshot::channel();
         tokio::spawn(async move {
             let _slot = slot;
-            let result = shared
-                .registry
-                .set_command_resource_settings(expected_revision, settings)
-                .await;
+            let result = if let Some(writer) = &shared.writer {
+                (writer.execute)(expected_revision, settings).await
+            } else {
+                shared
+                    .registry
+                    .set_command_resource_settings(expected_revision, settings)
+                    .await
+            };
             let outcome = match result {
                 Ok(saved) => {
                     let snapshot = shared.snapshot(saved);
@@ -436,7 +558,7 @@ impl SettingsOperations {
             let _ = send.send(outcome);
         });
         receive.await.unwrap_or_else(|_| {
-            Err(RegistryError::OutcomeUnknown(
+            Err(RegistryError::completion_unknown(
                 "settings completion lost; controlled recovery required".into(),
             ))
         })

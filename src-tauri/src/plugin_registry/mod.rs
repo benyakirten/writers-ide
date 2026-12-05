@@ -25,7 +25,7 @@ mod worker;
 #[allow(unused_imports)]
 pub(crate) use self::{
     bootstrap::{BootstrapFailure, SelectedRegistry, SelectedRegistryOpening},
-    error::{RegistryError, Result},
+    error::{OutcomeUncertainty, RegistryError, Result},
     location::{LocationAcquireError, LocationLease},
     model::*,
     preparation::*,

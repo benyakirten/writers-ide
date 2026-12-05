@@ -253,7 +253,7 @@ fn external_recovery_errors_invalid_requests_and_known_failures_are_nonfatal() {
     ));
     for error in [
         RegistryError::RecoveryRequired("request-only evidence".into()),
-        RegistryError::OutcomeUnknown("lost completion is not transaction evidence".into()),
+        RegistryError::completion_unknown("lost completion is not transaction evidence".into()),
         RegistryError::Conflict("known".into()),
         RegistryError::InvalidInput("known".into()),
         RegistryError::LimitExceeded("known".into()),

@@ -3,6 +3,10 @@ import { defaults, field, fields } from './wire.mjs';
 import { boot, button, element, invoke, report, start, status } from './ui.mjs';
 
 boot(async () => {
+	if (globalThis.__ENABLEMENT_FIXTURE__) {
+		const mode = await import('./enablement-manager.mjs');
+		return mode.run();
+	}
 	const identity = await start('manager');
 	element('h1', 'Resource limits');
 	element(

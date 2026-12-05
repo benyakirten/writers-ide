@@ -21,6 +21,516 @@ import {
 	requireAvailableEnvironment,
 } from './platform.mjs';
 
+export const enablementStages = Object.freeze({
+	normal: Object.freeze([
+		'role-separation',
+		'selected-catalog-provenance',
+		'native-review-save',
+		'per-owner-application',
+		'controlled-reopen-persistence',
+		'default-override-inheritance',
+		'required-provider-cascade',
+		'optional-provider-return',
+		'exact-instance-retry',
+		'retry-policy',
+		'content-undo-placement-preserved',
+		'healthy-activations-unchanged',
+		'awaited-broker-settings-registry-cleanup',
+	]),
+	faults: Object.freeze([
+		'unattached-member',
+		'frozen-member',
+		'preparation-expiry',
+		'source-aba',
+		'live-aba',
+		'resource-noop-invalidation',
+		'manager-destroyed-after-admission',
+		'participant-close-before-cutoff',
+		'participant-close-after-cutoff',
+		'late-ack',
+		'duplicate-confirmation',
+		'duplicate-delivery',
+		'lost-terminal-setup-history',
+		'transaction-uncertainty',
+		'receipt-expiry',
+		'full-budgets',
+		'shutdown-replacement',
+		'awaited-broker-settings-registry-cleanup',
+	]),
+});
+export function enablementSelector(args) {
+	if (args.length === 0) {
+		return null;
+	}
+	if (args.length !== 1 || !/^--enablement=(normal|faults)$/.test(args[0])) {
+		throw new Error(
+			'Use no arguments for the existing campaigns, or exactly --enablement=normal|faults',
+		);
+	}
+	return args[0].slice('--enablement='.length);
+}
+export function parseEnablementReport(output, runId, scenario) {
+	if (!Object.hasOwn(enablementStages, scenario)) {
+		throw new Error('Unknown enablement scenario');
+	}
+	const lines = output
+		.split(/\r?\n/)
+		.filter((line) => line.startsWith('APPLICATION_INTEGRATION_RESULT '));
+	if (lines.length !== 1) {
+		throw new Error('Exactly one enablement report required');
+	}
+	const raw = lines[0].slice('APPLICATION_INTEGRATION_RESULT '.length);
+	if (Buffer.byteLength(raw, 'utf8') > 1024 * 1024) {
+		throw new Error('Enablement report exceeds 1 MiB');
+	}
+	const report = JSON.parse(raw);
+	if (
+		report.version !== 1 ||
+		report.campaign !== 'enablement' ||
+		report.scenario !== scenario ||
+		report.runId !== runId ||
+		report.ok !== true ||
+		report.cleanupComplete !== true
+	) {
+		throw new Error(
+			`Invalid or incomplete enablement report: ${report.error ?? 'identity/outcome mismatch'}`,
+		);
+	}
+	if (
+		report.verifiedExecutableDelivery !== false ||
+		report.trustedStaticCallbacks !== true ||
+		report.catalogId !==
+			'application-integration-enablement-b2-v1:1718103934b71d42ffb58ceff53f4252083911e4a6f27906b148c01d2234ee31'
+	) {
+		throw new Error('Missing exact catalog provenance/disclosure');
+	}
+	if (!Array.isArray(report.stages) || report.stages.length !== enablementStages[scenario].length) {
+		throw new Error('Incomplete enablement stage set');
+	}
+	const names = new Set();
+	for (const stage of report.stages) {
+		if (
+			!enablementStages[scenario].includes(stage.name) ||
+			names.has(stage.name) ||
+			stage.ok !== true ||
+			!stage.evidence ||
+			typeof stage.evidence !== 'object' ||
+			Array.isArray(stage.evidence) ||
+			Object.keys(stage.evidence).length === 0
+		) {
+			throw new Error('Missing, duplicate or unproved enablement stage');
+		}
+		names.add(stage.name);
+	}
+	// A stage label or frontend boolean cannot stand in for actual retained native observations.
+	if (
+		!Array.isArray(report.observations) ||
+		report.observations.length !== 4 ||
+		new Set(report.observations.map((row) => row.document)).size !== 4 ||
+		!['manager', 'workspace-a', 'workspace-b', 'probe'].every((label) =>
+			report.observations.some(
+				(row) =>
+					row.document === label &&
+					Array.isArray(row.cases) &&
+					row.cases.length > 0 &&
+					row.cases.every((entry) => entry.ok === true),
+			),
+		)
+	) {
+		throw new Error('Missing actual role observations');
+	}
+	if (scenario === 'faults') {
+		throw new Error('Enablement fault evidence remains incomplete; PASS is disabled');
+	}
+	validateEnablementNormal(report);
+	return report;
+}
+
+function enablementProof(condition, message) {
+	if (!condition) {
+		throw new Error(`Invalid enablement evidence: ${message}`);
+	}
+}
+function canonicalCounter(value) {
+	return (
+		typeof value === 'string' &&
+		/^(0|[1-9][0-9]*)$/.test(value) &&
+		BigInt(value) <= 9223372036854775807n
+	);
+}
+function enablementOwners(owners) {
+	enablementProof(Array.isArray(owners) && owners.length === 2, 'two exact owners required');
+	const names = owners.map((owner) => owner.document).sort();
+	enablementProof(sameJson(names, ['workspace-a', 'workspace-b']), 'owner identities');
+	for (const owner of owners) {
+		const observation = owner.observation;
+		enablementProof(
+			observation?.catalog ===
+				'application-integration-enablement-b2-v1:1718103934b71d42ffb58ceff53f4252083911e4a6f27906b148c01d2234ee31' &&
+				canonicalCounter(observation.source) &&
+				canonicalCounter(observation.revision) &&
+				canonicalCounter(observation.generation) &&
+				canonicalCounter(observation.highwater),
+			'owner source provenance',
+		);
+		enablementProof(
+			observation.planningCurrent === true &&
+				observation.recorderHealthy === true &&
+				observation.entered === false &&
+				owner.eventFailure === null,
+			'owner health',
+		);
+		enablementProof(
+			Array.isArray(observation.openings) &&
+				observation.openings.length === (owner.document === 'workspace-a' ? 2 : 1),
+			'complete opening population',
+		);
+		enablementProof(
+			Array.isArray(observation.instances) &&
+				observation.instances.length === (owner.document === 'workspace-a' ? 13 : 8),
+			'complete instance population',
+		);
+		for (const row of observation.instances) {
+			enablementProof(
+				row.windowId === owner.document &&
+					row.packageId === '@enablement/fixture' &&
+					['active', 'inactive', 'failed'].includes(row.status) &&
+					Array.isArray(row.unavailableRequiredPublications) &&
+					typeof row.history?.blocked === 'boolean' &&
+					['not-run', 'succeeded', 'failed'].includes(row.history.setup),
+				'complete instance observation',
+			);
+			enablementProof(
+				row.status === 'active'
+					? typeof row.activationId === 'string' && row.history.setup === 'succeeded'
+					: row.activationId === null,
+				'activation/history consistency',
+			);
+		}
+	}
+	return owners.flatMap((owner) => owner.observation.instances);
+}
+function enablementIds(owners, component) {
+	return enablementOwners(owners)
+		.filter((row) => row.componentId === component)
+		.map((row) => row.activationId);
+}
+function enablementAction(action, durable) {
+	const receipt = action?.receipt;
+	enablementProof(
+		receipt?.admission === 'admitted' &&
+			receipt.terminal === true &&
+			receipt.durable?.kind === durable &&
+			/^[a-f0-9]{32}$/.test(receipt.action) &&
+			canonicalCounter(receipt.sequence),
+		'native-owned terminal receipt',
+	);
+	enablementProof(
+		action.confirmation?.review === action.review?.review &&
+			action.confirmation?.sequence === receipt.sequence &&
+			action.confirmation?.consent === true &&
+			/^[a-f0-9]{32}$/.test(action.review?.review),
+		'review/confirmation binding',
+	);
+	enablementProof(
+		Array.isArray(action.review.plan?.instances) &&
+			Array.isArray(action.review.plan?.starts) &&
+			Array.isArray(action.review.plan?.stops) &&
+			Array.isArray(action.review.plan?.changes),
+		'retained native plan',
+	);
+	for (const document of ['workspace-a', 'workspace-b']) {
+		const result = receipt.runtime?.members?.[document];
+		const expected = action.review.plan.instances.filter((row) => row.windowId === document);
+		enablementProof(
+			result?.kind === 'reported' &&
+				result.report?.complete === true &&
+				result.report.instances?.length === expected.length,
+			'separate exact per-owner application report',
+		);
+		const keys = (rows) =>
+			rows
+				.map((row) =>
+					JSON.stringify([
+						row.packageId,
+						row.componentId,
+						row.projectId,
+						row.windowId,
+						row.openingId,
+					]),
+				)
+				.sort();
+		enablementProof(
+			sameJson(keys(result.report.instances), keys(expected)),
+			'exact applied instance set',
+		);
+	}
+	enablementProof(
+		action.durableObserved?.durable?.kind === durable,
+		'configuration outcome separately observed',
+	);
+}
+function validateEnablementNormal(report) {
+	const stages = Object.fromEntries(report.stages.map((stage) => [stage.name, stage.evidence]));
+	const roles = stages['role-separation'];
+	enablementProof(
+		Array.isArray(roles.roles) &&
+			roles.roles.length === 4 &&
+			new Set(roles.roles.map((row) => row.session)).size === 4 &&
+			roles.roles.every((row) => row.handshaken === true && /^[a-f0-9]{32}$/.test(row.session)),
+		'native document lifetimes',
+	);
+	enablementProof(
+		roles.probe?.cases?.length === 3 &&
+			roles.probe.cases.every(
+				(row) => row.ok === true && row.name.startsWith('enablement-probe-denied-'),
+			),
+		'actual probe denials',
+	);
+	const initial = stages['selected-catalog-provenance'].initial;
+	enablementProof(
+		initial?.catalogId === report.catalogId &&
+			initial.base?.catalog?.components?.length === 8 &&
+			initial.base.projects?.length === 3 &&
+			initial.base.artifacts?.length === 1,
+		'complete selected catalog',
+	);
+	const artifact = initial.base.artifacts[0];
+	enablementProof(
+		artifact.packageId === '@enablement/fixture' &&
+			artifact.artifactId === 'b2'.repeat(16) &&
+			artifact.version === '1.0.0' &&
+			/^[a-f0-9]{64}$/.test(artifact.fingerprint),
+		'exact selected artifact',
+	);
+	const boot = enablementOwners(stages['per-owner-application'].owners);
+	enablementProof(
+		boot.filter((row) => row.status === 'active').length === 10,
+		'real initial activation population',
+	);
+	const saved = stages['native-review-save'].action;
+	enablementAction(saved, 'saved');
+	const noOp = stages['native-review-save'].noOpAction;
+	enablementAction(noOp, 'saved');
+	enablementProof(
+		noOp.review.plan.changes.length === 0 &&
+			noOp.review.plan.starts.length === 0 &&
+			noOp.review.plan.stops.length === 0 &&
+			canonicalCounter(initial.revision) &&
+			canonicalCounter(noOp.receipt.durable.revision) &&
+			BigInt(noOp.receipt.durable.revision) === BigInt(initial.revision) + 1n,
+		'semantic no-op uses one actual stamped native write',
+	);
+	enablementProof(saved.review.plan.requiresConsent === true, 'cascade consent');
+	const cascade = stages['required-provider-cascade'];
+	enablementAction(cascade.action, 'saved');
+	enablementProof(
+		cascade.action.receipt.action === saved.receipt.action &&
+			cascade.action.review.plan.stops.length === 4,
+		'retained cascade action',
+	);
+	const stopped = enablementOwners(cascade.owners);
+	enablementProof(
+		stopped
+			.filter((row) => ['provider', 'required'].includes(row.componentId))
+			.every((row) => row.status !== 'active'),
+		'required consumer cascade',
+	);
+	const optional = stages['optional-provider-return'];
+	enablementAction(optional.action, 'saved');
+	enablementProof(
+		sameJson(
+			enablementIds(optional.before, 'optional'),
+			enablementIds(optional.disabled, 'optional'),
+		) &&
+			sameJson(
+				enablementIds(optional.before, 'optional'),
+				enablementIds(optional.returned, 'optional'),
+			),
+		'optional activation preservation',
+	);
+	const returned = optional.returned.flatMap((owner) => owner.optional);
+	enablementProof(
+		returned.length === 3 && returned.every((row) => typeof row.value === 'string'),
+		'real optional-provider return',
+	);
+	const inheritance = stages['default-override-inheritance'];
+	enablementAction(inheritance.overrideAction, 'saved');
+	enablementAction(inheritance.inheritAction, 'saved');
+	const overridden = enablementOwners(inheritance.overridden).filter(
+		(row) => row.componentId === 'editor',
+	);
+	enablementProof(
+		overridden
+			.filter((row) => row.projectId === 'project-1')
+			.every((row) => row.status === 'inactive') &&
+			overridden
+				.filter((row) => row.projectId === 'project-2')
+				.every((row) => row.status === 'active'),
+		'project override scope',
+	);
+	const preservation = stages['content-undo-placement-preserved'];
+	enablementOwners(preservation.before);
+	enablementOwners(preservation.after);
+	enablementProof(
+		sameJson(
+			preservation.before.map((owner) => owner.documents),
+			preservation.after.map((owner) => owner.documents),
+		) &&
+			sameJson(
+				preservation.before.map((owner) => owner.placements),
+				preservation.after.map((owner) => owner.placements),
+			),
+		'document/selection/placement preservation',
+	);
+	enablementProof(
+		preservation.before.every(
+			(owner) =>
+				owner.toolbarLayout?.ids?.length > 0 &&
+				owner.toolbarLayout.sizes.every((row) => row.horizontal === 1 && row.vertical === 2),
+		) &&
+			sameJson(
+				preservation.before.map((owner) => owner.toolbarLayout),
+				preservation.disabled.map((owner) => owner.toolbarLayout),
+			) &&
+			sameJson(
+				preservation.before.map((owner) => owner.toolbarLayout),
+				preservation.after.map((owner) => owner.toolbarLayout),
+			),
+		'real retained bar order, geometry and disabled costs',
+	);
+	enablementProof(
+		preservation.before.every((owner) => owner.placements.length > 0 && owner.documents.length > 0),
+		'real documents and contribution placements',
+	);
+	enablementProof(
+		Array.isArray(preservation.undo) &&
+			preservation.undo.length === 2 &&
+			preservation.undo.flat().length === 3 &&
+			preservation.undo
+				.flat()
+				.every(
+					(row) =>
+						row.undone === true &&
+						row.redone === true &&
+						sameJson(row.before, row.after) &&
+						!sameJson(row.before, row.withoutMark),
+				),
+		'real ProseMirror undo/redo',
+	);
+	const retry = stages['exact-instance-retry'];
+	enablementAction(retry.failedAction, 'saved');
+	enablementAction(retry.recheck, 'not-needed');
+	enablementAction(retry.retry, 'not-needed');
+	const failed = enablementOwners(retry.stillFailed).find(
+		(row) => row.windowId === 'workspace-a' && row.componentId === 'provider',
+	);
+	enablementProof(
+		failed?.status === 'failed' && failed.history.setup === 'failed',
+		'no automatic setup-exception retry',
+	);
+	const afterRetry = enablementOwners(retry.retried).find(
+		(row) => row.windowId === 'workspace-a' && row.componentId === 'provider',
+	);
+	enablementProof(
+		afterRetry?.status === 'active' &&
+			retry.retry.review.plan.request.kind === 'retry' &&
+			retry.retry.review.plan.request.instance.windowId === 'workspace-a',
+		'exact Retry target',
+	);
+	const failedOwner = retry.failed.find((owner) => owner.document === 'workspace-a');
+	const beforeRetryOwner = retry.stillFailed.find((owner) => owner.document === 'workspace-a');
+	const afterRetryOwner = retry.retried.find((owner) => owner.document === 'workspace-a');
+	const failedAttempts = failedOwner?.attempts?.['provider:application'];
+	const afterAttempts = afterRetryOwner?.attempts?.['provider:application'];
+	enablementProof(
+		Number.isSafeInteger(failedAttempts) &&
+			failedAttempts === beforeRetryOwner?.attempts?.['provider:application'] &&
+			afterAttempts === failedAttempts + 1,
+		'one exact Retry callback and no automatic setup-exception retry',
+	);
+	const healthyBefore = enablementOwners(retry.failed).find(
+		(row) => row.windowId === 'workspace-b' && row.componentId === 'provider',
+	);
+	const healthyAfter = enablementOwners(retry.retried).find(
+		(row) => row.windowId === 'workspace-b' && row.componentId === 'provider',
+	);
+	enablementProof(
+		healthyBefore?.status === 'active' && healthyBefore.activationId === healthyAfter?.activationId,
+		'healthy provider sibling not retried',
+	);
+	const healthy = stages['healthy-activations-unchanged'];
+	enablementProof(
+		sameJson(enablementIds(healthy.before, 'optional'), enablementIds(healthy.after, 'optional')),
+		'unrelated healthy activations',
+	);
+	const policy = stages['retry-policy'];
+	for (const action of [policy.manual, policy.automatic, policy.manualAgain]) {
+		enablementAction(action, 'saved');
+	}
+	enablementProof(
+		policy.manual.review.policy === 'manual' &&
+			policy.automatic.review.policy === 'automatic' &&
+			policy.manualAgain.review.policy === 'manual',
+		'policy sequence',
+	);
+	for (const action of [policy.manualRecheck, policy.providerRetry, policy.consumerRetry]) {
+		enablementAction(action, 'not-needed');
+		enablementProof(
+			action.receipt.durable.revision === policy.manual.receipt.durable.revision &&
+				action.review.plan.changes.length === 0,
+			'Retry/recheck does not write choices',
+		);
+	}
+	const manualRows = enablementOwners(policy.manualBlocked);
+	const providerRows = enablementOwners(policy.providerReturned);
+	const oneRows = enablementOwners(policy.oneReturned);
+	const autoRows = enablementOwners(policy.automaticallyReturned);
+	enablementProof(
+		policy.prerequisiteLost?.observation?.planningCurrent === false &&
+			manualRows
+				.filter(
+					(row) =>
+						row.windowId === 'workspace-a' && ['provider', 'required'].includes(row.componentId),
+				)
+				.every((row) => row.status !== 'active' && row.history.blocked === true),
+		'Manual preserves genuine safety-stop blockage',
+	);
+	enablementProof(
+		providerRows
+			.filter((row) => row.windowId === 'workspace-a' && row.componentId === 'required')
+			.every((row) => row.status !== 'active') &&
+			oneRows.filter(
+				(row) =>
+					row.windowId === 'workspace-a' &&
+					row.componentId === 'required' &&
+					row.status === 'active',
+			).length === 1 &&
+			autoRows
+				.filter((row) => row.componentId === 'required' && row.projectId !== 'project-2')
+				.every((row) => row.status === 'active'),
+		'Manual exact Retry and distinct Automatic return',
+	);
+	const reopened = stages['controlled-reopen-persistence'];
+	enablementProof(
+		reopened.freshRegistryDrained === true &&
+			canonicalCounter(reopened.before?.revision) &&
+			reopened.reopened?.source?.revision === reopened.before.revision &&
+			reopened.reopened.retryPolicy === reopened.before.retryPolicy &&
+			sameJson(reopened.before.applications, reopened.reopened.applications) &&
+			sameJson(reopened.before.overrides, reopened.reopened.overrides),
+		'closed/reopened durable facts',
+	);
+	const cleanup = stages['awaited-broker-settings-registry-cleanup'];
+	enablementProof(
+		cleanup.brokerDrained === true &&
+			cleanup.settingsDrained === true &&
+			cleanup.attachmentSchedulerJoined === true &&
+			cleanup.registryClosed === true,
+		'awaited ordered native cleanup',
+	);
+}
+
 const root = fileURLToPath(new URL('.', import.meta.url));
 const defaultTarget = path.join(root, 'src-tauri/target');
 let launcherSnapshot;
@@ -658,9 +1168,7 @@ export async function verifyOwnership(parent, runId) {
 }
 
 async function main() {
-	if (process.argv.length !== 2) {
-		throw new Error('Run the packaged fixture without arguments');
-	}
+	const enablementScenario = enablementSelector(process.argv.slice(2));
 	const target = defaultTarget;
 	const invocation = randomBytes(16).toString('hex');
 	const reports = path.join(root, 'reports', invocation);
@@ -785,15 +1293,17 @@ async function main() {
 		result.seedSha256 = createHash('sha256')
 			.update(await readFile(seedExecutable))
 			.digest('hex');
-		const campaigns = [
-			...['strict-baseline', 'requester-denial'].map((policy) => ({ name: policy, policy })),
-			...shutdownScenarios.map((scenario) => ({ name: `shutdown-${scenario}`, scenario })),
-			...upgradeScenarios.map((upgradeScenario) => ({
-				name: `upgrade-${upgradeScenario}`,
-				upgradeScenario,
-			})),
-		];
-		for (const { name, policy, scenario, upgradeScenario } of campaigns) {
+		const campaigns = enablementScenario
+			? [{ name: `enablement-${enablementScenario}`, enablement: enablementScenario }]
+			: [
+					...['strict-baseline', 'requester-denial'].map((policy) => ({ name: policy, policy })),
+					...shutdownScenarios.map((scenario) => ({ name: `shutdown-${scenario}`, scenario })),
+					...upgradeScenarios.map((upgradeScenario) => ({
+						name: `upgrade-${upgradeScenario}`,
+						upgradeScenario,
+					})),
+				];
+		for (const { name, policy, scenario, upgradeScenario, enablement } of campaigns) {
 			const runId = randomBytes(16).toString('hex');
 			const runDirectory = path.join(reports, name);
 			await mkdir(path.join(runDirectory, 'scratch'), { recursive: true });
@@ -803,11 +1313,13 @@ async function main() {
 			});
 			const run = {
 				runId,
-				...(upgradeScenario
-					? { upgradeScenario, expectedRefusal: !upgradeReady(upgradeScenario) }
-					: scenario
-						? { scenario, expectedForcedExit: scenario === 'force' }
-						: { policy }),
+				...(enablement
+					? { campaign: 'enablement', scenario: enablement }
+					: upgradeScenario
+						? { upgradeScenario, expectedRefusal: !upgradeReady(upgradeScenario) }
+						: scenario
+							? { scenario, expectedForcedExit: scenario === 'force' }
+							: { policy }),
 				ok: false,
 				scratchRetained: true,
 			};
@@ -829,7 +1341,13 @@ async function main() {
 					run.ok = true;
 					continue;
 				}
-				const args = ['--parent', nativeParentPath(parent), '--run-id', runId];
+				const args = [
+					'--parent',
+					nativeParentPath(parent),
+					'--run-id',
+					runId,
+					...(enablement ? [`--enablement=${enablement}`] : []),
+				];
 				const seedOutput = await execute(seedExecutable, args, {
 					cwd: root,
 					env,
@@ -848,7 +1366,8 @@ async function main() {
 					seed.schema !== 3 ||
 					seed.closed !== true ||
 					seed.preseeded !== true ||
-					seed.publicationAttempted !== false
+					seed.publicationAttempted !== false ||
+					(enablement && (seed.campaign !== 'enablement' || seed.scenario !== enablement))
 				) {
 					throw new Error('Invalid preseeded-input evidence');
 				}
@@ -863,16 +1382,24 @@ async function main() {
 						cwd: root,
 						env,
 						timeout: 120_000,
+						...(enablement ? { budget: 2 * 1024 * 1024 } : {}),
 						log: path.join(runDirectory, 'packaged.log'),
 						expectedCode: scenario === 'force' ? 2 : 0,
 					},
 				);
-				run.report = scenario
-					? parseShutdownReport(output, runId, scenario)
-					: parseReport(output, runId, policy);
-				const nativeEvidence = JSON.parse(
-					await readFile(path.join(parent, 'native-result.json'), 'utf8'),
-				);
+				run.report = enablement
+					? parseEnablementReport(output, runId, enablement)
+					: scenario
+						? parseShutdownReport(output, runId, scenario)
+						: parseReport(output, runId, policy);
+				const nativePath = path.join(parent, 'native-result.json');
+				if (enablement) {
+					const metadata = await lstat(nativePath);
+					if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 1024 * 1024) {
+						throw new Error('Invalid or oversized native enablement report file');
+					}
+				}
+				const nativeEvidence = JSON.parse(await readFile(nativePath, 'utf8'));
 				if (JSON.stringify(nativeEvidence) !== JSON.stringify(run.report)) {
 					throw new Error('Native retained report differs from stdout report');
 				}

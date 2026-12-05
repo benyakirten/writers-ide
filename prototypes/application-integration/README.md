@@ -53,6 +53,16 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
 The native seed and campaign processes use the fixture directory as their working directory when launched by the runner. Do not manually launch the native executable against an arbitrary path or real app data.
 
+## Native enablement campaigns in progress
+
+The owner separately approved B1–B9 for bounded native enablement in this fixture. Use `node prototypes/application-integration/run.mjs --enablement=normal` or `--enablement=faults` from the repository root. Each selector creates a separate owned invocation and a report with `campaign: 'enablement'`. Do not combine it with another campaign selector. The argument-free runner retains its existing twelve scenarios.
+
+The normal campaign has passed on macOS. It uses the plugin-free manager, two workspace WebViews, real selected-artifact records and trusted static callbacks. It checks reviewed saves, exact-instance Retry, policy, content/undo/placement preservation and controlled-reopen persistence. This does not prove verified executable delivery. The package marker files require LF line endings for their exact-byte integrity checks.
+
+The faults campaign is incomplete and currently returns failure even when its implemented fault stages pass. It does not accept a legacy report or manufactured stage evidence as PASS. Full cutoff/uncertainty/retention injections and aggregate encoded-accounting review remain outstanding. Native errors now preserve typed uncertainty at their origin; the broker does not infer it from later service validity. Windows/Linux enablement execution is unverified. See [contracts, setup and source entry points](../../docs/plugins/enablement-native-review.md#implementation-status-and-caller-setup) and the [current branch validation record](../../docs/plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+
+Build the frontend before native tests. Do not run a frontend rebuild concurrently with native compilation: Tauri embeds generated assets during compilation. The new private command requires a channel argument for every invoke; the frontend adapter supplies the workspace event channel or an inert control channel. Normal app startup, native plugin credentials and external loading remain unchanged.
+
 ## Packaged campaign
 
 The approved cross-platform runner is implemented. Current-code review is complete. The previously recorded macOS campaign passed all twelve scenarios. GitHub's public job pages confirm successful portable checks and all twelve desktop campaigns on Windows and Ubuntu x64 runners. Windows and Ubuntu ARM64 UTM guests also passed all twelve campaigns with the fixture requester-route correction. See the [consolidated changelog](../../docs/plugins/change-log.md#consolidated-application-integration-design) for exact CI job links, snapshot attribution and VM reports. These results do not qualify production storage or enable publication. Run commands from the repository root with Node 26 on `PATH`.

@@ -180,7 +180,7 @@ fn apply_chain(
     if let Err(error) = result {
         if !connection.is_autocommit() {
             connection.execute_batch("ROLLBACK").map_err(|rollback| {
-                RegistryError::OutcomeUnknown(format!(
+                RegistryError::transaction_unknown(format!(
                     "migration rollback not established: {rollback}; cause: {error}"
                 ))
             })?;
@@ -189,7 +189,7 @@ fn apply_chain(
     }
     connection.execute_batch("COMMIT").map_err(|error| {
         let _ = connection.execute_batch("ROLLBACK");
-        RegistryError::OutcomeUnknown(format!("migration commit outcome unknown: {error}"))
+        RegistryError::transaction_unknown(format!("migration commit outcome unknown: {error}"))
     })?;
     Ok(())
 }

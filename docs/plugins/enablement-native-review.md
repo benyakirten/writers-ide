@@ -2,9 +2,9 @@
 
 ## Status and scope
 
-**Stage-3B proposal for owner review. No implementation approval yet.** The owner approved proceeding with this review after [3A live execution](enablement-live-review.md). P1–P7, S1–S6 and L1–L7 remain approved. The decisions below concern the native bridge, not a change to those policies.
+**Owner-approved B1–B9; implementation in progress.** The owner approved the decisions and bounded fixture implementation with “Yes.” P1–P7, S1–S6 and L1–L7 remain approved. The decisions below concern the native bridge, not a change to those policies. Approval does not mean every contract is implemented or validated. See [implementation status and caller setup](#implementation-status-and-caller-setup).
 
-The proposed result is a new enablement campaign in the **existing isolated application-integration fixture**. It uses a plugin-free manager, two actual workspace WebViews, real registry storage and the real component host. It does not change normal application startup, publish packages, load external code or grant plugin-native authority.
+The approved scope is a new enablement campaign in the **existing isolated application-integration fixture**. It uses a plugin-free manager, two actual workspace WebViews, real registry storage and the real component host. It does not change normal application startup, publish packages, load external code or grant plugin-native authority.
 
 Existing settings, upgrade, replacement and shutdown campaigns remain supported. Their recorded results do not validate the new campaign. The default app, immutable manifest fixture and in-process 3A fixture remain separate.
 
@@ -18,7 +18,7 @@ The fixture already checks the actual calling WebView, fixed entry, native role 
 
 The [approved management policy](context.md#native-request-identity-and-token-enforcement) requires Rust to compute and retain review plans. The current manager build audit also excludes lifecycle/plugin-host dependencies. B1 preserves both boundaries.
 
-## Decisions for approval
+## Approved decisions
 
 ### B1. Native planning and coordination; manager displays retained plans
 
@@ -202,7 +202,7 @@ Require native unit/parity tests, portable transport/build checks and production
 
 ## Operation and participant state model
 
-These rules complete B3–B9. All remain proposals until approved.
+These approved rules complete B3–B9. They are implementation requirements, not claims that every path already satisfies them.
 
 ### Owned operation lifecycle
 
@@ -274,7 +274,7 @@ Use separate admission classes: at most sixteen status/result query waiters glob
 
 Require initial attachment/first complete observation within ten seconds, and ordinary state-delivery acknowledgement within ten seconds. The common preparation fence remains five seconds. Failure retires that attachment and leaves its native member stale rather than removing membership. Large live/application reports use their explicitly capped data-message class; the 4 KiB control ACK references the retained report identity/sequence and cannot silently carry an oversized full instance set. Validate exact sets against the retained bounded report.
 
-## Implementation order if approved
+## Implementation order
 
 1. Define bounded native DTOs, pure planner and cross-language parity vectors.
 2. Prepare exact closed fixture artifacts/catalogs and implement broker read/admission/receipt ownership.
@@ -282,11 +282,58 @@ Require initial attachment/first complete observation within ten seconds, and or
 4. Integrate exclusive writer routing, liveness, reattachment, shutdown and replacement.
 5. Run the new native/portable/packaged campaign and all affected existing regressions. Update the same topic changelog entry with verified results and limitations.
 
-This order is not partial approval of the protocol. B1–B9 must be approved before implementation, and any unresolved architecture/API uncertainty discovered during implementation must return for review.
+B1–B9 and bounded fixture implementation are approved. Any new architecture/API uncertainty discovered during implementation must return for review.
+
+## Implementation status and caller setup
+
+The isolated fixture now has a Rust planner, selected-artifact catalog, native broker and role-specific frontend adapters. The manager submits semantic requests to Rust. It imports neither the reference TypeScript planner nor the runtime owner. Workspaces retain real hosts and project references. Guarded resource settings require a broker-issued permit. Normal startup and the legacy campaigns do not use this enablement broker.
+
+This is a partial implementation. The packaged macOS normal campaign has passed its thirteen stages. The faults campaign is not complete and cannot report PASS. Remaining work includes the full cutoff/uncertainty/retention fault campaign and a complete aggregate encoded-reservation audit. Native errors now retain typed uncertainty at their origin. These are requirements to finish, not relaxed contracts. Windows/Linux enablement execution is unverified. The [changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) records validation separately from prior stages.
+
+### Approved typed native uncertainty
+
+The owner approved typed uncertainty at the error's origin. The shared internal registry now returns `RegistryError::OutcomeUnknown(UnknownOutcome)`. Its `kind` is an `OutcomeUncertainty`: `Transaction`, `Completion`, or `Publication`. `Transaction` identifies an unestablished commit/rollback outcome. `Completion` identifies lost delivery or unexpected operation termination. `Publication` preserves the separate active-generation selection uncertainty used by the existing gated publisher.
+
+Registry implementations construct these errors with `transaction_unknown(message)`, `completion_unknown(message)`, or `publication_unknown(message)` at the point where the outcome becomes unknown. The diagnostic remains private native data. Error display text and existing frontend codes are unchanged. The settings coordinator forwards a received reason unchanged. Losing its own task's completion produces `Completion`, even if a write committed before that loss.
+
+The broker selects `transaction-outcome-unknown` or `completion-outcome-unknown` from the retained reason, not the current validity latch or diagnostic text. Publication is outside broker choice/settings writes and retains the existing generic `outcome-unknown` fallback. All unknown outcomes still suspend broker starts. A later unrelated invalidation cannot change the historical category. This tag does not establish the unknown result, authorize replay, or change transaction poisoning and controlled-recovery rules.
+
+### Run the fixture
+
+Use the toolchain and native dependency setup in the [fixture README](../../prototypes/application-integration/README.md#prepare-dependencies-and-native-builds). Run from the repository root with Node 26 on `PATH`:
+
+```sh
+node prototypes/application-integration/build.mjs
+cargo check --offline --locked --all-targets --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+cargo test --offline --locked --lib enablement --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+cargo build --offline --locked --bin enablement_planner_probe --manifest-path prototypes/application-integration/src-tauri/Cargo.toml
+node --test prototypes/application-integration/enablement-parity.test.mjs prototypes/application-integration/enablement-runner.test.mjs
+node prototypes/application-integration/run.mjs --enablement=normal
+node prototypes/application-integration/run.mjs --enablement=faults
+```
+
+The runner builds and launches the packaged fixture against owned disposable data. Each selector creates a separate invocation. Do not combine selectors or run frontend rebuilds concurrently with native compilation: Tauri embeds the generated assets during compilation. The faults command currently returns a failed result because required evidence remains incomplete. Preserve that result; it is not an expected PASS. The argument-free runner retains its twelve existing campaign meanings.
+
+### Native ownership and frontend calls
+
+`enablement_campaign.rs` opens the fixture registry, creates `SettingsWriteAuthority`, starts `SettingsOwner::start_guarded`, then starts `EnablementBroker`. It registers actual workspace documents before attachment. Native window termination informs the broker. Shutdown awaits the broker, checks `cleanup_succeeded()`, then drains settings and the registry before releasing location ownership. Returning from a drain wait alone does not prove cleanup succeeded.
+
+The private Tauri `enablement_control` command receives the actual `WebviewWindow`, a JSON-string `payload`, and a required `Channel<String>`. It validates the actual role and fixed URL. Frontend `enablement-wire.mjs` supplies a real event channel for workspace attachment and an inert control channel for other invokes. Successful replies and event messages are JSON strings; adapters check encoded length before decoding them. The envelope binds `version: 1`, the handshake's document `session`, the broker `service`, and an `operation`. Only attachment may omit the service. Native counters remain canonical decimal strings.
+
+The manager obtains an opaque review with `review` or `policyReview`, confirms that retained identity with a consecutive action sequence, and queries `result` without resubmitting effects. Workspace adapters send complete observations, prepare ACKs, application reports and retirement ACKs. The local five-second execution deadline is not extended by Apply. After a lost preparation ACK, the workspace reports its local high-water and reacquires a synchronization challenge before acknowledging retirement. Initial attachment health and post-action refresh are separate native facts.
+
+### New implementation entry points
+
+- `prototypes/application-integration/src-tauri/src/enablement_planner.rs` and `enablement-parity.test.mjs`: native planning and independent TypeScript parity.
+- `prototypes/application-integration/src-tauri/src/enablement_catalog.rs` and `enablement-packages/fixture/`: selected registry/artifact validation and closed seed inputs.
+- `prototypes/application-integration/src-tauri/src/enablement_broker.rs`, `enablement_broker_operations.rs`, `enablement_broker_participants.rs` and `enablement_wire.rs`: native admission, observations, receipts, fences and bounded protocol.
+- `prototypes/application-integration/src-tauri/src/enablement_campaign.rs` and `enablement_campaign_driver.rs`: fixture composition and campaign evidence.
+- `prototypes/application-integration/frontend/enablement-manager.mjs`, `enablement-workspace.mjs` and `enablement-owner.mjs`: separate manager display, real workspace adapter and restrictive local execution guards.
+- `src-tauri/src/plugin_registry/command_resource_settings.rs`: guarded resource-save execution seam. Existing unguarded fixture construction retains its prior semantics.
 
 ## Source entry points
 
-Paths are relative to the repository root. They describe existing foundations, not implemented 3B APIs.
+Paths are relative to the repository root. The implementation map below separates new fixture code from its existing foundations.
 
 - `src-tauri/src/plugin_registry/enablement_model.rs`, `store_enablement.rs` and `enablement_worker_tests.rs`: durable projection, opaque stamps, batches, policy and lifetime tests.
 - `src-tauri/src/plugin_registry/store.rs`, `worker.rs`, `observation.rs` and `lifecycle.rs`: mutation revision, queue admission and service invalidation. There is no ordinary-commit observer.

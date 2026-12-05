@@ -568,7 +568,7 @@ impl Store {
                 if let Err(error) = self.connection.execute_batch("COMMIT") {
                     self.recovery.set(Some(StoreRecovery::TransactionUncertain));
                     let _ = self.connection.execute_batch("ROLLBACK");
-                    return Err(RegistryError::OutcomeUnknown(format!(
+                    return Err(RegistryError::transaction_unknown(format!(
                         "commit outcome could not be established: {error}"
                     )));
                 }
@@ -581,7 +581,7 @@ impl Store {
                 if !self.connection.is_autocommit() {
                     if let Err(rollback) = self.rollback() {
                         self.recovery.set(Some(StoreRecovery::TransactionUncertain));
-                        return Err(RegistryError::OutcomeUnknown(format!(
+                        return Err(RegistryError::transaction_unknown(format!(
                             "operation failed ({error}); rollback not established: {rollback}"
                         )));
                     }

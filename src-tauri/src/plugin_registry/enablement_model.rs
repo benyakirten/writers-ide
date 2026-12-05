@@ -71,6 +71,9 @@ impl EnablementStamp {
         }
         Ok(())
     }
+    pub(crate) fn same_provenance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.association, &other.association) && self.revision == other.revision
+    }
     pub(crate) fn revision(&self) -> EnablementRevision {
         self.revision
     }

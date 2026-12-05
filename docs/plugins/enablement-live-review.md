@@ -6,7 +6,7 @@
 
 The pure planner describes choice and runtime impact. The live coordinator applies reviewed changes through long-lived real component hosts. Its explicit fake source saves choices **to memory only**. Rust durable storage remains a separate implementation with separate tests. There is no enablement bridge between them.
 
-Stage **3B**, native and real multi-WebView integration, still needs review. Normal startup, default bundled-host migration, external loading, native authorization and package-wide controls are excluded. Two logical windows in one JavaScript process are not two native windows. Browser controls and workspace-preservation coverage have a separate fixture; their validation must be recorded separately from unit results in the [cumulative changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+Stage **3B**, native and real multi-WebView integration, has [approved contracts and partial fixture implementation](enablement-native-review.md#implementation-status-and-caller-setup). Normal startup, default bundled-host migration, external loading, native authorization and package-wide controls are excluded. Two logical windows in one JavaScript process are not two native windows. Browser controls and workspace-preservation coverage have a separate fixture; their validation must be recorded separately from unit results in the [cumulative changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
 
 ## Internal caller setup and inputs
 
@@ -192,7 +192,7 @@ The browser test panel is application-owned fixture UI, not a security-isolated 
 
 ### L7. Native bridge remains separately gated
 
-3A adds no enablement IPC and changes no isolated native integration protocol. S1–S6 tests remain the evidence for real durable storage. The [B1–B9 native-bridge proposal](enablement-native-review.md) now addresses the next review, including the operation/participant state model. Those proposals are not implementation approval. Before 3B implementation, review these contracts together:
+3A adds no enablement IPC and changes no isolated native integration protocol. S1–S6 tests remain the evidence for real durable storage. The owner separately approved [B1–B9 native-bridge contracts](enablement-native-review.md), including the operation/participant state model. Their fixture implementation is incomplete. They cover these responsibilities:
 
 - Actual-caller management roles, plugin-free fixed entries, document-lifetime attachments and native-owned review records.
 - Retaining opaque native stamps in Rust. Frontend review/action IDs need bounded transport contracts; never convert the signed-64-bit native revision into a planner number.
@@ -202,7 +202,7 @@ The browser test panel is application-owned fixture UI, not a security-isolated 
 - Native-owned completion, separate saved/applied acknowledgements, stale attachment rejection and result expiry/retention.
 - Independent encoded/aggregate byte limits, operation/subscriber caps, deadlines, leases, shutdown and recovery.
 
-A native stamp cannot certify live consent by itself. SQLite commits and JavaScript lifecycle effects are not one transaction. Approval of 3A is not approval of this distributed protocol or production rollout.
+A native stamp cannot certify live consent by itself. SQLite commits and JavaScript lifecycle effects are not one transaction. Separate B1–B9 approval covers the bounded distributed fixture, not production rollout.
 
 ## Browser fixture and preservation scope
 

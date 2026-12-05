@@ -12,7 +12,7 @@ The implemented [registry lifecycle](registry-implementation-review.md#lifecycle
 
 The separate [resource-loading prototype](resource-loading-investigation.md) demonstrates isolated packaging, explicit capabilities and native window/resource associations. Its macOS results do not establish settings authorization for this fixture. Registry cleanup requires separately awaited draining.
 
-The next [native enablement bridge review](enablement-native-review.md) proposes a separate enablement campaign in this fixture. Its B1–B9 planning, membership, execution, receipt and budget contracts are not part of the approval recorded here and are not implemented. Existing campaign behavior and evidence remain separate.
+The owner separately approved B1–B9 and bounded implementation of the [native enablement bridge](enablement-native-review.md). It adds exclusive `--enablement=normal|faults` campaigns with separate report discriminators. Implementation is partial. The packaged macOS normal campaign has passed; the full faults campaign and native accounting/outcome review are incomplete. See [setup and limitations](enablement-native-review.md#implementation-status-and-caller-setup). Existing campaign behavior and evidence remain separate.
 
 ## Approved scope
 

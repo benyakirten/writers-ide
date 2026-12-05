@@ -1,2 +1,3 @@
 # These fixture files are verified against exact byte lengths and SHA-256 hashes.
 /tooling/manifest-runtime/fixtures/** text eol=lf
+/prototypes/application-integration/enablement-packages/** text eol=lf

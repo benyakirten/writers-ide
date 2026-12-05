@@ -1,0 +1,107 @@
+manifest_version = 1
+[package]
+namespace = "enablement"
+name = "fixture"
+display_name = "Enablement fixture"
+description = "Closed developer-owned native enablement campaign."
+version = "1.0.0"
+
+[[components]]
+id = "provider"
+display_name = "Application provider"
+description = "Publishes the required and optional integration contract."
+kind = "frontend"
+entry = "provider.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "application"
+default_enabled = true
+capabilities = ["contributions.command"]
+provides = [{ id = "enablement/value", major = 1 }]
+
+[[components]]
+id = "required"
+display_name = "Required project consumer"
+description = "Requires the application provider in the same window."
+kind = "frontend"
+entry = "required.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+default_enabled = true
+capabilities = ["contributions.toolbar"]
+[[components.dependencies]]
+alias = "provider"
+package = "@enablement/fixture"
+component = "provider"
+version = "1.0.0"
+apis = [{ id = "enablement/value", major = 1 }]
+
+[[components]]
+id = "optional"
+display_name = "Optional project consumer"
+description = "Observes provider return without requiring its activation."
+kind = "frontend"
+entry = "optional.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+default_enabled = true
+capabilities = ["contributions.command"]
+[[components.dependencies]]
+alias = "provider"
+package = "@enablement/fixture"
+component = "provider"
+version = "1.0.0"
+optional = true
+apis = [{ id = "enablement/value", major = 1 }]
+
+[[components]]
+id = "editor"
+display_name = "Independent editor"
+description = "Keeps editor content and contributions independent of provider changes."
+kind = "frontend"
+entry = "editor.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+default_enabled = true
+capabilities = ["contributions.view"]
+
+[[components]]
+id = "unreviewed"
+display_name = "Unreviewed scope"
+description = "Deliberately has no reviewed scope baseline."
+kind = "frontend"
+entry = "blocked.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+capabilities = []
+
+[[components]]
+id = "native"
+display_name = "Native unavailable"
+description = "Native services are unavailable even if permission is covered."
+kind = "frontend"
+entry = "blocked.js"
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "project"
+capabilities = []
+permissions = [{ operation = "project.files.read", resource = "project" }]
+
+[[components]]
+id = "styles"
+display_name = "Styles unavailable"
+description = "Declared stylesheet remains a runtime blocker."
+kind = "frontend"
+entry = "blocked.js"
+styles = ["blocked.css"]
+runtime_profile = "writers-ide.frontend/1"
+activation_scope = "application"
+capabilities = []
+
+[[components]]
+id = "profile"
+display_name = "Unsupported profile"
+description = "Static profile exclusion remains visible."
+kind = "frontend"
+entry = "blocked.js"
+runtime_profile = "writers-ide.frontend/999"
+activation_scope = "application"
+capabilities = []

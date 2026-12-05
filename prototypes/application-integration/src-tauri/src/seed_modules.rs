@@ -12,6 +12,17 @@ mod schema;
 #[path = "../../../../src-tauri/src/plugin_registry/selector.rs"]
 mod selector;
 
+pub fn seed_enablement(root: &std::path::Path) -> Result<(), String> {
+    seed(root).map_err(|error| error.to_string())?;
+    let lease = location::LocationLease::acquire(root).map_err(|error| error.to_string())?;
+    let selected = selector::read(&lease).map_err(|error| error.to_string())?;
+    let path =
+        selector::validate_generation(&lease, selected).map_err(|error| error.to_string())?;
+    #[cfg(test)]
+    return crate::enablement_campaign::seed(&path);
+    #[cfg(not(test))]
+    application_integration_fixture::enablement_campaign::seed(&path)
+}
 pub fn seed(root: &std::path::Path) -> error::Result<()> {
     seed_input(root, None)
 }

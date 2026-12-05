@@ -696,7 +696,7 @@ impl RegistryHandle {
             Err(if read {
                 RegistryError::Unavailable("read completion lost".into())
             } else {
-                RegistryError::OutcomeUnknown(
+                RegistryError::completion_unknown(
                     "admitted write completion lost; inspect authoritative state".into(),
                 )
             })

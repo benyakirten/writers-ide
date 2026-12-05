@@ -314,6 +314,7 @@ fn report_allowed(role: Role, name: &str) -> bool {
     }
     match role {
         Role::Manager => [
+            "enablement-manager-native-catalog",
             "manager-saved-state-visible",
             "manager-eight-inputs",
             "replacement-old-document-requests-denied",
@@ -322,6 +323,12 @@ fn report_allowed(role: Role, name: &str) -> bool {
         ]
         .contains(&name),
         Role::Workspace => [
+            "enablement-workspace-real-host",
+            "enablement-workspace-native-openings",
+            "enablement-workspace-complete-observation",
+            "enablement-workspace-denied-review",
+            "enablement-workspace-denied-confirm",
+            "enablement-workspace-denied-resourceSave",
             "workspace-real-host-created",
             "workspace-settings-ready",
             "workspace-settings-stale",
@@ -335,6 +342,9 @@ fn report_allowed(role: Role, name: &str) -> bool {
         ]
         .contains(&name),
         Role::Probe => [
+            "enablement-probe-denied-review",
+            "enablement-probe-denied-confirm",
+            "enablement-probe-denied-resourceSave",
             "probe-denied-settings_read",
             "probe-denied-settings_save",
             "probe-denied-settings_application_status",
@@ -374,6 +384,40 @@ pub fn fixture_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_unknown_wire_error_is_unchanged_for_each_native_uncertainty_kind() {
+        use crate::plugin_registry::RegistryError;
+        let expected = wire::error("outcome-unknown", "Native write outcome is unknown. Controlled recovery is required; no rollback is asserted.");
+        for error in [
+            RegistryError::transaction_unknown("private transaction details".into()),
+            RegistryError::completion_unknown("private completion details".into()),
+            RegistryError::publication_unknown("private publication details".into()),
+        ] {
+            assert_eq!(native_error(&error), expected);
+        }
+    }
+
+    #[test]
+    fn enablement_reports_keep_exact_role_bound_names() {
+        for (role, name) in [
+            (Role::Manager, "enablement-manager-native-catalog"),
+            (Role::Workspace, "enablement-workspace-real-host"),
+            (Role::Workspace, "enablement-workspace-native-openings"),
+            (Role::Workspace, "enablement-workspace-complete-observation"),
+            (Role::Workspace, "enablement-workspace-denied-review"),
+            (Role::Workspace, "enablement-workspace-denied-confirm"),
+            (Role::Workspace, "enablement-workspace-denied-resourceSave"),
+            (Role::Probe, "enablement-probe-denied-review"),
+            (Role::Probe, "enablement-probe-denied-confirm"),
+            (Role::Probe, "enablement-probe-denied-resourceSave"),
+        ] {
+            for caller in [Role::Manager, Role::Workspace, Role::Probe] {
+                assert_eq!(report_allowed(caller, name), caller == role);
+            }
+        }
+        assert!(!report_allowed(Role::Manager, "enablement-fabricated-pass"));
+    }
+
     #[test]
     fn fixed_shell_rejects_remote_query_and_wrong_entry() {
         assert!(fixed_url(

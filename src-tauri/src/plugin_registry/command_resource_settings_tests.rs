@@ -91,6 +91,252 @@ async fn stop(session: RegistrySession, owner: SettingsOwner) {
 }
 
 #[test]
+fn guarded_writer_requires_exact_permit_and_preserves_conflict_distribution() {
+    run(async {
+        let (_dir, session, legacy) = fixture().await;
+        legacy.shutdown().await;
+        let authority = SettingsWriteAuthority::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let registry = session.handle.clone();
+        let count = calls.clone();
+        let executor: SettingsWriteExecutor = Arc::new(move |revision, settings| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let registry = registry.clone();
+            Box::pin(async move {
+                registry
+                    .set_command_resource_settings(revision, settings)
+                    .await
+            })
+        });
+        let owner =
+            SettingsOwner::start_guarded(session.handle.clone(), 2, 3, authority.clone(), executor)
+                .await
+                .unwrap();
+        let operations = owner.operations();
+        assert!(operations.guarded_by(&authority));
+        assert!(!operations.guarded_by(&SettingsWriteAuthority::new()));
+        let initial = operations.read().await.unwrap();
+        let settings = changed(&initial, 17);
+        assert!(operations
+            .save(initial.saved.revision, settings)
+            .await
+            .is_err());
+        assert!(operations
+            .save_permitted(
+                initial.saved.revision,
+                settings,
+                SettingsWriteAuthority::new().permit()
+            )
+            .await
+            .is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let before = session.handle.read_enablement().await.unwrap();
+        let bound = operations.guarded_registry_stamp(&authority).await.unwrap();
+        assert!(bound.same_provenance(&before.stamp));
+        assert!(operations
+            .guarded_registry_stamp(&SettingsWriteAuthority::new())
+            .await
+            .is_err());
+        let updated = saved(
+            operations
+                .save_permitted(initial.saved.revision, settings, authority.permit())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(updated.saved.settings, settings);
+        let after = session.handle.read_enablement().await.unwrap();
+        assert!(after.stamp.revision() > before.stamp.revision());
+        let same = saved(
+            operations
+                .save_permitted(updated.saved.revision, settings, authority.permit())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(same.saved.revision, updated.saved.revision);
+        let noop = session.handle.read_enablement().await.unwrap();
+        assert!(noop.stamp.revision() > after.stamp.revision());
+        let conflict = operations
+            .save_permitted(initial.saved.revision, settings, authority.permit())
+            .await
+            .unwrap();
+        assert!(matches!(
+            conflict,
+            SaveOutcome::Conflict {
+                current: Some(_),
+                read_error: None,
+                ..
+            }
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        stop(session, owner).await;
+    });
+}
+
+#[test]
+fn guarded_settings_preserve_typed_uncertainty_without_readback() {
+    use crate::plugin_registry::OutcomeUncertainty;
+    run(async {
+        for kind in [
+            OutcomeUncertainty::Transaction,
+            OutcomeUncertainty::Completion,
+            OutcomeUncertainty::Publication,
+        ] {
+            let (_dir, session, legacy) = fixture().await;
+            legacy.shutdown().await;
+            let authority = SettingsWriteAuthority::new();
+            let executor: SettingsWriteExecutor = Arc::new(move |_, _| {
+                Box::pin(async move {
+                    let message = "unchanged native diagnostic".into();
+                    Err(match kind {
+                        OutcomeUncertainty::Transaction => {
+                            RegistryError::transaction_unknown(message)
+                        }
+                        OutcomeUncertainty::Completion => {
+                            RegistryError::completion_unknown(message)
+                        }
+                        OutcomeUncertainty::Publication => {
+                            RegistryError::publication_unknown(message)
+                        }
+                    })
+                })
+            });
+            let owner = SettingsOwner::start_guarded(
+                session.handle.clone(),
+                2,
+                3,
+                authority.clone(),
+                executor,
+            )
+            .await
+            .unwrap();
+            let initial = owner.operations().read().await.unwrap();
+            let reads = session.handle.test_settings_reads();
+            let error = owner
+                .operations()
+                .save_permitted(
+                    initial.saved.revision,
+                    initial.saved.settings,
+                    authority.permit(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, RegistryError::OutcomeUnknown(outcome) if outcome.kind == kind)
+            );
+            assert_eq!(
+                error.to_string(),
+                "registry outcome unknown: unchanged native diagnostic"
+            );
+            assert_eq!(session.handle.test_settings_reads(), reads);
+            assert!(session.handle.is_service_valid());
+            assert!(owner.association().is_closed());
+            stop(session, owner).await;
+        }
+    });
+}
+
+#[test]
+fn guarded_settings_lost_task_completion_is_not_transaction_uncertainty() {
+    use crate::plugin_registry::OutcomeUncertainty;
+    run(async {
+        let (_dir, session, legacy) = fixture().await;
+        legacy.shutdown().await;
+        let authority = SettingsWriteAuthority::new();
+        let registry = session.handle.clone();
+        let executor: SettingsWriteExecutor = Arc::new(move |revision, settings| {
+            let registry = registry.clone();
+            Box::pin(async move {
+                registry
+                    .set_command_resource_settings(revision, settings)
+                    .await
+                    .unwrap();
+                panic!("injected settings completion loss after confirmed commit");
+            })
+        });
+        let owner =
+            SettingsOwner::start_guarded(session.handle.clone(), 2, 3, authority.clone(), executor)
+                .await
+                .unwrap();
+        let initial = owner.operations().read().await.unwrap();
+        let settings = changed(&initial, 1);
+        let error = owner
+            .operations()
+            .save_permitted(initial.saved.revision, settings, authority.permit())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, RegistryError::OutcomeUnknown(outcome) if outcome.kind == OutcomeUncertainty::Completion)
+        );
+        assert_eq!(
+            error.to_string(),
+            "registry outcome unknown: settings completion lost; controlled recovery required"
+        );
+        assert!(session.handle.is_service_valid());
+        let saved = session
+            .handle
+            .read_command_resource_settings()
+            .await
+            .unwrap();
+        assert_eq!(saved.settings, settings);
+        stop(session, owner).await;
+    });
+}
+
+#[test]
+fn guarded_admitted_executor_finishes_after_caller_cancel_and_owner_close() {
+    run(async {
+        let (_dir, session, legacy) = fixture().await;
+        legacy.shutdown().await;
+        let authority = SettingsWriteAuthority::new();
+        let release = Arc::new(Notify::new());
+        let entered = Arc::new(AtomicUsize::new(0));
+        let registry = session.handle.clone();
+        let gate = release.clone();
+        let count = entered.clone();
+        let executor: SettingsWriteExecutor = Arc::new(move |revision, settings| {
+            let registry = registry.clone();
+            let gate = gate.clone();
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                gate.notified().await;
+                registry
+                    .set_command_resource_settings(revision, settings)
+                    .await
+            })
+        });
+        let owner =
+            SettingsOwner::start_guarded(session.handle.clone(), 2, 3, authority.clone(), executor)
+                .await
+                .unwrap();
+        let operations = owner.operations();
+        let initial = operations.read().await.unwrap();
+        let settings = changed(&initial, 17);
+        let permit = authority.permit();
+        let caller = tokio::spawn(async move {
+            operations
+                .save_permitted(initial.saved.revision, settings, permit)
+                .await
+        });
+        until(|| entered.load(Ordering::SeqCst) == 1).await;
+        caller.abort();
+        owner.close();
+        release.notify_one();
+        owner.shutdown().await;
+        assert_eq!(
+            session
+                .handle
+                .read_command_resource_settings()
+                .await
+                .unwrap()
+                .settings,
+            settings
+        );
+        assert_eq!(entered.load(Ordering::SeqCst), 1);
+        session.owner.shutdown().await.unwrap();
+    });
+}
+
+#[test]
 fn closed_wakes_every_registered_waiter_and_the_validity_watcher() {
     run(async {
         let (_dir, session, owner) = fixture().await;
@@ -345,6 +591,7 @@ fn command_resource_settings_unpolled_delivery_drop_closes_and_drains() {
         // poll it before this test drops its captured exit guard.
         let shared = Arc::new(Shared {
             registry: session.handle.clone(),
+            writer: None,
             max_operations: 1,
             max_subscribers: 1,
             state: Mutex::new(State {
@@ -928,7 +1175,8 @@ fn command_resource_settings_unknown_poisoned_store_closes_without_reread() {
             .save(initial.saved.revision, changed(&initial, 1))
             .await
             .unwrap_err();
-        assert!(matches!(error, RegistryError::OutcomeUnknown(_)));
+        assert!(matches!(&error, RegistryError::OutcomeUnknown(outcome)
+            if outcome.kind == crate::plugin_registry::OutcomeUncertainty::Transaction));
         assert!(error
             .to_string()
             .contains("commit outcome could not be established"));
@@ -1582,6 +1830,7 @@ fn command_resource_settings_validity_exit_unpolled_cancel_and_panic_release_slo
             // the association and certify completion. The reader is real/charged.
             let shared = Arc::new(Shared {
                 registry: session.handle.clone(),
+                writer: None,
                 max_operations: 1,
                 max_subscribers: 1,
                 state: Mutex::new(State {

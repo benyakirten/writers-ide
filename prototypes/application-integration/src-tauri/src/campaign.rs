@@ -271,6 +271,10 @@ pub fn run() {
             return;
         }
     };
+    if parent.enablement_scenario.is_some() {
+        crate::enablement_campaign::run(parent);
+        return;
+    }
     if parent.inspect {
         emit(&inspect(&parent));
         return;

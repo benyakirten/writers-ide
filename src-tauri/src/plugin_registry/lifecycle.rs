@@ -246,7 +246,7 @@ impl RegistryControl {
             self.shared.wake.notify_all();
         }
         receive.await.unwrap_or_else(|_| {
-            Err(RegistryError::OutcomeUnknown(
+            Err(RegistryError::completion_unknown(
                 "maintenance completion lost; inspect authoritative lifecycle state".into(),
             ))
         })
@@ -354,7 +354,7 @@ pub(super) fn run_worker(shared: &Shared, store: Store, lease: Option<&LocationL
                 let result = match result {
                     Ok(result) => result,
                     Err(_) => MaintenanceResult::Recovery {
-                        error: RegistryError::OutcomeUnknown(
+                        error: RegistryError::completion_unknown(
                             "maintenance terminated unexpectedly".into(),
                         ),
                         kind: RecoveryKind::PublicationUnknown,

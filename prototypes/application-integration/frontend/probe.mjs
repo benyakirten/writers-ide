@@ -2,6 +2,10 @@ import { defaults, payload } from './wire.mjs';
 import { boot, element, invoke, report, start } from './ui.mjs';
 
 boot(async () => {
+	if (globalThis.__ENABLEMENT_FIXTURE__) {
+		const mode = await import('./enablement-probe.mjs');
+		return mode.run();
+	}
 	const identity = await start('probe');
 	element('h1', 'Unauthorized native caller probe');
 	const cases = [];

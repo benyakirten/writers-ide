@@ -510,7 +510,8 @@ fn uncertain_stamped_transaction_invalidates_before_reply_and_suppresses_queued_
         run(active).unwrap();
         assert!(matches!(
             run(uncertain),
-            Err(RegistryError::OutcomeUnknown(_))
+            Err(RegistryError::OutcomeUnknown(outcome))
+                if outcome.kind == crate::plugin_registry::OutcomeUncertainty::Transaction
         ));
         assert!(!session.handle.is_service_valid());
         let recovery = control.snapshot();
@@ -576,6 +577,57 @@ fn confirmed_commit_survives_lost_delivery_without_service_invalidation() {
 }
 
 #[test]
+fn lost_completion_keeps_its_kind_when_an_unrelated_transaction_invalidates_before_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = create(&dir.path().join("registry.sqlite"));
+    let original = install(&session.handle);
+    let (started, entering) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let mut active = Box::pin(session.handle.test_submit(move |_| {
+        started.send(()).unwrap();
+        wait(&released);
+        Ok(())
+    }));
+    enqueue(active.as_mut());
+    wait(&entering);
+    let mut lost = Box::pin(stamped_write(&session.handle, &original, false));
+    enqueue(lost.as_mut());
+    let dropped = session
+        .handle
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .queue
+        .pop_front()
+        .unwrap();
+    drop(dropped);
+    release.send(()).unwrap();
+    run(active).unwrap();
+    run(session.handle.test_submit(|store| {
+        store.test_connection().execute_batch(
+            "CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE child (parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TEMP TRIGGER fail_commit AFTER UPDATE OF enablement_review_revision ON host_settings
+             BEGIN INSERT INTO child VALUES (1); END;",
+        )?;
+        Ok(())
+    })).unwrap();
+    assert!(
+        matches!(run(stamped_write(&session.handle, &original, true)),
+        Err(RegistryError::OutcomeUnknown(outcome))
+            if outcome.kind == crate::plugin_registry::OutcomeUncertainty::Transaction)
+    );
+    assert!(!session.handle.is_service_valid());
+    // Poll the earlier lost completion only after unrelated transaction uncertainty.
+    assert!(
+        matches!(run(lost), Err(RegistryError::OutcomeUnknown(outcome))
+        if outcome.kind == crate::plugin_registry::OutcomeUncertainty::Completion)
+    );
+    run(session.owner.shutdown()).unwrap();
+}
+
+#[test]
 fn delivery_outcome_unknown_alone_does_not_invalidate_or_replay() {
     let dir = tempfile::tempdir().unwrap();
     let session = create(&dir.path().join("registry.sqlite"));
@@ -605,7 +657,10 @@ fn delivery_outcome_unknown_alone_does_not_invalidate_or_replay() {
         state.queue.pop_front().unwrap()
     };
     drop(lost);
-    assert!(matches!(run(write), Err(RegistryError::OutcomeUnknown(_))));
+    assert!(
+        matches!(run(write), Err(RegistryError::OutcomeUnknown(outcome))
+            if outcome.kind == crate::plugin_registry::OutcomeUncertainty::Completion)
+    );
     assert!(session.handle.is_service_valid());
     assert_eq!(control.snapshot(), before);
     assert_eq!(session.handle.test_queue_len(), 0);

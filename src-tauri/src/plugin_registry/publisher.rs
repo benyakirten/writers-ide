@@ -208,7 +208,7 @@ fn publish_with(
             let (error, cause) = match stage {
                 PublicationStage::BeforeSelection => (error, None),
                 PublicationStage::SelectionAttempted => (
-                    RegistryError::OutcomeUnknown(format!("selector publication: {error}")),
+                    RegistryError::publication_unknown(format!("selector publication: {error}")),
                     Some(Box::new(error)),
                 ),
             };
