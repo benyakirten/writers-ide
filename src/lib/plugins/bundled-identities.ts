@@ -1,0 +1,19 @@
+export const BUNDLED_WORD_PROCESSING_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/word-processing',
+	componentId: 'editor',
+});
+
+export const BUNDLED_BASIC_MENU_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/basic-menu',
+	componentId: 'toolbar',
+});
+
+export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
+	'component:' +
+	JSON.stringify([
+		BUNDLED_BASIC_MENU_IDENTITY.packageId,
+		BUNDLED_BASIC_MENU_IDENTITY.componentId,
+		'toolbar',
+		'basic-menu',
+		null,
+	]);

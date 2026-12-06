@@ -56,6 +56,18 @@ export type EnablementSnapshot = {
 	readonly instances: readonly EnablementInstance[];
 	readonly retryPolicy: 'automatic' | 'manual';
 };
+export type PlanningCatalog = Pick<
+	ManifestRuntimeCatalog,
+	'supportedProfiles' | 'packages' | 'components' | 'resolution'
+>;
+export type PlanningFacts = Omit<EnablementSnapshot, 'catalog' | 'artifacts'> & {
+	readonly catalog: PlanningCatalog;
+};
+export type BundledPlanningSnapshot = PlanningFacts & {
+	readonly provenance: { readonly kind: 'bundled'; readonly catalog: PlanningCatalog };
+};
+export type PlanningSnapshot = EnablementSnapshot | BundledPlanningSnapshot;
+
 export type EnablementRequest =
 	| {
 			readonly kind: 'application-choice';

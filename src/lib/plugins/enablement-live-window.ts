@@ -6,12 +6,15 @@ import type {
 } from '../../../packages-js/plugins/command-component-model';
 import type { ManifestAssemblyBridge, TrustedManifestEntry } from './manifest-component-assembly';
 import type {
-	ManifestRuntimeCatalog,
 	ManifestRuntimeComponent,
 	ManifestRuntimeDependency,
 	ManifestRuntimeResolutionComponent,
 } from './manifest-runtime-catalog';
-import { componentKey, type EnablementInstance } from './enablement-planner-model';
+import {
+	componentKey,
+	type EnablementInstance,
+	type PlanningCatalog,
+} from './enablement-planner-model';
 
 export type LiveRow = {
 	component: ManifestRuntimeComponent;
@@ -44,12 +47,13 @@ export class EnablementLiveWindow<Presentation> {
 	constructor(
 		readonly id: string,
 		readonly name: string,
-		readonly catalog: ManifestRuntimeCatalog,
+		readonly catalog: PlanningCatalog,
 		readonly entries: readonly TrustedManifestEntry<Presentation>[],
 		create: (
 			record: (observation: SetupObservation) => void,
 		) => ManifestAssemblyBridge<Presentation>,
 		readonly changed: (external: boolean) => void,
+		readonly limits = { slotsPerWindow: 16, openingsPerWindow: 2 },
 	) {
 		this.bridge = create((observation) => this.record(observation));
 		this.#reserveRows('application', null);
@@ -171,7 +175,7 @@ export class EnablementLiveWindow<Presentation> {
 	#reserveRows(scope: 'application' | 'project', project: ProjectReference | null): LiveRow[] {
 		const components = this.catalog.components.filter((component) => component.scope === scope);
 		if (
-			this.rows.length + components.length > 16 ||
+			this.rows.length + components.length > this.limits.slotsPerWindow ||
 			!Number.isSafeInteger(this.#nextSlot + components.length)
 		) {
 			throw new Error('Slot capacity');
@@ -234,7 +238,7 @@ export class EnablementLiveWindow<Presentation> {
 	open(id: string, name: string): ProjectReference {
 		if (
 			!this.ready ||
-			this.openings.size >= 2 ||
+			this.openings.size >= this.limits.openingsPerWindow ||
 			[...this.openings.values()].some((value) => value.id === id)
 		) {
 			throw new Error('Opening unavailable or capacity');

@@ -6,15 +6,19 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-### `bh/create-plugin-enablement-layer` — Browser replacement setup
+None.
 
-**Status: In progress / unmerged.** No PR identity is known. The owner reported macOS and Ubuntu WebKit failing before document replacement because the Plugins launcher lost focus after browser selection was cleared.
+## Merged PRs
+
+### 2026-12-05 — [#83 — Create plugin enablement layer](https://github.com/benyakirten/writers-ide/pull/83)
+
+#### `bh/create-plugin-enablement-layer` — Browser replacement setup
+
+**Status: Merged 2026-12-05.** The [authoritative PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/83) reports `merged_at: 2026-12-05T20:27:19Z` and merge commit `ca34b272a35b23d9ffd81dd5c058edf15ec78616`. The owner reported macOS and Ubuntu WebKit failing before document replacement because the Plugins launcher lost focus after browser selection was cleared.
 
 The replacement regression now clears selection and waits for `selectionchange` before focusing the launcher. It establishes launcher focus and an empty browser selection together. Only this precondition setup may repeat if pending editor work changes those facts. Document replacement, typing, formatting, undo and their assertions are not retried. Existing focus, text, caret, page-fit and final page-count assertions remain. Production editor and pagination behavior are unchanged.
 
 The exact reported focus failure has not reproduced locally. Before this change, 40 focused WebKit pagination-selection cases passed. A broader 96-case WebKit smoke run passed 95 cases but exposed a separate timeout in `selectWithKeyboard` during the provider-cascade test. This setup correction does not claim to fix that separate intermittent selection wait. After the change, **80 repeated Chromium/WebKit pagination-selection cases** passed with `CI=true`, two workers and no test retries. The complete **24-case Chromium/WebKit smoke suite** also passed with the same worker count. Repository lint and `git diff --check` passed. These are macOS-local results, and the exact reported focus failure remains unreproduced locally. The owner subsequently confirmed that CI and app verification all passed. This is owner-reported confirmation after the correction; no exact run IDs, additional platform details or merge metadata were supplied or inferred. Related native enablement work and owner-reported passing application-integration tests are recorded separately in the [plugin entry](../plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
-
-## Merged PRs
 
 ### 2026-11-29 — [#81: Stage 2 baseline readiness, formatting boundary and shared tasks](https://github.com/benyakirten/writers-ide/pull/81)
 

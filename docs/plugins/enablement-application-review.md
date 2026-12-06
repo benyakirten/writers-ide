@@ -1,0 +1,155 @@
+# Application enablement integration: approved session contracts
+
+## Status and purpose
+
+**The owner approved all A–D contracts. The bundled, session-only implementation is in the working tree. Local unit, browser and build checks have passed; remaining checks are listed below.** Word processing and Basic Menu use the component host in the real workspace. The owner also confirmed that the bundled Basic Menu defaults to Enabled. Both initial session choices are explicitly Enabled. This is not full production enablement or durable integration.
+
+The [native bridge guide](enablement-native-review.md) describes the completed isolated fixture. This application slice does not enable production registry storage, native plugin authority or external loading.
+
+## Current application
+
+The normal Svelte route acquires `BundledApplicationSession` through a singleton lease in browser `onMount`. The session registers both application-scoped slots and reconciles Word processing before Basic Menu. `BundledPluginManager.svelte` receives only the reviewed `BundledPluginManagement` facade. Choices are not loaded from the native registry.
+
+The route also registers the ProseMirror view and creates its tab. The editor is app-owned, not owned by either feature's activation. Stopping formatting or its provider must not destroy the manuscript, selection or undo history.
+
+The application component host uses the real bar/tab registries, shared cooperative work queue and application locale adapter. Feature entries receive the existing SDK `FrontendContext`, with both native service groups null. Both toolbar orientations use the qualified placement identity defined below. The legacy `PluginContext`, host and feature factories remain available for opt-in legacy examples and fixtures. No public SDK contract changed.
+
+Planning and execution share source-neutral internal boundaries. The application uses `BundledSessionSource`, not the fault-injectable fixture source. The strict legacy fixture DTO and capture still require exact artifact provenance. Native DTOs, wire formats and Rust parity inputs remain unchanged.
+
+## Approved first-slice boundaries
+
+- Use the real application route and workspace, not another isolated fixture.
+- Include only the trusted bundled Word processing and Basic Menu features. Keep static imports. Do not add installation or external loading.
+- Keep both components application-scoped. Do not invent project registrations to fit the fixture model.
+- Keep the ProseMirror view, content, history, schema and pagination app-owned. Do not remount the editor on feature toggles.
+- Preserve existing initial feature availability. Disclose that enablement choices reset on reload.
+- Manage through reviewed actions, not raw host activation buttons. Show intent, blockers and runtime outcomes separately.
+- Preserve dependent intent during provider disable. Require explicit Retry after setup failure. Keep safety stops independent.
+- Retain definitions and stable placement identities during ordinary toggles. Use qualified placement IDs, not privileged legacy aliases.
+- Define an application session source and owner. Do not ship fixture controls or manufacture native artifact provenance.
+- Do not add native management IPC, credentials, registry initialization, persisted retry-policy control, package-wide controls or cross-window coordination.
+
+Host and manager adaptation form one bounded deliverable. Do not switch the app to a host that its manager cannot control.
+
+## Native storage boundary
+
+The production registry publisher refuses initialization and publication because no platform/storage configuration is qualified. The native fixture uses an explicitly seeded disposable registry, not the production first-run path.
+
+This slice leaves that gate unchanged. Session choices use memory only. They do not use localStorage, another settings store or fixture seeding. Later durable integration needs its own approved initialization, recovery, caller and transport design.
+
+## Approved and implemented contracts
+
+Groups A–D describe the working-tree implementation and its required acceptance checks. Implementation does not establish that those checks have passed.
+
+### A. Bundled catalog and identities
+
+The bundled catalog uses the package/component identities in the [package design](package-api-proposal.md#2-a-package-containing-basic-menu):
+
+| Feature         | Package ID                     | Component ID | Version | Scope       |
+| --------------- | ------------------------------ | ------------ | ------- | ----------- |
+| Word processing | `@writers-ide/word-processing` | `editor`     | `0.1.0` | Application |
+| Basic Menu      | `@writers-ide/basic-menu`      | `toolbar`    | `0.1.0` | Application |
+
+These identify hosted features. They do not imply installed npm packages or independently delivered artifacts. Keep explicit bundled versions, rather than reading library versions at runtime. Display the existing feature names and descriptions.
+
+Basic Menu declares one required dependency, alias `editor`, on the Word processing component. It requests the existing `writers-ide.word-processing` API, major `1`, with provider version range `>=0.1.0 <1.0.0`. Its activation uses alias-based lookup. Word processing publishes connection-scoped facades through that same API. Formatting rules stay in Basic Menu. Its only contribution capability is `contributions.toolbar`; the provider needs no contribution capability. Neither requests native services.
+
+Keep one immutable, application-owned catalog of metadata and static entry callbacks. Both initial choices are explicitly Enabled. Register both structural slots before reconciling startup. Start the provider before the menu. Setup failure leaves Enabled intent visible and requires Retry; it does not silently fall back to the legacy host.
+
+Record provenance as bundled imports with an opaque catalog-lifetime identity. Do not assign artifact IDs, SHA-256 fingerprints, verified-resource URLs or native stamps. The package design's independently packaged, project-scoped example remains future work. This slice uses the approved application scope and existing global editor sources.
+
+### B. Shared planning, session source and ownership
+
+**Implemented: source-neutral internal planning and execution boundaries.** Generic `PlanningSnapshot` and `PlanningCatalog` feed the shared planner and live coordinator. `enablement-core.ts` supplies the fixed bundled capture and coordinator configuration. There is one dependency, cascade and exact-Retry algorithm. Strict fixture capture does not accept invented artifacts.
+
+The shared planning input contains validated component declarations, resolved dependency bindings, choices, prerequisites and runtime/setup facts. `PlanningSnapshot` accepts either the strict legacy `EnablementSnapshot` or `BundledPlanningSnapshot`. The bundled form carries `provenance: { kind: 'bundled', catalog }`. Both forms bind source review identity. Existing fixture capture continues to validate full artifact facts without changing its DTO. Those facts remain part of fixture review comparison. A separate bundled capture validates the fixed catalog and session facts without artifact fields. Existing fixture/native DTOs, Rust parity inputs and wire formats remain unchanged. No new public SDK API is needed.
+
+The generic coordinator shares reviewed execution: freshness checks, one action lane, ordered starts/stops, setup history, safety stops and retained cleanup. The fixture source remains a separate adapter with its fault controls. Application imports must not reach that source, its simulated barriers or native-fixture seed code. Static registration uses the existing component descriptors and application assembly, not the manifest fixture's loading/provenance path.
+
+The application session source has these private responsibilities:
+
+- Read a complete immutable snapshot of the two choices and its session revision.
+- Notify its owner after an accepted change.
+- Atomically compare an expected source identity/revision and all expected old choices, then apply a reviewed choice batch. Reject a stale batch without changes.
+- Close admission when the session ends. It has no policy setter, projects, overrides, delayed-write controls or uncertain durable-write states.
+
+An accepted nonempty choice batch advances the source revision once. Retry without choice changes does not write choices. Runtime and setup transitions advance a separate live generation. Reviews bind the exact session, immutable catalog, source revision, live generation and target activation/slot identities. Changes away and back invalidate a review. Revision exhaustion closes admission; counters never wrap.
+
+`BundledApplicationSession` is the browser-side owner for the mounted workspace. It owns the source, component host, structural slots, setup observations and manager subscription. Opening or closing the manager does not create or stop the session. No frontend session is created during server rendering. No project or cross-window owner is introduced.
+
+Session lifetime ends on workspace teardown or document reload. Closing admission invalidates outstanding reviews first. Finish any admitted action, stop consumers before providers, then dispose presentation adapters and owned subscriptions. Keep failed cleanup owned and visible; do not claim released capacity or construct a replacement owner over it. Teardown is idempotent. A same-document remount waits for successful old-owner cleanup before acquiring the singleton workspace. If cleanup fails, show an unavailable state instead of starting another host. Development changes to the catalog/session implementation require a full document reload, not replacement of live feature definitions through HMR. Reload does not promise preservation of the current sample manuscript; feature toggles do.
+
+### C. Manager, results and placement
+
+`BundledPluginManager` uses the private reviewed `BundledPluginManagement` contract, not raw host activation. The session owner supplies immutable status, review, confirm, cancel-review and subscription operations. The manager never receives source mutation or host registration methods. Feature wrappers use the SDK's existing frontend context and shared lifecycle helpers. The public SDK is unchanged.
+
+Show this notice: **“Plugin choices apply only to this session. Reloading restores the defaults.”** Show each component's Enabled/Disabled intent separately from Active, Inactive, Blocked or Setup failed runtime status. Show dependency blockers and presentation-adapter errors separately.
+
+Supported actions are Enable, Disable and exact-instance Retry. Each action first produces a review. Confirming a provider disable explicitly consents to stopping Basic Menu too. Keep the menu's Enabled choice, so re-enabling a healthy provider can restore it. Enabling the menu while its provider is Disabled proposes enabling both choices and discloses that change. Optional dependencies never enable providers.
+
+Use automatic recovery from prerequisite blockage for components whose own setup has not failed. A component's setup failure always needs explicit Retry. Retrying a consumer must not implicitly retry a failed provider. Do not expose a retry-policy selector in this slice. This fixed session policy is not a persisted preference.
+
+Allow one action at a time. Refuse stale or foreign review confirmation and offer a fresh review; never silently confirm a replacement preview. Closing the dialog discards an unconfirmed review. An already admitted action continues under the session owner. Reopening shows its result. Keep the existing dialog label, keyboard dismissal and launcher-focus restoration.
+
+Report choice application and runtime application separately. Choice results are Updated for this session, Not needed or Refused. Runtime results identify unchanged, started, stopped, blocked, setup-failed or unfinished components. A setup failure after a choice update does not roll back intent. Observation or cleanup failure closes unsafe admission and remains visible. Independent stop-only safety remains available; do not invent a successful runtime result from stored intent.
+
+Keep the local toolbar contribution ID `basic-menu`. Derive its workspace identity through the existing placement helper from the tuple `["@writers-ide/basic-menu", "toolbar", "toolbar", "basic-menu", null]`. The tuple identifies package, component, contribution kind, local ID and application scope. Both horizontal and vertical defaults use the same qualified identity. Do not use activation IDs or a legacy alias for workspace placement.
+
+Retain horizontal cost `2` and vertical cost `1`. Ordinary disable removes live props and activation contexts, but retains placement and costs. Re-enable restores the toolbar at its current location, including after docking or floating it. Release owned placement metadata only after successful final cleanup. Do not move the app-owned ProseMirror view into either component.
+
+### D. Bounds and acceptance
+
+The implemented application limits are deliberately limited to this slice:
+
+| Owned resource                           | Limit                                           |
+| ---------------------------------------- | ----------------------------------------------- |
+| Bundled packages/components              | Exactly 2 packages and 2 components             |
+| Live workspace owners                    | 1                                               |
+| Registered structural slots              | 2, including disabled, blocked and failed slots |
+| Project registrations/openings/overrides | 0                                               |
+| Retained reviews / admitted actions      | 1 each                                          |
+| Retained completed action results        | 1, with at most 2 component outcomes            |
+| Manager subscriptions                    | 1, released when the manager unmounts           |
+| Toolbar placement identities             | 1, shared across orientations                   |
+
+Keep only current setup/blockage facts per slot and current adapter-error status for the owned placement. Do not add an unbounded action or error history. Existing command/task resource limits remain unchanged. These counts bound application coordination records, not total browser heap or arbitrary work by trusted JavaScript. Do not adopt the fixture's larger package/window/project limits as app defaults. Reject incomplete, unexpected or excessive input instead of truncating it.
+
+Acceptance requires tests of the actual route and default singleton workspace:
+
+- Startup shows both features through the new host and keeps the editor app-owned.
+- Reviewed menu/provider disable and enable preserve dependent intent and disclose cascade/provider changes.
+- Choice updates remain distinct from setup/publication failures. Exact Retry does not restart healthy unrelated instances or retry failed providers implicitly.
+- Stale, foreign and changes-away-and-back reviews are refused. Closing the manager does not cancel an admitted action.
+- Real typing, selection, formatting and undo survive feature toggles without editor remount.
+- Docking/floating and orientation changes preserve qualified placement and costs through disable/re-enable.
+- Dialog keyboard behavior and launcher focus work in Chromium and WebKit.
+- Reload restores initial Enabled choices and makes no persistence claim.
+- Teardown, failed initialization, observation failure and failed cleanup preserve ownership and prevent overlapping sessions.
+- Application dependency/build checks exclude fixture controls and fabricated artifact provenance.
+
+Use unit tests for source atomicity, review freshness, failure paths and owner lifetime. Use browser tests for real workspace behavior and geometry. Inject faults through test-owned assembly seams, not application controls. Keep existing planner, host, native-parity and fixture suites as regression coverage for the extraction. Run frontend checking, lint, unit tests, browser smoke tests and a normal build. Packaged smoke verification remains necessary before merge; it does not qualify native storage.
+
+## Approval and validation status
+
+The owner approved A–D together, including the shared internal refactoring and bundled session-only deliverable. Basic Menu's bundled declaration and initial choice are both Enabled. This approval does not authorize durable enablement, external packaging/loading, native permissions or broader project/window integration.
+
+Local validation includes the full unit pipeline, actual-workspace Chromium/WebKit smoke coverage, dedicated component/live/manifest browser regressions, native planner parity and a normal frontend build with a fixture-import audit. A debug macOS app bundle also builds successfully. Whole-app typechecking still reports the existing `Modal.svelte` error and five DnD warnings. The default full e2e command also collects two dedicated manifest-fixture cases against the wrong server; those cases pass under their dedicated configuration. Interactive packaged smoke and new remote CI remain unverified. Packaged smoke remains required before merge. See the [in-progress changelog entry](change-log.md#production-application-integration) for exact results and limitations.
+
+## Source entry points
+
+- [`src/routes/+page.svelte`](../../src/routes/+page.svelte): current startup, app-owned view registration and manager dialog.
+- [`application-plugin-host.ts`](../../src/lib/plugins/application-plugin-host.ts) and [`PluginManager.svelte`](../../src/lib/plugins/PluginManager.svelte): legacy application host and manager contract.
+- [`application-component-host.svelte.ts`](../../src/lib/plugins/application-component-host.svelte.ts): real-registry component assembly and qualified presentation IDs.
+- [`command-component-model.ts`](../../packages-js/plugins/command-component-model.ts) and [`command-component-host.ts`](../../packages-js/plugins/command-component-host.ts): static descriptors, lifecycle and placement identity construction.
+- [`enablement-planner-model.ts`](../../src/lib/plugins/enablement-planner-model.ts), [`enablement-planner-snapshot.ts`](../../src/lib/plugins/enablement-planner-snapshot.ts) and [`enablement-planner.ts`](../../src/lib/plugins/enablement-planner.ts): strict fixture inputs and planning algorithms.
+- [`enablement-live.ts`](../../src/lib/plugins/enablement-live.ts), [`enablement-live-window.ts`](../../src/lib/plugins/enablement-live-window.ts) and [`enablement-live-source.ts`](../../src/lib/plugins/enablement-live-source.ts): shared generic coordinator, logical-window ownership and separate fixture-only test source.
+- [`word-processing.svelte.ts`](../../src/lib/editor/prosemirror/word-processing.svelte.ts), [`basic/menu.ts`](../../src/lib/editor/prosemirror/menu/basic/menu.ts) and [`basic/scope-formatting-service.ts`](../../src/lib/editor/prosemirror/menu/basic/scope-formatting-service.ts): bundled feature wrappers and formatting lifetime.
+- [`HorizontalBaseBar.svelte`](../../src/lib/editor/bars/HorizontalBaseBar.svelte) and [`VerticalBaseBar.svelte`](../../src/lib/editor/bars/VerticalBaseBar.svelte): qualified toolbar placement defaults.
+- [`publication_platform/mod.rs`](../../src-tauri/src/plugin_registry/publication_platform/mod.rs) and [`generation/publisher/mod.rs`](../../src-tauri/src/plugin_registry/generation/publisher/mod.rs): unchanged production publication gate.
+
+- [`enablement-core.ts`](../../src/lib/plugins/enablement-core.ts), [`enablement-core-catalog.ts`](../../src/lib/plugins/enablement-core-catalog.ts), [`enablement-core-snapshot.ts`](../../src/lib/plugins/enablement-core-snapshot.ts) and [`enablement-source-contract.ts`](../../src/lib/plugins/enablement-source-contract.ts): private source-neutral boundaries and fixed bundled capture. [`enablement-core.test.ts`](../../src/lib/plugins/enablement-core.test.ts) covers bundled provenance, bounds and shared behavior.
+- [`bundled-catalog.ts`](../../src/lib/plugins/bundled-catalog.ts), [`bundled-identities.ts`](../../src/lib/plugins/bundled-identities.ts) and [`bundled-catalog.svelte.test.ts`](../../src/lib/plugins/bundled-catalog.svelte.test.ts): fixed metadata, static frontend entries and qualified placement.
+- [`bundled-session-source.ts`](../../src/lib/plugins/bundled-session-source.ts) and [`bundled-session-source.test.ts`](../../src/lib/plugins/bundled-session-source.test.ts): atomic session choices, revisions and closure.
+- [`bundled-application-session.ts`](../../src/lib/plugins/bundled-application-session.ts) and [`bundled-application-session.svelte.test.ts`](../../src/lib/plugins/bundled-application-session.svelte.test.ts): singleton lease, reviewed facade, startup and cleanup ownership.
+- [`bundled-management.ts`](../../src/lib/plugins/bundled-management.ts), [`BundledPluginManager.svelte`](../../src/lib/plugins/BundledPluginManager.svelte) and [`BundledPluginManager.svelte.test.ts`](../../src/lib/plugins/BundledPluginManager.svelte.test.ts): private management contract and reviewed UI.
+- [`application-component-host.svelte.test.ts`](../../src/lib/plugins/application-component-host.svelte.test.ts) and [`e2e/plugin-manager.test.ts`](../../e2e/plugin-manager.test.ts): adapter cleanup regressions and actual-route browser acceptance. These links identify coverage, not passing results.

@@ -55,7 +55,7 @@ A host-owned table matches each entry to its canonical package ID, component ID 
 
 Static imports can evaluate trusted module-level code before activation admission. This slice prevents inadmissible **activation callbacks** from running; it does not prove a production import gate or byte-verified execution. Fixture entries must not perform feature startup at module evaluation. External module, stylesheet, asset and worker delivery remain separate work.
 
-The normal application startup, default bundled host, Basic Menu, native registry and the existing packaged application-integration campaigns remain unchanged.
+This fixture does not change application startup, native registry integration or the existing packaged application-integration campaigns. The default app separately uses the approved [bundled session assembly](enablement-application-review.md), whose validation is pending.
 
 ## Approved integration contracts
 

@@ -1,6 +1,7 @@
 import type { FrontendContext, ProjectReference } from '@writers-ide/plugins';
 import { defineSveltePresentation, type SveltePresentation } from '@writers-ide/plugins/svelte';
-import { EnablementLiveCoordinator, EnablementLiveSource } from '$lib/plugins/enablement-live';
+import { EnablementLiveCoordinator } from '$lib/plugins/enablement-live';
+import { EnablementLiveSource } from '$lib/plugins/enablement-live-source';
 import {
 	createApplicationComponentHost,
 	applicationComponentPlacementId,

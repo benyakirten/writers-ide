@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import type { FrontendContext } from '@writers-ide/plugins';
 import { defineSveltePresentation, type SveltePresentation } from '@writers-ide/plugins/svelte';
 import type { ComponentDescriptor } from '../../../packages-js/plugins/command-component-model';
+import { createCommandResourceSettingsClient } from '../../../packages-js/plugins/command-resource-settings';
 import Registry, { BarItemRegistry } from '$lib/editor/state/bar-item-registry.svelte';
 import TabRegistry, { TabStateRegistry } from '$lib/editor/state/tab-state-registry.svelte';
 import TabState from '$lib/editor/state/tab-state.svelte';
@@ -144,7 +145,7 @@ describe('application component assembly', () => {
 		expect(() => context.locale.snapshot()).toThrow();
 		expect(Registry.items[names.bar]).toBeUndefined();
 		expect(TabRegistry.items[names.view]).toBeUndefined();
-		expect(Registry.size(names.bar, true)).toBe(3);
+		expect(Registry.size(names.bar, true)).toBe(1);
 	});
 
 	it('retains disabled project ownership, costs and descriptors across unrelated notices', () => {
@@ -250,13 +251,20 @@ describe('application component assembly', () => {
 		a.views.register({}, names.view);
 		const bar = a.bars.items[names.bar];
 		const view = a.views.items[names.view];
+		const foreignOwner = Symbol('replacement');
+		a.bars.setVisibility(names.bar, foreignOwner, false);
+		a.views.setVisibility(names.view, foreignOwner, false);
 		a.host.deactivate('one');
 		a.host.selectProject(null);
-		expect(a.bars.isVisible(names.bar)).toBe(true);
-		expect(a.views.isVisible(names.view)).toBe(true);
+		expect(a.bars.isVisible(names.bar)).toBe(false);
+		expect(a.views.isVisible(names.view)).toBe(false);
 		a.dispose();
 		expect(a.bars.items[names.bar]).toBe(bar);
 		expect(a.views.items[names.view]).toBe(view);
+		expect(a.bars.size(names.bar, false)).toBe(1);
+		expect(a.bars.size(names.bar, true)).toBe(1);
+		expect(a.bars.isVisible(names.bar)).toBe(false);
+		expect(a.views.isVisible(names.view)).toBe(false);
 	});
 
 	it('rolls back failed activation and cancels only its own tasks on a shared queue', () => {
@@ -382,6 +390,143 @@ describe('application component assembly', () => {
 		flushSync();
 		expect(languages).toEqual(['en', 'fr']);
 		a.host.dispose();
+	});
+
+	it('releases disabled placement costs and project visibility only on final cleanup, retaining tabs', () => {
+		const a = setup(true);
+		const project = a.host.openProject('project', 'Project');
+		a.host.register(descriptor('one', undefined, project.openingId));
+		a.host.activate('one');
+		const names = ids(a, 'one');
+		TabState.create(names.view, 'retained-tab');
+		const tabs = [...TabState.windows];
+		a.host.deactivate('one');
+		expect(a.bars.items[names.bar]).toBeUndefined();
+		expect(a.views.items[names.view]).toBeUndefined();
+		expect(a.bars.size(names.bar, false)).toBe(2);
+		expect(a.bars.size(names.bar, true)).toBe(3);
+		expect(a.bars.isVisible(names.bar)).toBe(false);
+		expect(a.views.isVisible(names.view)).toBe(false);
+		a.dispose();
+		expect(a.bars.size(names.bar, false)).toBe(1);
+		expect(a.bars.size(names.bar, true)).toBe(1);
+		expect(a.bars.isVisible(names.bar)).toBe(true);
+		expect(a.views.isVisible(names.view)).toBe(true);
+		expect(TabState.windows).toEqual(tabs);
+		a.dispose();
+		expect(TabState.windows).toEqual(tabs);
+	});
+
+	it.each(['toolbar', 'view'] as const)(
+		'retains failed %s disposal ownership and errors until a later disposal succeeds',
+		(kind) => {
+			const a = setup();
+			const project = a.host.openProject('project', 'Project');
+			a.host.register(descriptor('one', undefined, project.openingId));
+			a.host.activate('one');
+			const names = ids(a, 'one');
+			const registry = kind === 'toolbar' ? a.bars : a.views;
+			const name = kind === 'toolbar' ? names.bar : names.view;
+			const registration = registry.items[name];
+			const error = new Error('cleanup unavailable');
+			const remove = vi.spyOn(registry, 'deregister').mockImplementation(() => {
+				throw error;
+			});
+			expect(() => a.dispose()).toThrow('Component workspace cleanup failed');
+			expect(a.errors).toEqual([expect.objectContaining({ placementId: name, kind, error })]);
+			expect(registry.items[name]).toBe(registration);
+			expect(registry.isVisible(name)).toBe(false);
+			expect(() => a.host.dispose()).toThrow('Component workspace cleanup failed');
+			expect(registry.items[name]).toBe(registration);
+			remove.mockRestore();
+			a.host.dispose();
+			expect(registry.items[name]).toBeUndefined();
+			expect(registry.isVisible(name)).toBe(true);
+			expect(a.bars.size(names.bar, false)).toBe(1);
+			expect(a.bars.size(names.bar, true)).toBe(1);
+			expect(a.errors).toEqual([]);
+			a.dispose();
+		},
+	);
+
+	it('retries failed retained-cost cleanup before releasing settings, without repeating completed view cleanup', () => {
+		const resourceSettingsClient = createCommandResourceSettingsClient();
+
+		const a = createApplicationComponentHost({
+			bars: new BarItemRegistry(),
+			views: new TabStateRegistry(),
+			resourceSettingsClient,
+		});
+		cleanups.push(a.dispose);
+		a.host.register(descriptor('one'));
+		a.host.activate('one');
+		const names = ids(a, 'one');
+		a.host.deactivate('one');
+		const error = new Error('retained capacity cleanup failed');
+		const remove = vi.spyOn(a.bars, 'deregister').mockImplementation(() => {
+			throw error;
+		});
+		const releaseView = vi.spyOn(a.views, 'releaseVisibility');
+		expect(() => a.dispose()).toThrow('Component workspace cleanup failed');
+		expect(a.bars.size(names.bar, false)).toBe(2);
+		expect(a.bars.size(names.bar, true)).toBe(3);
+		expect(a.errors[0]?.error).toBe(error);
+		expect(resourceSettingsClient.status).toBe('disconnected');
+		expect(releaseView).toHaveBeenCalledOnce();
+		remove.mockRestore();
+		a.dispose();
+		expect(a.bars.size(names.bar, false)).toBe(1);
+		expect(a.bars.size(names.bar, true)).toBe(1);
+		expect(releaseView).toHaveBeenCalledOnce();
+		expect(resourceSettingsClient.status).toBe('disposed');
+		expect(a.errors).toEqual([]);
+	});
+
+	it('keeps foreign replacement metadata when retrying failed final cleanup', () => {
+		const a = setup();
+		a.host.register(descriptor('one'));
+		a.host.activate('one');
+		const names = ids(a, 'one');
+		a.host.deactivate('one');
+		const remove = vi.spyOn(a.bars, 'deregister').mockImplementation(() => {
+			throw new Error('cleanup failed');
+		});
+		expect(() => a.dispose()).toThrow();
+		remove.mockRestore();
+		a.bars.register(
+			{ title: 'replacement', horizontal: { size: 3 }, vertical: { size: 2 } },
+			names.bar,
+		);
+		const replacement = a.bars.items[names.bar];
+		const owner = Symbol('foreign');
+		a.bars.setVisibility(names.bar, owner, false);
+		a.dispose();
+		expect(a.bars.items[names.bar]).toBe(replacement);
+		expect(a.bars.size(names.bar, false)).toBe(3);
+		expect(a.bars.size(names.bar, true)).toBe(2);
+		expect(a.bars.isVisible(names.bar)).toBe(false);
+		expect(a.errors).toEqual([]);
+		a.dispose();
+		expect(a.bars.items[names.bar]).toBe(replacement);
+	});
+
+	it('retries visibility release after registration cleanup has already succeeded', () => {
+		const a = setup();
+		a.host.register(descriptor('one'));
+		a.host.activate('one');
+		const names = ids(a, 'one');
+		a.host.deactivate('one');
+		const release = vi.spyOn(a.views, 'releaseVisibility').mockImplementation(() => {
+			throw new Error('visibility cleanup failed');
+		});
+		expect(() => a.dispose()).toThrow('Component workspace cleanup failed');
+		expect(a.views.items[names.view]).toBeUndefined();
+		expect(a.errors[0]?.placementId).toBe(names.view);
+		release.mockRestore();
+		const remove = vi.spyOn(a.views, 'deregister');
+		a.dispose();
+		expect(remove).not.toHaveBeenCalled();
+		expect(a.errors).toEqual([]);
 	});
 
 	it('makes registration failures observable rather than losing them in subscriber isolation', () => {

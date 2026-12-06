@@ -2,7 +2,7 @@
 
 An application-scoped component can keep running while a project opens, closes or changes selection. It uses an explicit project connection to reach a project's declared provider APIs and commands. A project-scoped component instead stays bound to its own project opening.
 
-The internal component harness implements these contracts. An opt-in [application assembly](command-dispatcher.md#internal-application-assembly) connects it to production bar/tab registries, the shared work queue and UI locale. It does not replace the default bundled host or implement project-management UI, persistent registrations, filesystem access or an external loader. The exported author interfaces are in [`frontend.ts`](../../packages-js/plugins/frontend.ts).
+The internal component harness implements these contracts. An opt-in [application assembly](command-dispatcher.md#internal-application-assembly) connects it to production bar/tab registries, the shared work queue and UI locale. The default bundled session also uses this assembly, but has no project registrations or openings. Project-management UI, persistent registrations, filesystem access and an external loader remain unimplemented. The exported author interfaces are in [`frontend.ts`](../../packages-js/plugins/frontend.ts).
 
 ## Project references
 

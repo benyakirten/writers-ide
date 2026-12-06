@@ -10,20 +10,30 @@ import {
 	instanceKey,
 	freezePlanningData,
 	type EnablementSnapshot,
+	type PlanningSnapshot,
 	type EnablementRequest,
 	type EnablementPreview,
 	type EnablementInstanceTarget,
 } from './enablement-planner-model';
-import {
-	EnablementLiveSource,
-	type LiveWriteResult,
-	type LiveSourceEvent,
-} from './enablement-live-source';
+import type {
+	EnablementSource,
+	LiveWriteResult,
+	LiveSourceEvent,
+} from './enablement-source-contract';
 import { EnablementLiveWindow, type LiveRow } from './enablement-live-window';
 
-export { EnablementLiveSource } from './enablement-live-source';
-export type EnablementLiveOptions<Presentation> = {
-	readonly source: EnablementLiveSource;
+export type EnablementLiveOptions<
+	Presentation,
+	Snapshot extends PlanningSnapshot = EnablementSnapshot,
+> = {
+	readonly source: EnablementSource<Snapshot>;
+	readonly capture?: (input: unknown) => Snapshot;
+	readonly retryRequiredFailures?: boolean;
+	readonly limits?: {
+		readonly windows: number;
+		readonly slotsPerWindow: number;
+		readonly openingsPerWindow: number;
+	};
 	readonly entries: readonly TrustedManifestEntry<Presentation>[];
 	readonly createAssembly: (options: {
 		readonly windowId: string;
@@ -44,16 +54,16 @@ export type EnablementLiveResult = {
 			| 'unfinished';
 	})[];
 };
-export type EnablementLiveSnapshot = {
-	readonly planning: EnablementSnapshot;
+export type EnablementLiveSnapshot<Snapshot extends PlanningSnapshot = EnablementSnapshot> = {
+	readonly planning: Snapshot;
 	readonly planningCurrent: boolean;
 	readonly pending: boolean;
 	readonly unavailable: boolean;
 	readonly closed: boolean;
 	readonly result: EnablementLiveResult | null;
 };
-type Review = {
-	planner: EnablementPlanner;
+type Review<Snapshot extends PlanningSnapshot> = {
+	planner: EnablementPlanner<Snapshot>;
 	owners: readonly { id: string; generation: number }[];
 	preview: EnablementPreview;
 	generation: number;
@@ -75,17 +85,27 @@ function captureTrustedEntry<Presentation>(
 	});
 }
 
-/** Private trusted-owner fixture. It neither persists choices nor grants native authority. */
-export class EnablementLiveCoordinator<Presentation = unknown> {
-	readonly #options: EnablementLiveOptions<Presentation>;
+/** Shared trusted-owner execution. Sources own choices, never native authority. */
+export class EnablementLiveCoordinator<
+	Presentation = unknown,
+	Snapshot extends PlanningSnapshot = EnablementSnapshot,
+> {
+	readonly #options: EnablementLiveOptions<Presentation, Snapshot>;
 	readonly #windows = new Map<string, EnablementLiveWindow<Presentation>>();
 	readonly #closingWindows = new Set<string>();
 	readonly #release: () => void;
-	#confirmed: EnablementSnapshot;
-	#lastPlanning: EnablementSnapshot;
+	readonly #captureInput: (input: unknown) => Snapshot;
+	readonly #catalogIdentity: object | null;
+	readonly #limits: {
+		readonly windows: number;
+		readonly slotsPerWindow: number;
+		readonly openingsPerWindow: number;
+	};
+	#confirmed: Snapshot;
+	#lastPlanning: Snapshot;
 	#captureFault: 'planning-capture-failed' | null = null;
 	#generation = 0;
-	#review: Review | null = null;
+	#review: Review<Snapshot> | null = null;
 	#pending: Promise<EnablementLiveResult> | null = null;
 	#action: object | null = null;
 	#external = false;
@@ -96,10 +116,38 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 	#unavailable = false;
 	#closed = false;
 	#result: EnablementLiveResult | null = null;
-	#listener: ((snapshot: EnablementLiveSnapshot) => void) | null = null;
+	#listener: ((snapshot: EnablementLiveSnapshot<Snapshot>) => void) | null = null;
 	#shutdown: Promise<void> | null = null;
 	#deferred = new Map<string, () => void>();
-	constructor(options: EnablementLiveOptions<Presentation>) {
+	constructor(options: EnablementLiveOptions<Presentation, Snapshot>) {
+		this.#captureInput =
+			options.capture ??
+			((input) => {
+				if (options.source.caseId === undefined) {
+					throw new Error('Fixture case identity required');
+				}
+				return captureEnablementSnapshot(input, options.source.caseId) as Snapshot;
+			});
+		this.#limits = Object.freeze({
+			windows: 2,
+			slotsPerWindow: 16,
+			openingsPerWindow: 2,
+			...options.limits,
+		});
+		for (const [key, maximum] of [
+			['windows', 2],
+			['slotsPerWindow', 16],
+			['openingsPerWindow', 2],
+		] as const) {
+			const value = this.#limits[key];
+			if (
+				!Number.isSafeInteger(value) ||
+				value < (key === 'openingsPerWindow' ? 0 : 1) ||
+				value > maximum
+			) {
+				throw new Error('Invalid live bounds');
+			}
+		}
 		this.#options = {
 			...options,
 			entries: options.entries.map(captureTrustedEntry),
@@ -108,9 +156,14 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 		if (keys.length > 8 || new Set(keys).size !== keys.length) {
 			throw new Error('Invalid trusted entries');
 		}
-		this.#release = options.source.subscribe((event) => this.#sourceChanged(event));
-		this.#confirmed = options.source.read();
+		this.#confirmed = this.#captureInput(options.source.read());
+		this.#catalogIdentity =
+			'provenance' in this.#confirmed ? this.#confirmed.provenance.catalog : null;
+		if (this.#confirmed.windows.length || this.#confirmed.instances.length) {
+			throw new Error('Source must not own live windows');
+		}
 		this.#lastPlanning = this.#capture();
+		this.#release = options.source.subscribe((event) => this.#sourceChanged(event));
 	}
 	#advance(): void {
 		if (!Number.isSafeInteger(this.#generation + 1)) {
@@ -133,8 +186,14 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 			}
 		}
 	}
-	#capture(safety = false): EnablementSnapshot {
+	#capture(safety = false): Snapshot {
 		const source = this.#options.source.read();
+		if (
+			this.#catalogIdentity !== null &&
+			(!('provenance' in source) || source.provenance.catalog !== this.#catalogIdentity)
+		) {
+			throw new Error('Bundled catalog replaced');
+		}
 		const intent = safety ? this.#confirmed : source;
 		const windows = [...this.#windows.values()].map((owner) => ({
 			id: owner.id,
@@ -156,21 +215,18 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 				? { ...row, blockers: [...new Set([...row.blockers, 'entry-unavailable' as const])] }
 				: row;
 		});
-		return captureEnablementSnapshot(
-			{
-				...source,
-				applications: intent.applications,
-				overrides: intent.overrides,
-				retryPolicy: intent.retryPolicy,
-				source: { association: source.source.association, revision: this.#generation },
-				prerequisites,
-				windows,
-				instances,
-			},
-			this.#options.source.caseId,
-		);
+		return this.#captureInput({
+			...source,
+			applications: intent.applications,
+			overrides: intent.overrides,
+			retryPolicy: intent.retryPolicy,
+			source: { association: source.source.association, revision: this.#generation },
+			prerequisites,
+			windows,
+			instances,
+		});
 	}
-	#validatedCapture(safety = false): EnablementSnapshot | null {
+	#validatedCapture(safety = false): Snapshot | null {
 		try {
 			const planning = this.#capture(safety);
 			if (!safety) {
@@ -187,12 +243,12 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 			return null;
 		}
 	}
-	#planner(safety = false): EnablementPlanner {
+	#planner(safety = false): EnablementPlanner<Snapshot> {
 		const planning = this.#validatedCapture(safety);
 		if (planning === null) {
 			throw new Error('Planning capture unavailable');
 		}
-		return new EnablementPlanner(planning, this.#options.source.caseId);
+		return new EnablementPlanner(planning, this.#captureInput, this.#options.retryRequiredFailures);
 	}
 	#sourceChanged(event: LiveSourceEvent): void {
 		this.#advance();
@@ -234,7 +290,11 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 		if (planning === null) {
 			return;
 		}
-		const planner = new EnablementPlanner(planning, this.#options.source.caseId);
+		const planner = new EnablementPlanner(
+			planning,
+			this.#captureInput,
+			this.#options.retryRequiredFailures,
+		);
 		const preview = planner.preview({ kind: 'recheck' });
 		for (const instance of preview.instances) {
 			const physical = instance.blockers.some(
@@ -377,8 +437,19 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 		this.#review = null;
 		return this.#admit(preview, review.stamp);
 	}
+	cancelReview(preview?: EnablementPreview): void {
+		if (preview === undefined || this.#review?.preview === preview) {
+			this.#review = null;
+		}
+	}
+	status(): EnablementLiveSnapshot<Snapshot> {
+		return this.snapshot();
+	}
 	setPolicy(policy: EnablementSnapshot['retryPolicy']): Promise<EnablementLiveResult> {
 		this.#assertIdle();
+		if ('provenance' in this.#confirmed) {
+			throw new Error('Bundled retry policy is fixed');
+		}
 		if (policy !== 'automatic' && policy !== 'manual') {
 			throw new Error('Invalid policy');
 		}
@@ -396,8 +467,11 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 		const owner = this.#action;
 		const hasWrite =
 			policy !== undefined ||
-			preview.request.kind === 'application-choice' ||
-			preview.request.kind === 'project-choice';
+			preview.changes.length > 0 ||
+			(preview.request.kind !== 'retry' &&
+				!('provenance' in this.#confirmed) &&
+				(preview.request.kind === 'application-choice' ||
+					preview.request.kind === 'project-choice'));
 		const execute = async (): Promise<EnablementLiveResult> => {
 			let write: EnablementLiveResult['write'] = 'not-needed';
 			if (hasWrite) {
@@ -418,6 +492,13 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 				? this.#reconcile(preview, policy !== undefined)
 				: this.#observeUnapplied(preview);
 			if (policy !== undefined && write === 'saved-to-memory') {
+				this.#dirty = true;
+			}
+			const recoveredProvider = instances.some((instance) => instance.outcome === 'started');
+			const blockedDependents = [...this.#windows.values()].some((window) =>
+				window.rows.some((row) => row.blocked && row.setup !== 'failed'),
+			);
+			if (recoveredProvider && blockedDependents && this.#confirmed.retryPolicy === 'automatic') {
 				this.#dirty = true;
 			}
 			const result = freezePlanningData({ write, instances });
@@ -599,7 +680,7 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 	openWindow(id: string, name: string): void {
 		this.#assertIdle();
 		if (
-			this.#windows.size >= 2 ||
+			this.#windows.size >= this.#limits.windows ||
 			this.#windows.has(id) ||
 			!id.trim() ||
 			!name.trim() ||
@@ -620,6 +701,7 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 					(recordSetup) =>
 						this.#options.createAssembly({ windowId: id, recordSetup, diagnostics: () => {} }),
 					(external) => this.#changed(external),
+					this.#limits,
 				),
 		);
 		this.#windows.set(id, owner);
@@ -724,7 +806,7 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 		}
 		this.#hostOperation(() => owner.bridge.host.selectProject(reference));
 	}
-	snapshot(): EnablementLiveSnapshot {
+	snapshot(): EnablementLiveSnapshot<Snapshot> {
 		const planning = this.#validatedCapture();
 		return freezePlanningData({
 			planning: planning ?? this.#lastPlanning,
@@ -740,7 +822,7 @@ export class EnablementLiveCoordinator<Presentation = unknown> {
 			result: this.#result,
 		});
 	}
-	subscribe(listener: (snapshot: EnablementLiveSnapshot) => void): () => void {
+	subscribe(listener: (snapshot: EnablementLiveSnapshot<Snapshot>) => void): () => void {
 		if (this.#listener || this.#closed) {
 			throw new Error('Subscriber capacity or closed');
 		}

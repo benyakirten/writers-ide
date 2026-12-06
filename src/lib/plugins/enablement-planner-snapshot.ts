@@ -13,6 +13,9 @@ import {
 	type EnablementInstanceTarget,
 	type EnablementRequest,
 	type EnablementSnapshot,
+	type PlanningSnapshot,
+	type PlanningCatalog,
+	type PlanningFacts,
 } from './enablement-planner-model';
 
 const encoder = new TextEncoder();
@@ -242,14 +245,70 @@ export function captureEnablementSnapshot(
 	if (catalog.packages.length > limits.packages || catalog.components.length > limits.components) {
 		fail('catalog limit');
 	}
+	const artifacts = sortedUnique(
+		array(row.artifacts, limits.packages, artifact),
+		(value) => value.packageId,
+	);
 	const result: EnablementSnapshot = {
+		...capturePlanningFacts(
+			{
+				complete: row.complete,
+				source: row.source,
+				projects: row.projects,
+				windows: row.windows,
+				applications: row.applications,
+				overrides: row.overrides,
+				prerequisites: row.prerequisites,
+				instances: row.instances,
+				retryPolicy: row.retryPolicy,
+			},
+			catalog,
+		),
+		catalog,
+		artifacts,
+	};
+
+	const packageIds = catalog.packages.map((value) => value.packageId);
+	coverage(result.artifacts, new Set(packageIds), (value) => value.packageId);
+	sortedUnique([...result.artifacts], (value) => value.artifactId);
+	for (const item of result.artifacts) {
+		const metadata = catalog.packages.find((value) => value.packageId === item.packageId);
+		const fingerprint = catalog.fingerprints.find((value) => value.packageId === item.packageId);
+		if (item.version !== metadata?.version || item.fingerprint !== fingerprint?.sha256) {
+			fail('artifact version or fingerprint mismatch');
+		}
+	}
+	return freezePlanningData(result);
+}
+
+/** Shared fact validation. Catalog capture is an independent source-specific boundary. */
+export function capturePlanningFacts(input: unknown, catalog: PlanningCatalog): PlanningFacts {
+	const row = object(input, [
+		'complete',
+		'source',
+		'projects',
+		'windows',
+		'applications',
+		'overrides',
+		'prerequisites',
+		'instances',
+		'retryPolicy',
+	]);
+	if (row.complete !== true) {
+		fail('complete snapshot required');
+	}
+	const source = object(row.source, ['association', 'revision']);
+	if (
+		typeof source.revision !== 'number' ||
+		!Number.isSafeInteger(source.revision) ||
+		source.revision < 0
+	) {
+		fail('source revision');
+	}
+	const result: PlanningFacts = {
 		complete: true,
 		source: { association: text(source.association), revision: source.revision },
 		catalog,
-		artifacts: sortedUnique(
-			array(row.artifacts, limits.packages, artifact),
-			(value) => value.packageId,
-		),
 		projects: sortedUnique(array(row.projects, limits.projects, named), (value) => value.id),
 		windows: sortedUnique(array(row.windows, limits.windows, windowRecord), (value) => value.id),
 		applications: sortedUnique(
@@ -270,16 +329,6 @@ export function captureEnablementSnapshot(
 		),
 		retryPolicy: choice(row.retryPolicy, ['automatic', 'manual']),
 	};
-	const packageIds = catalog.packages.map((value) => value.packageId);
-	coverage(result.artifacts, new Set(packageIds), (value) => value.packageId);
-	sortedUnique([...result.artifacts], (value) => value.artifactId);
-	for (const item of result.artifacts) {
-		const metadata = catalog.packages.find((value) => value.packageId === item.packageId);
-		const fingerprint = catalog.fingerprints.find((value) => value.packageId === item.packageId);
-		if (item.version !== metadata?.version || item.fingerprint !== fingerprint?.sha256) {
-			fail('artifact version or fingerprint mismatch');
-		}
-	}
 	const projectIds = result.projects.map((value) => value.id);
 	const projects = new Set(projectIds);
 	const openingIds = new Set<string>();
@@ -388,7 +437,7 @@ export function captureEnablementSnapshot(
 	return freezePlanningData(result);
 }
 
-function selectedComponent(value: unknown, snapshot: EnablementSnapshot): ManifestRuntimeComponent {
+function selectedComponent(value: unknown, snapshot: PlanningSnapshot): ManifestRuntimeComponent {
 	const row = object(value, identityFields);
 	const target = identity(row);
 	const key = componentKey(target);
@@ -401,7 +450,7 @@ function selectedComponent(value: unknown, snapshot: EnablementSnapshot): Manife
 /** Captures a request against an already captured snapshot. No callbacks are accepted. */
 export function captureEnablementRequest(
 	input: unknown,
-	snapshot: EnablementSnapshot,
+	snapshot: PlanningSnapshot,
 ): EnablementRequest {
 	// Inspect the discriminator without reading an accessor or accepting an arbitrary prototype.
 	if (input === null || typeof input !== 'object') {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ToastManager from '$lib/services/toaster.svelte';
+	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
 	import { PageObserver } from '../state/page-observer.svelte';
 	import TransferHandler, { type BarTransferLocation } from '../state/bar-transfer-handler.svelte';
 	import { HorizontalBarPosition } from '../state/horizontal-bar-state.svelte';
@@ -27,7 +28,7 @@
 
 	function addBasicMenuToBar() {
 		const location = getBarPosition();
-		TransferHandler.append(location, 0, 'basic-menu');
+		TransferHandler.append(location, 0, BUNDLED_BASIC_MENU_PLACEMENT_ID);
 	}
 
 	function generateRandomMessage() {

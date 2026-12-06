@@ -1,4 +1,9 @@
-import type { SveltePlugin } from '@writers-ide/plugins/svelte';
+import type {
+	SvelteFrontendContext,
+	SvelteFrontendEntry,
+	SveltePlugin,
+	SveltePluginContext,
+} from '@writers-ide/plugins/svelte';
 import {
 	createWordProcessingConnection,
 	createWordProcessingService,
@@ -32,6 +37,27 @@ export const defaultWordProcessingSources: WordProcessingSources = {
 		}),
 };
 
+function activateWordProcessing(
+	context: SvelteFrontendContext | SveltePluginContext,
+	sources: WordProcessingSources,
+): void {
+	const service = createWordProcessingService({
+		...sources,
+		prepareTransaction: (transaction) =>
+			normalizePageIndexes(sources.prepareTransaction?.(transaction) ?? transaction),
+	});
+	context.own(() => service.dispose());
+	context.apis.provide(wordProcessingApi, (connection) =>
+		createWordProcessingConnection(service, connection),
+	);
+}
+
+export function createWordProcessingFrontendEntry(
+	sources: WordProcessingSources = defaultWordProcessingSources,
+): SvelteFrontendEntry {
+	return { activate: (context) => activateWordProcessing(context, sources) };
+}
+
 /** Owns API resources, not the existing editor views, schema, history or pagination. */
 export function createWordProcessingPlugin(
 	sources: WordProcessingSources = defaultWordProcessingSources,
@@ -46,16 +72,6 @@ export function createWordProcessingPlugin(
 			capabilities: [],
 			provides: [wordProcessingApi],
 		},
-		activate(context) {
-			const service = createWordProcessingService({
-				...sources,
-				prepareTransaction: (transaction) =>
-					normalizePageIndexes(sources.prepareTransaction?.(transaction) ?? transaction),
-			});
-			context.own(() => service.dispose());
-			context.apis.provide(wordProcessingApi, (connection) =>
-				createWordProcessingConnection(service, connection),
-			);
-		},
+		activate: (context) => activateWordProcessing(context, sources),
 	};
 }
