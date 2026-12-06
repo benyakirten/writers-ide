@@ -81,6 +81,7 @@ const TABLES: &[(&str, &[&str])] = &[
         "recovered_permission_approvals",
         &["operation", "resource", "coverage_scope"],
     ),
+    ("bundled_catalog_state", &["catalog_id"]),
     ("component_enablement_defaults", &[]),
     ("project_component_overrides", &[]),
     ("component_scope_state", &["last_reviewed_scope"]),
@@ -130,7 +131,17 @@ pub(super) fn preflight(c: &Connection, limits: &RegistryLimits) -> Result<()> {
 }
 pub(super) fn bounds(c: &Connection, limits: &RegistryLimits) -> Result<()> {
     let mut total = 0_u64;
+    // A genuine schema-1 source has no bundled table. Schema validation still
+    // verifies its exact definition before upgrade; do not demand schema 2 here.
+    let schema_one: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM registry_metadata WHERE singleton=1 AND schema_version=1)",
+        [],
+        |r| r.get(0),
+    )?;
     for (table, columns) in TABLES {
+        if schema_one && *table == "bundled_catalog_state" {
+            continue;
+        }
         let count: i64 = c.query_row(
             &format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)"),
             [limits.max_rows as i64 + 1],
@@ -198,6 +209,14 @@ pub(super) fn validate(c: &Connection, limits: &RegistryLimits) -> Result<()> {
         return Err(corrupt("SQLite foreign-key check failed"));
     }
     read_settings(c)?;
+    let schema_version: i64 = c.query_row(
+        "SELECT schema_version FROM registry_metadata WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
+    if schema_version != 1 {
+        bundled::configuration(c)?;
+    }
     let mut q =
         c.prepare("SELECT id,namespace,name,installation_revision FROM packages ORDER BY id")?;
     let packages = q

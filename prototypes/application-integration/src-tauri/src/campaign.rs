@@ -341,7 +341,7 @@ pub fn run() {
             ),
         );
     });
-    host.stage("strict-schema1-owned-startup", true);
+    host.stage("strict-schema2-owned-startup", true);
     host.stage(
         "native-inert-resource-requester-policy",
         resources.native_policy_check(),

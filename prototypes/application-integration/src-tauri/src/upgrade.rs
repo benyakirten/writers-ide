@@ -524,10 +524,10 @@ mod tests {
             RegistryError::Unavailable(
                 "upgrade backup refused: backup evidence reservation does not fit".into(),
             ),
-            RegistryError::LimitExceeded("unsupported registry schema version 2".into()),
+            RegistryError::LimitExceeded("unsupported registry schema version 3".into()),
             RegistryError::RecoveryRequired("unsupported registry schema version 1".into()),
             RegistryError::RecoveryRequired(
-                "unsupported registry schema version 2: unrelated failure".into(),
+                "unsupported registry schema version 3: unrelated failure".into(),
             ),
             RegistryError::LimitExceeded(
                 "upgrade backup refused: unknown attempt output suffix".into(),
@@ -543,7 +543,7 @@ mod tests {
         use registry::RegistryError;
         for (error, expected_kind, expected_stage) in [
             (
-                RegistryError::RecoveryRequired("unsupported registry schema version 2".into()),
+                RegistryError::RecoveryRequired("unsupported registry schema version 3".into()),
                 Some("unsupported-schema"),
                 true,
             ),

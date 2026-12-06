@@ -136,7 +136,7 @@ Use unit tests for source atomicity, review freshness, failure paths and owner l
 
 ## Approval and validation status
 
-The owner approved A–D together, including the shared internal refactoring and bundled session-only deliverable. Basic Menu's bundled declaration and initial choice are both Enabled. This approval does not authorize durable enablement, external packaging/loading, native permissions or broader project/window integration.
+The owner approved A–D together, including the shared internal refactoring and bundled session-only deliverable. Basic Menu's bundled declaration and initial choice are both Enabled. A–D do not authorize production durable integration, external packaging/loading, native permissions or broader project/window integration. Separate [N1–N6 approval](enablement-bundled-durable-review.md) covers the implemented internal bundled storage APIs and schema 2 only. Those private runtime-compiled APIs have no production callers. This application still uses session-only choices.
 
 The latest provider wording, window defaults, shortcut ownership and [page-aware Backspace](../pagination/context.md#paragraph-continuity-history-and-indexes) changes passed the full unit pipeline and 46 Chromium/WebKit smoke cases, including the later CI test-setup corrections. The wider word-processing browser suite passed 52 cases. Normal frontend builds pass. The macOS debug bundle was rebuilt after these changes, and the owner confirmed the packaged walkthrough.
 
