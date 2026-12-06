@@ -5,13 +5,19 @@ Read [context.md](context.md) for the current design and terminology.
 
 ## In progress
 
-### [#85 — Add some app integration docs](https://github.com/benyakirten/writers-ide/pull/85)
+### Durable bundled plugin planning
 
-**Status: In progress / unmerged. Branch: `bh/production-app-integration-docs`.** Merges `main` into the documentation branch. Records the owner-confirmed passing CI results for the bundled session-only application slice. Moves the implementation record to merged PR #84 with verified merge metadata. Updates current guides to describe the implemented application rather than an unmerged working tree. No runtime code changes. CI success is owner-reported; individual job artifacts were not independently reviewed.
+**Status: In progress / unmerged. Branch: `bh/plan-durable-bundled-plugin`; no PR identified.** Planning only. The [durable bundled review](enablement-bundled-durable-review.md) identifies the mismatch between static bundled provenance and artifact-targeted native enablement. The owner approved the storage-and-identity direction: explicit bundled operations in the existing registry without fabricated artifacts, one-time defaults, preserved choices and unchanged production startup/qualification gates. Exact catalog representation, initialization mechanisms, native operations, production ownership and failure behavior remain subject to separate review. No runtime implementation is authorized yet. The initial review considered a separate preferences store, broader provenance generalization and packaging the features first. The chosen direction keeps one storage owner without expanding this slice into installation or loading. Current session-only behavior and production gates are unchanged.
 
-Validation: repository `pnpm lint` and `git diff --check` passed. A local link check resolved 738 targets across eight changed Markdown files, including the preserved implementation headings. The diff against `origin/main` contains only documentation. Runtime suites were not rerun for documentation-only changes.
+Finalizes the verified #85 merge metadata in the plugin and pagination histories. Validation: repository `pnpm lint` and `git diff --check` passed. A local link/heading check resolved 718 targets across eight Markdown files. Source and contract review covered frontend session ownership, artifact-targeted storage and production publication gates. No runtime code changed, and runtime tests were not rerun.
 
 ## Merged PRs
+
+### 2026-12-06 — [#85 — Add some app integration docs](https://github.com/benyakirten/writers-ide/pull/85)
+
+**Status: Merged 2026-12-06.** The [authoritative PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/85) reports `merged_at: 2026-12-06T06:11:15Z` and merge commit `fcd1eed79a74ee5196cf6d47b38d16e766960b11`. Merges `main` into the documentation branch. Records the owner-confirmed passing CI results for the bundled session-only application slice. Moves the implementation record to merged PR #84 with verified merge metadata. Updates current guides to describe the implemented application rather than an unmerged working tree. No runtime code changes. CI success is owner-reported; individual job artifacts were not independently reviewed.
+
+Validation: repository `pnpm lint` and `git diff --check` passed. A local link check resolved 738 targets across eight changed Markdown files, including the preserved implementation headings. The diff against `origin/main` contains only documentation. Runtime suites were not rerun for documentation-only changes.
 
 ### 2026-12-06 — [#84 — Production app integration](https://github.com/benyakirten/writers-ide/pull/84)
 

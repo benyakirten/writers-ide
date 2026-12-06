@@ -6,13 +6,17 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-### [#85 — Add some app integration docs](https://github.com/benyakirten/writers-ide/pull/85)
+### Plugin planning documentation maintenance
 
-**Status: In progress / unmerged. Branch: `bh/production-app-integration-docs`.** Merges `main` into the documentation branch. Records the owner-confirmed passing CI results for the Backspace and document-replacement regressions. Moves their implementation record to merged PR #84 with verified merge metadata. Preserves the existing heading links and packaged-platform limitations. No runtime code changes. CI success is owner-reported; individual job artifacts were not independently reviewed.
-
-Validation: repository `pnpm lint` and `git diff --check` passed. A local link check resolved 738 targets across eight changed Markdown files, including the preserved implementation headings. The diff against `origin/main` contains only documentation. Runtime suites were not rerun for documentation-only changes.
+**Status: In progress / unmerged. Branch: `bh/plan-durable-bundled-plugin`; no PR identified.** Moves the confirmed #85 documentation entry into merged history using its authoritative UTC merge metadata. Pagination behavior is unchanged. The [plugin planning entry](../plugins/change-log.md#durable-bundled-plugin-planning) records the related durable-choice proposal and this branch’s validation.
 
 ## Merged PRs
+
+### 2026-12-06 — [#85 — Add some app integration docs](https://github.com/benyakirten/writers-ide/pull/85)
+
+**Status: Merged 2026-12-06.** The [authoritative PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/85) reports `merged_at: 2026-12-06T06:11:15Z` and merge commit `fcd1eed79a74ee5196cf6d47b38d16e766960b11`. Merges `main` into the documentation branch. Records the owner-confirmed passing CI results for the Backspace and document-replacement regressions. Moves their implementation record to merged PR #84 with verified merge metadata. Preserves the existing heading links and packaged-platform limitations. No runtime code changes. CI success is owner-reported; individual job artifacts were not independently reviewed.
+
+Validation: repository `pnpm lint` and `git diff --check` passed. A local link check resolved 738 targets across eight changed Markdown files, including the preserved implementation headings. The diff against `origin/main` contains only documentation. Runtime suites were not rerun for documentation-only changes.
 
 ### 2026-12-06 — [#84 — Production app integration](https://github.com/benyakirten/writers-ide/pull/84)
 
