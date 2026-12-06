@@ -6,9 +6,19 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-### Page-aware Backspace and feature-owned keyboard formatting
+### [#85 — Add some app integration docs](https://github.com/benyakirten/writers-ide/pull/85)
 
-**Status: In progress / unmerged. Branch: `bh/production-app-integration`; no PR identified.** The owner approved ordinary Backspace behavior across automatic pages, explicit-break removal and one-level de-indentation at paragraph starts. The current model-mutating page representation remains unchanged.
+**Status: In progress / unmerged. Branch: `bh/production-app-integration-docs`.** Merges `main` into the documentation branch. Records the owner-confirmed passing CI results for the Backspace and document-replacement regressions. Moves their implementation record to merged PR #84 with verified merge metadata. Preserves the existing heading links and packaged-platform limitations. No runtime code changes. CI success is owner-reported; individual job artifacts were not independently reviewed.
+
+Validation: repository `pnpm lint` and `git diff --check` passed. A local link check resolved 738 targets across eight changed Markdown files, including the preserved implementation headings. The diff against `origin/main` contains only documentation. Runtime suites were not rerun for documentation-only changes.
+
+## Merged PRs
+
+### 2026-12-06 — [#84 — Production app integration](https://github.com/benyakirten/writers-ide/pull/84)
+
+#### Page-aware Backspace and feature-owned keyboard formatting
+
+**Status: Merged 2026-12-06.** The [authoritative PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/84) reports `merged_at: 2026-12-06T06:04:30Z` and merge commit `eb83b809d0faba6bf6b25d368966735883f6f94c`. The owner approved ordinary Backspace behavior across automatic pages, explicit-break removal and one-level de-indentation at paragraph starts. The current model-mutating page representation remains unchanged.
 
 The app-owned `backspace.ts` keymap runs before the base keymap. At a top-level paragraph start, positive indentation decreases by one level without deleting content, including on an empty paragraph. At zero indentation, adjacent automatic pages and their boundary paragraphs join through ordinary mapped ProseMirror steps. For a continuation paragraph, Backspace deletes the preceding grapheme or inline atom as in continuous text. Unicode sequences may span marks or page fragments. A preceding explicit `pageEnd` is removed without joining authored paragraphs. Empty wrappers disappear without discarding populated content or the final valid page/block. Selection maps and user undo/redo remain intact. Unsupported shapes and noncollapsed selections fall through to existing behavior; Delete and word/line deletion bindings are unchanged. Nested blocks and general list semantics are not added.
 
@@ -17,8 +27,6 @@ Formatting keyboard commands now belong to Basic Menu's activation-owned behavio
 The owner later reported macOS WebKit failing during document-replacement setup, before Backspace ran. Both logical endpoints were `-1`, meaning the browser selection was outside the editor. The helper previously sent select-all once and then only waited for a valid range. It now reacquires focus and select-all during bounded setup polling, verifies the current text length and complete in-editor range, then performs replacement once. A test-owned microtask displaces the first select-all to the document body and reproduced the exact `-1` endpoint failure in both engines before the fix. No editor/pagination runtime code, Backspace action, timeout or preservation assertion changed. Only precondition setup may repeat. The corrected setup/outdent subset passed **24 repeated Chromium/WebKit cases**, followed by **46 smoke cases** with `CI=true`, two workers and no test retries. The owner subsequently confirmed that all CI passes after the correction. Exact run IDs and job artifacts were not independently reviewed.
 
 Unit coverage includes indentation, automatic/explicit boundaries, marks, Unicode, inline atoms, mapped caret/history, empty pages, fallthrough and key aliases. A focused review identified a Unicode Prepend character absorbing a placeholder for an inline object after the caret. Two regressions reproduced deletion of the following image/line break. Grapheme segmentation now stops at real non-text inline boundaries and both regressions pass. The final command suite passes **29 tests**. Real-browser cases cover populated/empty indented paragraphs, continuation deletion and explicit-break deletion with content/caret/history checks. The full unit pipeline and **42 Chromium/WebKit smoke cases** passed after the correction. The wider word-processing suite passed **52 browser cases**. Normal frontend builds pass. Whole-app checking still reports only the existing `Modal.svelte` generic-props error and five DnD warnings. Repository lint, `git diff --check` and 791 local link targets across ten changed Markdown files passed. The normal macOS debug app was rebuilt after these changes. The owner confirmed paragraph-start outdenting, automatic-boundary deletion, explicit-break removal and undo in the packaged walkthrough. This is owner-reported manual verification, not automated native-engine evidence. CI success is owner-reported above. Windows/Linux packaged verification and minimum-macOS coverage remain outstanding. No schema or paginator algorithm redesign is included.
-
-## Merged PRs
 
 ### 2026-12-05 — [#83 — Create plugin enablement layer](https://github.com/benyakirten/writers-ide/pull/83)
 

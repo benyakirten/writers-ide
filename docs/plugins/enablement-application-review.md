@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-**The owner approved all A–D contracts. The bundled, session-only implementation is in the working tree. The full unit pipeline, browser smoke and word-processing suites pass locally. The owner confirmed the local macOS packaged walkthrough; remote/platform validation remains separate.** Editor integration and Basic Menu use the component host in the real workspace. The owner also confirmed that the bundled Basic Menu defaults to Enabled. Both initial session choices are explicitly Enabled. This is not full production enablement or durable integration.
+**The owner approved all A–D contracts. The bundled, session-only implementation is part of the current application. The full unit pipeline, browser smoke and word-processing suites pass locally. The owner confirmed the local macOS packaged walkthrough and passing CI. Individual remote job artifacts were not independently reviewed. Other packaged-platform checks remain unverified.** Editor integration and Basic Menu use the component host in the real workspace. The owner also confirmed that the bundled Basic Menu defaults to Enabled. Both initial session choices are explicitly Enabled. This is not full production enablement or durable integration.
 
 The [native bridge guide](enablement-native-review.md) describes the completed isolated fixture. This application slice does not enable production registry storage, native plugin authority or external loading.
 
@@ -43,7 +43,7 @@ This slice leaves that gate unchanged. Session choices use memory only. They do 
 
 ## Approved and implemented contracts
 
-Groups A–D describe the working-tree implementation and its required acceptance checks. Implementation does not establish that those checks have passed.
+Groups A–D describe the current implementation and its required acceptance checks. Implementation does not establish that those checks have passed.
 
 ### A. Bundled catalog and identities
 
@@ -132,7 +132,7 @@ Acceptance requires tests of the actual route and default singleton workspace:
 - Teardown, failed initialization, observation failure and failed cleanup preserve ownership and prevent overlapping sessions.
 - Application dependency/build checks exclude fixture controls and fabricated artifact provenance.
 
-Use unit tests for source atomicity, review freshness, failure paths and owner lifetime. Use browser tests for real workspace behavior and geometry. Inject faults through test-owned assembly seams, not application controls. Keep existing planner, host, native-parity and fixture suites as regression coverage for the extraction. Run frontend checking, lint, unit tests, browser smoke tests and a normal build. Packaged smoke verification remains necessary before merge; it does not qualify native storage.
+Use unit tests for source atomicity, review freshness, failure paths and owner lifetime. Use browser tests for real workspace behavior and geometry. Inject faults through test-owned assembly seams, not application controls. Keep existing planner, host, native-parity and fixture suites as regression coverage for the extraction. Run frontend checking, lint, unit tests, browser smoke tests and a normal build. Packaged smoke verification remains necessary for application changes; it does not qualify native storage.
 
 ## Approval and validation status
 
@@ -140,7 +140,7 @@ The owner approved A–D together, including the shared internal refactoring and
 
 The latest provider wording, window defaults, shortcut ownership and [page-aware Backspace](../pagination/context.md#paragraph-continuity-history-and-indexes) changes passed the full unit pipeline and 46 Chromium/WebKit smoke cases, including the later CI test-setup corrections. The wider word-processing browser suite passed 52 cases. Normal frontend builds pass. The macOS debug bundle was rebuilt after these changes, and the owner confirmed the packaged walkthrough.
 
-Earlier local validation includes the full unit pipeline, actual-workspace Chromium/WebKit smoke coverage, dedicated component/live/manifest browser regressions, native planner parity and a normal frontend build with a fixture-import audit. A debug macOS app bundle also builds successfully. Whole-app typechecking still reports the existing `Modal.svelte` error and five DnD warnings. The default full e2e command also collects two dedicated manifest-fixture cases against the wrong server; those cases pass under their dedicated configuration. The owner confirmed packaged startup, typing, Active/Enabled status, the session notice, routine-confirmation behavior, provider wording, larger window, shortcut lifetime, Backspace improvements and undo in the rebuilt macOS debug app. This is owner-reported manual verification. After the cross-platform smoke-test corrections, the owner confirmed that all CI passes. Individual remote job artifacts were not independently reviewed. Windows/Linux packaged verification and minimum-macOS coverage also remain unverified. See the [in-progress changelog entry](change-log.md#production-application-integration) for exact results and limitations.
+Earlier local validation includes the full unit pipeline, actual-workspace Chromium/WebKit smoke coverage, dedicated component/live/manifest browser regressions, native planner parity and a normal frontend build with a fixture-import audit. A debug macOS app bundle also builds successfully. Whole-app typechecking still reports the existing `Modal.svelte` error and five DnD warnings. The default full e2e command also collects two dedicated manifest-fixture cases against the wrong server; those cases pass under their dedicated configuration. The owner confirmed packaged startup, typing, Active/Enabled status, the session notice, routine-confirmation behavior, provider wording, larger window, shortcut lifetime, Backspace improvements and undo in the rebuilt macOS debug app. This is owner-reported manual verification. After the cross-platform smoke-test corrections, the owner confirmed that all CI passes. Individual remote job artifacts were not independently reviewed. Windows/Linux packaged verification and minimum-macOS coverage also remain unverified. See the [merged implementation entry](change-log.md#production-application-integration) for exact results and limitations.
 
 ## Source entry points
 
