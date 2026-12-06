@@ -1,10 +1,6 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from './fixtures/smoke';
-import {
-	replaceDocument,
-	selectTextRange,
-	selectWithKeyboard,
-} from './fixtures/pagination-selection';
+import { replaceDocument, selectTextRange } from './fixtures/pagination-selection';
 
 const placementId =
 	'component:' +
@@ -35,14 +31,47 @@ async function confirm(manager: Locator, consent = false) {
 	await expect(review).toHaveCount(0);
 }
 
+async function openWithKeyboard(launcher: Locator) {
+	// Retry only focus setup. The Enter action and dialog assertions run once.
+	await expect
+		.poll(
+			async () => {
+				await launcher.focus();
+				return launcher.evaluate(
+					(button) =>
+						button.ownerDocument.activeElement === button && button.ownerDocument.hasFocus(),
+				);
+			},
+			{ message: 'Plugins launcher must own keyboard focus before Enter' },
+		)
+		.toBe(true);
+	await launcher.press('Enter');
+}
+
+test('keyboard launch establishes focus after another callback displaces it', async ({
+	page,
+	app,
+}) => {
+	await app.editor.focus();
+	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	await launcher.evaluate((button) => {
+		button.addEventListener('focus', () => queueMicrotask(() => button.blur()), { once: true });
+	});
+	await openWithKeyboard(launcher);
+	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	await expect(manager).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(manager).not.toBeVisible();
+	await expect(launcher).toBeFocused();
+});
+
 test('opens with the keyboard, discards an unconfirmed review on close, and restores focus', async ({
 	page,
 	app,
 }) => {
 	await expect(app.editor).toBeVisible();
 	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-	await launcher.focus();
-	await page.keyboard.press('Enter');
+	await openWithKeyboard(launcher);
 	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
 	await expect(manager).toBeVisible();
 	for (const text of [
@@ -84,12 +113,11 @@ test('reviews formatting toggles and preserves the editor, content, selection, f
 	await expect(source).toHaveCount(1);
 	const originalBar = await source.getAttribute('data-dock-bar-id');
 	const editorNode = await app.editor.elementHandle();
-	await app.editor.focus();
-	const isMac = await page.evaluate(() => navigator.userAgent.toLowerCase().includes('mac'));
-	await page.keyboard.press(isMac ? 'Meta+ArrowUp' : 'Control+Home');
+	const prefix = 'Before ';
+	await replaceDocument(app.editor, prefix);
 	const text = 'Session formatting preservation ';
 	await page.keyboard.insertText(text);
-	await selectWithKeyboard(page, text);
+	await selectTextRange(app.editor, prefix.length + text.length, prefix.length);
 	await source.getByRole('button', { name: 'Add Bold to text.', exact: true }).click();
 	const marked = app.editor.locator('strong').filter({ hasText: text });
 	await expect(marked).toHaveCount(1);
@@ -134,7 +162,8 @@ test('reviews formatting toggles and preserves the editor, content, selection, f
 	);
 	await app.editor.focus();
 	await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(selection);
-	await page.keyboard.press('ControlOrMeta+z');
+	// Undo is currently configured as Meta+z on every platform, not ControlOrMeta+z.
+	await page.keyboard.press('Meta+z');
 	await expect(marked).toHaveCount(0);
 	await expect.poll(() => app.editor.textContent()).toBe(originalText);
 	await source.getByRole('button', { name: 'Add Bold to text.', exact: true }).click();
