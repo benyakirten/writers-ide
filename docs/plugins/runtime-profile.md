@@ -97,4 +97,4 @@ Focused validation is recorded in the [cumulative plugin changelog](change-log.m
 - Production authorized resource delivery, manifest-to-runtime assembly and loading gates.
 - Packaged evidence across supported operating systems and installed WebViews, including the minimum supported macOS.
 
-No application external loader, installer, native authority, CSP change, public host export, default-host migration or Basic Menu change is included. Compatibility artifacts are not a sandbox or permission grant.
+No application external loader, installer, native authority, CSP change, public host export, default-application startup changes or Basic Menu change is included. Compatibility artifacts are not a sandbox or permission grant.

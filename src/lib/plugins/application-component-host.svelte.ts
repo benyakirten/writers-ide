@@ -47,6 +47,7 @@ type Placement = {
 	projectId: string | null;
 	runtimeId: string;
 	owner: symbol;
+	ownsMetadata: boolean;
 	registration?: object;
 };
 
@@ -64,9 +65,16 @@ class WorkspacePresentations {
 		return kind === 'toolbar' ? this.bars : this.views;
 	}
 
-	#remove(id: string, placement: Placement): void {
+	#remove(id: string, placement: Placement, final = false): void {
 		const registry = this.#registry(placement.kind);
-		if (placement.registration && registry.items[id] === placement.registration) {
+		const current = registry.items[id];
+		if (current && current !== placement.registration) {
+			// A replacement takes ownership of the ID and its registry metadata.
+			placement.ownsMetadata = false;
+		} else if (final && placement.ownsMetadata) {
+			registry.deregister(id);
+			placement.ownsMetadata = false;
+		} else if (placement.registration && current === placement.registration) {
 			// Retain costs and project ownership after disabling or closing a project.
 			registry.deregister(id, true);
 		}
@@ -77,6 +85,7 @@ class WorkspacePresentations {
 		const registry = this.#registry(placement.kind);
 		const current = registry.items[id];
 		if (current && current !== placement.registration) {
+			placement.ownsMetadata = false;
 			registry.releaseVisibility(id, placement.owner);
 			return;
 		}
@@ -147,6 +156,7 @@ class WorkspacePresentations {
 						projectId: record.project?.id ?? null,
 						runtimeId: record.id,
 						owner: Symbol(id),
+						ownsMetadata: false,
 					};
 					this.#placements.set(id, placement);
 				}
@@ -172,6 +182,7 @@ class WorkspacePresentations {
 						this.views.register({ plugin: record.contribution.presentation }, id);
 					}
 					placement.registration = registry.items[id];
+					placement.ownsMetadata = true;
 				}
 				this.#visibility(id, placement);
 			} catch (error) {
@@ -199,25 +210,32 @@ class WorkspacePresentations {
 	}
 
 	dispose(): void {
-		const errors: unknown[] = [];
+		const errors: ApplicationComponentHostError[] = [];
 		for (const [id, placement] of this.#placements) {
 			try {
-				this.#remove(id, placement);
-			} catch (error) {
-				errors.push(error);
-			} finally {
+				this.#remove(id, placement, true);
 				this.#registry(placement.kind).releaseVisibility(id, placement.owner);
+				this.#placements.delete(id);
+			} catch (error) {
+				errors.push(
+					Object.freeze({
+						placementId: id,
+						runtimeId: placement.runtimeId,
+						kind: placement.kind,
+						error,
+					}),
+				);
 			}
 		}
-		this.#placements.clear();
-		this.errors = Object.freeze([]);
+		this.errors = Object.freeze(errors);
 		if (errors.length) {
-			throw new AggregateError(errors, 'Component workspace cleanup failed');
+			const causes = errors.map((failure) => failure.error);
+			throw new AggregateError(causes, 'Component workspace cleanup failed');
 		}
 	}
 }
 
-/** Internal trusted-component assembly. Does not replace the bundled host or grant native access. */
+/** Trusted-component assembly for the bundled application and opt-in fixtures. Grants no native access. */
 export function createApplicationComponentHost(options: ApplicationComponentHostOptions = {}) {
 	const { bars = Registry, views = TabRegistry, resourceSettingsClient, ...hostOptions } = options;
 	if (resourceSettingsClient && hostOptions.ledger !== undefined) {
@@ -238,16 +256,10 @@ export function createApplicationComponentHost(options: ApplicationComponentHost
 		override dispose(): void {
 			// Keep the adapter subscribed through host teardown; rejected reentrant disposal changes nothing.
 			super.dispose();
+			adapter.dispose();
 			unsubscribe();
-			try {
-				adapter.dispose();
-			} finally {
-				try {
-					locale.dispose();
-				} finally {
-					resourceSettingsClient?.dispose();
-				}
-			}
+			locale.dispose();
+			resourceSettingsClient?.dispose();
 		}
 	}
 	const host = new ApplicationHost({

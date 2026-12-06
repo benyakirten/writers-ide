@@ -8,7 +8,9 @@ A **feature plugin** is a Writer's IDE feature with a manifest and activation fu
 
 ## Connect your feature
 
-The application registers the word-processing provider. In your feature's manifest, declare this required dependency:
+The default application displays the provider as **Editor integration**. Its description is “Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.” The package/component IDs remain `@writers-ide/word-processing` / `editor`. The default application registers it through its [bundled session catalog](../../docs/plugins/enablement-application-review.md#a-bundled-catalog-and-identities). Basic Menu declares the required alias `editor` and resolves this API with `context.apis.get('editor', wordProcessingApi)`. Both components default to Enabled. Basic Menu owns its formatting keyboard behavior through `registerBehavior`; stopping the menu or provider removes those shortcuts. App-owned typing, deletion and undo/redo remain available. Choices reset on reload. The application review records validation and remaining checks. They use the existing `FrontendContext` with no native authority; the application still owns the editor.
+
+The following examples use the opt-in legacy host and `PluginContext`. Its application setup registers the legacy word-processing provider factory. In a consumer registered with that host, declare this required dependency:
 
 ```ts
 import { WORD_PROCESSING_PLUGIN_ID, wordProcessingApi } from '@writers-ide/word-processing';
@@ -30,7 +32,7 @@ if (!editor) {
 }
 ```
 
-The examples below use this `editor` API object and activation `context`. Both the provider ID and API ID are `writers-ide.word-processing`; the API major is `1`. Dependencies match the exact provider ID, API ID, and major, not a package-version range. Required dependencies activate their registered providers first. An optional dependency uses `optional: true`, never auto-activates its provider, and must handle absence. See the [plugin guide](../plugins/README.md#share-a-versioned-api-with-another-plugin) for availability subscriptions and connection rules.
+The examples below use this `editor` API object and activation `context`. In this legacy setup, both the provider ID and API ID are `writers-ide.word-processing`; the API major is `1`. Dependencies match the exact provider ID, API ID, and major, not a package-version range. Required dependencies activate their registered providers first. An optional dependency uses `optional: true`, never auto-activates its provider, and must handle absence. See the [plugin guide](../plugins/README.md#share-a-versioned-api-with-another-plugin) for availability subscriptions and connection rules.
 
 ## Read-only document structure helpers
 

@@ -1,10 +1,10 @@
-import type { Dispose, PluginContext } from '@writers-ide/plugins';
+import type { Dispose, FrontendContext } from '@writers-ide/plugins';
 import type { FormattingService } from './contracts';
 
 /** Activation lifetime for an explicitly injected, trusted feature dependency; not a sandbox. */
 export function scopeFormattingService(
 	service: FormattingService,
-	context: Pick<PluginContext<unknown>, 'own' | 'signal'>,
+	context: Pick<FrontendContext<unknown>, 'own' | 'signal'>,
 ): FormattingService {
 	return Object.freeze({
 		subscribe(listener: Parameters<FormattingService['subscribe']>[0]) {

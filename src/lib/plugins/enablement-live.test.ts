@@ -5,11 +5,8 @@ import { createHost } from '../../../packages-js/plugins/command-component-fixtu
 import type { CommandComponentHost } from '../../../packages-js/plugins/command-component-host';
 import { definePluginCommand } from '@writers-ide/plugins';
 import { generateManifestRuntimeCatalog } from '../../../tooling/manifest-runtime/generate.mjs';
-import {
-	EnablementLiveCoordinator,
-	EnablementLiveSource,
-	type EnablementLiveSnapshot,
-} from './enablement-live';
+import { EnablementLiveCoordinator, type EnablementLiveSnapshot } from './enablement-live';
+import { EnablementLiveSource } from './enablement-live-source';
 import { captureEnablementSnapshot } from './enablement-planner-snapshot';
 import type { EnablementSnapshot } from './enablement-planner-model';
 import type { ManifestRuntimeCatalog, ManifestRuntimeComponent } from './manifest-runtime-catalog';

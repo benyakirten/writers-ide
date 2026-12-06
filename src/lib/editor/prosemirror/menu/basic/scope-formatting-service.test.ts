@@ -345,11 +345,15 @@ describe('formatting factory composition', () => {
 			api.dispose();
 			view.destroy();
 		});
-		const unsubscribe = vi.fn();
+		const sourceReleases: ReturnType<typeof vi.fn>[] = [];
 		const api = createWordProcessingService({
 			listViews: () => [{ viewId: 'one', documentId: 'document-one', name: 'One', view }],
 			activeViewId: () => 'one',
-			subscribe: () => unsubscribe,
+			subscribe: () => {
+				const release = vi.fn();
+				sourceReleases.push(release);
+				return release;
+			},
 		});
 		const toolbars: SvelteToolbarContribution[] = [];
 		const cleanup = vi.fn();
@@ -394,7 +398,11 @@ describe('formatting factory composition', () => {
 		host.deactivate(plugin.manifest.id);
 		release();
 		expect(cleanup).toHaveBeenCalledOnce();
-		expect(unsubscribe).toHaveBeenCalledOnce();
+		// Presentation observation and the activation-owned shortcut behavior each own a source handle.
+		expect(sourceReleases).toHaveLength(2);
+		for (const releaseSource of sourceReleases) {
+			expect(releaseSource).toHaveBeenCalledOnce();
+		}
 		expect(formatting.execute(request)).toBe(false);
 		host.activate(plugin.manifest.id);
 		const next = toolbars[1].horizontal.presentation.props.formatting as FormattingService;
@@ -411,5 +419,8 @@ describe('formatting factory composition', () => {
 		host.deactivate(plugin.manifest.id);
 		host.deactivate(WORD_PROCESSING_PLUGIN_ID);
 		api.dispose();
+		for (const releaseSource of sourceReleases) {
+			expect(releaseSource).toHaveBeenCalledOnce();
+		}
 	});
 });

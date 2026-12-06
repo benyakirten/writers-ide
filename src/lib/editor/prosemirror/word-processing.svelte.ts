@@ -1,4 +1,9 @@
-import type { SveltePlugin } from '@writers-ide/plugins/svelte';
+import type {
+	SvelteFrontendContext,
+	SvelteFrontendEntry,
+	SveltePlugin,
+	SveltePluginContext,
+} from '@writers-ide/plugins/svelte';
 import {
 	createWordProcessingConnection,
 	createWordProcessingService,
@@ -32,6 +37,27 @@ export const defaultWordProcessingSources: WordProcessingSources = {
 		}),
 };
 
+function activateWordProcessing(
+	context: SvelteFrontendContext | SveltePluginContext,
+	sources: WordProcessingSources,
+): void {
+	const service = createWordProcessingService({
+		...sources,
+		prepareTransaction: (transaction) =>
+			normalizePageIndexes(sources.prepareTransaction?.(transaction) ?? transaction),
+	});
+	context.own(() => service.dispose());
+	context.apis.provide(wordProcessingApi, (connection) =>
+		createWordProcessingConnection(service, connection),
+	);
+}
+
+export function createWordProcessingFrontendEntry(
+	sources: WordProcessingSources = defaultWordProcessingSources,
+): SvelteFrontendEntry {
+	return { activate: (context) => activateWordProcessing(context, sources) };
+}
+
 /** Owns API resources, not the existing editor views, schema, history or pagination. */
 export function createWordProcessingPlugin(
 	sources: WordProcessingSources = defaultWordProcessingSources,
@@ -41,21 +67,12 @@ export function createWordProcessingPlugin(
 			id: WORD_PROCESSING_PLUGIN_ID,
 			version: '0.1.0',
 			apiVersion: 1,
-			name: 'Word processing',
-			description: 'Shared editor observations, synchronous editing and command APIs.',
+			name: 'Editor integration',
+			description:
+				'Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.',
 			capabilities: [],
 			provides: [wordProcessingApi],
 		},
-		activate(context) {
-			const service = createWordProcessingService({
-				...sources,
-				prepareTransaction: (transaction) =>
-					normalizePageIndexes(sources.prepareTransaction?.(transaction) ?? transaction),
-			});
-			context.own(() => service.dispose());
-			context.apis.provide(wordProcessingApi, (connection) =>
-				createWordProcessingConnection(service, connection),
-			);
-		},
+		activate: (context) => activateWordProcessing(context, sources),
 	};
 }

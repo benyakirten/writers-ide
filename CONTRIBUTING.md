@@ -242,7 +242,20 @@ pnpm --filter @writers-ide/plugins check
 pnpm exec vitest run src/lib/plugins/application-command-resource-settings.svelte.test.ts src/lib/plugins/application-component-host.svelte.test.ts
 ```
 
-The package suite includes coordinator/client, reservation and dispatcher tests. The application tests cover opt-in injection, initial admission, updates, lowered limits, unfinished cancellation, disconnects, explicit reattachment and disposal. Neither fake delivery nor browser unit tests validate production multi-window IPC. The Rust coordinator has separate real-worker tests. Internal lifecycle observation, live-store invalidation and the native settings validity watcher are implemented. The separate application-integration fixture now adds frontend transport and native window notifications. Production IPC/window integration remains absent. Production saved-settings loading, IPC, startup, UI, default bundled-host migration, external loading and publication remain separately gated. See the [cumulative validation record](docs/plugins/change-log.md#resource-settings-persistence-and-distribution) for results and outstanding checks.
+The package suite includes coordinator/client, reservation and dispatcher tests. The application tests cover opt-in injection, initial admission, updates, lowered limits, unfinished cancellation, disconnects, explicit reattachment and disposal. Neither fake delivery nor browser unit tests validate production multi-window IPC. The Rust coordinator has separate real-worker tests. Internal lifecycle observation, live-store invalidation and the native settings validity watcher are implemented. The separate application-integration fixture now adds frontend transport and native window notifications. Production IPC/window integration remains absent. Production saved-resource-settings loading, IPC, native startup, UI, external loading and publication remain separately gated. The default bundled host now uses the component assembly with session-only enablement; it does not load saved resource settings. See the [cumulative validation record](docs/plugins/change-log.md#resource-settings-persistence-and-distribution) for results and outstanding checks.
+
+### Bundled application enablement checks
+
+The default application uses the component host for bundled Word processing and Basic Menu. Both start Enabled. Choices apply only to the current session and reset on reload. The [application contracts](docs/plugins/enablement-application-review.md) describe reviewed management, ownership, cleanup and limits. This path does not initialize the native registry or load external packages.
+
+Run focused tests from the repository root:
+
+```sh
+pnpm exec vitest run src/lib/plugins/enablement-core.test.ts src/lib/plugins/bundled-session-source.test.ts src/lib/plugins/bundled-catalog.svelte.test.ts src/lib/plugins/bundled-application-session.svelte.test.ts src/lib/plugins/BundledPluginManager.svelte.test.ts
+pnpm test:smoke --workers=2
+```
+
+The browser suite uses the actual workspace in Chromium and WebKit. It checks reviewed choices, dependency consent, editor and undo preservation, docking/floating retention, reload defaults and dialog focus. Unit tests cover stale reviews, setup failure, exact Retry, source atomicity and failed cleanup ownership. Continue to run the shared planner, host, native-parity and dedicated browser fixtures after changing the shared core. Packaged-app smoke verification remains separate from browser tests.
 
 ### Internal live enablement checks
 

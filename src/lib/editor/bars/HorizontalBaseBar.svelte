@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
 	import TransferHandler from '../state/bar-transfer-handler.svelte';
 	import FloaterBarState from '../state/floater-state.svelte';
 	import HorizontalBarState, { HorizontalBarPosition } from '../state/horizontal-bar-state.svelte';
@@ -7,7 +8,11 @@
 	let { onplugins }: { onplugins?: (launcher: HTMLButtonElement) => void } = $props();
 
 	const _ = HorizontalBarState.add({}, HorizontalBarPosition.WindowBlockStart);
-	TransferHandler.append(HorizontalBarPosition.WindowBlockStart, 0, 'basic-menu');
+	TransferHandler.append(
+		HorizontalBarPosition.WindowBlockStart,
+		0,
+		BUNDLED_BASIC_MENU_PLACEMENT_ID,
+	);
 </script>
 
 <div class="base-bar">

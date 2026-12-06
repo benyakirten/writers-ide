@@ -16,6 +16,7 @@ import {
 	type EnablementRequest,
 	type EnablementReviewComparison,
 	type EnablementSnapshot,
+	type PlanningSnapshot,
 } from './enablement-planner-model';
 import { captureEnablementRequest, captureEnablementSnapshot } from './enablement-planner-snapshot';
 
@@ -52,7 +53,7 @@ function instanceTarget(value: EnablementInstanceTarget): EnablementInstanceTarg
 
 // Compare captured facts, not presentation text. Artifact fingerprints and full versions
 // remain part of this value even though display names and descriptions do not.
-function planningFacts(snapshot: EnablementSnapshot): string {
+function planningFacts(snapshot: PlanningSnapshot): string {
 	const catalog = snapshot.catalog;
 	const packages = catalog.packages.map(({ packageId, version }) => ({ packageId, version }));
 	function declarationFacts(component: ManifestRuntimeComponent) {
@@ -70,7 +71,7 @@ function planningFacts(snapshot: EnablementSnapshot): string {
 	});
 }
 
-function createContexts(snapshot: EnablementSnapshot): Map<string, Context> {
+function createContexts(snapshot: PlanningSnapshot): Map<string, Context> {
 	const contexts = new Map<string, Context>();
 	for (const prerequisite of snapshot.prerequisites) {
 		const key = componentKey(prerequisite);
@@ -123,7 +124,7 @@ function createContexts(snapshot: EnablementSnapshot): Map<string, Context> {
 }
 
 function composeChoices(
-	snapshot: EnablementSnapshot,
+	snapshot: PlanningSnapshot,
 	request: EnablementRequest,
 	contexts: Map<string, Context>,
 ): { changes: EnablementChoiceChange[]; candidates: Set<Context> } {
@@ -226,7 +227,7 @@ function composeChoices(
 	return { changes, candidates };
 }
 
-function populateBlockers(snapshot: EnablementSnapshot, contexts: Map<string, Context>): void {
+function populateBlockers(snapshot: PlanningSnapshot, contexts: Map<string, Context>): void {
 	for (const context of contexts.values()) {
 		const choice = effective(context);
 		if (choice !== 'enabled') {
@@ -269,10 +270,11 @@ function populateBlockers(snapshot: EnablementSnapshot, contexts: Map<string, Co
 }
 
 function planInstances(
-	snapshot: EnablementSnapshot,
+	snapshot: PlanningSnapshot,
 	request: EnablementRequest,
 	contexts: Map<string, Context>,
 	candidates: Set<Context>,
+	retryRequiredFailures: boolean,
 ): {
 	instances: EnablementInstancePreview[];
 	starts: EnablementInstanceTarget[];
@@ -309,6 +311,10 @@ function planInstances(
 		}
 		explicit.add(instance);
 		for (const provider of instance.required) {
+			// Bundled exact Retry must not clear another component's setup failure.
+			if (!retryRequiredFailures && provider.preview.observed.history.setup === 'failed') {
+				continue;
+			}
 			includeRetry(provider);
 		}
 	}
@@ -450,17 +456,29 @@ function planInstances(
 }
 
 /** Internal, bounded planning only. Captured records confer no execution authority. */
-export class EnablementPlanner {
-	readonly #snapshot: EnablementSnapshot;
+export class EnablementPlanner<Snapshot extends PlanningSnapshot = EnablementSnapshot> {
+	readonly #snapshot: Snapshot;
 	readonly #facts: string;
+	readonly #retryRequiredFailures: boolean;
 	readonly #issued = new WeakSet<EnablementPreview>();
 
-	constructor(input: unknown, caseId: string) {
-		this.#snapshot = captureEnablementSnapshot(input, caseId);
-		this.#facts = planningFacts(this.#snapshot);
+	constructor(
+		input: unknown,
+		capture: string | ((input: unknown) => Snapshot),
+		retryRequiredFailures = true,
+	) {
+		this.#snapshot =
+			typeof capture === 'string'
+				? (captureEnablementSnapshot(input, capture) as Snapshot)
+				: capture(input);
+		this.#retryRequiredFailures = retryRequiredFailures;
+		this.#facts = JSON.stringify({
+			retryRequiredFailures,
+			snapshot: planningFacts(this.#snapshot),
+		});
 	}
 
-	get snapshot(): EnablementSnapshot {
+	get snapshot(): Snapshot {
 		return this.#snapshot;
 	}
 
@@ -470,7 +488,13 @@ export class EnablementPlanner {
 		const contexts = createContexts(snapshot);
 		const { changes, candidates } = composeChoices(snapshot, request, contexts);
 		populateBlockers(snapshot, contexts);
-		const runtime = planInstances(snapshot, request, contexts, candidates);
+		const runtime = planInstances(
+			snapshot,
+			request,
+			contexts,
+			candidates,
+			this.#retryRequiredFailures,
+		);
 		const contextPreviews: EnablementContextPreview[] = [];
 		for (const context of contexts.values()) {
 			contextPreviews.push({
@@ -516,7 +540,7 @@ export class EnablementPlanner {
 
 	compare(
 		issuedPreview: EnablementPreview,
-		currentPlanner: EnablementPlanner,
+		currentPlanner: EnablementPlanner<PlanningSnapshot>,
 	): EnablementReviewComparison {
 		if (!this.#issued.has(issuedPreview)) {
 			throw new Error('Preview was not issued by this enablement planner');
@@ -527,7 +551,11 @@ export class EnablementPlanner {
 		const previous = this.#snapshot.source;
 		const current = currentPlanner.#snapshot.source;
 		let reason: EnablementReviewComparison['reason'] = 'same-input';
-		if (previous.association !== current.association) {
+		const previousCatalog =
+			'provenance' in this.#snapshot ? this.#snapshot.provenance.catalog : null;
+		const currentCatalog =
+			'provenance' in currentPlanner.#snapshot ? currentPlanner.#snapshot.provenance.catalog : null;
+		if (previous.association !== current.association || previousCatalog !== currentCatalog) {
 			reason = 'association-changed';
 		} else if (current.revision < previous.revision) {
 			throw new Error('Enablement source revision moved backwards');

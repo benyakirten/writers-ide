@@ -3,7 +3,7 @@
 This directory implements the formatting toolbar feature. It supplies commands
 such as bold and paragraph alignment, observes the active editor, and renders
 horizontal or vertical controls. To use it, register `createFormattingPlugin()`
-and the word-processing provider with the application plugin host. Activate the
+and the word-processing provider, displayed as **Editor integration**, with the application plugin host. Activate the
 formatting plugin; the host activates its required provider first.
 
 This is a trusted bundled feature plugin. It is not a generic platform
@@ -20,7 +20,7 @@ for contribution and lifecycle basics.
 
 [`formatting-actions.ts`](formatting-actions.ts), [`selection-coverage.ts`](selection-coverage.ts) and [`formatting-policy.ts`](formatting-policy.ts) now own the feature's editing helpers, coverage and policy. The service no longer imports private app actions, selection helpers, PageLayout, constants or clamp. Legacy application `ActionUtilities` and `SelectionUtilities` delegate to this feature-owned code as interim source-compatibility wrappers. `splitParagraph` remains app-owned.
 
-Basic Menu keeps mark coverage, mark toggles, indentation/alignment rules, availability calculations and summaries. The broader application action class and paginator do not become feature dependencies. For separate packaging, the menu must own translations and read the public locale service. It must bundle icons and small feature-local utilities, or use already-supported shared components. This migration has not happened: UI translations, icons and a string utility still use private app imports. The bundled host does not supply the public locale service.
+Basic Menu keeps mark coverage, mark toggles, indentation/alignment rules, availability calculations and summaries. The broader application action class and paginator do not become feature dependencies. For separate packaging, the menu must own translations and read the public locale service. It must bundle icons and small feature-local utilities, or use already-supported shared components. This migration has not happened: UI translations, icons and a string utility still use private app imports. The default component host supplies the public locale service. The feature controls still use private translation imports.
 
 The packaged feature must use the declared word-processing dependency and external activation API, with no private `$lib` imports or separate privileged app-registered copy. Structural extraction and packaging must preserve current caret, continuation, stale-target, focus, orientation-cost and undo behavior. The source below still describes today's bundled implementation.
 
@@ -43,6 +43,16 @@ connects that service to activation cleanup.
 
 The application registers the provider alongside the formatting plugin. Each
 activation owns its formatting service and provider connection.
+
+### Formatting keyboard shortcuts
+
+The default application calls `createFormattingFrontendEntry()` through the component host. Legacy examples call `createFormattingPlugin()`. Both wrappers resolve their existing provider binding and call `registerFormattingShortcuts(api)` once per activation. The activation owns the returned disposer. The provider connection also removes the behavior when either side stops. Toolbar remounts and orientation changes do not register extra handlers.
+
+[`formatting-shortcuts.ts`](formatting-shortcuts.ts) reads the existing dynamic application shortcut service on each key event. It does not install a new static platform map. It uses a unique ProseMirror plugin key and feature-owned actions from `formatting-actions.ts`. Existing keyboard mappings and caret mark no-ops remain unchanged.
+
+Managed behavior hooks cannot edit through `runCommand` while the hook is running. The handler consumes configured formatting keys and schedules execution in a microtask after the hook returns. It retains only the target data and behavior cancellation signal. It does not retain a live view, state or transaction. A selection change or other edit invalidates that target. Deactivation cancels queued execution.
+
+Disabling Basic Menu or Editor integration removes formatting shortcuts. The document stays open and editable. Enter/splitParagraph, undo/redo and the base keymap remain app-owned. There is no editor-owned fallback for formatting shortcuts. Re-enabling installs one fresh handler.
 
 ### Feature and workbench responsibilities
 
@@ -151,8 +161,8 @@ determine whether a command can run.
 ### Subscriptions and revision lifetime
 
 The first formatting subscription subscribes to the provider. The last
-unsubscribe releases that subscription. This lets the provider release its
-source event/effect resources when unused.
+unsubscribe releases that subscription. The provider releases presentation observation when unused. The activation's
+shortcut behavior keeps its separate source observation until deactivation.
 
 Formatting revisions are local tokens, distinct from provider revisions. They
 keep increasing even when observation stops because there are no subscribers
@@ -215,6 +225,7 @@ move.
 - [`menu.ts`](menu.ts) composes the plugin. [`BasicMenuHorizontal.svelte`](BasicMenuHorizontal.svelte),
   [`BasicMenuVertical.svelte`](BasicMenuVertical.svelte), and
   [`Snippets.svelte`](Snippets.svelte) implement orientations, controls, and request routing.
+- [`formatting-shortcuts.test.ts`](formatting-shortcuts.test.ts) checks dynamic bindings, existing action semantics, deferred dispatch, stale/cancelled work, baseline-key coexistence and both wrappers across menu/provider restarts with keyboard history.
 - [`menu.test.ts`](menu.test.ts) checks required-provider declaration and
   resolution, both real rendered presentations, and formatting interaction
   through feature-local props and contracts.

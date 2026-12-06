@@ -94,19 +94,60 @@ export async function selectTextRange(editor: Locator, anchor: number, focus: nu
 		.toEqual({ anchor, focus, collapsed: false });
 }
 
-export async function replaceDocument(editor: Locator, text: string) {
-	// The editor must process select-all before startup reflow can rewrite the DOM range.
-	await editor.press('ControlOrMeta+a');
-	const currentText = (await editor.textContent())!;
-	if (currentText.length > 0) {
-		await expect
-			.poll(() => selectionOffsets(editor))
-			.toEqual({
-				anchor: 0,
-				focus: currentText.length,
-				collapsed: false,
+export async function placeCaretAtParagraphStart(editor: Locator, paragraph: Locator) {
+	let offset = 0;
+	await expect
+		.poll(async () => {
+			offset = await paragraph.evaluate(async (element) => {
+				const root = element.closest('.ProseMirror')!;
+				const range = document.createRange();
+				range.selectNodeContents(root);
+				range.setEnd(element, 0);
+				const position = range.toString().length;
+				const selection = window.getSelection()!;
+				if (
+					selection.isCollapsed &&
+					selection.anchorNode === element &&
+					selection.anchorOffset === 0
+				) {
+					return position;
+				}
+				await new Promise<void>((resolve) => {
+					document.addEventListener('selectionchange', () => queueMicrotask(resolve), {
+						once: true,
+					});
+					selection.setBaseAndExtent(element, 0, element, 0);
+				});
+				return position;
 			});
-	}
+			const selection = await selectionOffsets(editor);
+			return selection.collapsed && selection.anchor === offset && selection.focus === offset;
+		})
+		.toBe(true);
+	return offset;
+}
+
+export async function replaceDocument(editor: Locator, text: string) {
+	// Reacquire only selection setup if startup work displaces focus or the range.
+	// Replacement and all subsequent user actions/assertions still run once.
+	await expect
+		.poll(
+			async () => {
+				await editor.press('ControlOrMeta+a');
+				const currentText = (await editor.textContent())!;
+				const selection = await selectionOffsets(editor);
+				const focused = await editor.evaluate(
+					(root) => root.ownerDocument.activeElement === root && root.ownerDocument.hasFocus(),
+				);
+				const complete =
+					selection.anchor === 0 &&
+					selection.focus === currentText.length &&
+					(currentText.length === 0 || !selection.collapsed);
+				return { focused, complete, length: currentText.length, ...selection };
+			},
+			{ message: 'Document replacement requires editor focus and a complete in-editor selection' },
+		)
+		.toMatchObject({ focused: true, complete: true });
 	await editor.fill(text);
 	await expect(editor).toBeFocused();
 	await expect

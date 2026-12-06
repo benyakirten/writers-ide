@@ -1,39 +1,57 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { TooltipProvider } from '@writers-ide/components';
 	import TooltipManager from '$lib/services/tooltip.svelte';
-	import PluginManager from '$lib/plugins/PluginManager.svelte';
-	import { createApplicationPluginHost } from '$lib/plugins/application-plugin-host';
+	import BundledPluginManager from '$lib/plugins/BundledPluginManager.svelte';
+	import {
+		acquireBundledApplicationSession,
+		type BundledSessionLease,
+	} from '$lib/plugins/bundled-application-session';
 	import Editor from '$lib/editor/Editor.svelte';
-	import { createFormattingPlugin } from '$lib/editor/prosemirror/menu/basic/menu';
-	import { createWordProcessingPlugin } from '$lib/editor/prosemirror/word-processing.svelte';
+
 	import Shortcuts from '$lib/services/shortcuts.svelte';
 	import TabRegistry from '$lib/editor/state/tab-state-registry.svelte';
 	import ProseMirrorView from '$lib/editor/prosemirror/view/ProseMirrorView.svelte';
 	import tabState from '$lib/editor/state/tab-state.svelte';
 	import { builtInShortcuts } from './shortcuts';
 
-	Shortcuts.add(builtInShortcuts);
-	const pluginHost = createApplicationPluginHost();
-	const wordProcessingPlugin = createWordProcessingPlugin();
-	const formattingPlugin = createFormattingPlugin();
-	pluginHost.register(wordProcessingPlugin);
-	pluginHost.register(formattingPlugin);
-	const formatting = pluginHost.activate(formattingPlugin.manifest.id);
-	if (formatting.status === 'failed') {
-		console.error('Formatting plugin activation failed', formatting.errors);
+	let lease = $state.raw<BundledSessionLease | null>(null);
+	let startupError = $state('');
+
+	function reportFailure(error: unknown): void {
+		startupError = error instanceof Error ? error.message : String(error);
+		console.error('Plugin session unavailable', error);
 	}
-	onDestroy(() => pluginHost.deactivate(wordProcessingPlugin.manifest.id, { cascade: true }));
-	TabRegistry.register(
-		{
-			component: ProseMirrorView,
-		},
-		'prosemirror',
-	);
-	tabState.create('prosemirror');
+
+	onMount(() => {
+		let mounted = true;
+		let owned: BundledSessionLease | null = null;
+		void acquireBundledApplicationSession()
+			.then((acquired) => {
+				owned = acquired;
+				if (!mounted) {
+					void acquired.release().catch(reportFailure);
+					return;
+				}
+				Shortcuts.add(builtInShortcuts);
+				TabRegistry.register({ component: ProseMirrorView }, 'prosemirror');
+				if (!tabState.active) {
+					tabState.create('prosemirror');
+				}
+				lease = acquired;
+			})
+			.catch(reportFailure);
+		return () => {
+			mounted = false;
+			if (owned) {
+				void owned.release().catch(reportFailure);
+			}
+		};
+	});
 
 	let managerDialog: HTMLDialogElement;
 	let managerOpen = $state(false);
+	let autoConfirmRoutineChanges = $state(false);
 	let managerLauncher: HTMLButtonElement;
 
 	async function openPluginManager(launcher: HTMLButtonElement) {
@@ -44,9 +62,15 @@
 	}
 </script>
 
-<TooltipProvider manager={TooltipManager} renderPointer={false}>
-	<Editor onplugins={openPluginManager} />
-</TooltipProvider>
+{#if startupError}
+	<p role="alert">Plugin session unavailable: {startupError}. Reload the application to retry.</p>
+{:else if lease}
+	<TooltipProvider manager={TooltipManager} renderPointer={false}>
+		<Editor onplugins={openPluginManager} />
+	</TooltipProvider>
+{:else}
+	<p>Starting workspace…</p>
+{/if}
 
 <dialog
 	bind:this={managerDialog}
@@ -56,11 +80,11 @@
 		managerLauncher?.focus();
 	}}
 >
-	{#if managerOpen}
+	{#if managerOpen && lease}
 		<form method="dialog">
 			<button type="submit">Close plugin manager</button>
 		</form>
-		<PluginManager management={pluginHost} />
+		<BundledPluginManager management={lease.session.management} bind:autoConfirmRoutineChanges />
 	{/if}
 </dialog>
 

@@ -179,7 +179,7 @@ A stamp certifies only the durable read and save contract. It does not certify c
 
 Before enabling live management, a separate design must join exact validated catalog provenance and durable facts with authoritative live-owner observations. It must revalidate changed impact and consent without pretending a SQLite transaction locks the JavaScript world. The existing TypeScript fixture association/revision is not that protocol.
 
-Package-wide controls remain excluded. So do executable loading, native credentials, arbitrary IPC access, lifecycle execution and default-host migration.
+Package-wide controls remain excluded. So do executable loading, native credentials, arbitrary IPC access, lifecycle execution and registry-backed application integration. The separate [bundled application slice](enablement-application-review.md) uses session-only choices and does not change this storage contract.
 
 ## Acceptance and validation scope
 
