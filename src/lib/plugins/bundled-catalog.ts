@@ -4,6 +4,7 @@ import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-pr
 import { createFormattingFrontendEntry } from '../editor/prosemirror/menu/basic/menu';
 import { captureBundledPlanningCatalog, type PlanningCatalog } from './enablement-core';
 import type { TrustedManifestEntry } from './manifest-component-assembly';
+import descriptor from './bundled-catalog.json';
 import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
@@ -14,81 +15,189 @@ export type BundledCatalog = {
 	readonly entries: readonly TrustedManifestEntry<SveltePresentation>[];
 };
 
-/** Each owner retains this one capture for its entire session. */
-export function createBundledCatalog(): BundledCatalog {
-	const metadata = [
-		{
-			...provider,
-			displayName: 'Editor integration',
-			description:
-				'Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.',
-			entry: 'bundled-word-processing',
-		},
-		{
-			...consumer,
-			displayName: 'Basic Menu',
-			description: 'Basic text and block formatting toolbar.',
-			entry: 'bundled-basic-menu',
-		},
-	];
-	const api = { id: wordProcessingApi.id, major: wordProcessingApi.major };
-	const components: PlanningCatalog['components'] = metadata.map((item, index) => ({
-		...item,
-		scope: 'application',
-		styles: [],
-		runtimeProfile: 'bundled',
-		defaultEnabled: true,
-		capabilities: index === 0 ? [] : ['contributions.toolbar'],
-		permissions: [],
-		provides: index === 0 ? [api] : [],
-		commands: [],
+type BundledRegistration = {
+	packageId: string;
+	componentId: string;
+	entry: string;
+	displayName: string;
+	description: string;
+	create: () => TrustedManifestEntry<SveltePresentation>['implementation'];
+};
+
+// Entry keys select these trusted imports, never a URL or caller-supplied callback.
+const registrations: readonly BundledRegistration[] = [
+	{
+		...provider,
+		entry: 'bundled-word-processing',
+		displayName: 'Editor integration',
+		description:
+			'Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.',
+		create: createWordProcessingFrontendEntry,
+	},
+	{
+		...consumer,
+		entry: 'bundled-basic-menu',
+		displayName: 'Basic Menu',
+		description: 'Basic text and block formatting toolbar.',
+		create: createFormattingFrontendEntry,
+	},
+];
+
+function fail(): never {
+	throw new Error('Invalid compiled bundled catalog descriptor');
+}
+
+function record(input: unknown, fields: readonly string[]): Record<string, unknown> {
+	if (
+		input === null ||
+		typeof input !== 'object' ||
+		![Object.prototype, null].includes(Object.getPrototypeOf(input))
+	) {
+		fail();
+	}
+	const keys = Reflect.ownKeys(input);
+	if (
+		keys.length !== fields.length ||
+		keys.some((key) => typeof key !== 'string' || !fields.includes(key))
+	) {
+		fail();
+	}
+	const result: Record<string, unknown> = Object.create(null);
+	for (const field of fields) {
+		const property = Object.getOwnPropertyDescriptor(input, field);
+		if (!property || !('value' in property)) {
+			fail();
+		}
+		result[field] = property.value;
+	}
+	return result;
+}
+
+function rows(input: unknown, length: number): unknown[] {
+	if (
+		!Array.isArray(input) ||
+		input.length !== length ||
+		Reflect.ownKeys(input).length !== length + 1
+	) {
+		fail();
+	}
+	const result: unknown[] = [];
+	for (let index = 0; index < length; index++) {
+		const property = Object.getOwnPropertyDescriptor(input, String(index));
+		if (!property || !('value' in property)) {
+			fail();
+		}
+		result.push(property.value);
+	}
+	return result;
+}
+
+function componentMetadata(input: unknown) {
+	const row = record(input, [
+		'packageId',
+		'componentId',
+		'scope',
+		'entry',
+		'styles',
+		'runtimeProfile',
+		'defaultEnabled',
+		'capabilities',
+		'permissions',
+		'provides',
+		'commands',
+		'dependencies',
+	]);
+	const registration = registrations.find(
+		(item) => item.packageId === row.packageId && item.componentId === row.componentId,
+	);
+	if (!registration || registration.entry !== row.entry || row.runtimeProfile !== 'bundled') {
+		fail();
+	}
+	return {
+		...row,
+		packageId: registration.packageId,
+		componentId: registration.componentId,
+		displayName: registration.displayName,
+		description: registration.description,
+	};
+}
+
+function packageMetadata(input: unknown) {
+	const row = record(input, ['packageId', 'version']);
+	const registration = registrations.find((item) => item.packageId === row.packageId);
+	if (!registration) {
+		fail();
+	}
+	return {
+		...row,
+		displayName: registration.displayName,
+		description: registration.description,
+	};
+}
+
+/** Validate the build-time structure against the fixed graph and real SDK declaration. */
+export function captureBundledCatalogStructure(input: unknown): PlanningCatalog {
+	const row = record(input, ['catalogId', 'supportedProfiles', 'packages', 'components']);
+	const profiles = rows(row.supportedProfiles, 1);
+	if (row.catalogId !== 'writers-ide.bundled/1' || profiles[0] !== 'bundled') {
+		fail();
+	}
+	const packageRows = rows(row.packages, 2);
+	const packages = packageRows.map(packageMetadata);
+	const componentRows = rows(row.components, 2);
+	const components = componentRows.map(componentMetadata);
+	const resolutions = components.map(({ packageId, componentId }) => ({
+		packageId,
+		componentId,
+		blockers: [],
 		dependencies:
-			index === 0
-				? []
-				: [
-						{
-							alias: 'editor',
-							provider,
-							version: '>=0.1.0 <1.0.0',
-							optional: false,
-							binding: 'instance',
-							apis: [api],
-							commands: [],
-						},
-					],
+			packageId === consumer.packageId
+				? [{ alias: 'editor', binding: 'same-window', issues: [] }]
+				: [],
 	}));
 	const catalog = captureBundledPlanningCatalog({
-		supportedProfiles: ['bundled'],
-		packages: metadata.map(({ packageId, displayName, description }) => ({
-			packageId,
-			version: '0.1.0',
-			displayName,
-			description,
-		})),
+		supportedProfiles: profiles,
+		packages,
 		components,
 		resolution: {
-			components: components.map(({ packageId, componentId, dependencies }) => ({
-				packageId,
-				componentId,
-				blockers: [],
-				dependencies: dependencies.map(({ alias }) => ({
-					alias,
-					binding: 'same-window',
-					issues: [],
-				})),
-			})),
+			components: resolutions,
 			requiredOrder: [provider, consumer],
 			requiredCycles: [],
 		},
 	});
-	const implementations = [createWordProcessingFrontendEntry(), createFormattingFrontendEntry()];
-	const entries = metadata.map(({ packageId, componentId, entry }, index) =>
-		Object.freeze({
-			packageId,
-			componentId,
-			entry,
-			implementation: Object.freeze(implementations[index]),
-		}),
+	const providerDeclaration = catalog.components.find(
+		(item) => item.packageId === provider.packageId,
 	);
+	const api = providerDeclaration?.provides[0];
+	if (api?.id !== wordProcessingApi.id || api.major !== wordProcessingApi.major) {
+		fail();
+	}
+	return catalog;
+}
+
+function createStaticEntry({
+	packageId,
+	componentId,
+	entry,
+}: PlanningCatalog['components'][number]): TrustedManifestEntry<SveltePresentation> {
+	const registration = registrations.find(
+		(item) =>
+			item.packageId === packageId && item.componentId === componentId && item.entry === entry,
+	);
+	if (!registration) {
+		fail();
+	}
+	return Object.freeze({
+		packageId,
+		componentId,
+		entry,
+		implementation: Object.freeze(registration.create()),
+	});
+}
+
+/** Each owner retains this one capture for its entire session. */
+export function createBundledCatalog(): BundledCatalog {
+	const catalog = captureBundledCatalogStructure(descriptor);
+	const entries = catalog.components.map(createStaticEntry);
 	return Object.freeze({ catalog, entries: Object.freeze(entries) });
 }

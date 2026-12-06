@@ -1316,7 +1316,7 @@ async function awaitGroupCleanup(group) {
 const resultMarker = 'APPLICATION_INTEGRATION_RESULT ';
 const ownerMarker = '.application-integration-owner.json';
 export const requiredStages = Object.freeze([
-	'strict-schema1-owned-startup',
+	'strict-schema2-owned-startup',
 	'native-inert-resource-requester-policy',
 	'second-process-ownership-refusal',
 	'two-native-initial-acknowledgments',
@@ -1374,7 +1374,7 @@ export function parseReport(output, runId, policy) {
 		report.cleanupComplete !== true ||
 		report.fixture?.resourcePolicy !== policy ||
 		report.fixture?.publicationAttempted !== false ||
-		report.fixture?.preseededSchema !== 1 ||
+		report.fixture?.preseededSchema !== 2 ||
 		!Array.isArray(report.nativeStages) ||
 		report.nativeStages.length > 128 ||
 		!report.nativeStages.every((stage) => typeof stage.name === 'string' && stage.ok === true)
@@ -1524,7 +1524,7 @@ function upgradeReady(scenario) {
 	return scenario === 'current';
 }
 function upgradeSourceSchema(scenario) {
-	return scenario === 'current' ? 1 : 2;
+	return scenario === 'current' ? 2 : 3;
 }
 
 export function parseUpgradeReport(output, runId, scenario) {
@@ -1592,7 +1592,7 @@ export function parseUpgradeReport(output, runId, scenario) {
 	const expectedRefusalKind = ready ? null : 'unsupported-schema';
 	const expectedRefusalReason = ready
 		? null
-		: 'registry recovery required: unsupported registry schema version 2';
+		: 'registry recovery required: unsupported registry schema version 3';
 	if (proof.refusalKind !== expectedRefusalKind || proof.refusalReason !== expectedRefusalReason) {
 		throw new Error('Invalid upgrade refusal kind or reason');
 	}

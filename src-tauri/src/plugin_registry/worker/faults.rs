@@ -7,6 +7,7 @@ use crate::plugin_registry::{EnablementStamp, RegistryError, Result};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EnablementWriteKind {
     Batch,
+    BundledBatch,
     BlockedActivationPolicy,
 }
 

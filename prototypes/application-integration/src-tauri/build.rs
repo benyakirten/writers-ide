@@ -49,6 +49,7 @@ fn main() {
             "Cargo.lock",
             "tauri.conf.json",
             "../../../src-tauri/src/plugin_registry",
+            "../../../src/lib/plugins/bundled-catalog.json",
             "../../../src-tauri/src/plugin_integrity",
             "../../../src-tauri/src/plugin_manifest",
             "../../../src-tauri/src/plugin_resources",

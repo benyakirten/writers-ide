@@ -8,6 +8,54 @@ fn database() -> Connection {
 }
 
 #[test]
+fn bundled_catalog_constraints_restrict_shape_and_parent_deletion() {
+    let connection = database();
+    connection.execute_batch(
+        "INSERT INTO packages(namespace,name) VALUES ('writers-ide','word-processing'),('writers-ide','basic-menu');
+         INSERT INTO components(package_id,local_id) VALUES (1,'editor'),(2,'toolbar');
+         INSERT INTO component_enablement_defaults VALUES (1,0),(2,1);",
+    ).unwrap();
+    for invalid in [
+        "INSERT INTO bundled_catalog_state VALUES (2,'writers-ide.bundled/1',1,2)",
+        "INSERT INTO bundled_catalog_state VALUES (1,'',1,2)",
+        "INSERT INTO bundled_catalog_state VALUES (1,NULL,1,2)",
+        "INSERT INTO bundled_catalog_state VALUES (1,zeroblob(1),1,2)",
+        "INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',NULL,2)",
+        "INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',1,NULL)",
+        "INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',1,1)",
+        "INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',1,999)",
+        "INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',999,2)",
+    ] {
+        assert!(connection.execute_batch(invalid).is_err(), "{invalid}");
+    }
+    connection
+        .execute_batch("INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',1,2)")
+        .unwrap();
+    for invalid in [
+        "INSERT INTO bundled_catalog_state VALUES (1,'writers-ide.bundled/1',1,2)",
+        "DELETE FROM components WHERE id=1",
+        "DELETE FROM components WHERE id=2",
+    ] {
+        assert!(connection.execute_batch(invalid).is_err(), "{invalid}");
+    }
+    validate(&connection).unwrap();
+    let mut limits = RegistryLimits {
+        integrity: crate::plugin_integrity::IntegrityLimits::default(),
+        max_rows: 10,
+        max_snapshot_bytes: 100_000,
+        max_text_bytes: 1000,
+        max_location_bytes: 1000,
+        max_review_items: 10,
+    };
+    validate_with_limits(&connection, &limits).unwrap();
+    limits.max_text_bytes = "writers-ide.bundled/1".len() - 1;
+    assert!(matches!(
+        validate_with_limits(&connection, &limits),
+        Err(RegistryError::LimitExceeded(_))
+    ));
+}
+
+#[test]
 fn creates_exact_schema_and_required_rows_atomically() {
     let mut connection = database();
     validate(&connection).unwrap();
@@ -18,7 +66,13 @@ fn creates_exact_schema_and_required_rows_atomically() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 20);
+    assert_eq!(tables, 21);
+    let bundled_rows: i64 = connection
+        .query_row("SELECT count(*) FROM bundled_catalog_state", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(bundled_rows, 0);
     let namespace: Vec<u8> = connection
         .query_row(
             "SELECT identity_namespace FROM registry_metadata",
@@ -319,7 +373,7 @@ fn resource_defaults_and_independent_safe_integer_constraints() {
 }
 
 #[test]
-fn supported_aliases_accept_only_current_exact_definitions() {
+fn supported_sources_accept_only_recognized_exact_definitions() {
     let connection = database();
     assert_eq!(validate_supported(&connection).unwrap(), VERSION);
     for version in [VERSION + 1, VERSION + 2, i64::MAX] {

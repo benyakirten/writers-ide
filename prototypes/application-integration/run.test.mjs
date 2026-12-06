@@ -48,7 +48,7 @@ function report(policy = 'strict-baseline') {
 		fixture: {
 			resourcePolicy: policy,
 			publicationAttempted: false,
-			preseededSchema: 1,
+			preseededSchema: 2,
 			nativeSourceSha256: 'b'.repeat(64),
 			frontendDistSha256: 'c'.repeat(64),
 			replacement: {
@@ -106,14 +106,16 @@ test('requires every current stage and lower-revision frontend replacement', () 
 	value.fixture.replacement.frontendReattached = false;
 	assert.throws(() => parse(value), /replacement/);
 });
-test('unsupported-schema campaign evidence cannot validate current startup', () => {
-	const staleSchema = report();
-	staleSchema.fixture.preseededSchema = 2;
-	assert.throws(() => parse(staleSchema));
+test('old and unsupported schema evidence cannot validate current startup', () => {
+	for (const schema of [1, 3]) {
+		const staleSchema = report();
+		staleSchema.fixture.preseededSchema = schema;
+		assert.throws(() => parse(staleSchema));
+	}
 	const staleStage = report();
 	staleStage.nativeStages = staleStage.nativeStages.map((stage) =>
-		stage.name === 'strict-schema1-owned-startup'
-			? { name: 'strict-schema2-owned-startup', ok: true }
+		stage.name === 'strict-schema2-owned-startup'
+			? { name: 'strict-schema1-owned-startup', ok: true }
 			: stage,
 	);
 	assert.throws(() => parse(staleStage), /Required native stage/);
@@ -301,7 +303,7 @@ const refusalUpgradeStages = [
 ];
 function upgradeReport(scenario) {
 	const ready = scenario === 'current';
-	const schema = scenario === 'current' ? 1 : 2;
+	const schema = scenario === 'current' ? 2 : 3;
 	return {
 		version: 1,
 		runId,
@@ -346,7 +348,7 @@ function upgradeReport(scenario) {
 			refusalKind: ready ? null : 'unsupported-schema',
 			refusalReason: ready
 				? null
-				: 'registry recovery required: unsupported registry schema version 2',
+				: 'registry recovery required: unsupported registry schema version 3',
 		},
 	};
 }
@@ -387,9 +389,15 @@ test('removed upgrade scenarios are refused before running a child', async () =>
 test('current and unknown reports require their exact schema versions', () => {
 	for (const scenario of upgradeScenarios) {
 		for (const field of ['sourceSchemaBefore', 'sourceSchemaAfter']) {
-			const value = upgradeReport(scenario);
-			value.upgrade[field] = scenario === 'current' ? 2 : 1;
-			assert.throws(() => parseUpgrade(value));
+			const expectedSchema = scenario === 'current' ? 2 : 3;
+			for (const schema of [1, 2, 3]) {
+				if (schema === expectedSchema) {
+					continue;
+				}
+				const value = upgradeReport(scenario);
+				value.upgrade[field] = schema;
+				assert.throws(() => parseUpgrade(value));
+			}
 		}
 	}
 });
@@ -503,7 +511,16 @@ test('upgrade refusal kinds and exact wrapped reasons must agree with the expect
 			value.upgrade.refusalKind = kind;
 			assert.throws(() => parseUpgrade(value), /refusal kind or reason/);
 		}
-		for (const reason of [undefined, null, '', 'registry unavailable: busy', 'busy', 1]) {
+		for (const reason of [
+			undefined,
+			null,
+			'',
+			'registry unavailable: busy',
+			'busy',
+			'registry recovery required: unsupported registry schema version 1',
+			'registry recovery required: unsupported registry schema version 2',
+			1,
+		]) {
 			const value = upgradeReport(scenario);
 			if (reason === value.upgrade.refusalReason) {
 				continue;
@@ -699,7 +716,7 @@ test('upgrade failures retain scratch and reject invalid seed, native file, clea
 								version: 1,
 								runId,
 								upgradeScenario: 'current',
-								schema: 1,
+								schema: 2,
 								closed: true,
 								preseeded: true,
 								publicationAttempted: false,

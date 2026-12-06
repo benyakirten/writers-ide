@@ -6,7 +6,7 @@ use super::{
     model::RegistryLimits,
 };
 
-pub(crate) const VERSION: i64 = 1;
+pub(crate) const VERSION: i64 = 2;
 pub(crate) const IDENTITY_TABLES: [&str; 3] = ["packages", "components", "project_registrations"];
 
 pub(crate) fn fresh_namespace() -> Result<[u8; 16]> {
@@ -41,7 +41,7 @@ pub(crate) fn initialize(connection: &mut Connection) -> Result<()> {
 }
 
 pub(crate) fn validate(connection: &Connection) -> Result<()> {
-    validate_inner(connection).map_err(|error| match error {
+    validate_inner(connection, VERSION).map_err(|error| match error {
         RegistryError::RecoveryRequired(_) => error,
         _ => RegistryError::RecoveryRequired(format!("registry validation failed: {error}")),
     })
@@ -50,13 +50,107 @@ pub(crate) fn validate(connection: &Connection) -> Result<()> {
 // Live-store health needs domain evidence, not opening's recovery wrapper around
 // ordinary storage failures. Keep those failures in their original category.
 pub(super) fn validate_live(connection: &Connection) -> Result<()> {
-    validate_inner(connection)
+    validate_inner(connection, VERSION)?;
+    validate_live_bundled(connection)
 }
 
-/// Current-only alias retained for internal opening and recovery callers.
+// Live backup has no host data-copy budget. Inspect only the fixed catalog and
+// scalar existence checks; never decode or allocate persisted catalog text.
+fn validate_live_bundled(connection: &Connection) -> Result<()> {
+    use super::bundled_model::{BundledCatalogId, BundledComponent};
+    let mut statement = connection.prepare(
+        "SELECT singleton=1 AND catalog_id=?1,editor_component_id,menu_component_id FROM bundled_catalog_state LIMIT 2",
+    )?;
+    let mut rows = statement.query([BundledCatalogId::V1.as_str()])?;
+    let Some(row) = rows.next()? else {
+        return require_absent(
+            connection,
+            "SELECT 1 FROM packages WHERE namespace='writers-ide' AND name IN ('word-processing','basic-menu') LIMIT 1",
+            "reserved package exists without bundled ownership",
+        );
+    };
+    let supported: bool = row.get(0)?;
+    let editor: i64 = row.get(1)?;
+    let menu: i64 = row.get(2)?;
+    if !supported || editor == menu || rows.next()?.is_some() {
+        return Err(RegistryError::RecoveryRequired(
+            "unsupported bundled catalog membership".into(),
+        ));
+    }
+    for (id, component) in [
+        (editor, BundledComponent::EditorIntegration),
+        (menu, BundledComponent::BasicMenu),
+    ] {
+        let valid: bool = connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM components c JOIN packages p ON p.id=c.package_id
+                JOIN component_enablement_defaults d ON d.component_id=c.id
+                WHERE c.id=?1 AND p.namespace='writers-ide' AND p.name=?2 AND c.local_id=?3
+                  AND typeof(d.enabled)='integer' AND d.enabled IN (0,1)
+                  AND NOT EXISTS(SELECT 1 FROM components extra WHERE extra.package_id=p.id AND extra.id<>c.id)
+                  AND NOT EXISTS(SELECT 1 FROM package_version_history h WHERE h.package_id=p.id)
+                  AND NOT EXISTS(SELECT 1 FROM accepted_artifacts a WHERE a.package_id=p.id)
+                  AND NOT EXISTS(SELECT 1 FROM package_installation_state i WHERE i.package_id=p.id)
+            )",
+            rusqlite::params![id, component.package_name(), component.local_id()],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            return Err(RegistryError::RecoveryRequired(
+                "invalid bundled identity, choice or installed state".into(),
+            ));
+        }
+        for table in [
+            "artifact_components",
+            "artifact_component_permissions",
+            "project_component_overrides",
+            "component_scope_state",
+            "component_scope_acknowledgements",
+            "permission_approvals",
+            "permission_denials",
+            "recovered_permission_approvals",
+        ] {
+            let exists: bool = connection.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE component_id=?1)"),
+                [id],
+                |row| row.get(0),
+            )?;
+            if exists {
+                return Err(RegistryError::RecoveryRequired(
+                    "bundled component has installed scope or permission state".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recognized migration sources only. Ordinary opening uses current-only validation.
 pub(crate) fn validate_supported(connection: &Connection) -> Result<i64> {
-    validate(connection)?;
-    Ok(VERSION)
+    let version = supported_version(connection)?;
+    validate_inner(connection, version).map_err(|error| match error {
+        RegistryError::RecoveryRequired(_) => error,
+        _ => RegistryError::RecoveryRequired(format!("registry validation failed: {error}")),
+    })?;
+    Ok(version)
+}
+
+fn supported_version(connection: &Connection) -> Result<i64> {
+    let version: i64 = connection
+        .query_row(
+            "SELECT schema_version FROM registry_metadata WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            RegistryError::RecoveryRequired(format!("registry validation failed: {error}"))
+        })?;
+    if version != 1 && version != VERSION {
+        return Err(RegistryError::RecoveryRequired(format!(
+            "unsupported registry schema version {version}"
+        )));
+    }
+    Ok(version)
 }
 
 fn text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str> {
@@ -65,9 +159,9 @@ fn text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str> {
         .map_err(|_| RegistryError::RecoveryRequired("invalid stored UTF-8 text".into()))
 }
 
-fn validate_objects(connection: &Connection) -> Result<()> {
+fn validate_objects(connection: &Connection, version: i64) -> Result<()> {
     let expected = Connection::open_in_memory()?;
-    migrations::create_schema(&expected)?;
+    migrations::create_schema_version(&expected, version)?;
     let query = "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name";
     let count_query =
         "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'";
@@ -125,10 +219,10 @@ fn require_absent(connection: &Connection, query: &str, message: &str) -> Result
     Ok(())
 }
 
-fn validate_inner(connection: &Connection) -> Result<()> {
+fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
     // Compare definitions, not just object names: missing constraints and changed
     // triggers must not turn an unsupported database into a ready registry.
-    validate_objects(connection)?;
+    validate_objects(connection, version)?;
     let mut statement = connection.prepare("PRAGMA integrity_check")?;
     let mut rows = statement.query([])?;
     let mut checked = false;
@@ -156,7 +250,7 @@ fn validate_inner(connection: &Connection) -> Result<()> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    if metadata.1 != VERSION {
+    if metadata.1 != version {
         return Err(RegistryError::RecoveryRequired(format!(
             "unsupported registry schema version {}",
             metadata.1
@@ -352,8 +446,8 @@ fn validate_identifiers(connection: &Connection) -> Result<()> {
 }
 
 pub(crate) fn validate_with_limits(connection: &Connection, limits: &RegistryLimits) -> Result<()> {
-    validate_objects(connection)?;
-    check_limits(connection, limits)?;
+    validate_objects(connection, VERSION)?;
+    check_limits(connection, limits, VERSION)?;
     validate(connection)
 }
 
@@ -361,12 +455,15 @@ pub(crate) fn validate_supported_with_limits(
     connection: &Connection,
     limits: &RegistryLimits,
 ) -> Result<i64> {
-    validate_with_limits(connection, limits)?;
-    Ok(VERSION)
+    let version = supported_version(connection)?;
+    validate_objects(connection, version)?;
+    check_limits(connection, limits, version)?;
+    validate_supported(connection)
 }
 
 // The list is the fixed schema contract, not caller-controlled SQL.
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 21] = [
+    "bundled_catalog_state",
     "registry_metadata",
     "host_settings",
     "packages",
@@ -389,12 +486,15 @@ const TABLES: [&str; 20] = [
     "component_scope_acknowledgements",
 ];
 
-fn check_limits(connection: &Connection, limits: &RegistryLimits) -> Result<()> {
+fn check_limits(connection: &Connection, limits: &RegistryLimits, version: i64) -> Result<()> {
     limits.validate()?;
     let expected = Connection::open_in_memory()?;
-    migrations::create_schema(&expected)?;
+    migrations::create_schema_version(&expected, version)?;
     let mut total = 0_u64;
     for table in TABLES {
+        if version == 1 && table == "bundled_catalog_state" {
+            continue;
+        }
         let count: i64 = connection.query_row(
             &format!("SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT ?1)"),
             [limits.max_rows as i64 + 1],

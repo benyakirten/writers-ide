@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Owner-approved S1–S6; implemented internally.** The owner approved all six decisions and their bounded implementation after the [planner-only stage](enablement-plan.md). Its P1–P7 remain approved. This guide describes the private Rust storage contract. Local native and unit validation passed; see the [cumulative record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+**Owner-approved S1–S6; implemented internally.** The owner approved all six decisions and their bounded implementation after the [planner-only stage](enablement-plan.md). Its P1–P7 remain approved. This guide describes the private Rust storage contract. Earlier native and unit validation is recorded in the [cumulative record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning). Current T1–T2 results and incomplete broader runs are recorded in the [bundled validation entry](change-log.md#durable-bundled-plugin-planning).
 
 The existing planner previews choices and runtime impact from complete fixture inputs. The registry already stores component choices, project overrides, permission decisions and scope reviews. It now supplies one coherent enablement read, a revision covering those facts, an atomic multi-choice save and persisted automatic/manual retry policy.
 
@@ -12,7 +12,7 @@ This stage adds private Rust registry operations and tests. It does not connect 
 
 These APIs are `pub(crate)` host operations. They are not Tauri commands, frontend adapters or plugin SDK methods. Trusted application Rust code must first obtain a ready `RegistrySession` through the [owned opening contract](registry-implementation-review.md#application-lifecycle-owner). Supply a `LocationLease`, an existing selected current-schema database, finite `RegistryLimits` and `RegistryCapacity::with_observers(queue, lifecycle_reader_cap, validity_reader_cap)` with all three caps positive. Unleased create/open helpers are test-only. The application keeps the lifecycle owner, shares the cloneable `RegistryHandle`, and awaits owner shutdown before tearing down its runtime. Enablement adds no coordinator task, subscription or additional owner.
 
-Call `handle.read_enablement().await` before preparing edits. The returned `EnablementSnapshot` owns all its strings, vectors and records. The read transaction has ended before delivery. It is not a cursor, live view or frozen TypeScript planner input. It may already be stale when received.
+For installed-artifact edits, call `handle.read_enablement().await` before preparing edits. The returned `EnablementSnapshot` owns all its strings, vectors and records. The read transaction has ended before delivery. It is not a cursor, live view or frozen TypeScript planner input. It may already be stale when received.
 
 | Record                          | Fields and meaning                                                                                                                                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -143,15 +143,17 @@ S1 reads the policy. The private setter checks the expected service stamp and ex
 
 Automatic means event-driven rechecking after relevant prerequisite changes, not periodic retries. Manual requires explicit Retry after blockers resolve. Neither mode retries activation-code exceptions automatically. Changing policy does not modify choices, retry failed setup or stop healthy instances. This stage only saves it. Subscription, event-driven reconciliation, UI and cross-window distribution remain stage 3.
 
-Restore policy from the current-schema backup as ordinary saved configuration. Preserve existing permission sanitization: restore still forces Secure mode and quarantines recovered approvals. Retry policy grants no authority. Missing or invalid policy is invalid state, not an instruction to silently reset to Automatic.
+Restore policy from the current schema-2 backup as ordinary saved configuration. Preserve existing permission sanitization: restore still forces Secure mode and quarantines recovered approvals. Retry policy grants no authority. Missing or invalid policy is invalid state, not an instruction to silently reset to Automatic.
+
+The separate approved [N1–N6 bundled storage slice](enablement-bundled-durable-review.md) is implemented with private runtime-compiled ensure/read/atomic-batch APIs and no production callers. It reuses the shared revision and existing application-choice rows. S1/S3 retain their selected-artifact meaning; bundled reads and edits do not fabricate artifacts or bypass ownership checks. T1–T2 are also implemented internally. A trusted native caller uses `handle.read_bundled_management().await` to acquire `Option<BundledManagementRead>` containing `choices` and `blocked_activation_policy` in one transaction. The stamp in `choices` covers both; it is not an installed-artifact projection. See the [T1–T2 contract](enablement-bundled-durable-review.md#next-contract-checkpoint-coherent-acquisition-and-catalog-agreement) for validation, unconfigured handling and the shared build-time descriptor. No production IPC, native planner adapter, startup or shutdown integration is wired. The default application remains session-only. See the [parent validation entry](change-log.md#durable-bundled-plugin-planning) for current evidence.
 
 ### S5. Use the shared schema and migration path
 
-Schema 1 includes the shared revision and retry policy in the full initial 20-table definition. Initialization and expected-definition validation use the same ordered migration list through `migrations::create_schema`. Rust seeds namespace and settings rows in the initialization transaction. See [migration conventions](registry-foundation.md#approved-normal-schema-migration).
+Current schema 2 retains the shared revision and retry policy from the initial 20-table definition. The second migration adds `bundled_catalog_state` as table 21 without seeding bundled identities or choices. Initialization and expected-definition validation use the same ordered migration list through `migrations::create_schema`. Rust seeds namespace and settings rows in the initialization transaction. See [migration conventions](registry-foundation.md#approved-normal-schema-migration).
 
-Ordinary and explicit upgrade opening validate the current schema-1 database. Upgrade opening is a no-op for valid current storage: it creates no backup and preserves saved values. Unknown versions and nonmatching definitions reject without a silent reset. No older schema is recognized. Future supported upgrades must complete a validated, non-overwriting SQLite-aware backup before transactional mutation and target validation.
+Ordinary opening accepts schema 2 and refuses schema 1 without migrating. Explicit upgrade opening supports schema 1 to 2: validate the recognized source, complete a validated non-overwriting SQLite-aware backup, apply the schema/version changes transactionally, and validate the target before readiness. Valid current schema-2 storage needs no backup or mutation. Unknown versions and nonmatching definitions reject without reset.
 
-Keep fresh creation, strict schema validation, backup validation and restore-source validation consistent with the shared definition. Preserve the original backup during restore. Keep bounded backup-attempt accounting and non-overwriting retention behavior. Synthetic future-step tests retain migration and rollback safeguards. Do not add pruning, generation deletion, new app-data paths or production rollout.
+Keep fresh creation, strict schema validation, backup validation and restore-source validation consistent with the shared definition. Restore accepts current schema-2 backups only and preserves bundled ownership and choices under the existing Secure-mode and recovered-approval rules. Preserve the original backup during restore. Keep bounded backup-attempt accounting and non-overwriting retention behavior. Synthetic future-step tests retain migration and rollback safeguards. Do not add pruning, generation deletion, new app-data paths or production rollout.
 
 ### S6. Preserve confirmed outcomes and require recovery for unknown writes
 
@@ -202,6 +204,7 @@ The following are the approved acceptance requirements, not a claim that this do
 
 Paths are relative to the repository root. These are private implementation entry points, not SDK exports.
 
+- `src-tauri/src/plugin_registry/bundled_model.rs`, `store/bundled.rs`, `store/bundled_tests.rs` and `worker/bundled_tests.rs`: bundled management acquisition and its coherence, stamp, bounds and invalid-state regressions. `bundled_catalog.rs` validates the shared `src/lib/plugins/bundled-catalog.json` descriptor.
 - `src-tauri/src/plugin_registry/enablement_model.rs`: owned snapshot/edit/result types, canonical revision serde and opaque stamps.
 - `src-tauri/src/plugin_registry/store/enablement.rs` and `store/enablement_tests.rs`: bounded projection, selected-artifact batches, policy operations and focused regressions.
 
@@ -210,6 +213,6 @@ Paths are relative to the repository root. These are private implementation entr
 - `src-tauri/src/plugin_registry/store/decisions.rs`: selected/staged single-choice checks, permission review and scope transitions.
 - `src-tauri/src/plugin_registry/store/command_settings.rs` and `store/command_settings_tests.rs`: separate settings persistence, canonical revisions and conflict tests. Its resource-revision no-op semantics remain distinct from the shared stamp.
 - `src-tauri/src/plugin_registry/worker/mod.rs`, `worker/lifecycle/mod.rs` and `error.rs`: bounded admission, service lifetime, abandoned writes, invalidation and transaction outcomes.
-- `src-tauri/src/plugin_registry/schema/mod.rs`, `migrations/mod.rs` and `migrations/20261205122619_create_registry.sql`: current schema 1, shared initialization/definition validation and synthetic future-step migration tests.
+- `src-tauri/src/plugin_registry/schema/mod.rs`, `migrations/mod.rs` and `migrations/20261205122619_create_registry.sql`: the initial definition. `migrations/20261206065512_add_bundled_catalog_state.sql` adds table 21 for current schema 2. Initialization and definition validation share the ordered list; `migrations/schema2_tests.rs` covers the supported upgrade alongside synthetic future-step tests.
 - `src-tauri/src/plugin_registry/recovery/mod.rs`, `recovery/command_settings_tests.rs` and `upgrade_backup/mod.rs`: current-schema backup/restore, permission sanitization and retained backup-attempt safeguards.
 - `src-tauri/src/plugin_registry/command_resource_settings/mod.rs` and its tests: confirmed conflict versus failed readback, poisoned-service handling and completion ownership.

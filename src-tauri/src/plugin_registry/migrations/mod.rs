@@ -14,16 +14,33 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 1] = [Migration {
-    from: 0,
-    to: 1,
-    sql: include_str!("20261205122619_create_registry.sql"),
-}];
+const MIGRATIONS: [Migration; 2] = [
+    Migration {
+        from: 0,
+        to: 1,
+        sql: include_str!("20261205122619_create_registry.sql"),
+    },
+    Migration {
+        from: 1,
+        to: 2,
+        sql: include_str!("20261206065512_add_bundled_catalog_state.sql"),
+    },
+];
 
 /// Build current definitions from the production migration sequence. The caller
 /// owns the transaction. Namespace and required settings rows are seeded by Rust
 /// initialization, not by this definition-only runner.
 pub(super) fn create_schema(connection: &Connection) -> Result<()> {
+    create_schema_version(connection, schema::VERSION)
+}
+
+/// Build only a recognized definition set for source validation.
+pub(super) fn create_schema_version(connection: &Connection, target: i64) -> Result<()> {
+    if !(1..=schema::VERSION).contains(&target) {
+        return Err(RegistryError::RecoveryRequired(
+            "unsupported schema definitions".into(),
+        ));
+    }
     let mut version = 0_i64;
     for step in &MIGRATIONS {
         if step.from != version || version.checked_add(1) != Some(step.to) {
@@ -39,6 +56,9 @@ pub(super) fn create_schema(connection: &Connection) -> Result<()> {
         ));
     }
     for step in &MIGRATIONS {
+        if step.to > target {
+            break;
+        }
         connection.execute_batch(step.sql)?;
     }
     Ok(())
@@ -75,7 +95,7 @@ pub(super) fn upgrade_to_current(
     )
 }
 
-/// Bounded opening currently validates the initial baseline without mutation.
+/// Bounded opening retains a validated pre-upgrade snapshot before mutation.
 pub(super) fn upgrade_to_current_bounded(
     connection: &mut Connection,
     backup: &super::upgrade_backup::UpgradeBackupPolicy,
@@ -98,26 +118,13 @@ pub(super) fn upgrade_to_current_bounded(
     )
 }
 
-/// Only for a caller-owned restore working copy whose verified source is retained.
-/// This never creates another backup or modifies the original restore source.
+/// Validate a current-schema restore working copy without upgrading older backups.
 pub(super) fn upgrade_restore_copy(
     connection: &mut Connection,
     limits: &RegistryLimits,
 ) -> Result<()> {
     prepare_upgrade(connection, limits)?;
-    let original = store::validate_supported_snapshot(connection, limits)?;
-    if original == schema::VERSION {
-        return Ok(());
-    }
-    let steps = supported_chain(original)?;
-    validate_chain(original, steps, limits)?;
-    apply_chain(
-        connection,
-        steps,
-        original,
-        limits,
-        store::validate_snapshot,
-    )
+    store::validate_snapshot(connection, limits)
 }
 
 fn prepare_upgrade(connection: &Connection, limits: &RegistryLimits) -> Result<()> {
@@ -218,11 +225,14 @@ fn apply_chain(
 }
 
 #[cfg(test)]
+mod schema2_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::plugin_integrity::IntegrityLimits;
     use crate::plugin_registry::schema;
-    fn limits() -> RegistryLimits {
+    pub(super) fn limits() -> RegistryLimits {
         RegistryLimits {
             integrity: IntegrityLimits::default(),
             max_rows: 100,
@@ -232,7 +242,7 @@ mod tests {
             max_review_items: 100,
         }
     }
-    fn database() -> Connection {
+    pub(super) fn database() -> Connection {
         let mut c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
         schema::initialize(&mut c).unwrap();
@@ -325,9 +335,15 @@ mod tests {
     fn production_sequence_builds_definitions_without_dynamic_singletons() {
         let c = Connection::open_in_memory().unwrap();
         create_schema(&c).unwrap();
-        assert_eq!(MIGRATIONS.len(), 1);
-        assert_eq!((MIGRATIONS[0].from, MIGRATIONS[0].to), (0, schema::VERSION));
-        for table in ["registry_metadata", "host_settings"] {
+        assert_eq!(MIGRATIONS.len(), 2);
+        assert_eq!((MIGRATIONS[0].from, MIGRATIONS[0].to), (0, 1));
+        assert_eq!((MIGRATIONS[1].from, MIGRATIONS[1].to), (1, schema::VERSION));
+        for table in [
+            "registry_metadata",
+            "host_settings",
+            "bundled_catalog_state",
+            "component_enablement_defaults",
+        ] {
             let count: i64 = c
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                     row.get(0)
@@ -342,7 +358,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 20);
+        assert_eq!(tables, 21);
     }
 
     #[test]

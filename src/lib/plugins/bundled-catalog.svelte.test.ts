@@ -10,7 +10,8 @@ import {
 	createApplicationComponentHost,
 	applicationComponentPlacementId,
 } from './application-component-host.svelte';
-import { createBundledCatalog } from './bundled-catalog';
+import { captureBundledCatalogStructure, createBundledCatalog } from './bundled-catalog';
+import descriptor from './bundled-catalog.json';
 import { BundledSessionSource } from './bundled-session-source';
 import { EnablementCoreCoordinator } from './enablement-core';
 import {
@@ -27,6 +28,241 @@ async function settle(): Promise<void> {
 }
 
 describe('static bundled catalog and frontend entries', () => {
+	it('uses the shared descriptor without putting display metadata or callbacks in it', () => {
+		const original = structuredClone(descriptor);
+		const { catalog } = createBundledCatalog();
+		const packages = catalog.packages.map(
+			({ displayName: _name, description: _description, ...row }) => row,
+		);
+		const components = catalog.components.map(
+			({ displayName: _name, description: _description, ...row }) => row,
+		);
+		expect(packages).toEqual(descriptor.packages);
+		expect(components).toEqual(descriptor.components);
+		expect(catalog.supportedProfiles).toEqual(descriptor.supportedProfiles);
+		expect(descriptor.catalogId).toBe('writers-ide.bundled/1');
+		expect(descriptor).toEqual(original);
+	});
+
+	it('validates identities rather than using descriptor array positions as roles', () => {
+		const reversed = structuredClone(descriptor);
+		reversed.packages.reverse();
+		reversed.components.reverse();
+		const catalog = captureBundledCatalogStructure(reversed);
+		expect(catalog.components[0]).toMatchObject({ ...consumer, displayName: 'Basic Menu' });
+		expect(catalog.components[1]).toMatchObject({ ...provider, displayName: 'Editor integration' });
+		expect(catalog.resolution.requiredOrder).toEqual([provider, consumer]);
+	});
+
+	const mutations: [string, (value: typeof descriptor) => void][] = [
+		[
+			'catalog identity',
+			(value) => {
+				value.catalogId = 'other';
+			},
+		],
+		[
+			'profile',
+			(value) => {
+				value.supportedProfiles[0] = 'other';
+			},
+		],
+		[
+			'missing package',
+			(value) => {
+				value.packages.pop();
+			},
+		],
+		[
+			'extra package',
+			(value) => {
+				value.packages.push(value.packages[0]);
+			},
+		],
+		[
+			'duplicate package',
+			(value) => {
+				value.packages[1] = value.packages[0];
+			},
+		],
+		[
+			'missing component',
+			(value) => {
+				value.components.pop();
+			},
+		],
+		[
+			'extra component',
+			(value) => {
+				value.components.push(value.components[0]);
+			},
+		],
+		[
+			'duplicate component',
+			(value) => {
+				value.components[1] = value.components[0];
+			},
+		],
+		[
+			'package version',
+			(value) => {
+				value.packages[0].version = '2.0.0';
+			},
+		],
+		[
+			'component identity',
+			(value) => {
+				value.components[0].componentId = 'other';
+			},
+		],
+		[
+			'scope',
+			(value) => {
+				value.components[0].scope = 'project';
+			},
+		],
+		[
+			'default',
+			(value) => {
+				value.components[0].defaultEnabled = false;
+			},
+		],
+		[
+			'entry substitution',
+			(value) => {
+				value.components[0].entry = value.components[1].entry;
+			},
+		],
+		[
+			'component profile',
+			(value) => {
+				value.components[0].runtimeProfile = 'other';
+			},
+		],
+		[
+			'API major',
+			(value) => {
+				value.components[0].provides[0].major = 2;
+			},
+		],
+		[
+			'API identity',
+			(value) => {
+				value.components[0].provides[0].id = 'other';
+			},
+		],
+		[
+			'dependency alias',
+			(value) => {
+				value.components[1].dependencies[0].alias = 'other';
+			},
+		],
+		[
+			'dependency range',
+			(value) => {
+				value.components[1].dependencies[0].version = '*';
+			},
+		],
+		[
+			'dependency provider',
+			(value) => {
+				value.components[1].dependencies[0].provider.componentId = 'other';
+			},
+		],
+		[
+			'optional dependency',
+			(value) => {
+				value.components[1].dependencies[0].optional = true;
+			},
+		],
+		[
+			'dependency binding',
+			(value) => {
+				value.components[1].dependencies[0].binding = 'selected-project';
+			},
+		],
+		[
+			'missing dependency',
+			(value) => {
+				value.components[1].dependencies.pop();
+			},
+		],
+		[
+			'capability',
+			(value) => {
+				value.components[1].capabilities[0] = 'contributions.view';
+			},
+		],
+		[
+			'styles',
+			(value) => {
+				Object.assign(value.components[0], { styles: ['other.css'] });
+			},
+		],
+		[
+			'native permissions',
+			(value) => {
+				Object.assign(value.components[0], { permissions: ['project.files'] });
+			},
+		],
+		[
+			'commands',
+			(value) => {
+				Object.assign(value.components[0], { commands: [{ id: 'other' }] });
+			},
+		],
+		[
+			'root fields',
+			(value) => {
+				Object.assign(value, { artifact: 'invented' });
+			},
+		],
+		[
+			'package fields',
+			(value) => {
+				Object.assign(value.packages[0], { fingerprint: 'invented' });
+			},
+		],
+		[
+			'component fields',
+			(value) => {
+				Object.assign(value.components[0], { nativePath: '/other' });
+			},
+		],
+		[
+			'nested API fields',
+			(value) => {
+				Object.assign(value.components[0].provides[0], { grant: true });
+			},
+		],
+		[
+			'display metadata',
+			(value) => {
+				Object.assign(value.components[0], { displayName: 'Other' });
+			},
+		],
+	];
+	it.each(mutations)('rejects incompatible descriptor %s without fallback', (_label, mutate) => {
+		const value = structuredClone(descriptor);
+		mutate(value);
+		expect(() => captureBundledCatalogStructure(value)).toThrow();
+	});
+
+	it('does not execute descriptor accessors or accept incomplete fields', () => {
+		const accessor = structuredClone(descriptor);
+		let called = false;
+		Object.defineProperty(accessor, 'catalogId', {
+			get() {
+				called = true;
+				return descriptor.catalogId;
+			},
+		});
+		expect(() => captureBundledCatalogStructure(accessor)).toThrow();
+		expect(called).toBe(false);
+		const missing = structuredClone(descriptor);
+		Reflect.deleteProperty(missing.components[0], 'styles');
+		expect(() => captureBundledCatalogStructure(missing)).toThrow();
+	});
 	it('captures a frozen fixed graph once per owner with static entry labels and matching callbacks', () => {
 		const { catalog, entries } = createBundledCatalog();
 		expect(catalog.packages.map((row) => row.version)).toEqual(['0.1.0', '0.1.0']);
