@@ -311,7 +311,8 @@ describe('application plugin adapters', () => {
 
 		expect(item.horizontal.plugin).not.toHaveProperty('context');
 		expect(f.views.items).toEqual({});
-		expect(f.sources.subscribe).not.toHaveBeenCalled();
+		// Activation observes views for shortcuts even without a mounted toolbar.
+		expect(f.sources.subscribe).toHaveBeenCalledOnce();
 		f.host.deactivate(f.formattingPlugin.manifest.id);
 		expect(f.bars.items).toEqual({});
 		expect(f.bars.size('basic-menu', false)).toBe(2);
@@ -322,7 +323,8 @@ describe('application plugin adapters', () => {
 				command: 'bold',
 			}),
 		).toBe(false);
-		expect(f.sources.subscribe).not.toHaveBeenCalled();
+		expect(f.sources.subscribe).toHaveBeenCalledOnce();
+		expect(f.unsubscribe).toHaveBeenCalledOnce();
 	});
 
 	it('reserves disabled plugin capacity in every placement and orientation until metadata is cleared', () => {
@@ -379,18 +381,18 @@ describe('application plugin adapters', () => {
 	});
 
 	it.each(['horizontal', 'vertical'] as const)(
-		'%s presentation subscribes lazily through the provider, formats the latest view and selection, and is revoked before unmount',
+		'%s presentation shares observations with its activation-owned shortcuts, formats the latest view and selection, and is revoked before unmount',
 		async (orientation) => {
 			const f = setupFormatting();
 			const first = f.createView();
 			const second = f.createView();
 			f.host.register(f.formattingPlugin);
 			expect(f.host.activate(f.formattingPlugin.manifest.id).status).toBe('active');
-			expect(f.sources.subscribe).not.toHaveBeenCalled();
+			expect(f.sources.subscribe).toHaveBeenCalledOnce();
 			const presentation = f.bars.items['basic-menu'][orientation].plugin!;
 			const { target, component } = render(presentation);
-			expect(f.sources.subscribe).toHaveBeenCalledOnce();
-			expect(f.listeners.size).toBe(1);
+			expect(f.sources.subscribe).toHaveBeenCalledTimes(2);
+			expect(f.listeners.size).toBe(2);
 			const untouchedSecond = second.state;
 			boldButton(target).click();
 			expect(first.state.doc.rangeHasMark(2, 7, first.state.schema.marks.bold)).toBe(true);
@@ -409,14 +411,14 @@ describe('application plugin adapters', () => {
 			f.host.deactivate(f.formattingPlugin.manifest.id);
 			expect(f.bars.items).toEqual({});
 			expect(f.listeners.size).toBe(0);
-			expect(f.unsubscribe).toHaveBeenCalledOnce();
+			expect(f.unsubscribe).toHaveBeenCalledTimes(2);
 			// A retained mounted presentation must not keep command authority after removal.
 			retainedButton.click();
 			expect(first.state).toBe(formattedFirst);
 			expect(second.state).toBe(formattedSecond);
 			await remove(component);
 			expect(target.querySelector('button')).toBeNull();
-			expect(f.unsubscribe).toHaveBeenCalledOnce();
+			expect(f.unsubscribe).toHaveBeenCalledTimes(2);
 		},
 	);
 
@@ -426,26 +428,26 @@ describe('application plugin adapters', () => {
 		const second = f.createView();
 		f.host.register(f.formattingPlugin);
 		expect(f.host.activate(f.formattingPlugin.manifest.id).status).toBe('active');
-		expect(f.sources.subscribe).not.toHaveBeenCalled();
+		expect(f.sources.subscribe).toHaveBeenCalledOnce();
 		const item = f.bars.items['basic-menu'];
 		const horizontal = render(item.horizontal.plugin!);
 		const vertical = render(item.vertical.plugin!);
-		expect(f.listeners.size).toBe(1);
-		expect(f.sources.subscribe).toHaveBeenCalledOnce();
+		expect(f.listeners.size).toBe(2);
+		expect(f.sources.subscribe).toHaveBeenCalledTimes(2);
 		await remove(horizontal.component);
-		expect(f.listeners.size).toBe(1);
+		expect(f.listeners.size).toBe(2);
 		expect(f.unsubscribe).not.toHaveBeenCalled();
 		const untouchedFirst = first.state;
 		f.activateView('editor-two');
 		boldButton(vertical.target).click();
 		expect(second.state.doc.rangeHasMark(2, 7, second.state.schema.marks.bold)).toBe(true);
 		expect(first.state).toBe(untouchedFirst);
-		expect(f.sources.subscribe).toHaveBeenCalledOnce();
+		expect(f.sources.subscribe).toHaveBeenCalledTimes(2);
 		f.host.deactivate(f.formattingPlugin.manifest.id);
 		expect(f.listeners.size).toBe(0);
-		expect(f.unsubscribe).toHaveBeenCalledOnce();
+		expect(f.unsubscribe).toHaveBeenCalledTimes(2);
 		await remove(vertical.component);
-		expect(f.unsubscribe).toHaveBeenCalledOnce();
+		expect(f.unsubscribe).toHaveBeenCalledTimes(2);
 	});
 
 	it('registers and removes views and commands through scoped contexts, revoking retained command handles', async () => {

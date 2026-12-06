@@ -7,6 +7,7 @@ import {
 } from '@writers-ide/plugins/svelte';
 import { WORD_PROCESSING_PLUGIN_ID, wordProcessingApi } from '@writers-ide/word-processing';
 import { FormattingService } from './formatting-service.svelte';
+import { registerFormattingShortcuts } from './formatting-shortcuts';
 import { scopeFormattingService } from './scope-formatting-service';
 import BasicMenuHorizontal from './BasicMenuHorizontal.svelte';
 import BasicMenuVertical from './BasicMenuVertical.svelte';
@@ -19,6 +20,7 @@ function activateFormatting(
 	if (!api) {
 		throw new Error('Required word-processing API unavailable');
 	}
+	context.own(registerFormattingShortcuts(api));
 	const props = { formatting: scopeFormattingService(new FormattingService(api), context) };
 	context.contributions.toolbar({
 		id: 'basic-menu',

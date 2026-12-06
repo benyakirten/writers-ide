@@ -8,7 +8,13 @@
 	import type { BundledManagementSnapshot, BundledPluginManagement } from './bundled-management';
 	import type { EnablementBlocker } from './enablement-planner-model';
 
-	let { management }: { management: BundledPluginManagement } = $props();
+	let {
+		management,
+		autoConfirmRoutineChanges = $bindable(false),
+	}: {
+		management: BundledPluginManagement;
+		autoConfirmRoutineChanges?: boolean;
+	} = $props();
 	const panelId = $props.id();
 	let snapshot = $state.raw<BundledManagementSnapshot | null>(null);
 	let review = $state.raw<EnablementPreview | null>(null);
@@ -108,6 +114,10 @@
 		launcher = button;
 		try {
 			review = management.review(request);
+			if (autoConfirmRoutineChanges && !review.requiresConsent) {
+				await confirm();
+				return;
+			}
 			await tick();
 			if (mounted && review) {
 				cancelButton?.focus();
@@ -161,6 +171,20 @@
 	<p>These are trusted bundled plugins running in-process. They are not sandboxed.</p>
 	<p>Plugin choices apply only to this session. Reloading restores the defaults.</p>
 	<p>Disabling a feature preserves the app-owned document and undo history.</p>
+	<label>
+		<input
+			type="checkbox"
+			name="auto-confirm-routine-changes"
+			bind:checked={autoConfirmRoutineChanges}
+			disabled={busy || !!review || unavailable}
+			aria-describedby={`${panelId}-auto-confirm-help`}
+		/>
+		Apply routine changes without confirmation
+	</label>
+	<p id={`${panelId}-auto-confirm-help`}>
+		Enabling disabled required providers or stopping dependent features still requires confirmation.
+		This preference resets on reload.
+	</p>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if unavailable}<p role="alert">
 			Plugin management is unavailable. Current runtime status cannot be confirmed.

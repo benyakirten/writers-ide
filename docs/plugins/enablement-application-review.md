@@ -2,15 +2,19 @@
 
 ## Status and purpose
 
-**The owner approved all A–D contracts. The bundled, session-only implementation is in the working tree. Local unit, browser and build checks have passed; remaining checks are listed below.** Word processing and Basic Menu use the component host in the real workspace. The owner also confirmed that the bundled Basic Menu defaults to Enabled. Both initial session choices are explicitly Enabled. This is not full production enablement or durable integration.
+**The owner approved all A–D contracts. The bundled, session-only implementation is in the working tree. The full unit pipeline, browser smoke and word-processing suites pass locally. The latest changes still need packaged verification.** Editor integration and Basic Menu use the component host in the real workspace. The owner also confirmed that the bundled Basic Menu defaults to Enabled. Both initial session choices are explicitly Enabled. This is not full production enablement or durable integration.
 
 The [native bridge guide](enablement-native-review.md) describes the completed isolated fixture. This application slice does not enable production registry storage, native plugin authority or external loading.
 
 ## Current application
 
-The normal Svelte route acquires `BundledApplicationSession` through a singleton lease in browser `onMount`. The session registers both application-scoped slots and reconciles Word processing before Basic Menu. `BundledPluginManager.svelte` receives only the reviewed `BundledPluginManagement` facade. Choices are not loaded from the native registry.
+The normal Svelte route acquires `BundledApplicationSession` through a singleton lease in browser `onMount`. The session registers both application-scoped slots and reconciles Editor integration before Basic Menu. `BundledPluginManager.svelte` receives only the reviewed `BundledPluginManagement` facade. Choices are not loaded from the native registry.
 
-The route also registers the ProseMirror view and creates its tab. The editor is app-owned, not owned by either feature's activation. Stopping formatting or its provider must not destroy the manuscript, selection or undo history.
+The route also registers the ProseMirror view and creates its tab. The editor is app-owned, not owned by either feature's activation. Stopping formatting or its provider must not destroy the manuscript, selection or undo history. Basic Menu owns formatting keyboard shortcuts through an activation-owned `wordProcessingApi.registerBehavior` registration in both frontend and legacy wrappers. It reads the existing dynamic shortcut service. Formatting actions remain feature-owned. The editor keeps Enter/splitParagraph, undo/redo and the base keymap. Disabling Basic Menu or Editor integration removes formatting shortcuts without disabling typing, deletion or history. Re-enabling installs one handler, not an additional copy.
+
+Managed behavior hooks cannot call editing APIs synchronously. The shortcut hook consumes a configured formatting key and schedules `runCommand` after the hook returns. It retains only the exact target and cancellation signal. Changed state or deactivation discards queued work. The formatting plugin has its own unique ProseMirror key, separate from baseline shortcuts. No generic editor formatting fallback or public SDK change is introduced.
+
+The default Tauri window is 1200 × 800 and resizable.
 
 The application component host uses the real bar/tab registries, shared cooperative work queue and application locale adapter. Feature entries receive the existing SDK `FrontendContext`, with both native service groups null. Both toolbar orientations use the qualified placement identity defined below. The legacy `PluginContext`, host and feature factories remain available for opt-in legacy examples and fixtures. No public SDK contract changed.
 
@@ -19,7 +23,7 @@ Planning and execution share source-neutral internal boundaries. The application
 ## Approved first-slice boundaries
 
 - Use the real application route and workspace, not another isolated fixture.
-- Include only the trusted bundled Word processing and Basic Menu features. Keep static imports. Do not add installation or external loading.
+- Include only the trusted bundled Editor integration and Basic Menu features. Keep static imports. Do not add installation or external loading.
 - Keep both components application-scoped. Do not invent project registrations to fit the fixture model.
 - Keep the ProseMirror view, content, history, schema and pagination app-owned. Do not remount the editor on feature toggles.
 - Preserve existing initial feature availability. Disclose that enablement choices reset on reload.
@@ -45,14 +49,14 @@ Groups A–D describe the working-tree implementation and its required acceptanc
 
 The bundled catalog uses the package/component identities in the [package design](package-api-proposal.md#2-a-package-containing-basic-menu):
 
-| Feature         | Package ID                     | Component ID | Version | Scope       |
-| --------------- | ------------------------------ | ------------ | ------- | ----------- |
-| Word processing | `@writers-ide/word-processing` | `editor`     | `0.1.0` | Application |
-| Basic Menu      | `@writers-ide/basic-menu`      | `toolbar`    | `0.1.0` | Application |
+| Feature            | Package ID                     | Component ID | Version | Scope       |
+| ------------------ | ------------------------------ | ------------ | ------- | ----------- |
+| Editor integration | `@writers-ide/word-processing` | `editor`     | `0.1.0` | Application |
+| Basic Menu         | `@writers-ide/basic-menu`      | `toolbar`    | `0.1.0` | Application |
 
-These identify hosted features. They do not imply installed npm packages or independently delivered artifacts. Keep explicit bundled versions, rather than reading library versions at runtime. Display the existing feature names and descriptions.
+These identify hosted features. They do not imply installed npm packages or independently delivered artifacts. Keep explicit bundled versions, rather than reading library versions at runtime. Display the provider as **Editor integration** with this description: “Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.” Package, component, legacy provider and API identities remain unchanged.
 
-Basic Menu declares one required dependency, alias `editor`, on the Word processing component. It requests the existing `writers-ide.word-processing` API, major `1`, with provider version range `>=0.1.0 <1.0.0`. Its activation uses alias-based lookup. Word processing publishes connection-scoped facades through that same API. Formatting rules stay in Basic Menu. Its only contribution capability is `contributions.toolbar`; the provider needs no contribution capability. Neither requests native services.
+Basic Menu declares one required dependency, alias `editor`, on the Editor integration component. It requests the existing `writers-ide.word-processing` API, major `1`, with provider version range `>=0.1.0 <1.0.0`. Its activation uses alias-based lookup. Editor integration publishes connection-scoped facades through that same API. Formatting rules stay in Basic Menu. Its only contribution capability is `contributions.toolbar`; the provider needs no contribution capability. Neither requests native services.
 
 Keep one immutable, application-owned catalog of metadata and static entry callbacks. Both initial choices are explicitly Enabled. Register both structural slots before reconciling startup. Start the provider before the menu. Setup failure leaves Enabled intent visible and requires Retry; it does not silently fall back to the legacy host.
 
@@ -85,7 +89,7 @@ Session lifetime ends on workspace teardown or document reload. Closing admissio
 
 Show this notice: **“Plugin choices apply only to this session. Reloading restores the defaults.”** Show each component's Enabled/Disabled intent separately from Active, Inactive, Blocked or Setup failed runtime status. Show dependency blockers and presentation-adapter errors separately.
 
-Supported actions are Enable, Disable and exact-instance Retry. Each action first produces a review. Confirming a provider disable explicitly consents to stopping Basic Menu too. Keep the menu's Enabled choice, so re-enabling a healthy provider can restore it. Enabling the menu while its provider is Disabled proposes enabling both choices and discloses that change. Optional dependencies never enable providers.
+Supported actions are Enable, Disable and exact-instance Retry. Each action first produces a fresh coordinator preview. By default, the panel displays it for confirmation. The owner approved an additional **Apply routine changes without confirmation** checkbox. It is unchecked by default. When checked, the panel immediately confirms previews that require no dependency consent. The same freshness and failure checks still apply. Enabling a disabled required provider or stopping dependent features always displays the review and requires explicit consent. Stale or refused actions are reported without automatic replay. The route keeps this UI preference across panel closure, but it resets when the workspace session ends or the document reloads. It changes no source choice, review generation, retry policy or native setting. Confirming a provider disable explicitly consents to stopping Basic Menu too. Keep the menu's Enabled choice, so re-enabling a healthy provider can restore it. Enabling the menu while its provider is Disabled proposes enabling both choices and discloses that change. Optional dependencies never enable providers.
 
 Use automatic recovery from prerequisite blockage for components whose own setup has not failed. A component's setup failure always needs explicit Retry. Retrying a consumer must not implicitly retry a failed provider. Do not expose a retry-policy selector in this slice. This fixed session policy is not a persisted preference.
 
@@ -120,9 +124,10 @@ Acceptance requires tests of the actual route and default singleton workspace:
 - Reviewed menu/provider disable and enable preserve dependent intent and disclose cascade/provider changes.
 - Choice updates remain distinct from setup/publication failures. Exact Retry does not restart healthy unrelated instances or retry failed providers implicitly.
 - Stale, foreign and changes-away-and-back reviews are refused. Closing the manager does not cancel an admitted action.
-- Real typing, selection, formatting and undo survive feature toggles without editor remount.
+- Real typing, selection, formatting and keyboard undo/redo survive feature toggles without editor remount. Formatting shortcuts stop when Basic Menu or its provider stops and resume once on re-enable.
 - Docking/floating and orientation changes preserve qualified placement and costs through disable/re-enable.
 - Dialog keyboard behavior and launcher focus work in Chromium and WebKit.
+- The routine-confirmation checkbox is off by default. It skips routine Enable/Disable/Retry confirmation without bypassing provider/dependent consent or freshness checks. Closing the panel preserves the preference; reload clears it.
 - Reload restores initial Enabled choices and makes no persistence claim.
 - Teardown, failed initialization, observation failure and failed cleanup preserve ownership and prevent overlapping sessions.
 - Application dependency/build checks exclude fixture controls and fabricated artifact provenance.
@@ -133,7 +138,9 @@ Use unit tests for source atomicity, review freshness, failure paths and owner l
 
 The owner approved A–D together, including the shared internal refactoring and bundled session-only deliverable. Basic Menu's bundled declaration and initial choice are both Enabled. This approval does not authorize durable enablement, external packaging/loading, native permissions or broader project/window integration.
 
-Local validation includes the full unit pipeline, actual-workspace Chromium/WebKit smoke coverage, dedicated component/live/manifest browser regressions, native planner parity and a normal frontend build with a fixture-import audit. A debug macOS app bundle also builds successfully. Whole-app typechecking still reports the existing `Modal.svelte` error and five DnD warnings. The default full e2e command also collects two dedicated manifest-fixture cases against the wrong server; those cases pass under their dedicated configuration. Interactive packaged smoke and new remote CI remain unverified. Packaged smoke remains required before merge. See the [in-progress changelog entry](change-log.md#production-application-integration) for exact results and limitations.
+The latest provider wording, window defaults, shortcut ownership and [page-aware Backspace](../pagination/context.md#paragraph-continuity-history-and-indexes) changes passed the full unit pipeline and 42 Chromium/WebKit smoke cases. The wider word-processing browser suite passed 52 cases. Normal frontend builds pass. Packaged verification of these latest changes remains pending.
+
+Earlier local validation includes the full unit pipeline, actual-workspace Chromium/WebKit smoke coverage, dedicated component/live/manifest browser regressions, native planner parity and a normal frontend build with a fixture-import audit. A debug macOS app bundle also builds successfully. Whole-app typechecking still reports the existing `Modal.svelte` error and five DnD warnings. The default full e2e command also collects two dedicated manifest-fixture cases against the wrong server; those cases pass under their dedicated configuration. The owner confirmed packaged startup, typing, Active/Enabled status, the session notice and routine-confirmation behavior. The provider wording, larger window defaults, feature-owned shortcuts and Backspace improvements were added afterward. Those changes still need a packaged rebuild and interactive verification. Remaining packaged smoke and new remote CI remain unverified. Packaged smoke remains required before merge. See the [in-progress changelog entry](change-log.md#production-application-integration) for exact results and limitations.
 
 ## Source entry points
 

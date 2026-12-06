@@ -15,6 +15,7 @@ import { ActionUtilities } from './actions';
 import { schema } from './schema';
 import Editors from '../prose-mirror-editor.svelte';
 import { normalizePageIndexes } from './page-indexes';
+import { backspaceKeymap } from './backspace';
 
 function createProseMirrorState(id: string, initialState: ProseMirrorNode) {
 	const plugins = ProseMirrorPlugins.pluginRegistryFunctions.map((fn) => fn(id));
@@ -23,38 +24,12 @@ function createProseMirrorState(id: string, initialState: ProseMirrorNode) {
 		schema,
 		plugins: [
 			history(),
-			// TODO: There should be global shortcuts
 			createShortcuts({
 				splitParagraph: (state, dispatch) => ActionUtilities.splitParagraph(state, dispatch),
-				subscript: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('superscript', state, dispatch, view, 'subscript'),
-				superscript: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('subscript', state, dispatch, view, 'superscript'),
-				strikethrough: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('strikethrough', state, dispatch, view),
-				'align-left': (state, dispatch) =>
-					ActionUtilities.setTextAlignment('left', state, dispatch),
-				'align-right': (state, dispatch) =>
-					ActionUtilities.setTextAlignment('right', state, dispatch),
-				'align-center': (state, dispatch) =>
-					ActionUtilities.setTextAlignment('center', state, dispatch),
-				'align-justify': (state, dispatch) =>
-					ActionUtilities.setTextAlignment('justify', state, dispatch),
 				undo: undo,
 				redo: redo,
-				bold: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('bold', state, dispatch, view),
-				italic: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('italic', state, dispatch, view),
-				dedent: (state, dispatch) => ActionUtilities.dent('dedent', state, dispatch),
-				indent: (state, dispatch) => ActionUtilities.dent('indent', state, dispatch),
-				underline: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('underline', state, dispatch, view),
-				overline: (state, dispatch, view) =>
-					ActionUtilities.toggleTextMark('overline', state, dispatch, view),
 			}),
-			// TODO: We might want to write our own base commands
-			// instead of using prosemirror-commands.
+			keymap(backspaceKeymap),
 			keymap(baseKeymap),
 			...plugins,
 		],

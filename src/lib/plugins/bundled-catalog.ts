@@ -19,8 +19,9 @@ export function createBundledCatalog(): BundledCatalog {
 	const metadata = [
 		{
 			...provider,
-			displayName: 'Word processing',
-			description: 'Shared editor observations, synchronous editing and command APIs.',
+			displayName: 'Editor integration',
+			description:
+				'Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.',
 			entry: 'bundled-word-processing',
 		},
 		{

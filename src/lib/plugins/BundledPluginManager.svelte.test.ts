@@ -25,7 +25,7 @@ afterEach(async () => {
 function initial(): BundledManagementSnapshot {
 	const components: PlanningCatalog['components'] = [provider, menu].map((identity, index) => ({
 		...identity,
-		displayName: index === 0 ? 'Word processing' : 'Basic Menu',
+		displayName: index === 0 ? 'Editor integration' : 'Basic Menu',
 		description: 'Bundled writing feature.',
 		scope: 'application',
 		entry: identity.componentId,
@@ -171,6 +171,7 @@ it('subscribes once, keeps intent separate from runtime, and cancels a review on
 	const fixture = setup();
 	const { target, component } = fixture.render();
 	expect(fixture.management.subscribe).toHaveBeenCalledTimes(1);
+	expect(autoConfirmCheckbox(target).checked).toBe(false);
 	expect(target.textContent).toContain(
 		'Plugin choices apply only to this session. Reloading restores the defaults.',
 	);
@@ -186,19 +187,31 @@ it('subscribes once, keeps intent separate from runtime, and cancels a review on
 	expect(fixture.management.cancelReview).toHaveBeenCalledTimes(1);
 });
 
-it('requires explicit cascade consent and never replaces the held review for status updates', async () => {
+function autoConfirmCheckbox(target: HTMLElement): HTMLInputElement {
+	return target.querySelector<HTMLInputElement>('input[name="auto-confirm-routine-changes"]')!;
+}
+
+function enableAutoConfirm(target: HTMLElement): void {
+	autoConfirmCheckbox(target).click();
+	flushSync();
+}
+
+it('requires explicit cascade consent even with auto-confirm and never replaces the held review for status updates', async () => {
 	const fixture = setup();
 	const { target } = fixture.render();
-	await click(target, 'Disable Word processing');
+	enableAutoConfirm(target);
+	await click(target, 'Disable Editor integration');
 	expect(target.textContent).toContain('Basic Menu');
+	expect(fixture.management.confirm).not.toHaveBeenCalled();
 	expect(button(target, 'Confirm change').disabled).toBe(true);
+	expect(autoConfirmCheckbox(target).disabled).toBe(true);
 	fixture.publish({
 		...initial(),
 		adapterErrors: [{ placementId: 'qualified-placement', message: 'Adapter failed' }],
 	});
 	expect(fixture.management.review).toHaveBeenCalledTimes(1);
 	expect(target.textContent).toContain('Presentation adapter errors');
-	const consent = target.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+	const consent = target.querySelector<HTMLInputElement>('[role="group"] input[type="checkbox"]')!;
 	consent.click();
 	flushSync();
 	await click(target, 'Confirm change');
@@ -233,7 +246,7 @@ it('keeps an admitted action owned after close and renders the owner result on r
 	const first = fixture.render();
 	await click(first.target, 'Disable Basic Menu');
 	await click(first.target, 'Confirm change');
-	expect(button(first.target, 'Disable Word processing').disabled).toBe(true);
+	expect(button(first.target, 'Disable Editor integration').disabled).toBe(true);
 	await unmount(first.component);
 	mounted.splice(mounted.indexOf(first.component), 1);
 	expect(fixture.management.cancelReview).not.toHaveBeenCalled();
@@ -298,7 +311,7 @@ it('shows preserved Enabled menu intent as Blocked when its provider is Disabled
 	expect(articles[0].querySelector('[role="status"]')?.textContent).toBe('Inactive');
 	expect(articles[1].textContent).toContain('Enabled');
 	expect(articles[1].querySelector('[role="status"]')?.textContent).toBe('Blocked');
-	expect(articles[1].textContent).toContain('Required provider unavailable: Word processing');
+	expect(articles[1].textContent).toContain('Required provider unavailable: Editor integration');
 	expect(fixture.management.review).not.toHaveBeenCalled();
 });
 
@@ -318,16 +331,81 @@ it('describes enabling a required provider accurately and requires explicit cons
 		planning: captureBundledPlanningSnapshot({ ...snapshot.planning, applications, instances }),
 	});
 	const { target } = fixture.render();
+	enableAutoConfirm(target);
 	await click(target, 'Enable Basic Menu');
+	expect(fixture.management.confirm).not.toHaveBeenCalled();
 	expect(target.textContent).toContain('I consent to enabling the listed required providers.');
 	expect(target.textContent).not.toContain('I consent to stopping');
 	expect(button(target, 'Confirm change').disabled).toBe(true);
-	const consent = target.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+	const consent = target.querySelector<HTMLInputElement>('[role="group"] input[type="checkbox"]')!;
 	consent.click();
 	flushSync();
 	await click(target, 'Confirm change');
 	expect(fixture.management.confirm).toHaveBeenCalledWith(expect.anything(), { consent: true });
 });
+
+it.each(['Disable Basic Menu', 'Retry Basic Menu'])(
+	'auto-confirms a fresh routine %s action without dependency consent',
+	async (action) => {
+		const snapshot = initial();
+		const instances = snapshot.planning.instances.map((instance) =>
+			action === 'Retry Basic Menu' && instance.packageId === menu.packageId
+				? {
+						...instance,
+						status: 'failed' as const,
+						activationId: null,
+						history: { blocked: false, setup: 'failed' as const },
+					}
+				: instance,
+		);
+		const fixture = setup({
+			...snapshot,
+			planning: captureBundledPlanningSnapshot({ ...snapshot.planning, instances }),
+		});
+		const { target } = fixture.render();
+		enableAutoConfirm(target);
+		await click(target, action);
+		expect(fixture.management.review).toHaveBeenCalledTimes(1);
+		expect(fixture.management.confirm).toHaveBeenCalledTimes(1);
+		expect(fixture.management.confirm).toHaveBeenCalledWith(expect.anything(), { consent: false });
+		expect(target.querySelector('[role="group"]')).toBeNull();
+		expect(button(target, action)).toBe(document.activeElement);
+	},
+);
+
+it('turning auto-confirm off restores the routine review step', async () => {
+	const fixture = setup();
+	const { target } = fixture.render();
+	enableAutoConfirm(target);
+	autoConfirmCheckbox(target).click();
+	flushSync();
+	await click(target, 'Disable Basic Menu');
+	expect(fixture.management.confirm).not.toHaveBeenCalled();
+	expect(button(target, 'Confirm change')).toBeDefined();
+});
+
+it.each(['stale', 'refused'])(
+	'reports an auto-confirm %s failure without replay',
+	async (outcome) => {
+		const fixture = setup();
+		if (outcome === 'stale') {
+			vi.mocked(fixture.management.confirm).mockRejectedValueOnce(new Error('Stale review'));
+		} else {
+			vi.mocked(fixture.management.confirm).mockResolvedValueOnce({
+				write: 'refused',
+				instances: [],
+			});
+		}
+		const { target } = fixture.render();
+		enableAutoConfirm(target);
+		await click(target, 'Disable Basic Menu');
+		expect(target.textContent).toContain(outcome === 'stale' ? 'Stale review' : 'Action refused');
+		expect(fixture.management.review).toHaveBeenCalledTimes(1);
+		expect(fixture.management.confirm).toHaveBeenCalledTimes(1);
+		expect(target.querySelector('[role="group"]')).toBeNull();
+		expect(target.textContent).not.toContain('Updated for this session');
+	},
+);
 
 it('reports a refused result without replacing the review or claiming choice application', async () => {
 	const fixture = setup();

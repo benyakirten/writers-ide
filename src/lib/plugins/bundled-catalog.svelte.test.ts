@@ -32,12 +32,15 @@ describe('static bundled catalog and frontend entries', () => {
 		expect(catalog.packages.map((row) => row.version)).toEqual(['0.1.0', '0.1.0']);
 		expect(catalog.resolution.requiredOrder).toEqual([provider, consumer]);
 		expect(catalog.components.map((row) => row.displayName)).toEqual([
-			'Word processing',
+			'Editor integration',
 			'Basic Menu',
 		]);
 		expect(
 			catalog.components.every((row) => row.scope === 'application' && row.defaultEnabled),
 		).toBe(true);
+		expect(catalog.components[0].description).toBe(
+			'Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.',
+		);
 		expect(catalog.components[0].provides).toEqual([
 			{ id: wordProcessingApi.id, major: wordProcessingApi.major },
 		]);

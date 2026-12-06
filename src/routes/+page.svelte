@@ -51,6 +51,7 @@
 
 	let managerDialog: HTMLDialogElement;
 	let managerOpen = $state(false);
+	let autoConfirmRoutineChanges = $state(false);
 	let managerLauncher: HTMLButtonElement;
 
 	async function openPluginManager(launcher: HTMLButtonElement) {
@@ -83,7 +84,7 @@
 		<form method="dialog">
 			<button type="submit">Close plugin manager</button>
 		</form>
-		<BundledPluginManager management={lease.session.management} />
+		<BundledPluginManager management={lease.session.management} bind:autoConfirmRoutineChanges />
 	{/if}
 </dialog>
 

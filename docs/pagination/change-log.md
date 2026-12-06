@@ -6,7 +6,15 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-None.
+### Page-aware Backspace and feature-owned keyboard formatting
+
+**Status: In progress / unmerged. Branch: `bh/production-app-integration`; no PR identified.** The owner approved ordinary Backspace behavior across automatic pages, explicit-break removal and one-level de-indentation at paragraph starts. The current model-mutating page representation remains unchanged.
+
+The app-owned `backspace.ts` keymap runs before the base keymap. At a top-level paragraph start, positive indentation decreases by one level without deleting content, including on an empty paragraph. At zero indentation, adjacent automatic pages and their boundary paragraphs join through ordinary mapped ProseMirror steps. For a continuation paragraph, Backspace deletes the preceding grapheme or inline atom as in continuous text. Unicode sequences may span marks or page fragments. A preceding explicit `pageEnd` is removed without joining authored paragraphs. Empty wrappers disappear without discarding populated content or the final valid page/block. Selection maps and user undo/redo remain intact. Unsupported shapes and noncollapsed selections fall through to existing behavior; Delete and word/line deletion bindings are unchanged. Nested blocks and general list semantics are not added.
+
+Formatting keyboard commands now belong to Basic Menu's activation-owned behavior, not the editor baseline. Enter, deletion and undo/redo remain app-owned and available when the feature/provider stops. The provider is displayed as Editor integration without changing its API or machine identity. See the [related plugin entry](../plugins/change-log.md#production-application-integration) for plugin ownership, window defaults and management changes.
+
+Unit coverage includes indentation, automatic/explicit boundaries, marks, Unicode, inline atoms, mapped caret/history, empty pages, fallthrough and key aliases. A focused review identified a Unicode Prepend character absorbing a placeholder for an inline object after the caret. Two regressions reproduced deletion of the following image/line break. Grapheme segmentation now stops at real non-text inline boundaries and both regressions pass. The final command suite passes **29 tests**. Real-browser cases cover populated/empty indented paragraphs, continuation deletion and explicit-break deletion with content/caret/history checks. The full unit pipeline and **42 Chromium/WebKit smoke cases** passed after the correction. The wider word-processing suite passed **52 browser cases**. Normal frontend builds pass. Whole-app checking still reports only the existing `Modal.svelte` generic-props error and five DnD warnings. Repository lint, `git diff --check` and 791 local link targets across ten changed Markdown files passed. Interactive packaged verification and new remote/platform CI remain outstanding. No schema or paginator algorithm redesign is included.
 
 ## Merged PRs
 
