@@ -103,23 +103,106 @@ The owner approved N1–N6 together and authorized their internal implementation
 
 Use existing test-owned registry opening and bounded worker infrastructure. Add no production startup, IPC, frontend adapter, native planner change, policy toggle or external loading. Production lifecycle, management authority, multi-window behavior and user-facing failure policy remain a separate review. Approval covers this internal native storage implementation and its tests only. It does not approve the separate production lifecycle or user-facing failure policy.
 
-## Decision 3: native ownership and live execution
+## Production lifecycle proposal for review
 
-**Recommended direction:** one native application owner controls registry access and management writes. A browser workspace continues to own its component host, activations and editor. The manager receives reviewed operations, not a raw database setter.
+**Status: L1–L3 architectural direction and hide-first shutdown presentation approved; remaining L4–L6 and detailed implementation contracts are under review.** The owner approved one native owner with one managed workspace initially, the existing manager dialog with explicit trusted-document authority, and editor startup independent of plugin storage. This does not approve unspecified acquisition, wire, failure, navigation or shutdown mechanisms. N1–N6 remain implemented internal storage operations. The normal application remains session-only.
 
-The current bundled manager shares the workspace document. Unlike the isolated native fixture, it is not a separate plugin-free manager WebView. The production caller boundary therefore needs its own explicit review. Existing fixture broker code is useful implementation evidence, not permission to copy its caller assumptions.
+### L1. One native owner and one managed workspace initially
 
-The detailed contract review must specify:
+**Approved direction:** one native application owner retains the registry session, location lease, management broker and shutdown responsibility. It exposes restricted operations, not the raw write-capable handle. The browser workspace retains its component host and app-owned editor. Opening the manager does not create another registry or host.
 
-1. Which actual workspace documents may attach and issue management requests. Frontend labels or a supplied window ID cannot establish authority.
-2. Whether this delivery enforces one managed workspace or coordinates several. The browser singleton prevents overlap only within one document; it is not an application-wide lock.
-3. Who captures authoritative runtime observations, computes the review and authorizes execution. The existing native-owned management direction should be preserved unless a different boundary is explicitly approved.
-4. How a confirmed review binds the native service, catalog, durable revision, workspace lifetime and live generation. Do not hold a database transaction while a user reads a dialog.
-5. How all live writers invalidate reviews and distribute committed state. A shared revision alone is not a notification mechanism.
-6. How startup obtains saved intent before managed feature activation. Avoid briefly activating a feature that was saved Disabled.
-7. How shutdown closes admission, drains admitted saves, stops consumers before providers and awaits registry shutdown. Failed cleanup must remain owned.
+Enforce at most one managed workspace natively for this first delivery. Register the actual WebView/document lifetime before it can attach or start components. A frontend label and the browser's singleton lease are not an application-wide admission rule. Reject a second managed attachment explicitly. Do not close an existing document or silently create an independent session to accommodate it.
 
-The durable revision must retain its full range across IPC as a canonical string. Native stamps remain native-owned. Do not substitute the session source's JavaScript number or association string for a native stamp.
+Another process that cannot obtain the registry location lease must not become a second writer. Explain the ownership conflict without deleting state or falling back to temporary preferences. Whether an additional unmanaged editor window is offered is outside this proposal; do not assume manuscript state can be safely shared or transferred.
+
+Multi-workspace coordination remains future work. It needs explicit contracts for joins during reviews, unavailable peers, cross-window consent and committed-state distribution. The fixture's cap of two is not adopted as a product policy.
+
+### L2. Explicit workspace-document management authority
+
+**Approved direction for trusted bundled code only:** retain the current in-workspace manager dialog. Authorize narrow management requests from the actual native-registered workspace document. Native code checks the calling WebView, allowed entry and current document/attachment identity on every request. A supplied window name, copied review ID or frontend component reference is not authority.
+
+This grants document-level callable authority. It cannot distinguish a genuine manager button from other JavaScript running in that same document. Native planning validates permitted effects, but cannot prove that a human clicked a control or that a consent boolean came from trusted UI. The restricted JavaScript management facade improves responsibility separation; it is not a security boundary against code in the same realm.
+
+This approval does not extend workspace-document management authority to future external plugins. External loading requires a new authority review first. If management must be inaccessible to workspace plugin JavaScript, that review must establish a distinct caller boundary, such as a separate plugin-free management WebView. The current fixture demonstrates that separation; the in-workspace dialog does not provide it.
+
+Current `src-tauri/capabilities/default.json` grants core and opener permissions to the main window. It does not implement plugin-management caller checks. Current CSP is also not plugin isolation. Neither configuration should be described as already providing this proposal's authority boundary.
+
+### L3. Editor-independent startup and exact catalog agreement
+
+**Approved direction:** render the app-owned editor independently of durable plugin startup. Show plugin initialization/status separately. The current route waits for the plugin-session lease before registering the editor tab and rendering `Editor`; preserving editor availability during storage failure requires changing that order. This must not create a second editor or remount the editor after plugin recovery.
+
+For managed features, the future startup sequence is:
+
+1. Obtain native lifecycle/location ownership and a ready registry through the approved selected-opening path. First creation and publication require qualified storage; fixture seeding is not a production path.
+2. Ensure the bundled configuration once before accepting management reviews. Preserve the established no-op revision behavior.
+3. Acquire both saved choices and the persisted blocked-activation policy coherently. The existing bundled read does not include that policy; the detailed acquisition contract must bind its separate read to the same service/revision rather than combine unrelated observations.
+4. Establish exact frontend/native catalog agreement, then register the sole workspace and obtain complete local runtime observations.
+5. Register both structural slots and reconcile the saved choices. Do not briefly start a saved-Disabled feature while waiting for native state.
+
+Catalog agreement must cover the two exact package/component pairs, application scope, API/version compatibility, Basic Menu's required provider binding and supported compiled implementation mapping. `writers-ide.bundled/1` is the contract identity, not sufficient evidence by itself. Keep explicit bundled provenance; do not construct artifact-backed snapshots. The canonical descriptor representation and comparison mechanism remain a detailed design checkpoint.
+
+The browser-only development/test route also needs an explicit mode contract before integration. It must never present a memory source as saved native preferences. Do not silently use it as fallback when a packaged app's native startup fails.
+
+### L4. Native-owned review, save and bounded execution
+
+**Recommendation:** Rust owns semantic planning, retained reviews and authorization to save. The manager submits Enable, Disable or exact-instance Retry requests, not an authoritative edit list. Use the existing planner semantics and parity coverage. The fixture's catalog translation and native planner capture currently require selected artifacts; a bundled adapter must be designed explicitly. Changing only the final save call is insufficient.
+
+Each review binds the native service, exact bundled catalog, durable stamp, actual workspace document/attachment and live generation. Collect and revalidate a complete capture. Do not hold a transaction or execution restriction while the user reads. On confirmation, prepare the exact surviving owner, revalidate the capture and consume the retained review into one native-owned action. Changed state requires renewed review, not automatic confirmation of a replacement plan. Preserve the current stricter bundled manager behavior; do not inherit the fixture's expiry-refresh consent policy without separate approval.
+
+After admission, dialog closure or a lost frontend response does not cancel an owned save. Use the original service handle and bounded retained receipts. An identical duplicate queries the same action; it must not create another write or repeat setup. Changed payloads reject. Receipts are not an exactly-once guarantee after process restart or expiry.
+
+Translate the retained plan into the approved one-or-two-edit bundled batch. Retrying setup writes no choices. A semantic no-op choice request still needs the requested target's exact before/desired value as a nonempty storage-level edit, preserving accepted-no-op revision advancement.
+
+After a confirmed save, deliver only the retained execution plan to the workspace. Local guards may suppress invalid work but may not widen the plan, retry another failed provider or invent extra choice changes. Preserve provider-first startup, dependent-first stopping, setup-failure Retry and local safety stops. A successful message send is not an applied result. Report admission, durable save and runtime application separately.
+
+All permitted live writers must participate in one native admission/invalidation protocol. This includes successful no-op writes that advance the shared revision. Use explicit committed-state notifications and complete reacquisition; the shared revision is not a notification stream. New resource-settings writers cannot be added independently behind the broker.
+
+Native stamps stay in Rust. Durable revisions and native sequence counters cross IPC as canonical decimal strings. Document, attachment, service and review identities remain distinct. Exact command names, DTOs, receipt retention, size/count budgets, preparation deadlines and liveness capacity remain unapproved and must be specified before implementation. Do not copy fixture limits as production defaults.
+
+### L5. Storage failure, reload and recovery without document loss
+
+**Recommendation:** when initial durable acquisition fails, keep the editor available but withhold managed feature startup and management writes. Display the reason and distinguish unavailable storage, ownership contention, incompatible state and recovery requirements. Do not reset choices, create a second store, silently switch to a temporary session or tell the user to reload as if that preserves writing.
+
+After startup, distinguish a transport interruption from loss of the native service's validity. The proposed behavior below applies only to the two trusted bundled features, whose native service groups are null. It is not a native permission-revocation policy for external plugins.
+
+| Condition                                                        | Proposed managed-feature behavior                                                                                                                                                                    | Recovery rule                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native channel disconnects; service validity is not established  | Keep already-active healthy features under their last confirmed intent. Mark status stale and block management, Retry and further activation starts. Supported local safety stops remain available.  | Reattach to the same surviving document/host, obtain current service and complete state, and retire stale reviews before restoring admission. Do not restart the host or repeat setup.                                                                                |
+| Native service is invalidated, including transaction uncertainty | Block management and starts, and request dependent-first cleanup of managed features. Keep the editor alive. Failed or missing cleanup remains unfinished.                                           | No same-service reread. Require an explicitly reviewed fresh-service recovery procedure; do not destroy the editor or release failed cleanup ownership to make replacement possible.                                                                                  |
+| Native write completion is unknown, without service invalidation | Do not label the choice saved or rolled back. Suspend further starts and management changes while resolving the outcome. Already-active healthy features may remain; local safety stops still apply. | Inspect the existing receipt if available, then acquire valid current state. Do not replay the write or setup. Resuming activation after an unresolved action requires a fresh explicit review. Completion uncertainty alone must not be reported as store poisoning. |
+| Save is confirmed, but runtime acknowledgement is missing        | Report Saved plus runtime Unfinished. Do not turn this into an uncertain database write.                                                                                                             | Query the retained exact action/owner record. An observation may establish current state, but cannot justify rerunning setup to recreate an acknowledgement.                                                                                                          |
+
+These are recommendations for approval, not current application behavior. Known service invalidation takes precedence if conditions overlap. A healthy feature means its activation remains valid under current local host prerequisites; loss of a required provider/publication still triggers existing safety handling. Never automatically replay uncertain writes or setup callbacks.
+
+A deliberate temporary-session mode is an alternative product feature, not automatic fallback. It would need separate state, clear unsaved-choice wording and recovery rules that cannot overwrite durable choices. It is not recommended for this first delivery.
+
+Distinguish channel reattachment within a surviving document, document reload and native service replacement. A reattachment does not create a new host or reset setup history. A new document cannot inherit old reviews, receipts as replay authority, preparation or Retry allowances. A missed heartbeat or cleanup acknowledgement does not prove the old native lifetime ended. Exact native lifetime evidence and navigation handling must be specified before permitting replacement starts.
+
+The fixture revokes authority and blocks later navigation; its service replacement campaign destroys old WebViews. Neither mechanism can be copied as ordinary editor reload/recovery. Do not automatically destroy or reload the live workspace to recover plugin preferences. Manuscript persistence is not implemented. Any explicit reload/quit action must disclose its document-loss risk rather than claim recovery preserves the manuscript.
+
+### L6. Shutdown ownership and policy scope
+
+**Recommendation:** native close/quit admission must first close new management work and unconfirmed reviews, retain and finish admitted saves, and request ordered workspace cleanup. Stop consumers before providers. Drain native transport/result obligations and any integrated settings owner, then await registry shutdown and release location ownership. No lock may remain held across frontend callbacks, channels or database awaits.
+
+**Approved shutdown presentation:** routine cleanup should be invisible. After any required document-loss decision is resolved and close is accepted, hide the workspace promptly. Keep its WebView, JavaScript host and native owners alive for cleanup; hiding is not destruction. Destroy the window only after its owned cleanup completes. Keep the process alive as needed to drain native work. This approach is cross-platform, not a macOS-only capability.
+
+Show a small plugin-free status window only when cleanup takes unusually long or fails. Routine completion needs no progress dialog or confirmation. Keep waiting is the default in exceptional status. Force quit requires a separate explicit warning about unfinished cleanup and possible document loss. There is no automatic force deadline. Failed cleanup remains owned rather than being hidden indefinitely or treated as complete.
+
+The current Svelte teardown initiates asynchronous release but cannot make Tauri wait for it. A production shutdown owner needs a separate awaited protocol and reliable progress while the workspace is hidden. Hidden-WebView scheduling and native status-window behavior require packaged validation; do not assume hide guarantees that browser work keeps running normally. The fixture's plugin-free shutdown window is a useful model, not an already-integrated production UI.
+
+The slow-cleanup threshold, exact shutdown protocol, and behavior when the user reopens the app during cleanup remain open. Reopening must not create an overlapping replacement owner. Whether macOS remains running after its last window closes, versus quitting, is a separate product decision; the hide-first approval does not choose it. No tray icon or persistent background service is required by this direction. Forced process termination, operating-system shutdown and crashes can still interrupt work.
+
+Plugin cleanup does not save the manuscript. Manuscript persistence is not implemented. Do not hide a window before resolving a required unsaved-document decision, and do not claim that background cleanup makes document loss safe.
+
+For the first durable management delivery, the recommendation is to honor the saved Automatic/Manual blocked-activation policy and include its reviewed management control. Route policy writes through the same native admission and review-invalidation owner as choices. Manual changes prerequisite recovery, not independent safety stops; setup exceptions still need explicit Retry. Exact acquisition, write routing and distribution contracts must be reviewed with L4. Do not ignore a persisted Manual value by hardcoding Automatic.
+
+Keep the routine-confirmation checkbox session-only. It may skip display only for fresh routine plans without provider/dependent consent requirements; it cannot bypass native review. Command-resource settings UI and external/native plugin services remain separate work, but any integrated writer must obey L4's admission/invalidation contract.
+
+### Review order and next implementation boundary
+
+The owner approved the L1–L3 architectural direction: one workspace, native ownership, the same-document authority limitation and editor-independent startup. The owner also approved hide-first shutdown with invisible routine cleanup and exceptional slow/failure status. Next review the remaining L4–L6 action ownership, failure-state table, recovery behavior and policy scope. Last-window process behavior and exact shutdown timing remain open. Exact acquisition, transport, receipt retention, numerical budgets and lifetime evidence remain a later concrete contract checkpoint. No implementation of L1–L6 is authorized yet.
+
+After those contracts are approved, a bounded internal protocol implementation can use an injected ready registry and test-owned disposable storage. It must not silently become normal startup or bypass qualification. Approval of this proposal's broad direction is not approval of unspecified DTOs, numerical limits, recovery actions or production rollout.
 
 ## Behavior to preserve and failure decisions to settle
 
@@ -135,7 +218,7 @@ Keep the routine-confirmation checkbox session-only unless separately approved. 
 
 1. **Storage and identity direction — approved.** Use the existing registry with explicit bundled identities, one-time defaults and preserved choices. Persisted ownership/initialization metadata, existing choice rows and separate initialize/read/atomic-write responsibilities are also approved. The exact N1–N6 contract is approved and implemented internally.
 2. **Bounded internal native model slice — approved and implemented.** N1–N6 specify the operation shapes, catalog representation, schema impact, transaction outcomes and budgets. Native tests use explicitly owned disposable databases. Do not wire normal startup or use fixture seeding as a production path.
-3. **Review the production lifecycle and management protocol.** Settle decision 3, the failure policy, transport limits, multi-window admission and policy/settings scope. Reuse existing planner/coordinator semantics rather than inventing a second activation algorithm.
+3. **Production lifecycle and management protocol — partially approved direction.** The owner approved L1–L3 ownership, single-workspace, trusted-document authority and editor-independent startup. Review [L4–L6](#l4-native-owned-review-save-and-bounded-execution) next, including the failure-state table, policy scope and shutdown. Exact acquisition, transport and native lifetime mechanisms remain unapproved. Reuse existing planner/coordinator semantics rather than inventing a second activation algorithm.
 4. **Complete storage qualification and startup prerequisites.** Obtain the evidence required by the existing publication contract before enabling first-run persistence. Windows work remains deferred but required; no platform is currently qualified.
 5. **Implement and verify the real application integration after approval.** Read saved choices before activation, retain reviewed management and test restart behavior in packaged applications. Updating the session-only notice is part of this delivery, not planning.
 
@@ -156,6 +239,9 @@ These requirements cover both the implemented storage slice and future applicati
 - Unsupported storage is refused without deleting or replacing user state. Qualification evidence remains separate from unit, browser and process-restart tests.
 
 ## Source and contract entry points
+
+- [`src/routes/+page.svelte`](../../src/routes/+page.svelte), [`bundled-management.ts`](../../src/lib/plugins/bundled-management.ts), [`tauri.conf.json`](../../src-tauri/tauri.conf.json) and [`capabilities/default.json`](../../src-tauri/capabilities/default.json): current startup ordering, same-document management and native configuration.
+- [`enablement_broker_operations.rs`](../../prototypes/application-integration/src-tauri/src/enablement_broker_operations.rs), [`enablement_catalog.rs`](../../prototypes/application-integration/src-tauri/src/enablement_catalog.rs), [`enablement_commands.rs`](../../prototypes/application-integration/src-tauri/src/enablement_commands.rs) and [`enablement_router.rs`](../../prototypes/application-integration/src-tauri/src/enablement_router.rs): fixture review/admission, installed-artifact assumptions, caller checks and service routing. These are reference implementations, not the proposed production boundary.
 
 - [`bundled_model.rs`](../../src-tauri/src/plugin_registry/bundled_model.rs), [`store/bundled.rs`](../../src-tauri/src/plugin_registry/store/bundled.rs) and [`store/bundled_tests.rs`](../../src-tauri/src/plugin_registry/store/bundled_tests.rs): fixed native catalog, operations and storage regressions.
 - [`worker/mod.rs`](../../src-tauri/src/plugin_registry/worker/mod.rs) and [`worker/bundled_tests.rs`](../../src-tauri/src/plugin_registry/worker/bundled_tests.rs): async admission, draining and uncertainty regressions.
