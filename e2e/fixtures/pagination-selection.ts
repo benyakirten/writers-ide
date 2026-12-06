@@ -128,18 +128,26 @@ export async function placeCaretAtParagraphStart(editor: Locator, paragraph: Loc
 }
 
 export async function replaceDocument(editor: Locator, text: string) {
-	// The editor must process select-all before startup reflow can rewrite the DOM range.
-	await editor.press('ControlOrMeta+a');
-	const currentText = (await editor.textContent())!;
-	if (currentText.length > 0) {
-		await expect
-			.poll(() => selectionOffsets(editor))
-			.toEqual({
-				anchor: 0,
-				focus: currentText.length,
-				collapsed: false,
-			});
-	}
+	// Reacquire only selection setup if startup work displaces focus or the range.
+	// Replacement and all subsequent user actions/assertions still run once.
+	await expect
+		.poll(
+			async () => {
+				await editor.press('ControlOrMeta+a');
+				const currentText = (await editor.textContent())!;
+				const selection = await selectionOffsets(editor);
+				const focused = await editor.evaluate(
+					(root) => root.ownerDocument.activeElement === root && root.ownerDocument.hasFocus(),
+				);
+				const complete =
+					selection.anchor === 0 &&
+					selection.focus === currentText.length &&
+					(currentText.length === 0 || !selection.collapsed);
+				return { focused, complete, length: currentText.length, ...selection };
+			},
+			{ message: 'Document replacement requires editor focus and a complete in-editor selection' },
+		)
+		.toMatchObject({ focused: true, complete: true });
 	await editor.fill(text);
 	await expect(editor).toBeFocused();
 	await expect

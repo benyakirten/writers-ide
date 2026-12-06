@@ -133,6 +133,38 @@ test('Backspace removes an explicit page break without deleting the following pa
 	await expectVisiblePagesToFit(viewport);
 });
 
+test('recovers replacement setup when select-all is displaced outside the editor', async ({
+	app,
+}) => {
+	await app.editor.evaluate((root) => {
+		if (!(root instanceof HTMLElement)) {
+			throw new Error('Expected an HTML editor');
+		}
+		function displaceSelectAll(event: KeyboardEvent) {
+			if (event.key.toLowerCase() !== 'a' || !(event.ctrlKey || event.metaKey)) {
+				return;
+			}
+			root.removeEventListener('keydown', displaceSelectAll);
+			queueMicrotask(() => {
+				root.blur();
+				const document = root.ownerDocument;
+				const range = document.createRange();
+				range.selectNodeContents(document.body);
+				const selection = document.getSelection()!;
+				selection.removeAllRanges();
+				selection.addRange(range);
+				root.setAttribute('data-replacement-focus-displaced', 'true');
+			});
+		}
+		root.addEventListener('keydown', displaceSelectAll);
+	});
+	const text = 'Replacement after displaced select-all.';
+	await replaceDocument(app.editor, text);
+	await expect(app.editor).toHaveAttribute('data-replacement-focus-displaced', 'true');
+	await expect(app.editor).toHaveText(text);
+	await expectVisiblePagesToFit(app.viewport);
+});
+
 test('replaces the complete document after focus and browser selection are cleared', async ({
 	page,
 	app,
