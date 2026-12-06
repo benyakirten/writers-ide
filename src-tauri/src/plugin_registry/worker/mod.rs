@@ -800,6 +800,9 @@ impl RegistryHandle {
     pub(crate) async fn read_bundled_choices(&self) -> Result<Option<BundledChoicesSnapshot>> {
         self.submit(true, Store::read_bundled_choices).await
     }
+    pub(crate) async fn read_bundled_management(&self) -> Result<Option<BundledManagementRead>> {
+        self.submit(true, Store::read_bundled_management).await
+    }
     pub(crate) async fn apply_bundled_choice_batch(
         &self,
         stamp: EnablementStamp,

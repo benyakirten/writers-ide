@@ -44,6 +44,27 @@ impl Store {
         self.record_live_result(result)
     }
 
+    pub(crate) fn read_bundled_management(&mut self) -> Result<Option<BundledManagementRead>> {
+        self.ensure_available()?;
+        let association = Arc::clone(&self.enablement_association);
+        let result = (|| {
+            let tx = self.connection.transaction()?;
+            validation::bounds(&tx, &self.limits)?;
+            read_settings(&tx)?;
+            let blocked_activation_policy = enablement::policy(&tx)?;
+            // Validate settings even when the bundled catalog is unconfigured.
+            enablement::read_revision(&tx)?;
+            let snapshot = read_choices(&tx, &association)?;
+            let management = snapshot.map(|choices| BundledManagementRead {
+                choices,
+                blocked_activation_policy,
+            });
+            tx.commit()?;
+            Ok(management)
+        })();
+        self.record_live_result(result)
+    }
+
     pub(crate) fn apply_bundled_choice_batch(
         &mut self,
         stamp: EnablementStamp,
@@ -93,6 +114,10 @@ fn read(
     association: &Arc<()>,
 ) -> Result<Option<BundledChoicesSnapshot>> {
     validation::bounds(c, limits)?;
+    read_choices(c, association)
+}
+
+fn read_choices(c: &Connection, association: &Arc<()>) -> Result<Option<BundledChoicesSnapshot>> {
     let Some((_, choices)) = configuration(c)? else {
         return Ok(None);
     };
@@ -133,6 +158,7 @@ pub(super) fn reject_reserved_package(c: &Connection, package: PackageId) -> Res
 /// Caller must charge whole-registry bounds before decoding. The only collections
 /// here are fixed-size; stored names and catalog text are compared inside SQLite.
 pub(super) fn configuration(c: &Connection) -> Result<Option<([i64; 2], [bool; 2])>> {
+    super::super::bundled_catalog::validate()?;
     let row = c.query_row("SELECT singleton=1 AND catalog_id=?1,editor_component_id,menu_component_id FROM bundled_catalog_state", [BundledCatalogId::V1.as_str()], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).optional()?;
     let Some((supported, editor, menu)) = row else {
         let reserved: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM packages WHERE namespace='writers-ide' AND name IN ('word-processing','basic-menu'))", [], |r| r.get(0))?;

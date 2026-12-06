@@ -103,7 +103,7 @@ pub(super) fn advance_revision(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
-fn policy(c: &Connection) -> Result<BlockedActivationPolicy> {
+pub(super) fn policy(c: &Connection) -> Result<BlockedActivationPolicy> {
     c.query_row(
         "SELECT blocked_activation_policy FROM host_settings WHERE singleton=1",
         [],

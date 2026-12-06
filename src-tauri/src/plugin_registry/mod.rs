@@ -1,5 +1,6 @@
 //! Internal persistent plugin records. No Tauri commands, installation or native authority.
 mod bootstrap;
+mod bundled_catalog;
 mod bundled_model;
 pub(crate) mod command_resource_settings;
 mod enablement_model;

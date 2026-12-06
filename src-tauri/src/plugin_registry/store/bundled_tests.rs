@@ -2,6 +2,205 @@ use super::*;
 use crate::plugin_integrity::{create_record, verify_package, IntegrityLimits};
 use tempfile::TempDir;
 
+#[test]
+fn management_read_is_read_only_before_configuration_and_at_maximum_revision() {
+    let (_dir, mut s) = store();
+    for _ in 0..2 {
+        assert!(s.read_bundled_management().unwrap().is_none());
+        assert_eq!(revision(&s), 0);
+        assert_eq!(count(&s, "packages"), 0);
+        assert_eq!(count(&s, "bundled_catalog_state"), 0);
+    }
+    let configured = s.ensure_bundled_configuration().unwrap();
+    let snapshot = s.read_bundled_management().unwrap().unwrap();
+    assert!(snapshot
+        .choices
+        .stamp
+        .same_provenance(&configured.snapshot.stamp));
+    assert_eq!(snapshot.choices.namespace, configured.snapshot.namespace);
+    assert_eq!(snapshot.choices.catalog, BundledCatalogId::V1);
+    s.connection
+        .execute(
+            "UPDATE host_settings SET enablement_review_revision=?1",
+            [i64::MAX],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let snapshot = s.read_bundled_management().unwrap().unwrap();
+        assert_eq!(snapshot.choices.stamp.revision().value(), i64::MAX);
+        assert!(snapshot.choices.editor_enabled && snapshot.choices.menu_enabled);
+        assert_eq!(
+            snapshot.blocked_activation_policy,
+            BlockedActivationPolicy::Automatic
+        );
+        assert!(matches!(
+            s.set_blocked_activation_policy(
+                snapshot.choices.stamp,
+                BlockedActivationPolicy::Automatic,
+                BlockedActivationPolicy::Automatic
+            ),
+            Err(RegistryError::LimitExceeded(_))
+        ));
+        assert_eq!(revision(&s), i64::MAX);
+    }
+}
+
+#[test]
+fn management_reads_preserve_revision_while_accepted_noops_invalidate_reviews() {
+    let (_dir, mut s) = store();
+    s.ensure_bundled_configuration().unwrap();
+    for policy_write in [false, true] {
+        let before = s.read_bundled_management().unwrap().unwrap();
+        let again = s.read_bundled_management().unwrap().unwrap();
+        assert!(before.choices.stamp.same_provenance(&again.choices.stamp));
+        let saved = if policy_write {
+            s.set_blocked_activation_policy(
+                before.choices.stamp.clone(),
+                BlockedActivationPolicy::Automatic,
+                BlockedActivationPolicy::Automatic,
+            )
+            .unwrap()
+            .stamp
+        } else {
+            s.apply_bundled_choice_batch(
+                before.choices.stamp.clone(),
+                vec![edit(BundledComponent::BasicMenu, true, true)],
+            )
+            .unwrap()
+            .stamp
+        };
+        let after = s.read_bundled_management().unwrap().unwrap();
+        assert!(after.choices.stamp.same_provenance(&saved));
+        assert_eq!(
+            saved.revision().value(),
+            before.choices.stamp.revision().value() + 1
+        );
+        assert!(after.choices.editor_enabled && after.choices.menu_enabled);
+        assert_eq!(
+            after.blocked_activation_policy,
+            BlockedActivationPolicy::Automatic
+        );
+        assert!(matches!(
+            s.apply_bundled_choice_batch(
+                before.choices.stamp,
+                vec![edit(BundledComponent::BasicMenu, true, false)]
+            ),
+            Err(RegistryError::Conflict(_))
+        ));
+    }
+}
+
+#[test]
+fn management_read_rejects_invalid_bundled_domains_without_repair() {
+    for sql in [
+        "DELETE FROM component_enablement_defaults WHERE component_id=(SELECT menu_component_id FROM bundled_catalog_state)",
+        "UPDATE bundled_catalog_state SET catalog_id='unknown'",
+        "UPDATE bundled_catalog_state SET editor_component_id=menu_component_id,menu_component_id=editor_component_id",
+    ] {
+        let (_dir, mut s) = store();
+        s.ensure_bundled_configuration().unwrap();
+        let before = revision(&s);
+        s.connection.execute(sql, []).unwrap();
+        assert!(matches!(s.read_bundled_management(), Err(RegistryError::RecoveryRequired(_))), "{sql}");
+        assert_eq!(revision(&s), before);
+    }
+    let (_dir, mut s) = store();
+    s.connection
+        .execute(
+            "INSERT INTO packages(namespace,name) VALUES('writers-ide','basic-menu')",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        s.read_bundled_management(),
+        Err(RegistryError::Conflict(_))
+    ));
+    assert_eq!(count(&s, "bundled_catalog_state"), 0);
+    assert_eq!(revision(&s), 0);
+}
+
+#[test]
+fn management_read_validates_settings_and_bounds_even_without_configuration() {
+    for configured in [false, true] {
+        for assignment in [
+            "blocked_activation_policy='invalid'",
+            "permission_mode='invalid'",
+            "repair_conflict_policy='invalid'",
+            "enablement_review_revision=-1",
+        ] {
+            let (_dir, mut s) = store();
+            if configured {
+                s.ensure_bundled_configuration().unwrap();
+            }
+            let before = revision(&s);
+            s.connection
+                .execute_batch("PRAGMA ignore_check_constraints=ON")
+                .unwrap();
+            s.connection
+                .execute(&format!("UPDATE host_settings SET {assignment}"), [])
+                .unwrap();
+            assert!(
+                matches!(
+                    s.read_bundled_management(),
+                    Err(RegistryError::RecoveryRequired(_))
+                ),
+                "{assignment}, configured={configured}"
+            );
+            assert_eq!(count(&s, "bundled_catalog_state"), i64::from(configured));
+            if !assignment.starts_with("enablement_review_revision") {
+                assert_eq!(revision(&s), before);
+            }
+        }
+        let (_dir, mut s) = store();
+        if configured {
+            s.ensure_bundled_configuration().unwrap();
+        }
+        let before = revision(&s);
+        s.limits.max_snapshot_bytes = 1;
+        assert!(matches!(
+            s.read_bundled_management(),
+            Err(RegistryError::LimitExceeded(_))
+        ));
+        assert_eq!(revision(&s), before);
+    }
+}
+
+#[test]
+fn management_read_does_not_inherit_installed_projection_population_caps() {
+    let (_dir, mut s) = store();
+    s.ensure_bundled_configuration().unwrap();
+    for index in 0..9 {
+        let name = format!("installed-{index}");
+        let p = prepared(&name);
+        let receipt = PublicationReceipt::for_test(&p);
+        let artifact = s.accept_artifact(p, receipt).unwrap();
+        let expected = installation(&s.connection, artifact.package).unwrap();
+        s.change_installation(
+            InstallationExpectation::Existing(expected),
+            InstallationAction::Install { select_now: true },
+            Some(ArtifactTarget::Accepted(artifact.id)),
+            Some(InstallationPrerequisites::for_test(vec![artifact.id], true)),
+        )
+        .unwrap();
+    }
+    s.validate_ready().unwrap();
+    assert_eq!(count(&s, "accepted_artifacts"), 9);
+    assert_eq!(count(&s, "components"), 11);
+    assert!(matches!(
+        s.read_enablement(),
+        Err(RegistryError::LimitExceeded(_))
+    ));
+    let before = revision(&s);
+    let snapshot = s.read_bundled_management().unwrap().unwrap();
+    assert_eq!(snapshot.choices.stamp.revision().value(), before);
+    assert!(snapshot.choices.editor_enabled && snapshot.choices.menu_enabled);
+    assert_eq!(
+        snapshot.blocked_activation_policy,
+        BlockedActivationPolicy::Automatic
+    );
+    assert_eq!(revision(&s), before);
+}
+
 fn limits() -> RegistryLimits {
     RegistryLimits {
         integrity: IntegrityLimits {

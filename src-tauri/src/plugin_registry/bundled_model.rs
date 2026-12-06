@@ -1,4 +1,4 @@
-use super::enablement_model::EnablementStamp;
+use super::enablement_model::{BlockedActivationPolicy, EnablementStamp};
 use super::error::{RegistryError, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +41,12 @@ pub(crate) struct BundledChoicesSnapshot {
     pub editor_enabled: bool,
     pub menu_enabled: bool,
 }
+#[derive(Clone, Debug)]
+pub(crate) struct BundledManagementRead {
+    pub choices: BundledChoicesSnapshot,
+    pub blocked_activation_policy: BlockedActivationPolicy,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct BundledConfigurationResult {
     pub initialized: bool,

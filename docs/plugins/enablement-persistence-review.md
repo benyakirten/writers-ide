@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Owner-approved S1–S6; implemented internally.** The owner approved all six decisions and their bounded implementation after the [planner-only stage](enablement-plan.md). Its P1–P7 remain approved. This guide describes the private Rust storage contract. Local native and unit validation passed; see the [cumulative record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+**Owner-approved S1–S6; implemented internally.** The owner approved all six decisions and their bounded implementation after the [planner-only stage](enablement-plan.md). Its P1–P7 remain approved. This guide describes the private Rust storage contract. Earlier native and unit validation is recorded in the [cumulative record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning). Current T1–T2 results and incomplete broader runs are recorded in the [bundled validation entry](change-log.md#durable-bundled-plugin-planning).
 
 The existing planner previews choices and runtime impact from complete fixture inputs. The registry already stores component choices, project overrides, permission decisions and scope reviews. It now supplies one coherent enablement read, a revision covering those facts, an atomic multi-choice save and persisted automatic/manual retry policy.
 
@@ -12,7 +12,7 @@ This stage adds private Rust registry operations and tests. It does not connect 
 
 These APIs are `pub(crate)` host operations. They are not Tauri commands, frontend adapters or plugin SDK methods. Trusted application Rust code must first obtain a ready `RegistrySession` through the [owned opening contract](registry-implementation-review.md#application-lifecycle-owner). Supply a `LocationLease`, an existing selected current-schema database, finite `RegistryLimits` and `RegistryCapacity::with_observers(queue, lifecycle_reader_cap, validity_reader_cap)` with all three caps positive. Unleased create/open helpers are test-only. The application keeps the lifecycle owner, shares the cloneable `RegistryHandle`, and awaits owner shutdown before tearing down its runtime. Enablement adds no coordinator task, subscription or additional owner.
 
-Call `handle.read_enablement().await` before preparing edits. The returned `EnablementSnapshot` owns all its strings, vectors and records. The read transaction has ended before delivery. It is not a cursor, live view or frozen TypeScript planner input. It may already be stale when received.
+For installed-artifact edits, call `handle.read_enablement().await` before preparing edits. The returned `EnablementSnapshot` owns all its strings, vectors and records. The read transaction has ended before delivery. It is not a cursor, live view or frozen TypeScript planner input. It may already be stale when received.
 
 | Record                          | Fields and meaning                                                                                                                                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -145,7 +145,7 @@ Automatic means event-driven rechecking after relevant prerequisite changes, not
 
 Restore policy from the current schema-2 backup as ordinary saved configuration. Preserve existing permission sanitization: restore still forces Secure mode and quarantines recovered approvals. Retry policy grants no authority. Missing or invalid policy is invalid state, not an instruction to silently reset to Automatic.
 
-The separate approved [N1–N6 bundled storage slice](enablement-bundled-durable-review.md) is implemented with private runtime-compiled ensure/read/atomic-batch APIs and no production callers. It reuses the shared revision and existing application-choice rows. S1/S3 retain their selected-artifact meaning; bundled reads and edits do not fabricate artifacts or bypass ownership checks. The default application remains session-only. See the [parent validation entry](change-log.md#durable-bundled-plugin-planning) for current evidence.
+The separate approved [N1–N6 bundled storage slice](enablement-bundled-durable-review.md) is implemented with private runtime-compiled ensure/read/atomic-batch APIs and no production callers. It reuses the shared revision and existing application-choice rows. S1/S3 retain their selected-artifact meaning; bundled reads and edits do not fabricate artifacts or bypass ownership checks. T1–T2 are also implemented internally. A trusted native caller uses `handle.read_bundled_management().await` to acquire `Option<BundledManagementRead>` containing `choices` and `blocked_activation_policy` in one transaction. The stamp in `choices` covers both; it is not an installed-artifact projection. See the [T1–T2 contract](enablement-bundled-durable-review.md#next-contract-checkpoint-coherent-acquisition-and-catalog-agreement) for validation, unconfigured handling and the shared build-time descriptor. No production IPC, native planner adapter, startup or shutdown integration is wired. The default application remains session-only. See the [parent validation entry](change-log.md#durable-bundled-plugin-planning) for current evidence.
 
 ### S5. Use the shared schema and migration path
 
@@ -204,6 +204,7 @@ The following are the approved acceptance requirements, not a claim that this do
 
 Paths are relative to the repository root. These are private implementation entry points, not SDK exports.
 
+- `src-tauri/src/plugin_registry/bundled_model.rs`, `store/bundled.rs`, `store/bundled_tests.rs` and `worker/bundled_tests.rs`: bundled management acquisition and its coherence, stamp, bounds and invalid-state regressions. `bundled_catalog.rs` validates the shared `src/lib/plugins/bundled-catalog.json` descriptor.
 - `src-tauri/src/plugin_registry/enablement_model.rs`: owned snapshot/edit/result types, canonical revision serde and opaque stamps.
 - `src-tauri/src/plugin_registry/store/enablement.rs` and `store/enablement_tests.rs`: bounded projection, selected-artifact batches, policy operations and focused regressions.
 
