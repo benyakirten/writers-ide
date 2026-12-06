@@ -5,11 +5,21 @@ Read [context.md](context.md) for the current design and terminology.
 
 ## In progress
 
-### Production application integration
+### [#85 — Add some app integration docs](https://github.com/benyakirten/writers-ide/pull/85)
 
-**Status: In progress / unmerged. Branch: `bh/production-app-integration`; no PR identified.** The owner approved all A–D contracts in the [application review](enablement-application-review.md). The owner also clarified that bundled Basic Menu defaults to Enabled. Both bundled components start with explicit Enabled session intent.
+**Status: In progress / unmerged. Branch: `bh/production-app-integration-docs`.** Merges `main` into the documentation branch. Records the owner-confirmed passing CI results for the bundled session-only application slice. Moves the implementation record to merged PR #84 with verified merge metadata. Updates current guides to describe the implemented application rather than an unmerged working tree. No runtime code changes. CI success is owner-reported; individual job artifacts were not independently reviewed.
 
-The working tree moves application-scoped Editor integration and Basic Menu onto the component host in the real workspace. `createBundledCatalog` retains immutable metadata and trusted static frontend entries. Basic Menu resolves the required Word processing API through alias `editor`. The wrappers use the existing `FrontendContext` with null native groups. Legacy factories, `PluginContext` and opt-in examples remain supported. No public SDK contract changes.
+Validation: repository `pnpm lint` and `git diff --check` passed. A local link check resolved 738 targets across eight changed Markdown files, including the preserved implementation headings. The diff against `origin/main` contains only documentation. Runtime suites were not rerun for documentation-only changes.
+
+## Merged PRs
+
+### 2026-12-06 — [#84 — Production app integration](https://github.com/benyakirten/writers-ide/pull/84)
+
+#### Production application integration
+
+**Status: Merged 2026-12-06.** The [authoritative PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/84) reports `merged_at: 2026-12-06T06:04:30Z` and merge commit `eb83b809d0faba6bf6b25d368966735883f6f94c`. The owner approved all A–D contracts in the [application review](enablement-application-review.md). The owner also clarified that bundled Basic Menu defaults to Enabled. Both bundled components start with explicit Enabled session intent.
+
+The application integration moves application-scoped Editor integration and Basic Menu onto the component host in the real workspace. `createBundledCatalog` retains immutable metadata and trusted static frontend entries. Basic Menu resolves the required Word processing API through alias `editor`. The wrappers use the existing `FrontendContext` with null native groups. Legacy factories, `PluginContext` and opt-in examples remain supported. No public SDK contract changes.
 
 Generic `PlanningSnapshot`/`PlanningCatalog` and the source contract let bundled and fixture adapters share planning and live execution. The legacy strict fixture DTO/capture, native DTOs, wire formats and Rust parity inputs remain intact. Bundled provenance uses catalog object identity, not manufactured artifacts, fingerprints or native stamps. Application imports do not use the fault-injectable source or native seed machinery.
 
@@ -39,9 +49,7 @@ A later macOS smoke report failed before Backspace because document-replacement 
 - `pnpm check` remains nonzero with the existing `src/lib/components/Modal.svelte:4` generic-props error and five DnD warnings. No new diagnostics were reported.
 - `pnpm test:e2e --workers=2` passed **122 cases** but failed **2 dedicated manifest-fixture cases** collected against the normal application server. Both pass through `test:manifest-runtime` and its dedicated server. The unrelated default test-discovery configuration remains unchanged.
 
-The owner confirmed the local macOS packaged walkthrough: startup, typing, both Active/Enabled features, the session-only notice, routine-confirmation behavior, larger window, Editor integration wording, formatting shortcut lifetime, paragraph outdenting, automatic/explicit page-boundary Backspace and undo. This is owner-reported manual verification of the rebuilt debug app, separate from automated browser evidence. The owner-reported CI smoke failures are recorded above. Corrected remote CI results and Windows/Linux packaged verification of this slice remain unverified. The walkthrough does not establish minimum-macOS coverage or native storage qualification. No Rust source, native permission or production storage gate changed. Production registry initialization/publication, durable enablement, persisted policy distribution, native authority, external loading and cross-window integration remain excluded. This does not complete production enablement or storage qualification. No commit or PR metadata is inferred.
-
-## Merged PRs
+The owner confirmed the local macOS packaged walkthrough: startup, typing, both Active/Enabled features, the session-only notice, routine-confirmation behavior, larger window, Editor integration wording, formatting shortcut lifetime, paragraph outdenting, automatic/explicit page-boundary Backspace and undo. This is owner-reported manual verification of the rebuilt debug app, separate from automated browser evidence. After the smoke-test corrections, the owner confirmed that all CI passes. Exact run IDs and individual job artifacts were not supplied or independently reviewed. Windows/Linux packaged verification of this slice remains unverified. The walkthrough does not establish minimum-macOS coverage or native storage qualification. No Rust source, native permission or production storage gate changed. Production registry initialization/publication, durable enablement, persisted policy distribution, native authority, external loading and cross-window integration remain excluded. This does not complete production enablement or storage qualification.
 
 ### 2026-12-05 — [#83 — Create plugin enablement layer](https://github.com/benyakirten/writers-ide/pull/83)
 
