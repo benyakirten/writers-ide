@@ -243,7 +243,7 @@ record!(Saved {
     blocked_activation_policy: Policy
 });
 record!(InstanceTargets { editor_integration: Nullable<InstanceId>, basic_menu: Nullable<InstanceId> });
-record!(Attached { saved: Saved, instance_targets: InstanceTargets, highest_reserved_sequence: Counter, next_sequence: Nullable<Counter> });
+record!(Attached { saved: Saved, instance_targets: InstanceTargets, highest_reserved_sequence: Counter, next_sequence: Nullable<Counter>, renewal_challenge: ChallengeId });
 
 // These are projections of the planner's changes/contexts/instances/starts/stops/consent.
 // They contain no database keys, artifact identities, stamps or caller-supplied edits.

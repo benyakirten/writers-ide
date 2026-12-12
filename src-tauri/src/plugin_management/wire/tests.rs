@@ -343,16 +343,45 @@ fn bounded_serializer_counts_worst_case_escaping_and_retained_representations() 
         assert!(usage.decoded >= 1536);
         assert!(usage.total().unwrap() <= RETAINED_CAP);
     }
-    assert_eq!(RESERVED_CONTROL_CAP, 160 * 1024);
+    assert_eq!(RESERVED_CONTROL_CAP, 224 * 1024);
     const {
-        assert!(912 * 1024 <= AGGREGATE_CAP);
+        assert!(976 * 1024 <= AGGREGATE_CAP);
     }
+}
+
+#[test]
+fn attached_requires_a_well_formed_initial_renewal_challenge() {
+    let value = reply(json!({"kind":"attached","attached":{
+        "saved":saved(),"instanceTargets":{"editorIntegration":ID,"basicMenu":ID},
+        "highestReservedSequence":"9223372036854775807","nextSequence":null,
+        "renewalChallenge":ID
+    }}));
+    let dto: Reply = serde_json::from_value(value.clone()).unwrap();
+    assert!(encode_reply(&dto).unwrap().len() <= CONTROL_CAP);
+    let mut missing = value.clone();
+    missing["body"]["attached"]
+        .as_object_mut()
+        .unwrap()
+        .remove("renewalChallenge");
+    assert!(serde_json::from_value::<Reply>(missing).is_err());
+    for challenge in [
+        Value::Null,
+        json!("ABCDEF0123456789abcdef0123456789"),
+        json!("short"),
+    ] {
+        let mut invalid = value.clone();
+        invalid["body"]["attached"]["renewalChallenge"] = challenge;
+        assert!(serde_json::from_value::<Reply>(invalid).is_err());
+    }
+    let mut extra = value;
+    extra["body"]["attached"]["challenge"] = json!(ID);
+    assert!(serde_json::from_value::<Reply>(extra).is_err());
 }
 
 #[test]
 fn reply_event_and_control_shapes_roundtrip_and_fit_caps() {
     let bodies = vec![
-        json!({"kind":"attached","attached":{"saved":saved(),"instanceTargets":{"editorIntegration":null,"basicMenu":null},"highestReservedSequence":"0","nextSequence":"1"}}),
+        json!({"kind":"attached","attached":{"saved":saved(),"instanceTargets":{"editorIntegration":null,"basicMenu":null},"highestReservedSequence":"0","nextSequence":"1","renewalChallenge":ID}}),
         json!({"kind":"expired","sequence":"1"}),
         json!({"kind":"notReserved","sequence":"1"}),
         json!({"kind":"acknowledged"}),

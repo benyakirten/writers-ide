@@ -259,6 +259,8 @@ The browser suite uses the actual workspace in Chromium and WebKit. It checks re
 
 ### Bundled native planner checks
 
+The internal management owner is tested by the `plugin_management` command below. It joins the planner and bookkeeping models to a real disposable registry. Native callers supply an already-ready configured registry session, a running Tokio runtime and native identity/clock inputs. Read [owner setup and limitations](docs/plugins/enablement-bundled-protocol-review.md#internal-management-owner) before using it. Its attachment replies include the initial renewal challenge. Full status/result reads share one protected reply slot. The owner adds no production startup or window hooks.
+
 The [internal planner contract](docs/plugins/enablement-bundled-protocol-review.md#implemented-first-slice-and-remaining-integration) covers pure bundled planning, original-stamp capture and typed plan/work/write intent. It shares private semantic code with the strict installed-artifact fixture adapter. Neither adapter wires production startup or executes its planned effects.
 
 Use Node 26 on `PATH`, installed JavaScript dependencies and cached locked Rust dependencies for the main crate, application fixture and [manifest-runtime producer](docs/plugins/manifest-runtime-plan.md#setup-and-validation-commands). Build the fixture frontend before native fixture compilation. Run from the repository root:

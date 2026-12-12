@@ -5,7 +5,8 @@ use std::rc::Rc;
 use super::ProtocolError;
 
 pub(crate) const PAYLOAD_LIMIT: usize = 1024 * 1024;
-pub(crate) const CONTROL_RESERVE: usize = 160 * 1024;
+pub(crate) const CONTROL_RESERVE: usize = 224 * 1024;
+pub(crate) const FULL_READ_EXTRA: usize = 64 * 1024;
 pub(crate) const ORDINARY_CALLS: usize = 4;
 pub(crate) const CONTROL_CALLS: usize = 8;
 
@@ -37,6 +38,7 @@ pub(crate) struct Usage {
     pub control: Payload,
     pub ordinary_calls: usize,
     pub control_calls: usize,
+    pub full_read_calls: usize,
 }
 
 /// All handles share one ledger. No independently resettable counters escape.
@@ -53,7 +55,7 @@ impl Capacity {
         lane: Lane,
         payload: Payload,
     ) -> Result<Reservation, ProtocolError> {
-        self.acquire(lane, payload, false)
+        self.acquire(lane, payload, false, false)
     }
 
     /// Reserve a call slot and all of its owned representations atomically.
@@ -63,7 +65,22 @@ impl Capacity {
         lane: Lane,
         payload: Payload,
     ) -> Result<Reservation, ProtocolError> {
-        self.acquire(lane, payload, true)
+        self.acquire(lane, payload, true, false)
+    }
+
+    /// One of the eight control calls may retain a full status/result reply.
+    /// The extra reservation follows the response until transport drops it.
+    pub(crate) fn reserve_full_read_call(&self) -> Result<Reservation, ProtocolError> {
+        let bytes = 8 * 1024 + FULL_READ_EXTRA / 2;
+        self.acquire(
+            Lane::Control,
+            Payload {
+                encoded: bytes,
+                decoded: bytes,
+            },
+            true,
+            true,
+        )
     }
 
     fn acquire(
@@ -71,9 +88,17 @@ impl Capacity {
         lane: Lane,
         payload: Payload,
         call: bool,
+        full_read: bool,
     ) -> Result<Reservation, ProtocolError> {
         let bytes = payload.total()?;
         let mut usage = self.0.borrow_mut();
+        let (calls, limit) = match lane {
+            Lane::Ordinary => (usage.ordinary_calls, ORDINARY_CALLS),
+            Lane::Control => (usage.control_calls, CONTROL_CALLS),
+        };
+        if (call && calls == limit) || (full_read && usage.full_read_calls != 0) {
+            return Err(ProtocolError::Busy);
+        }
         let ordinary = usage.ordinary.total()?;
         let control = usage.control.total()?;
         let total = ordinary + control;
@@ -82,13 +107,6 @@ impl Capacity {
         }
         if lane == Lane::Ordinary && bytes > PAYLOAD_LIMIT - CONTROL_RESERVE - ordinary {
             return Err(ProtocolError::LimitExceeded);
-        }
-        let (calls, limit) = match lane {
-            Lane::Ordinary => (usage.ordinary_calls, ORDINARY_CALLS),
-            Lane::Control => (usage.control_calls, CONTROL_CALLS),
-        };
-        if call && calls == limit {
-            return Err(ProtocolError::Busy);
         }
         let charged = match lane {
             Lane::Ordinary => &mut usage.ordinary,
@@ -102,11 +120,15 @@ impl Capacity {
                 Lane::Control => usage.control_calls += 1,
             }
         }
+        if full_read {
+            usage.full_read_calls += 1;
+        }
         Ok(Reservation {
             ledger: self.clone(),
             lane,
             payload,
             call,
+            full_read,
         })
     }
 }
@@ -119,6 +141,17 @@ pub(crate) struct Reservation {
     lane: Lane,
     payload: Payload,
     call: bool,
+    full_read: bool,
+}
+
+impl Reservation {
+    pub(crate) fn lane(&self) -> Lane {
+        self.lane
+    }
+
+    pub(crate) fn is_full_read(&self) -> bool {
+        self.full_read
+    }
 }
 
 impl Drop for Reservation {
@@ -130,6 +163,9 @@ impl Drop for Reservation {
         };
         charged.encoded -= self.payload.encoded;
         charged.decoded -= self.payload.decoded;
+        if self.full_read {
+            usage.full_read_calls -= 1;
+        }
         if self.call {
             match self.lane {
                 Lane::Ordinary => usage.ordinary_calls -= 1,
@@ -218,6 +254,80 @@ mod tests {
     }
 
     #[test]
+    fn full_read_slot_is_shared_and_released_with_its_delivery() {
+        let capacity = Capacity::default();
+        let full = capacity.reserve_full_read_call().unwrap();
+        assert!(full.is_full_read());
+        assert_eq!(full.lane(), Lane::Control);
+        assert_eq!(capacity.usage().full_read_calls, 1);
+        assert_eq!(capacity.usage().control, bytes(40 * 1024, 40 * 1024));
+        let usage = capacity.usage();
+        assert!(matches!(
+            capacity.reserve_full_read_call(),
+            Err(ProtocolError::Busy)
+        ));
+        assert_eq!(capacity.usage(), usage);
+        let small: Vec<_> = (0..7)
+            .map(|_| {
+                capacity
+                    .reserve_call(Lane::Control, bytes(8 * 1024, 8 * 1024))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(capacity.usage().control_calls, CONTROL_CALLS);
+        let delivery = full;
+        drop(delivery);
+        let next = capacity.reserve_full_read_call().unwrap();
+        drop((next, small));
+        assert_eq!(capacity.usage(), Usage::default());
+    }
+
+    #[test]
+    fn full_read_and_small_controls_fit_when_ordinary_capacity_is_full() {
+        let capacity = Capacity::default();
+        let ordinary = capacity
+            .reserve(Lane::Ordinary, bytes(PAYLOAD_LIMIT - CONTROL_RESERVE, 0))
+            .unwrap();
+        let full = capacity.reserve_full_read_call().unwrap();
+        let small: Vec<_> = (0..7)
+            .map(|_| {
+                capacity
+                    .reserve_call(Lane::Control, bytes(8 * 1024, 8 * 1024))
+                    .unwrap()
+            })
+            .collect();
+        let terminal = capacity
+            .reserve(Lane::Control, bytes(16 * 1024, 16 * 1024))
+            .unwrap();
+        let usage = capacity.usage();
+        assert_eq!(
+            usage.ordinary.total().unwrap() + usage.control.total().unwrap(),
+            PAYLOAD_LIMIT
+        );
+        assert_eq!(usage.control.total().unwrap(), CONTROL_RESERVE);
+        drop((ordinary, full, small, terminal));
+        assert_eq!(capacity.usage(), Usage::default());
+    }
+
+    #[test]
+    fn failed_full_read_reservation_does_not_consume_a_slot() {
+        let capacity = Capacity::default();
+        let held = capacity
+            .reserve(Lane::Control, bytes(PAYLOAD_LIMIT - 1, 0))
+            .unwrap();
+        let usage = capacity.usage();
+        assert!(matches!(
+            capacity.reserve_full_read_call(),
+            Err(ProtocolError::LimitExceeded)
+        ));
+        assert_eq!(capacity.usage(), usage);
+        drop(held);
+        let full = capacity.reserve_full_read_call().unwrap();
+        drop(full);
+        assert_eq!(capacity.usage(), Usage::default());
+    }
+
+    #[test]
     fn approved_simultaneous_reservations_fit() {
         let capacity = Capacity::default();
         let mut held = Vec::new();
@@ -228,7 +338,8 @@ mod tests {
                     .unwrap(),
             );
         }
-        for _ in 0..8 {
+        held.push(capacity.reserve_full_read_call().unwrap());
+        for _ in 0..7 {
             held.push(
                 capacity
                     .reserve_call(Lane::Control, bytes(8 * 1024, 8 * 1024))
@@ -251,7 +362,7 @@ mod tests {
         let usage = capacity.usage();
         assert_eq!(
             usage.ordinary.total().unwrap() + usage.control.total().unwrap(),
-            912 * 1024
+            976 * 1024
         );
         assert_eq!(usage.control.total().unwrap(), CONTROL_RESERVE);
         drop(held);

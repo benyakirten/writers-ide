@@ -14,7 +14,7 @@ pub(crate) const OBSERVATION_CAP: usize = 16 * 1024;
 pub(crate) const REPLY_CAP: usize = 32 * 1024;
 pub(crate) const RETAINED_CAP: usize = 16 * 1024;
 pub(crate) const AGGREGATE_CAP: usize = 1024 * 1024;
-pub(crate) const RESERVED_CONTROL_CAP: usize = 160 * 1024;
+pub(crate) const RESERVED_CONTROL_CAP: usize = super::super::capacity::CONTROL_RESERVE;
 pub(crate) const MAX_DEPTH: usize = 12;
 pub(crate) const MAX_FIELDS: usize = 24;
 pub(crate) const MAX_ITEMS: usize = 8;
@@ -260,10 +260,9 @@ fn checked_encode<T: Serialize + DeserializeOwned>(
 }
 pub(crate) fn encode_reply(value: &Reply) -> Result<Vec<u8>, ProtocolError> {
     let cap = match value.body {
-        ReplyBody::Attached { .. }
-        | ReplyBody::Status { .. }
-        | ReplyBody::Review { .. }
-        | ReplyBody::Receipt { .. } => REPLY_CAP,
+        ReplyBody::Status { .. } | ReplyBody::Review { .. } | ReplyBody::Receipt { .. } => {
+            REPLY_CAP
+        }
         _ => CONTROL_CAP,
     };
     checked_encode(value, cap)
