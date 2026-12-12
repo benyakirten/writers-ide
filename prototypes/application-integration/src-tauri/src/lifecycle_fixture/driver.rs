@@ -1165,12 +1165,15 @@ impl Driver {
         self.finish("graceful", 0)
     }
     fn finish(&mut self, disposition: &'static str, code: i32) -> Result<(), String> {
-        self.note("fixture-failpoint", "test-termination-permit", if code == 2 { "fixed expected-incomplete lab termination; not production Force" } else { "fixture ends after graceful workspace release; not last-window platform qualification" })?;
-        self.bridge
-            .evidence
-            .lock()
-            .unwrap()
-            .finish(&self.bridge.owned, disposition, None)?;
+        let attempt = self.bridge.attempt.lock().unwrap().clone();
+        let generation = self.bridge.generation.load(Ordering::SeqCst);
+        self.bridge.evidence.lock().unwrap().finish_terminal(
+            &self.bridge.owned,
+            disposition,
+            &id(&self.owner.document),
+            attempt,
+            generation,
+        )?;
         self.finished = true;
         *self.bridge.exit.lock().unwrap() = Some(code);
         self.app.as_ref().ok_or("app missing")?.exit(code);

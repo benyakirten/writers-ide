@@ -221,6 +221,31 @@ impl Recorder {
             .iter()
             .any(|assertion| assertion.name == name && assertion.passed)
     }
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+    pub fn finish_terminal(
+        &mut self,
+        owned: &OwnedParent,
+        disposition: &'static str,
+        document: &str,
+        attempt: Option<String>,
+        generation: u64,
+    ) -> Result<(), String> {
+        self.trace(
+            "fixture-failpoint",
+            "test-termination-permit",
+            document,
+            attempt,
+            generation,
+            if disposition == "expected-incomplete" {
+                "fixed expected-incomplete lab termination; not production Force"
+            } else {
+                "fixture ends after graceful workspace release; not last-window platform qualification"
+            },
+        )?;
+        self.finish(owned, disposition, None)
+    }
     pub fn finish(
         &mut self,
         owned: &OwnedParent,

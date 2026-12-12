@@ -392,13 +392,22 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
                 let document = event_bridge.registrations.lock().unwrap().values()
                     .find(|registration| registration.role == Role::Workspace)
                     .map(|registration| registration.document.clone());
-                if let Some(document) = document {
-                    if event_bridge.note("native-hook", "exit-veto", &document, if code.is_none() { "prevent_exit called synchronously; source unclassified, not explicit Quit" } else { "prevent_exit called synchronously; no matching one-shot permit" }).is_err() {
-                        event_bridge.emergency("unpermitted native exit after report closure");
-                    }
-                }
+                let attempt = event_bridge.attempt.lock().unwrap().clone();
+                let generation = event_bridge.generation.load(Ordering::SeqCst);
                 {
                     let mut recorder = event_bridge.evidence.lock().unwrap();
+                    // The lab evidence interval ends atomically with its terminal marker.
+                    // Later exits are still vetoed; they cannot amend a closed case.
+                    if recorder.is_closed() {
+                        return;
+                    }
+                    if let Some(document) = document {
+                        let recorded = recorder.trace("native-hook", "exit-veto", &document, attempt, generation, if code.is_none() { "prevent_exit called synchronously; source unclassified, not explicit Quit" } else { "prevent_exit called synchronously; no matching one-shot permit" });
+                        if recorded.is_err() {
+                            drop(recorder);
+                            event_bridge.emergency("cannot record native exit veto");
+                        }
+                    }
                     if !recorder.report.gates.iter().any(|gate| gate == "unclassified-native-exit-source") {
                         recorder.report.gates.push("unclassified-native-exit-source".into());
                     }

@@ -481,6 +481,13 @@ test('stall starts in the report turn before its delayed reply, then awaits repl
 	});
 	await h.model.start(text);
 	await flush();
+	await h.model.automaticTask;
+	assert.equal(ticks, 0, 'The manual decision must not start the CPU stall');
+	assert.equal(h.model.fenced, false);
+	assert(!kinds(h).includes('accept'));
+	assert(!kinds(h).includes('stall-started'));
+	await h.model.accept();
+	await flush();
 	assert.equal(ticks, 4, 'The entire loop runs while the start reply is still unresolved');
 	assert.equal(yieldedAfterReport, true);
 	assert(!kinds(h).includes('stall-finished'));

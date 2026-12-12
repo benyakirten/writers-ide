@@ -216,7 +216,7 @@ export class LifecycleModel {
 			this.decision = event;
 			this.freshDecision?.(event);
 			this.update();
-			if (this.config.variant !== 'l01-window-control' && !this.staleTest) {
+			if (this.config.automatic && !this.staleTest) {
 				this.automaticTask = this.automaticTask.then(() => this.automaticDecision());
 				this.automaticTask.catch((error) => this.fail(error));
 			}

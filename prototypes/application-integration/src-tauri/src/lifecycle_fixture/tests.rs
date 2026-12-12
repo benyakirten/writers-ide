@@ -212,6 +212,51 @@ fn native_selection_and_smoke_metadata_match_actual_frozen_catalog() {
     assert!(!owned.root().exists());
 }
 #[test]
+fn terminal_marker_and_report_close_share_one_evidence_lock() {
+    let (_directory, owned) = owned();
+    let mut recorder = Recorder::new(&owned, "l03-fast");
+    // Synthetic assertion state isolates finalization from the desktop proof builders.
+    for assertion in &mut recorder.report.assertions {
+        assertion.passed = true;
+    }
+    let evidence = std::sync::Mutex::new(recorder);
+    {
+        let mut recorder = evidence.lock().unwrap();
+        recorder
+            .trace(
+                "native-hook",
+                "exit-veto",
+                &"b".repeat(32),
+                None,
+                1,
+                "before finalization",
+            )
+            .unwrap();
+        recorder
+            .finish_terminal(&owned, "graceful", &"b".repeat(32), None, 1)
+            .unwrap();
+    }
+    let mut recorder = evidence.lock().unwrap();
+    assert!(recorder.is_closed());
+    assert!(recorder
+        .trace(
+            "native-hook",
+            "exit-veto",
+            &"b".repeat(32),
+            None,
+            1,
+            "after finalization"
+        )
+        .is_err());
+    let encoded: serde_json::Value =
+        serde_json::from_slice(&fs::read(owned.parent.join("report.json")).unwrap()).unwrap();
+    let trace = encoded["trace"].as_array().unwrap();
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0]["kind"], "exit-veto");
+    assert_eq!(trace[1]["kind"], "test-termination-permit");
+    assert_eq!(recorder.report.trace.len(), 2);
+}
+#[test]
 fn every_smoke_variant_has_a_closed_nonempty_assertion_set() {
     for variant in IMPLEMENTED {
         let names = required_assertions(variant);

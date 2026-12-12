@@ -1,10 +1,10 @@
 # Lifecycle smoke frontend contract
 
-This contract connects two plugin-free fixture pages to the native smoke driver. It does not apply to the normal application. Desktop execution needs separate approval.
+This contract connects two plugin-free fixture pages to the native smoke driver. It does not apply to the normal application. All ten implemented smoke variants have passing local macOS evidence across separate invocations. This is not a single clean smoke aggregate, full 47-variant matrix PASS or qualification. L05 results verify expected-incomplete termination, not graceful cleanup. Earlier failures remain retained, and source hashes vary across fixes; the latest six automated runs share one native/frontend hash pair. Review the smoke evidence to plan the remaining 37 variants; expanded implementation or execution is not automatically approved. Manual runs require coordination. Full desktop campaigns, VM execution and new privileges remain gated.
 
 ## Documents and calls
 
-The native driver creates `lifecycle-workspace.html` and, when the shared model requests status, `lifecycle-status.html`. Before each creation it reserves a fresh document ID and unique label. It supplies a non-writable global `__LIFECYCLE_FIXTURE__`. Its frozen value contains `{document, variant, role, automatic}`. `document` is lowercase 32-hex. `role` is `workspace` or `status`. `automatic` is false for `l01-window-control` and `l05-stall`.
+The native driver creates `lifecycle-workspace.html` and, when the shared model requests status, `lifecycle-status.html`. Before each creation it reserves a fresh document ID and unique label. It supplies a non-writable global `__LIFECYCLE_FIXTURE__`. Its frozen value contains `{document, variant, role, automatic}`. `document` is lowercase 32-hex. `role` is `workspace` or `status`. `automatic` is false for `l01-window-control` and `l05-stall`. The decision handler may automate acceptance only when `config.automatic && !staleTest`. For manual cases, receiving a decision must not fence edits, accept or start cleanup before the operator calls the model's `accept()` through the visible Discard control.
 
 Each page uses its own command, `lifecycle_workspace` or `lifecycle_status`. Both accept `{raw, events}`. `raw` is a JSON string. `events` is a Tauri `Channel<string>`. The native signature is `(webview: tauri::WebviewWindow, raw: String, events: tauri::ipc::Channel<String>) -> Result<String, String>`. The actual calling WebView supplies identity. A JSON role is never accepted. Every call uses the same helper and includes a channel; only Attach installs the sink. Attach is allowed once for the registered initial document.
 
@@ -30,7 +30,7 @@ Native replies and channel messages are JSON strings with `{kind, document, atte
 
 In `l01-cancel`, cancel the first decision and report the unchanged generated hash at a newer generation. Then request another close and accept it. In `l01-stale`, save the old decision, edit and report a new generation, submit the old acceptance and require rejection, then accept the fresh decision. In `l01-window-control`, wait for the person to use the physical close control before allowing Cancel or Discard. The native driver must observe the veto first.
 
-In `l03-fast` and L06 cases, accept and execute both sentinel callbacks. Native L06 gates hold completion delivery; the page must not synthesize gate release or native completion. In `l05-pending`, leave the consumer promise unresolved. In `l05-stall`, accept, leave cleanup pending and perform the bounded CPU stall. Do not poll, evaluate scripts or unhide the workspace to help progress.
+In `l03-fast` and L06 cases, accept and execute both sentinel callbacks. Native L06 gates hold completion delivery; the page must not synthesize gate release or native completion. In `l05-pending`, leave the consumer promise unresolved. In `l05-stall`, wait at the visible loss decision for manual Discard acceptance. Do not start the fence, acceptance or stall on decision delivery. After manual acceptance, leave cleanup pending and perform the bounded CPU stall. Do not poll, evaluate scripts or unhide the workspace to help progress.
 
 ## Status operations
 
@@ -68,4 +68,4 @@ Run only the focused library test command after the parent has built the fronten
 cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --lib lifecycle_fixture
 ```
 
-This command runs portable tests. It does not launch the app. No desktop campaign has been run as part of this implementation.
+This command runs portable tests. It does not launch the app. All ten implemented smoke variants have passing local evidence across separate invocations. Earlier failures remain retained, and source hashes vary across fixes. L05 results verify expected-incomplete termination, not graceful cleanup. This is not a single clean smoke aggregate, full 47-variant matrix PASS or qualification. See the [cumulative validation record](../../../../../docs/plugins/change-log.md#durable-bundled-plugin-planning) for the retained evidence and limits.
