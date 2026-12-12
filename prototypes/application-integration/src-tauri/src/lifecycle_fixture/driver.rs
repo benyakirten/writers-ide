@@ -1,5 +1,5 @@
 use super::{
-    native::{self, Bridge, Role},
+    native::{self, Binding, Bridge, Role},
     wire::{self, Event, Operation, Request},
 };
 use crate::plugin_management::{
@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::Ordering,
         mpsc::{Receiver, RecvTimeoutError, SyncSender},
         Arc,
     },
@@ -21,13 +20,13 @@ use tauri::{ipc::Channel, WebviewWindow};
 pub(super) enum Input {
     Start(tauri::AppHandle),
     Request {
-        role: Role,
+        binding: Binding,
         request: Request,
         events: Channel<String>,
         reply: SyncSender<Result<String, String>>,
     },
-    Close(Role, String),
-    Destroyed(Role, String),
+    Close(Binding, String),
+    Destroyed(Binding, String),
     NativeDone(CloseTag),
     HiddenIpcDue(CloseTag),
     Quit,
@@ -228,6 +227,7 @@ pub(super) struct Driver {
     stall_keep_waiting: Option<String>,
     keep_waiting_ordinal: Option<String>,
     keep_waiting_ack: Option<String>,
+    replacement: replacement_driver::State,
     finished: bool,
 }
 impl Driver {
@@ -291,6 +291,7 @@ impl Driver {
             stall_keep_waiting: None,
             keep_waiting_ordinal: None,
             keep_waiting_ack: None,
+            replacement: replacement_driver::State::default(),
             finished: false,
         }
     }
@@ -323,45 +324,70 @@ impl Driver {
         match input {
             Input::Start(app) => {
                 self.app = Some(app.clone());
+                self.register_workspace(&self.owner.clone(), None)?;
                 self.workspace = Some(native::create(
                     &self.bridge,
                     &app,
-                    Role::Workspace,
-                    &id(&self.owner.document),
                     &self.variant,
+                    Binding::new(
+                        Role::Workspace,
+                        id(&self.owner.document),
+                        self.owner.clone(),
+                        0,
+                        None,
+                        "initial-workspace",
+                    ),
                 )?);
             }
             Input::Request {
-                role,
+                binding,
                 request,
                 events,
                 reply,
             } => {
-                let result = self.request(role, request, events);
+                let result = self
+                    .recheck_request(&binding, &request)
+                    .and_then(|()| self.request(binding.role, request, events));
                 // Send the acceptance/result before processing the next native input.
                 let _ = reply.send(result);
             }
-            Input::Close(Role::Workspace, ordinal) => self.close(ordinal, false)?,
-            Input::Close(Role::Status, _) => { /* Status close is synchronously vetoed, never cleanup evidence. */
-            }
-            Input::Destroyed(Role::Workspace, ordinal) => {
-                self.actual_destroyed = Some(ordinal.clone());
-                if self.variant == "l06-destroy" && !self.gate_used {
-                    self.arm_gate(GateKind::Destroyed, GateCompletion::Destroyed(ordinal))?;
-                } else {
-                    self.destroyed(ordinal)?;
+            Input::Close(binding, ordinal) => {
+                if binding.role == Role::Workspace
+                    && binding.owner == self.owner
+                    && (self.ready || !super::replacement::selected(&self.variant))
+                {
+                    self.close(ordinal, false)?;
                 }
             }
-            Input::Destroyed(Role::Status, _) => {
-                if !self.status_destroy_requested {
-                    return Err("status unexpectedly destroyed".into());
+            Input::Destroyed(binding, ordinal) => {
+                if self.replacement_destroyed(&binding, &ordinal)? {
+                    return Ok(());
                 }
-                self.status_destroyed = true;
-                self.graceful(None)?;
+                if binding.role == Role::Workspace && binding.owner == self.owner {
+                    self.actual_destroyed = Some(ordinal.clone());
+                    if self.variant == "l06-destroy" && !self.gate_used {
+                        self.arm_gate(GateKind::Destroyed, GateCompletion::Destroyed(ordinal))?;
+                    } else {
+                        self.destroyed(ordinal)?;
+                    }
+                } else if binding.role == Role::Status
+                    && self.status_document.as_ref() == Some(&binding.document)
+                {
+                    if !self.status_destroy_requested {
+                        return Err("status unexpectedly destroyed".into());
+                    }
+                    self.status_destroyed = true;
+                    self.graceful(None)?;
+                }
             }
             Input::NativeDone(tag) => {
+                if tag.owner != self.owner || self.tag.as_ref() != Some(&tag) {
+                    return Err("foreign native completion".into());
+                }
                 self.native_joined = Some(self.note("native-observation", "native-sentinel-joined", "owned asynchronous sentinel task joined; completion delivery may still be held")?);
-                if self.variant == "l06-native" && !self.gate_used {
+                if self.replacement_native_gate() {
+                    self.hold_replacement_barrier(GateKind::Native, tag)?;
+                } else if self.variant == "l06-native" && !self.gate_used {
                     self.arm_gate(GateKind::Native, GateCompletion::Native(tag))?;
                 } else {
                     self.native_done(tag)?;
@@ -411,7 +437,9 @@ impl Driver {
     fn assertion(&self, name: &str, evidence: Vec<String>) -> Result<(), String> {
         let mut recorder = self.bridge.evidence.lock().unwrap();
         if !super::required_assertions(&self.variant).contains(&name)
-            && (self.variant == "l02-lost-reply" || hidden_variant(&self.variant))
+            && (self.variant == "l02-lost-reply"
+                || hidden_variant(&self.variant)
+                || super::replacement::selected(&self.variant))
             && matches!(
                 name,
                 "synchronous-close-veto" | "visible-decision" | "separate-graceful-barriers"
@@ -493,7 +521,8 @@ impl Driver {
             return Ok(());
         }
         self.tag = Some(tag.clone());
-        *self.bridge.attempt.lock().unwrap() = Some(id(&tag.attempt));
+        self.sync_workspace_binding();
+        self.record_close_binding(&tag)?;
         if !quit && !self.has("synchronous-close-veto") {
             self.assertion("synchronous-close-veto", vec![ordinal])?;
         }
@@ -523,7 +552,14 @@ impl Driver {
         let result = self.application_request(role, &request, events);
         match result {
             Ok(kind) => {
-                let encoded = if kind == "close-status" {
+                let encoded = if matches!(kind, "replacement-attached" | "replacement-ready") {
+                    serde_json::to_string(&Event {
+                        kind: kind.into(),
+                        document: request.document.clone(),
+                        attempt: None,
+                        generation: "0".into(),
+                    })
+                } else if kind == "close-status" {
                     let state = self.close_state()?;
                     serde_json::to_string(&wire::StatusReply {
                         event: self.event(role, kind),
@@ -565,6 +601,9 @@ impl Driver {
         request: &Request,
         events: Channel<String>,
     ) -> Result<&'static str, String> {
+        if let Some(kind) = self.replacement_request(role, request, &events)? {
+            return Ok(kind);
+        }
         let generation = wire::decimal(&request.generation)?;
         if let Operation::Attach {} = request.operation {
             if request.attempt.is_some() || generation != 0 && role == Role::Workspace {
@@ -623,7 +662,9 @@ impl Driver {
                     return Err("readiness requires generated text and is one-shot".into());
                 }
                 self.ready = true;
-                self.bridge.arm();
+                if !self.replacement.started {
+                    self.bridge.arm();
+                }
                 self.note(
                     "application-report",
                     "workspace-ready",
@@ -637,7 +678,7 @@ impl Driver {
                         .document_changed(&self.owner, counter(generation)?),
                 )?;
                 self.generation = generation;
-                self.bridge.generation.store(generation, Ordering::SeqCst);
+                self.sync_workspace_binding();
                 let ordinal = self.note("application-report", "generated-text-hash", hash)?;
                 if self.model.phase() == Phase::AwaitingDocumentDecision {
                     self.tag.as_mut().ok_or("decision missing")?.generation = counter(generation)?;
@@ -820,7 +861,9 @@ impl Driver {
                     )?;
                 }
                 let tag = self.tag.clone().ok_or("accepted tag missing")?;
-                if self.variant == "l06-front" && !self.gate_used {
+                if self.replacement_frontend_gate() {
+                    self.hold_replacement_barrier(GateKind::Frontend, tag)?;
+                } else if self.variant == "l06-front" && !self.gate_used {
                     self.arm_gate(GateKind::Frontend, GateCompletion::Frontend(tag))?;
                 } else {
                     let effects = protocol(
@@ -1098,6 +1141,9 @@ impl Driver {
                 if hidden_variant(&self.variant) {
                     self.release_hidden()?;
                 }
+                if super::replacement::selected(&self.variant) {
+                    self.resume_replacement_graceful()?;
+                }
                 Ok("ready")
             }
             Operation::OperatorSwitchedApplication {} => {
@@ -1340,13 +1386,27 @@ impl Driver {
                     self.status = Some(native::create(
                         &self.bridge,
                         app,
-                        Role::Status,
-                        &document,
                         &self.variant,
+                        Binding::new(
+                            Role::Status,
+                            document,
+                            self.owner.clone(),
+                            self.generation,
+                            self.tag.as_ref().map(|tag| id(&tag.attempt)),
+                            "status",
+                        ),
                     )?);
                 }
+                effect @ (Effect::ReplacementReady { .. }
+                | Effect::CreateReplacement { .. }
+                | Effect::AdmitReplacement { .. }
+                | Effect::ShowReplacement { .. }) => self.replacement_effect(effect)?,
                 Effect::EnterIdle { .. } => self.graceful(None)?,
                 Effect::Exit { permit } => {
+                    if self.variant == "l09-before-create" {
+                        self.replacement_exit(permit)?;
+                        continue;
+                    }
                     if !self.model.consume_exit_permit(&permit) {
                         return Err("model exit permit refused".into());
                     }
@@ -1409,6 +1469,7 @@ impl Driver {
         if self.app.is_none() {
             return Ok(());
         }
+        self.replacement_tick()?;
         let effects = self.model.tick();
         self.effects(effects)?;
         if let Some(gate) = self.gate.take() {
@@ -1471,6 +1532,9 @@ impl Driver {
         self.finish("expected-incomplete", 2)
     }
     fn graceful(&mut self, _permit: Option<ExitPermit>) -> Result<(), String> {
+        if super::replacement::selected(&self.variant) {
+            return self.replacement_graceful();
+        }
         if self.model.owner().is_some() {
             return Err("model still owns workspace".into());
         }
@@ -1559,8 +1623,8 @@ impl Driver {
         self.finish("graceful", 0)
     }
     fn finish(&mut self, disposition: &'static str, code: i32) -> Result<(), String> {
-        let attempt = self.bridge.attempt.lock().unwrap().clone();
-        let generation = self.bridge.generation.load(Ordering::SeqCst);
+        let attempt = self.tag.as_ref().map(|tag| id(&tag.attempt));
+        let generation = self.generation;
         self.bridge.evidence.lock().unwrap().finish_terminal(
             &self.bridge.owned,
             disposition,
@@ -1597,3 +1661,6 @@ impl Driver {
         }
     }
 }
+
+#[path = "replacement_driver.rs"]
+mod replacement_driver;

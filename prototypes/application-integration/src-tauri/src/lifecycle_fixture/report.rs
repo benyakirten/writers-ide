@@ -52,6 +52,9 @@ pub struct Recorder {
 }
 pub type Evidence = Arc<Mutex<Recorder>>;
 pub fn required_assertions(variant: &str) -> &'static [&'static str] {
+    if super::replacement::selected(variant) {
+        return super::replacement::required(variant);
+    }
     match variant {
         "l01-cancel" | "l01-window-control" => &[
             "synchronous-close-veto",
@@ -222,7 +225,15 @@ impl Recorder {
                     .expect("checked ordinal")
             })
             .collect();
-        super::assertions::validate(&self.report.variant, name, &entries)?;
+        if super::replacement::selected(&self.report.variant) {
+            super::replacement_assertions::validate_assertion(
+                &self.report.variant,
+                name,
+                &entries,
+            )?;
+        } else {
+            super::assertions::validate(&self.report.variant, name, &entries)?;
+        }
         let assertion = self
             .report
             .assertions
@@ -237,7 +248,11 @@ impl Recorder {
         Ok(())
     }
     pub fn prove_case(&mut self) -> Result<(), String> {
-        let proofs = super::assertions::case_proofs(&self.report.variant, &self.report.trace)?;
+        let proofs = if super::replacement::selected(&self.report.variant) {
+            super::replacement_assertions::case_proofs(&self.report.variant, &self.report.trace)?
+        } else {
+            super::assertions::case_proofs(&self.report.variant, &self.report.trace)?
+        };
         for (name, evidence) in proofs {
             if !self.has(name) {
                 self.assert(name, evidence)?;
@@ -296,7 +311,16 @@ impl Recorder {
                 return Err("termination disposition not predefined for variant".into());
             }
         }
-        if error.is_none() && disposition == "graceful" {
+        if error.is_none() && !super::replacement::selected(&self.report.variant) {
+            super::replacement_assertions::reject_additions(&self.report.trace)?;
+        }
+        if error.is_none() && super::replacement::selected(&self.report.variant) {
+            super::replacement_assertions::validate_case(&self.report.variant, &self.report.trace)?;
+        }
+        if error.is_none()
+            && disposition == "graceful"
+            && !super::replacement::selected(&self.report.variant)
+        {
             super::assertions::validate_case(&self.report.variant, &self.report.trace)?;
         }
         let complete = self

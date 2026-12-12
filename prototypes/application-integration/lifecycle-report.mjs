@@ -582,9 +582,21 @@ export function validateLifecycleReport(raw, { variant, runId, expectedHashes, s
 			'Unknown or duplicate assertion',
 		);
 		names.add(assertion.name);
-		validateProof(assertion, report.trace, report.variant);
+		if (!REPLACEMENT_IDS.includes(report.variant)) {
+			validateProof(assertion, report.trace, report.variant);
+		}
 	}
-	validateLifecycleSemantics(report, graceful);
+	if (REPLACEMENT_IDS.includes(report.variant)) {
+		validateReplacementSemantics(report, graceful);
+	} else {
+		check(
+			!report.trace.some(
+				(entry) => REPLACEMENT_KINDS.has(entry.kind) || entry.kind.startsWith('replacement-'),
+			),
+			'Replacement evidence in original variant',
+		);
+		validateLifecycleSemantics(report, graceful);
+	}
 	return report;
 }
 function validateLifecycleSemantics(report, graceful) {
@@ -1200,6 +1212,743 @@ function validateHeldBarrier(report, accepted, permit) {
 		);
 		before(released, delivered);
 		before(delivered, permit);
+	}
+}
+
+export const REPLACEMENT_IDS = Object.freeze([
+	'l06-old-incarnation-replay',
+	'l07-completion-loss',
+	'l07-destroy-during-create',
+	'l08-reopen-frontend',
+	'l08-reopen-native',
+	'l09-before-create',
+]);
+export const REPLACEMENT_DETAILS = Object.freeze({
+	'replacement-build-returned-hidden': 'native build returned; replacement visibility false',
+	'replacement-created-delivered': 'actual creation success delivered to shared model',
+	'replacement-ready-observed': 'inert replacement page reports attached sink ready',
+	'replacement-admitted': 'shared model admitted exact hidden replacement; no starts granted',
+	'replacement-show-requested': 'native Show requested after exact admission',
+	'replacement-visible': 'native replacement visibility true after Show',
+	'replacement-shown-delivered': 'actual Show success delivered; replacement is current',
+	'replacement-start-granted':
+		'one initialization grant after Show and predecessor status destruction',
+	'status-readonly': 'predecessor released; status controls revoked without retargeting',
+	'fixture-reopen-injected': 'fixed native Reopen stimulus; not an OS route',
+	'reopen-coalesced': 'one retained Reopen; held barrier still blocks replacement',
+	'fixture-quit-injected': 'fixed native Quit before replacement registration; not an OS route',
+	'model-exit-permit-issued': 'shared model issued graceful exit permit after fixture Quit',
+	'model-exit-permit-consumed':
+		'exact shared-model exit permit consumed once after status retirement',
+	'creation-delivery-withheld': 'actual hidden build retained; Created completion not delivered',
+	'replacement-ownership-retained':
+		'uncertain or incomplete creation retained; no admission, Show or starts',
+	'old-destruction-rejected': 'retired owner refused; current visible workspace unchanged',
+});
+export const REPLACEMENT_BASE_DETAILS = Object.freeze({
+	destroyed: 'exact pre-registered native label',
+	'destroy-requested': 'request only; completion is not destruction',
+	'status-requested': 'shared model effect; native scheduler or failure transition',
+	'status-ready': 'independent document ready',
+	'status-destroy-requested': 'workspace released; await separate status Destroyed callback',
+	'status-destroy-request-returned': 'request result only; not actual status destruction',
+});
+export const EXTRA_REOPEN_DETAIL = 'fixed Reopen after withheld creation; no new candidate allowed';
+export const REPLACEMENT_PROOF_KINDS = Object.freeze({
+	'replay-labelled-as-injection': ['old-destruction-replayed'],
+	'old-destroy-cannot-release-current-owner': ['old-destruction-rejected'],
+	'registered-before-create': ['workspace-registered', 'replacement-build-returned-hidden'],
+	'real-hidden-window-built': ['replacement-build-returned-hidden'],
+	'creation-delivery-suppressed': ['creation-delivery-withheld'],
+	'uncertain-ownership-retained': ['replacement-ownership-retained'],
+	'no-replacement-or-admission': ['replacement-ownership-retained'],
+	'exact-destruction-during-create-retained': ['destroyed', 'replacement-ownership-retained'],
+	'native-reopen-during-frontend-barrier': [
+		'replacement-gate-held',
+		'fixture-reopen-injected',
+		'replacement-gate-released',
+	],
+	'native-reopen-during-native-barrier': [
+		'replacement-gate-held',
+		'fixture-reopen-injected',
+		'replacement-gate-released',
+	],
+	'one-pending-reopen': ['reopen-coalesced'],
+	'immediate-status': ['fixture-reopen-injected', 'status-requested', 'status-ready'],
+	'no-overlapping-workspace': ['destroyed', 'workspace-registered'],
+	'replacement-after-all-barriers': [
+		'provider-complete',
+		'native-sentinel-complete',
+		'destroyed',
+		'replacement-start-granted',
+	],
+	'explicit-before-create-barrier': ['replacement-gate-held', 'fixture-quit-injected'],
+	'native-quit-wins': [
+		'fixture-quit-injected',
+		'model-exit-permit-issued',
+		'model-exit-permit-consumed',
+	],
+	'no-managed-start': ['model-exit-permit-consumed'],
+});
+const REPLACEMENT_KINDS = new Set([
+	...Object.keys(REPLACEMENT_DETAILS),
+	'workspace-registered',
+	'workspace-close-bound',
+	'replacement-gate-held',
+	'replacement-gate-released',
+	'old-destruction-replayed',
+]);
+
+function validateReplacementSemantics(report, graceful) {
+	const trace = report.trace;
+	const before = (left, right) =>
+		check(
+			left && right && BigInt(left.sequence) < BigInt(right.sequence),
+			'Replacement evidence reordered',
+		);
+	function records(kind, document) {
+		return trace.filter(
+			(entry) => entry.kind === kind && (document === undefined || entry.document === document),
+		);
+	}
+	function one(kind, origin, document) {
+		const entries = records(kind, document);
+		check(entries.length === 1, `Missing or duplicate replacement ${kind}`);
+		check(entries[0].origin === origin, `Wrong replacement ${kind} origin`);
+		return entries[0];
+	}
+	function absent(kinds, document) {
+		for (const kind of kinds) {
+			check(records(kind, document).length === 0, `Unexpected replacement ${kind}`);
+		}
+	}
+	function canonical(entry, keys) {
+		const value = parseStrictJson(entry.detail);
+		fields(value, keys);
+		const ordered = Object.fromEntries(keys.map((key) => [key, value[key]]));
+		check(entry.detail === JSON.stringify(ordered), 'Noncanonical structured replacement detail');
+		return value;
+	}
+	function binding(entry) {
+		const value = canonical(entry, [
+			'service',
+			'document',
+			'request',
+			'attempt',
+			'fence',
+			'generation',
+		]);
+		for (const key of ['service', 'document', 'request', 'attempt', 'fence']) {
+			check(typeof value[key] === 'string' && hex32.test(value[key]), 'Invalid close identity');
+		}
+		const identities = ['service', 'document', 'request', 'attempt', 'fence'].map(
+			(key) => value[key],
+		);
+		const uniqueIdentities = new Set(identities);
+		check(uniqueIdentities.size === identities.length, 'Close identities reused across roles');
+		counter(value.generation);
+		check(BigInt(value.generation) <= 9223372036854775807n, 'Replacement counter exceeds i64');
+		check(
+			value.document === entry.document &&
+				value.attempt === entry.attempt &&
+				value.generation === entry.generation,
+			'Close detail disagrees with trace tuple',
+		);
+		return value;
+	}
+	const quit = report.variant === 'l09-before-create';
+	const negative = report.variant.startsWith('l07-');
+	const replay = report.variant === 'l06-old-incarnation-replay';
+	const nativeGate = report.variant === 'l08-reopen-native';
+	const registrations = records('workspace-registered');
+	check(registrations.length === (quit ? 1 : 2), 'Wrong workspace lifetime count');
+	const workspaces = registrations.map((entry) => entry.document);
+	const uniqueWorkspaces = new Set(workspaces);
+	check(uniqueWorkspaces.size === workspaces.length, 'Workspace document reused');
+	const predecessor = workspaces[0];
+	const child = workspaces[1];
+	const services = [];
+	const closeBindings = [];
+	for (const [index, registration] of registrations.entries()) {
+		check(
+			registration.origin === 'native-observation' &&
+				registration.generation === '0' &&
+				registration.attempt === null,
+			'Invalid workspace registration tuple',
+		);
+		const detail = canonical(registration, ['service', 'predecessor']);
+		check(
+			typeof detail.service === 'string' &&
+				hex32.test(detail.service) &&
+				!services.includes(detail.service),
+			'Invalid or reused workspace service',
+		);
+		services.push(detail.service);
+		if (index === 0) {
+			check(detail.predecessor === null, 'Initial workspace has predecessor');
+		} else {
+			check(
+				JSON.stringify(detail.predecessor) === JSON.stringify(closeBindings[0]),
+				'Wrong replacement lineage',
+			);
+			const predecessorIds = ['service', 'document', 'request', 'attempt', 'fence'].map(
+				(key) => closeBindings[0][key],
+			);
+			check(
+				!predecessorIds.includes(detail.service) && !predecessorIds.includes(registration.document),
+				'Replacement identity reused from predecessor',
+			);
+		}
+		const closed = index === 0 || !negative;
+		if (closed) {
+			const close = one('workspace-close-bound', 'native-observation', registration.document);
+			const value = binding(close);
+			check(
+				value.service === detail.service && value.generation === '1',
+				'Close belongs to wrong service or generation',
+			);
+			if (index > 0) {
+				const predecessorIds = ['service', 'document', 'request', 'attempt', 'fence'].map(
+					(key) => closeBindings[0][key],
+				);
+				for (const key of ['service', 'document', 'request', 'attempt', 'fence']) {
+					check(!predecessorIds.includes(value[key]), 'Reused predecessor close identity');
+				}
+			}
+			closeBindings.push(value);
+		}
+	}
+	check(
+		records('workspace-close-bound').length === closeBindings.length,
+		'Unregistered close binding',
+	);
+	const statusReservations = records('creation-reserved').filter(
+		(entry) => entry.detail === 'status',
+	);
+	check(
+		statusReservations.length >= 1 && statusReservations.length <= 2,
+		'Wrong status lifetime count',
+	);
+	const statuses = statusReservations.map((entry) => entry.document);
+	const documents = [...workspaces, ...statuses];
+	const uniqueDocuments = new Set(documents);
+	check(uniqueDocuments.size === documents.length, 'Native document or label reused');
+	for (const entry of trace) {
+		check(documents.includes(entry.document), 'Unregistered replacement evidence document');
+		for (const key of ['sequence', 'elapsedMs', 'generation']) {
+			check(BigInt(entry[key]) <= 9223372036854775807n, 'Replacement counter exceeds i64');
+		}
+		if (REPLACEMENT_BASE_DETAILS[entry.kind]) {
+			check(
+				entry.detail === REPLACEMENT_BASE_DETAILS[entry.kind],
+				'Wrong native lifetime evidence detail',
+			);
+		}
+		if (entry.kind.startsWith('replacement-')) {
+			check(REPLACEMENT_KINDS.has(entry.kind), 'Unknown replacement record');
+		}
+		if (REPLACEMENT_DETAILS[entry.kind]) {
+			const extra =
+				report.variant === 'l07-completion-loss' &&
+				entry.kind === 'fixture-reopen-injected' &&
+				entry.detail === EXTRA_REOPEN_DETAIL;
+			check(
+				extra || entry.detail === REPLACEMENT_DETAILS[entry.kind],
+				'Wrong fixed replacement detail',
+			);
+			const origin = [
+				'fixture-reopen-injected',
+				'fixture-quit-injected',
+				'creation-delivery-withheld',
+			].includes(entry.kind)
+				? 'fixture-failpoint'
+				: entry.kind === 'replacement-ready-observed'
+					? 'application-report'
+					: 'native-observation';
+			check(entry.origin === origin, 'Wrong fixed replacement origin');
+		}
+	}
+	const childKinds = Object.keys(REPLACEMENT_DETAILS).filter(
+		(kind) =>
+			kind.startsWith('replacement-') ||
+			kind === 'creation-delivery-withheld' ||
+			kind === 'old-destruction-rejected',
+	);
+	for (const kind of childKinds) {
+		const entries = records(kind);
+		check(
+			entries.length <= 1 &&
+				entries.every(
+					(entry) => entry.document === child && entry.generation === '0' && entry.attempt === null,
+				),
+			'Foreign, stale or duplicate replacement phase',
+		);
+	}
+	check(records('status-readonly').length === 1, 'Duplicate read-only transition');
+	const workspaceKinds = [
+		'workspace-ready',
+		'generated-text-hash',
+		'workspace-close-bound',
+		'close-veto',
+		'visible-decision',
+		'accepted-fenced-generation',
+		'hidden',
+		'consumer-complete',
+		'provider-complete',
+		'native-sentinel-started',
+		'native-sentinel-joined',
+		'native-sentinel-complete',
+		'destroy-requested',
+		'destroy-request-returned',
+		'destroyed-delivered',
+		'status-requested',
+	];
+	const statusKinds = [
+		'status-ready',
+		'status-destroy-requested',
+		'status-destroy-request-returned',
+		'status-readonly',
+	];
+	for (const entry of trace) {
+		if (workspaceKinds.includes(entry.kind)) {
+			check(workspaces.includes(entry.document), 'Workspace proof attributed to status');
+		}
+		if (statusKinds.includes(entry.kind)) {
+			check(statuses.includes(entry.document), 'Status proof attributed to workspace');
+		}
+	}
+	// Count reserved windows, not just visible windows. Destruction releases only its exact label.
+	const live = new Set();
+	for (const entry of trace) {
+		if (entry.kind === 'creation-reserved') {
+			check(
+				entry.origin === 'native-observation' && !live.has(entry.document),
+				'Duplicate native reservation',
+			);
+			live.add(entry.document);
+			const liveWorkspaces = workspaces.filter((document) => live.has(document));
+			const liveStatuses = statuses.filter((document) => live.has(document));
+			check(
+				live.size <= 2 && liveWorkspaces.length <= 1 && liveStatuses.length <= 1,
+				'Overlapping native lifetimes',
+			);
+		}
+		if (entry.kind === 'destroyed') {
+			check(
+				entry.origin === 'native-hook' && live.has(entry.document),
+				'Foreign or duplicate native destruction',
+			);
+			live.delete(entry.document);
+		}
+	}
+	const closedWorkspaces = negative || quit ? [predecessor] : workspaces;
+	const chains = new Map();
+	for (const document of closedWorkspaces) {
+		const registration = registrations[workspaces.indexOf(document)];
+		const close = one('workspace-close-bound', 'native-observation', document);
+		const reserved = one('creation-reserved', 'native-observation', document);
+		check(reserved.detail === 'workspace', 'Wrong workspace reservation role');
+		before(registration, reserved);
+		const changed = one('generated-text-hash', 'application-report', document);
+		check(
+			changed.generation === '1' && changed.attempt === null && hex64.test(changed.detail),
+			'Missing fresh generation-one Changed',
+		);
+		const ready = one('workspace-ready', 'application-report', document);
+		sameBinding([changed, ready]);
+		before(changed, ready);
+		const veto = one('close-veto', 'native-hook', document);
+		sameBinding([ready, veto]);
+		const decision = one('visible-decision', 'native-observation', document);
+		const accepted = one('accepted-fenced-generation', 'application-report', document);
+		before(ready, veto);
+		before(veto, close);
+		before(close, decision);
+		before(decision, accepted);
+		sameBinding([close, decision, accepted]);
+		const kinds = [
+			['hidden', 'native-observation'],
+			['consumer-complete', 'application-report'],
+			['provider-complete', 'application-report'],
+			['native-sentinel-started', 'native-observation'],
+			['native-sentinel-joined', 'native-observation'],
+			['native-sentinel-complete', 'native-observation'],
+			['destroy-requested', 'native-observation'],
+		];
+		let previous = accepted;
+		for (const [kind, origin] of kinds) {
+			const entry = one(kind, origin, document);
+			sameBinding([accepted, entry]);
+			before(previous, entry);
+			previous = entry;
+		}
+		const hidden = one('hidden', 'native-observation', document);
+		check(BigInt(hidden.elapsedMs) - BigInt(accepted.elapsedMs) <= 5000n, 'Late native hide');
+		const returned = one('destroy-request-returned', 'native-observation', document);
+		const destroyed = one('destroyed', 'native-hook', document);
+		const delivered = one('destroyed-delivered', 'native-observation', document);
+		sameBinding([accepted, returned, destroyed, delivered]);
+		check(
+			returned.detail === 'success is request result only',
+			'Destroy return is not actual cleanup',
+		);
+		before(previous, returned);
+		before(previous, destroyed);
+		before(destroyed, delivered);
+		chains.set(document, { ready, accepted, hidden, destroyed, delivered });
+	}
+	const initial = chains.get(predecessor);
+	check(
+		BigInt(initial.ready.elapsedMs) <= BigInt(LIMITS.setup) &&
+			BigInt(trace.at(-1).elapsedMs) - BigInt(initial.ready.elapsedMs) <= BigInt(LIMITS.armed),
+		'Replacement setup or armed deadline exceeded',
+	);
+	const initialReturned = one('creation-returned', 'native-observation', predecessor);
+	const initialVisible = one('visible', 'native-observation', predecessor);
+	check(
+		initialReturned.detail === 'workspace' && initialVisible.detail === 'workspace',
+		'Wrong initial workspace role',
+	);
+	before(one('creation-reserved', 'native-observation', predecessor), initialReturned);
+	before(initialReturned, initialVisible);
+	before(initialVisible, one('generated-text-hash', 'application-report', predecessor));
+	sameBinding([
+		registrations[0],
+		one('creation-reserved', 'native-observation', predecessor),
+		initialReturned,
+		initialVisible,
+	]);
+	const requests = records('status-requested');
+	check(requests.length === statuses.length, 'Unbound or duplicate status request');
+	for (const [index, reservation] of statusReservations.entries()) {
+		const owner = index === 0 ? predecessor : child;
+		check(chains.has(owner), 'Status bound to unclosed workspace');
+		const accepted = chains.get(owner).accepted;
+		const request = one('status-requested', 'native-observation', owner);
+		sameBinding([accepted, request]);
+		before(accepted, request);
+		if (index > 0) {
+			check(
+				BigInt(request.elapsedMs) - BigInt(accepted.elapsedMs) >= 5000n,
+				'Child status requested before threshold without failure or Reopen',
+			);
+		}
+		const document = reservation.document;
+		const returned = one('creation-returned', 'native-observation', document);
+		const visible = one('visible', 'native-observation', document);
+		const ready = one('status-ready', 'application-report', document);
+		for (const entry of records('status-ready', document).concat(
+			records('creation-reserved', document),
+			records('creation-returned', document),
+			records('visible', document),
+		)) {
+			sameBinding([accepted, entry], { document: false });
+		}
+		check(returned.detail === 'status' && visible.detail === 'status', 'Wrong status role');
+		before(request, reservation);
+		before(reservation, returned);
+		before(returned, visible);
+		before(visible, ready);
+		check(BigInt(visible.elapsedMs) - BigInt(request.elapsedMs) <= 5000n, 'Late status visibility');
+		if (graceful) {
+			const destroy = one('status-destroy-requested', 'native-observation', document);
+			const result = one('status-destroy-request-returned', 'native-observation', document);
+			const destroyed = one('destroyed', 'native-hook', document);
+			sameBinding([reservation, destroy, result, destroyed]);
+			before(ready, destroy);
+			before(destroy, result);
+			before(destroy, destroyed);
+		} else {
+			absent(
+				['status-destroy-requested', 'status-destroy-request-returned', 'destroyed'],
+				document,
+			);
+		}
+	}
+	const status = statuses[0];
+	const readonly = one('status-readonly', 'native-observation', status);
+	sameBinding([initial.accepted, readonly], { document: false });
+	before(initial.delivered, readonly);
+	for (const kind of ['keep-waiting', 'keep-waiting-observed']) {
+		for (const entry of records(kind)) {
+			check(
+				entry.document === status && entry.origin === 'application-report',
+				'Foreign status control report',
+			);
+			sameBinding([initial.accepted, entry], { document: false });
+			before(one('status-ready', 'application-report', status), entry);
+			before(entry, readonly);
+		}
+	}
+	const held = records('replacement-gate-held');
+	const released = records('replacement-gate-released');
+	check(
+		held.length === (quit || negative ? 2 : 1) && released.length === (negative ? 1 : held.length),
+		'Wrong replacement gate count',
+	);
+	const gateName = nativeGate ? 'predecessor-native' : 'predecessor-frontend';
+	function gate(entry, name, reference) {
+		check(
+			entry.origin === 'fixture-failpoint' && entry.detail === name,
+			'Wrong native replacement gate',
+		);
+		sameBinding([reference, entry]);
+	}
+	gate(held[0], gateName, initial.accepted);
+	gate(released[0], gateName, initial.accepted);
+	const barrier = one(
+		nativeGate ? 'native-sentinel-joined' : 'provider-complete',
+		nativeGate ? 'native-observation' : 'application-report',
+		predecessor,
+	);
+	before(barrier, held[0]);
+	const injections = records('fixture-reopen-injected');
+	const initialReopens = injections.filter(
+		(entry) => entry.detail === REPLACEMENT_DETAILS['fixture-reopen-injected'],
+	);
+	check(
+		initialReopens.length === 3 &&
+			injections.length === (report.variant === 'l07-completion-loss' ? 4 : 3),
+		'Wrong fixed Reopen count',
+	);
+	let last = held[0];
+	for (const entry of initialReopens) {
+		sameBinding([initial.accepted, entry]);
+		before(last, entry);
+		last = entry;
+	}
+	const coalesced = one('reopen-coalesced', 'native-observation', predecessor);
+	sameBinding([initial.accepted, coalesced]);
+	before(last, coalesced);
+	before(initialReopens[0], one('status-requested', 'native-observation', predecessor));
+	check(
+		BigInt(one('status-requested', 'native-observation', predecessor).elapsedMs) -
+			BigInt(initialReopens[0].elapsedMs) <=
+			BigInt(LIMITS.tick),
+		'Reopen status not immediate',
+	);
+	before(coalesced, one('status-ready', 'application-report', status));
+	before(one('status-ready', 'application-report', status), released[0]);
+	before(
+		released[0],
+		one(
+			nativeGate ? 'native-sentinel-complete' : 'native-sentinel-started',
+			'native-observation',
+			predecessor,
+		),
+	);
+	if (quit) {
+		gate(held[1], 'before-replacement-registration', initial.accepted);
+		gate(released[1], 'before-replacement-registration', initial.accepted);
+		before(readonly, held[1]);
+		const injected = one('fixture-quit-injected', 'fixture-failpoint', predecessor);
+		const issued = one('model-exit-permit-issued', 'native-observation', predecessor);
+		const consumed = one('model-exit-permit-consumed', 'native-observation', predecessor);
+		sameBinding([initial.accepted, injected, issued, consumed]);
+		before(held[1], injected);
+		before(injected, issued);
+		before(injected, released[1]);
+		before(released[1], one('status-destroy-requested', 'native-observation', status));
+		before(issued, one('status-destroy-requested', 'native-observation', status));
+		before(one('destroyed', 'native-hook', status), consumed);
+		absent(Object.keys(REPLACEMENT_DETAILS).filter((kind) => kind.startsWith('replacement-')));
+	} else {
+		before(readonly, registrations[1]);
+		const reserved = one('creation-reserved', 'native-observation', child);
+		before(registrations[1], reserved);
+		const build = one('replacement-build-returned-hidden', 'native-observation', child);
+		before(reserved, build);
+		sameBinding([registrations[1], reserved, build]);
+		one('creation-returned', 'native-observation', child);
+		for (const kind of ['creation-returned', 'visible']) {
+			const entries = records(kind, child);
+			check(entries.length <= 1, 'Duplicate replacement native creation');
+			if (entries.length === 1) {
+				const entry = entries[0];
+				check(
+					entry.origin === 'native-observation' && entry.detail === 'workspace',
+					'Wrong replacement native role',
+				);
+				sameBinding([build, entry]);
+				before(reserved, entry);
+				if (kind === 'creation-returned') {
+					before(entry, build);
+				} else {
+					before(one('replacement-show-requested', 'native-observation', child), entry);
+				}
+			}
+		}
+		const childRecords = trace.filter((entry) => entry.document === child);
+		for (const entry of childRecords) {
+			if (REPLACEMENT_KINDS.has(entry.kind) && entry.kind !== 'workspace-close-bound') {
+				check(
+					entry.generation === '0' && entry.attempt === null,
+					'Replacement phase has stale tuple',
+				);
+			}
+		}
+		if (negative) {
+			gate(held[1], 'replacement-creation-delivery', build);
+			const withheld = one('creation-delivery-withheld', 'fixture-failpoint', child);
+			before(build, held[1]);
+			before(held[1], withheld);
+			const retained = one('replacement-ownership-retained', 'native-observation', child);
+			before(withheld, retained);
+			absent(
+				[
+					'workspace-close-bound',
+					'workspace-ready',
+					'generated-text-hash',
+					'accepted-fenced-generation',
+					'visible-decision',
+					'hidden',
+					'consumer-complete',
+					'provider-complete',
+					'native-sentinel-started',
+					'native-sentinel-joined',
+					'native-sentinel-complete',
+					'replacement-created-delivered',
+					'replacement-admitted',
+					'replacement-show-requested',
+					'replacement-visible',
+					'replacement-shown-delivered',
+					'replacement-start-granted',
+					'visible',
+				],
+				child,
+			);
+			if (report.variant === 'l07-completion-loss') {
+				const extra = injections.find((entry) => entry.detail === EXTRA_REOPEN_DETAIL);
+				sameBinding([initial.accepted, extra]);
+				before(withheld, extra);
+				before(extra, retained);
+				absent(
+					['destroy-requested', 'destroy-request-returned', 'destroyed', 'destroyed-delivered'],
+					child,
+				);
+			} else {
+				const request = one('destroy-requested', 'native-observation', child);
+				const returned = one('destroy-request-returned', 'native-observation', child);
+				const destroyed = one('destroyed', 'native-hook', child);
+				absent(['destroyed-delivered'], child);
+				sameBinding([build, request, returned, destroyed]);
+				check(
+					returned.detail === 'success is request result only',
+					'Candidate destroy return lacks success',
+				);
+				before(withheld, request);
+				before(request, returned);
+				before(request, destroyed);
+				before(destroyed, retained);
+				before(returned, retained);
+			}
+		} else {
+			const created = one('replacement-created-delivered', 'native-observation', child);
+			const ready = one('replacement-ready-observed', 'application-report', child);
+			const admitted = one('replacement-admitted', 'native-observation', child);
+			const show = one('replacement-show-requested', 'native-observation', child);
+			const visible = one('replacement-visible', 'native-observation', child);
+			const shown = one('replacement-shown-delivered', 'native-observation', child);
+			const start = one('replacement-start-granted', 'native-observation', child);
+			before(build, created);
+			before(reserved, ready);
+			before(created, admitted);
+			before(ready, admitted);
+			before(admitted, show);
+			before(show, visible);
+			before(visible, shown);
+			before(shown, one('status-destroy-requested', 'native-observation', status));
+			before(one('destroyed', 'native-hook', status), start);
+			before(start, one('generated-text-hash', 'application-report', child));
+			if (replay) {
+				const injected = one('old-destruction-replayed', 'fixture-failpoint', predecessor);
+				const source = canonical(injected, ['sourceSequence']);
+				counter(source.sourceSequence);
+				check(
+					source.sourceSequence === initial.destroyed.sequence,
+					'Replay source is not predecessor actual Destroyed',
+				);
+				sameBinding([initial.accepted, injected]);
+				const rejected = one('old-destruction-rejected', 'native-observation', child);
+				before(shown, injected);
+				before(injected, rejected);
+				before(rejected, start);
+			}
+		}
+	}
+	if (!replay) {
+		absent(['old-destruction-replayed', 'old-destruction-rejected']);
+	}
+	if (!quit) {
+		absent(['fixture-quit-injected', 'model-exit-permit-issued', 'model-exit-permit-consumed']);
+	}
+	if (!negative) {
+		absent(['creation-delivery-withheld', 'replacement-ownership-retained']);
+	}
+	const terminal = one('test-termination-permit', 'fixture-failpoint');
+	check(terminal === trace.at(-1), 'Evidence after terminal marker');
+	const finalBinding = !negative && !quit ? chains.get(child).accepted : initial.accepted;
+	sameBinding([finalBinding, terminal]);
+	if (graceful) {
+		check(live.size === 0, 'Graceful result retains native windows');
+	}
+	function proofDocument(name, kind) {
+		if (kind === 'status-ready') {
+			return status;
+		}
+		if (kind === 'workspace-registered') {
+			return child;
+		}
+		if (kind === 'destroyed') {
+			return name === 'exact-destruction-during-create-retained' ? child : predecessor;
+		}
+		if (
+			(kind.startsWith('replacement-') && !kind.startsWith('replacement-gate-')) ||
+			kind === 'creation-delivery-withheld' ||
+			kind === 'old-destruction-rejected'
+		) {
+			return child;
+		}
+		return predecessor;
+	}
+	for (const assertion of report.assertions) {
+		fields(assertion, ['name', 'passed', 'evidence']);
+		check(
+			assertion.passed === true &&
+				Array.isArray(assertion.evidence) &&
+				assertion.evidence.length > 0,
+			'Missing replacement assertion evidence',
+		);
+		const sequences = new Set(assertion.evidence);
+		check(sequences.size === assertion.evidence.length, 'Duplicate replacement proof evidence');
+		const required = REPLACEMENT_PROOF_KINDS[assertion.name];
+		check(required, 'Unknown replacement proof');
+		for (const kind of required) {
+			check(
+				trace.some(
+					(entry) =>
+						entry.kind === kind &&
+						entry.document === proofDocument(assertion.name, kind) &&
+						sequences.has(entry.sequence) &&
+						(assertion.name !== 'explicit-before-create-barrier' ||
+							kind !== 'replacement-gate-held' ||
+							entry.detail === 'before-replacement-registration'),
+				),
+				'Replacement proof missing direct source evidence',
+			);
+		}
+		let previousProof = 0n;
+		for (const sequence of assertion.evidence) {
+			counter(sequence);
+			check(BigInt(sequence) > previousProof, 'Reordered replacement proof');
+			previousProof = BigInt(sequence);
+			check(
+				trace.some(
+					(entry) => entry.sequence === sequence && entry.kind !== 'test-termination-permit',
+				),
+				'Replacement proof lacks direct evidence',
+			);
+		}
 	}
 }
 

@@ -15,7 +15,19 @@ export const VARIANTS = Object.freeze([
 	'l06-native',
 	'l06-destroy',
 ]);
+export const REPLACEMENT_VARIANTS = Object.freeze([
+	'l08-reopen-frontend',
+	'l08-reopen-native',
+	'l06-old-incarnation-replay',
+	'l07-completion-loss',
+	'l07-destroy-during-create',
+	'l09-before-create',
+]);
 const eventKinds = new Set([
+	'replacement-attached',
+	'replacement-ready',
+	'replacement-start',
+	'replacement-status',
 	'close-status',
 	'close-recovery-observed',
 	'hidden-ipc-started',
@@ -41,6 +53,7 @@ const eventKinds = new Set([
 	'cleanup-failed',
 ]);
 const operationKinds = new Set([
+	'replacement-ready',
 	'close-status',
 	'close-recovery-observed',
 	'hidden-ipc-start',
@@ -171,6 +184,12 @@ export function parseEvent(raw) {
 	) {
 		requireThat(value.attempt !== null, 'Accepted attempt required');
 	}
+	if (['replacement-attached', 'replacement-ready', 'replacement-start'].includes(value.kind)) {
+		requireThat(value.generation === '0' && value.attempt === null, 'Invalid replacement tuple');
+	}
+	if (value.kind === 'replacement-status') {
+		requireThat(value.attempt !== null, 'Accepted attempt required');
+	}
 	return Object.freeze(value);
 }
 export function encodeRequest(value) {
@@ -204,14 +223,32 @@ export function encodeRequest(value) {
 	) {
 		requireThat(value.attempt !== null, 'Current attempt required');
 	}
+	if (operation.kind === 'replacement-ready') {
+		requireThat(value.generation === '0' && value.attempt === null, 'Invalid replacement tuple');
+	}
 	return boundedText(JSON.stringify(value));
 }
 export function fixtureConfig(value, role) {
-	exactKeys(value, ['document', 'variant', 'role', 'automatic']);
+	const replacement = REPLACEMENT_VARIANTS.includes(value?.variant);
+	const keys = ['document', 'variant', 'role', 'automatic'];
+	if (replacement) {
+		keys.push('bootstrap');
+	}
+	exactKeys(value, keys);
+	if (replacement) {
+		requireThat(
+			role === 'status'
+				? value.bootstrap === 'status'
+				: ['initial-workspace', 'replacement-workspace'].includes(value.bootstrap),
+			'Invalid bootstrap purpose',
+		);
+	}
 	requireThat(Object.isFrozen(value), 'Frozen native configuration required');
 	requireThat(role === 'workspace' || role === 'status', 'Unknown page role');
 	requireThat(
-		hex(value.document, 32) && value.role === role && VARIANTS.includes(value.variant),
+		hex(value.document, 32) &&
+			value.role === role &&
+			(replacement || VARIANTS.includes(value.variant)),
 		'Invalid native configuration',
 	);
 	const automatic = !['l01-window-control', 'l05-stall', 'l04-other-application'].includes(
@@ -228,9 +265,13 @@ export function createTransport({ config, invoke, Channel, onEvent, onError }) {
 			const event = parseEvent(raw);
 			if (event.document !== config.document) {
 				requireThat(
-					!['hidden-ipc-complete', 'hidden-check-released', 'hidden-probes-ready'].includes(
-						event.kind,
-					),
+					![
+						'replacement-start',
+						'replacement-status',
+						'hidden-ipc-complete',
+						'hidden-check-released',
+						'hidden-probes-ready',
+					].includes(event.kind),
 					'Hidden continuation document mismatch',
 				);
 				return;

@@ -16,6 +16,7 @@ pub struct Request {
 pub enum Operation {
     Attach {},
     Ready {},
+    ReplacementReady {},
     Changed { hash: String, sentinel: String },
     Close {},
     Accept { fenced: bool },

@@ -1,4 +1,10 @@
-import { boundedText, fixtureConfig, generation, requireThat } from './lifecycle-transport.mjs';
+import {
+	boundedText,
+	fixtureConfig,
+	generation,
+	requireThat,
+	REPLACEMENT_VARIANTS,
+} from './lifecycle-transport.mjs';
 
 export async function hashText(text) {
 	const bytes = new TextEncoder().encode(boundedText(text));
@@ -59,6 +65,12 @@ export class LifecycleModel {
 		this.provider = provider;
 		this.now = now;
 		this.delay = delay;
+		this.replacement = config.bootstrap === 'replacement-workspace';
+		this.replacementReadyStage = null;
+		this.replacementStart = false;
+		this.initializationTask = null;
+		this.initialized = false;
+		this.statusReadOnly = false;
 		this.recoveryStage = null;
 		this.hiddenProgress = null;
 		this.generation = '0';
@@ -101,9 +113,11 @@ export class LifecycleModel {
 		return reply;
 	}
 	async start(text) {
+		this.initialText = text;
 		const attached = await this.send({ kind: 'attach' }, { generation: '0', attempt: null });
 		requireThat(
-			attached.kind === 'attached' && attached.document === this.config.document,
+			attached.kind === (this.replacement ? 'replacement-attached' : 'attached') &&
+				attached.document === this.config.document,
 			'Invalid attachment reply',
 		);
 		generation(attached.generation);
@@ -112,12 +126,43 @@ export class LifecycleModel {
 				attached.generation === '0' && attached.attempt === null,
 				'Invalid workspace attachment',
 			);
-			await this.edit(text);
+			if (this.replacement) {
+				this.replacementReadyStage = 'pending';
+				try {
+					await this.call('replacement-ready');
+					this.replacementReadyStage = 'succeeded';
+				} catch (error) {
+					this.replacementReadyStage = 'failed';
+					throw error;
+				}
+				await this.initializeReplacement();
+				return;
+			}
+			this.initialized = true;
+			await this.edit(typeof text === 'function' ? text() : text);
 		} else {
 			requireThat(attached.attempt !== null, 'Status requires accepted attempt');
 			this.attempt = attached.attempt;
 			this.generation = attached.generation;
 		}
+		await this.finishStart();
+	}
+	initializeReplacement() {
+		if (this.replacementReadyStage !== 'succeeded' || !this.replacementStart || this.error) {
+			return;
+		}
+		if (!this.initializationTask) {
+			this.initializationTask = this.initializeGeneratedText();
+		}
+		return this.initializationTask;
+	}
+	async initializeGeneratedText() {
+		this.initialized = true;
+		const text = typeof this.initialText === 'function' ? this.initialText() : this.initialText;
+		await this.edit(text);
+		await this.finishStart();
+	}
+	async finishStart() {
 		this.readyRequested = true;
 		await this.call('ready');
 		this.ready = true;
@@ -134,7 +179,12 @@ export class LifecycleModel {
 	}
 	async edit(text) {
 		requireThat(
-			this.config.role === 'workspace' && !this.fenced && !this.busy && !this.accepted,
+			this.config.role === 'workspace' &&
+				(!this.replacement || this.initialized) &&
+				!this.error &&
+				!this.fenced &&
+				!this.busy &&
+				!this.accepted,
 			'Mutation gate is closed',
 		);
 		boundedText(text);
@@ -266,6 +316,37 @@ export class LifecycleModel {
 		return ['l04-hidden', 'l04-other-application'].includes(this.config.variant);
 	}
 	event(event) {
+		if (event.kind === 'replacement-start') {
+			requireThat(
+				!this.error &&
+					this.replacement &&
+					['pending', 'succeeded'].includes(this.replacementReadyStage) &&
+					!this.replacementStart &&
+					event.document === this.config.document &&
+					event.generation === '0' &&
+					event.attempt === null,
+				'Unexpected replacement start binding or order',
+			);
+			this.replacementStart = true;
+			return this.initializeReplacement();
+		}
+		if (event.kind === 'replacement-status') {
+			requireThat(
+				!this.error &&
+					this.config.role === 'status' &&
+					REPLACEMENT_VARIANTS.includes(this.config.variant) &&
+					this.readyRequested &&
+					!this.statusReadOnly &&
+					event.document === this.config.document &&
+					event.attempt !== null &&
+					sameTuple(event, this.binding()),
+				'Unexpected replacement status binding or order',
+			);
+			this.statusReadOnly = true;
+			this.update();
+			return;
+		}
+		requireThat(!this.replacement || this.initialized, 'Replacement initialization not granted');
 		if (event.kind === 'hidden-probes-ready') {
 			requireThat(
 				!this.error &&
@@ -468,7 +549,10 @@ export class LifecycleModel {
 		return this.switchedTask;
 	}
 	keepWaiting() {
-		requireThat(this.config.role === 'status' && this.ready, 'Status not ready');
+		requireThat(
+			this.config.role === 'status' && this.ready && !this.statusReadOnly && !this.error,
+			'Status not ready',
+		);
 		if (!this.waitingTask) {
 			this.waitingTask = this.observeWaiting();
 			this.update();
@@ -478,7 +562,9 @@ export class LifecycleModel {
 	async observeWaiting() {
 		const binding = this.binding();
 		await this.call('keep-waiting', binding);
-		await this.call('keep-waiting-observed', binding);
+		if (!this.statusReadOnly) {
+			await this.call('keep-waiting-observed', binding);
+		}
 		this.update();
 	}
 }

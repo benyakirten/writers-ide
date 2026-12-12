@@ -13,6 +13,7 @@ import {
 import {
 	MAX_GENERATION,
 	VARIANTS,
+	REPLACEMENT_VARIANTS,
 	boundedText,
 	createTransport,
 	encodeRequest,
@@ -79,7 +80,10 @@ function harness(variant = 'l03-fast', role = 'workspace', options = {}) {
 		if (kind === 'attach') {
 			sink = args.events;
 			return JSON.stringify(
-				frame('attached', { generation: nativeGeneration, attempt: nativeAttempt }),
+				frame(
+					nativeConfig.bootstrap === 'replacement-workspace' ? 'replacement-attached' : 'attached',
+					{ generation: nativeGeneration, attempt: nativeAttempt },
+				),
 			);
 		}
 		if (options.invoke) {
@@ -118,7 +122,7 @@ function harness(variant = 'l03-fast', role = 'workspace', options = {}) {
 		}
 		return JSON.stringify(frame(replyKind, { generation: row.generation, attempt: row.attempt }));
 	}
-	const nativeConfig = config(variant, role);
+	const nativeConfig = options.config ?? config(variant, role);
 	const transport = createTransport({
 		config: nativeConfig,
 		invoke,
@@ -687,7 +691,10 @@ test('exact thirteen implemented variants and frozen initial policy', async () =
 	);
 	const implemented = source.match(/pub const IMPLEMENTED:[\s\S]*?= &\[([\s\S]*?)\];/)[1];
 	const ids = Array.from(implemented.matchAll(/"([^"]+)"/g), (match) => match[1]);
-	assert.deepEqual(VARIANTS, ids);
+	assert.deepEqual(
+		VARIANTS,
+		ids.filter((id) => !REPLACEMENT_VARIANTS.includes(id)),
+	);
 	assert.deepEqual(VARIANTS, [
 		'l01-cancel',
 		'l01-stale',
@@ -1228,4 +1235,317 @@ test('build audit helper walks static and dynamic transitive source and emitted 
 	assert.throws(() => run({ emittedBad: true }), /forbidden/);
 	assert.throws(() => run({ missingChunk: true }), /Missing emitted import/);
 	assert.throws(() => run({ missingSource: true }), /Missing source module/);
+});
+
+function replacementConfig(variant = REPLACEMENT_VARIANTS[0], bootstrap = 'replacement-workspace') {
+	return Object.freeze({
+		document,
+		variant,
+		role: bootstrap === 'status' ? 'status' : 'workspace',
+		automatic: true,
+		bootstrap,
+	});
+}
+function replacementHarness(
+	options = {},
+	bootstrap = 'replacement-workspace',
+	variant = REPLACEMENT_VARIANTS[0],
+) {
+	const nativeConfig = replacementConfig(variant, bootstrap);
+	return harness(variant, nativeConfig.role, { ...options, config: nativeConfig });
+}
+const zeroBinding = { generation: '0', attempt: null };
+
+test('six replacement configs require exactly five fields and role-matched bootstrap', () => {
+	assert.equal(REPLACEMENT_VARIANTS.length, 6);
+	for (const variant of REPLACEMENT_VARIANTS) {
+		for (const bootstrap of ['initial-workspace', 'replacement-workspace', 'status']) {
+			const value = replacementConfig(variant, bootstrap);
+			assert.equal(fixtureConfig(value, value.role), value);
+			for (const change of [{ automatic: false }, { bootstrap: 'unknown' }, { payload: {} }]) {
+				assert.throws(() => fixtureConfig(Object.freeze({ ...value, ...change }), value.role));
+			}
+			const { bootstrap: _bootstrap, ...missing } = value;
+			assert.throws(() => fixtureConfig(Object.freeze(missing), value.role));
+		}
+		assert.throws(() => fixtureConfig(replacementConfig(variant, 'status'), 'workspace'));
+	}
+	assert.throws(() =>
+		fixtureConfig(Object.freeze({ ...config(), bootstrap: 'initial-workspace' }), 'workspace'),
+	);
+});
+
+test('replacement messages are closed, canonical, duplicate-free and tuple-bound', () => {
+	for (const kind of [
+		'replacement-attached',
+		'replacement-ready',
+		'replacement-start',
+		'replacement-status',
+	]) {
+		const value = frame(
+			kind,
+			kind === 'replacement-status' ? { generation: '1', attempt } : zeroBinding,
+		);
+		const raw = JSON.stringify(value);
+		assert.deepEqual(parseEvent(raw), value);
+		assert.throws(() => parseEvent(JSON.stringify({ ...value, payload: {} })));
+		assert.throws(() =>
+			parseEvent(raw.replace('"kind":', '"kind":"replacement-start","ki\\u006ed":')),
+		);
+		assert.throws(() => parseEvent(JSON.stringify({ ...value, generation: '01' })));
+		assert.throws(() => parseEvent(`${raw}${' '.repeat(4096)}`));
+		if (kind !== 'replacement-status') {
+			assert.throws(() => parseEvent(JSON.stringify({ ...value, attempt })));
+			assert.throws(() => parseEvent(JSON.stringify({ ...value, generation: '1' })));
+		} else {
+			assert.throws(() => parseEvent(JSON.stringify({ ...value, attempt: null })));
+		}
+	}
+	assert.doesNotThrow(() => encodeRequest(request({ kind: 'replacement-ready' })));
+	assert.throws(() =>
+		encodeRequest({ ...request({ kind: 'replacement-ready' }), generation: '1' }),
+	);
+	assert.throws(() => encodeRequest(request({ kind: 'replacement-ready', payload: {} })));
+	for (const kind of ['replacement-start', 'replacement-status', 'reopen', 'quit']) {
+		assert.throws(() => encodeRequest(request({ kind })));
+	}
+});
+
+test('all six replacement pages remain inert without a native grant', async () => {
+	for (const variant of REPLACEMENT_VARIANTS) {
+		let generated = 0;
+		const h = replacementHarness({}, 'replacement-workspace', variant);
+		await h.model.start(() => {
+			generated++;
+			return text;
+		});
+		assert.deepEqual(kinds(h), ['attach', 'replacement-ready']);
+		assert.equal(generated, 0);
+		assert.equal(h.model.text, '');
+		assert.equal(h.model.generation, '0');
+		assert.equal(h.model.ready, false);
+		await assert.rejects(h.model.edit(text), /gate/);
+		await assert.rejects(h.model.close(), /unavailable/);
+		assert.throws(() => h.model.accept(), /unavailable/);
+		await assert.rejects(h.model.cancel(), /unavailable/);
+		h.emit('cleanup', zeroBinding);
+		assert.equal(h.model.cleanupTask, null);
+		assert.equal(h.errors.length, 1);
+	}
+});
+
+test('replacement ready and start grant initialize once with a fresh generation and close binding', async () => {
+	const h = replacementHarness();
+	let generated = 0;
+	await h.model.start(() => {
+		generated++;
+		return text;
+	});
+	h.emit('replacement-start', zeroBinding);
+	await flush();
+	await h.model.initializationTask;
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.equal(generated, 1);
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'replacement-ready',
+		'changed',
+		'ready',
+		'close',
+		'accept',
+		'consumer-complete',
+		'provider-complete',
+	]);
+	const changed = h.calls.find((row) => row.operation.kind === 'changed');
+	assert.equal(changed.generation, '1');
+	assert.equal(changed.attempt, null);
+	const accepted = h.calls.find((row) => row.operation.kind === 'accept');
+	assert.equal(accepted.attempt, attempt);
+	assert.equal(accepted.generation, '1');
+	assert.equal(h.model.fenced, true);
+	assert.equal(h.errors.length, 0);
+	h.emit('replacement-start', zeroBinding);
+	assert.equal(h.errors.length, 1);
+	assert.equal(generated, 1);
+});
+
+test('grant during replacement-ready reply is retained without early generation', async () => {
+	const ready = deferred();
+	const h = replacementHarness({
+		invoke(row, context) {
+			if (row.operation.kind === 'replacement-ready') {
+				context.emit('replacement-start', zeroBinding);
+				return ready.promise;
+			}
+		},
+	});
+	const startup = h.model.start(() => text);
+	await flush();
+	assert.equal(h.model.replacementStart, true);
+	assert.equal(h.model.initialized, false);
+	assert.deepEqual(kinds(h), ['attach', 'replacement-ready']);
+	ready.resolve(JSON.stringify(frame('replacement-ready', zeroBinding)));
+	await startup;
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.equal(h.model.generation, '1');
+	assert.equal(kinds(h).filter((kind) => kind === 'changed').length, 1);
+});
+
+test('failed or wrong ready replies never unlock a retained replacement grant', async () => {
+	for (const wrongReply of [false, true]) {
+		const ready = deferred();
+		const h = replacementHarness({
+			invoke(row, context) {
+				if (row.operation.kind === 'replacement-ready') {
+					context.emit('replacement-start', zeroBinding);
+					return ready.promise;
+				}
+			},
+		});
+		const startup = h.model.start(() => text);
+		const rejected = assert.rejects(startup);
+		await flush();
+		if (wrongReply) {
+			ready.resolve(JSON.stringify(frame('ready', zeroBinding)));
+		} else {
+			ready.reject(new Error('lost ready reply'));
+		}
+		await rejected;
+		assert.equal(h.model.replacementReadyStage, 'failed');
+		assert.equal(h.model.initialized, false);
+		await h.model.initializeReplacement();
+		await assert.rejects(h.model.edit(text));
+		assert.deepEqual(kinds(h), ['attach', 'replacement-ready']);
+	}
+});
+
+test('premature, foreign and stale replacement grants fail without initialization', async () => {
+	const early = replacementHarness();
+	assert.throws(
+		() => early.model.event(frame('replacement-start', zeroBinding)),
+		/binding or order/,
+	);
+	for (const binding of [
+		{ ...zeroBinding, document: 'f'.repeat(32) },
+		{ generation: '1', attempt: null },
+		{ generation: '0', attempt },
+	]) {
+		const h = replacementHarness();
+		await h.model.start(() => text);
+		h.emit('replacement-start', binding);
+		assert.equal(h.errors.length, 1);
+		assert.equal(h.model.initialized, false);
+		assert.deepEqual(kinds(h), ['attach', 'replacement-ready']);
+	}
+});
+
+test('predecessor status may become read-only during Ready without retargeting authority', async () => {
+	const ready = deferred();
+	const h = replacementHarness(
+		{
+			invoke(row, context) {
+				if (row.operation.kind === 'ready') {
+					context.emit('replacement-status', { generation: '7', attempt });
+					return ready.promise;
+				}
+			},
+		},
+		'status',
+	);
+	const startup = h.model.start();
+	await flush();
+	assert.equal(h.model.statusReadOnly, true);
+	assert.equal(h.model.ready, false);
+	assert.deepEqual(h.model.binding(), { generation: '7', attempt });
+	assert.throws(() => h.model.keepWaiting(), /not ready/);
+	ready.resolve(JSON.stringify(frame('ready', { generation: '7', attempt })));
+	await startup;
+	assert.throws(() => h.model.keepWaiting(), /not ready/);
+	assert.deepEqual(kinds(h), ['attach', 'ready']);
+	h.emit('replacement-status', { generation: '7', attempt });
+	assert.equal(h.errors.length, 1);
+	assert.deepEqual(h.model.binding(), { generation: '7', attempt });
+});
+
+test('all six initial workspaces use ordinary automatic fresh close decisions', async () => {
+	for (const variant of REPLACEMENT_VARIANTS) {
+		const h = replacementHarness({}, 'initial-workspace', variant);
+		await h.model.start(() => text);
+		await h.model.automaticTask;
+		await h.model.cleanupTask;
+		assert.deepEqual(kinds(h), [
+			'attach',
+			'changed',
+			'ready',
+			'close',
+			'accept',
+			'consumer-complete',
+			'provider-complete',
+		]);
+		assert.equal(h.model.decision.attempt, attempt);
+		assert.equal(h.model.decision.generation, '1');
+		assert.equal(h.errors.length, 0);
+	}
+});
+
+test('replacement Accept errors keep the mutation fence closed', async () => {
+	const h = replacementHarness({
+		cleanup: false,
+		invoke(row) {
+			if (row.operation.kind === 'accept') {
+				throw new Error('accept reply unavailable');
+			}
+		},
+	});
+	await h.model.start(() => text);
+	h.emit('replacement-start', zeroBinding);
+	await h.model.initializationTask;
+	await assert.rejects(h.model.automaticTask, /accept reply unavailable/);
+	assert.equal(h.model.fenced, true);
+	h.emit('cancelled', h.model.binding());
+	assert.equal(h.model.fenced, true);
+	await assert.rejects(h.model.edit(text), /gate/);
+	assert.equal(h.model.cleanupTask, null);
+});
+
+test('status revocation during Keep waiting suppresses its later acknowledgement', async () => {
+	const waiting = deferred();
+	const h = replacementHarness(
+		{
+			invoke(row, context) {
+				if (row.operation.kind === 'keep-waiting') {
+					context.emit('replacement-status', { generation: '7', attempt });
+					return waiting.promise;
+				}
+			},
+		},
+		'status',
+	);
+	await h.model.start();
+	const task = h.model.keepWaiting();
+	assert.equal(h.model.statusReadOnly, true);
+	waiting.resolve(JSON.stringify(frame('keep-waiting', { generation: '7', attempt })));
+	await task;
+	assert.deepEqual(kinds(h), ['attach', 'ready', 'keep-waiting']);
+	assert.throws(() => h.model.keepWaiting(), /not ready/);
+	assert.deepEqual(h.model.binding(), { generation: '7', attempt });
+});
+
+test('status rejects early and foreign replacement status without changing its old tuple', async () => {
+	const early = replacementHarness({}, 'status');
+	assert.throws(() => early.model.event(frame('replacement-status')), /binding or order/);
+	for (const binding of [
+		{ generation: '8', attempt },
+		{ generation: '7', attempt: otherAttempt },
+		{ generation: '7', attempt, document: 'f'.repeat(32) },
+	]) {
+		const h = replacementHarness({}, 'status');
+		await h.model.start();
+		h.emit('replacement-status', binding);
+		assert.equal(h.errors.length, 1);
+		assert.equal(h.model.statusReadOnly, false);
+		assert.deepEqual(h.model.binding(), { generation: '7', attempt });
+	}
 });

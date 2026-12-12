@@ -546,6 +546,8 @@ export async function runLifecycle({
 			if (variant.expectedDisposition === 'graceful') {
 				await removeLifecycleScratch(parent, runId);
 				row.scratchRetained = false;
+			} else {
+				await verifyLifecycleOwnership(parent, runId);
 			}
 			row.ok = true;
 			row.status = 'passed';

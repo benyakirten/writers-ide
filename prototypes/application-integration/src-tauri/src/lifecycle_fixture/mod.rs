@@ -3,6 +3,8 @@ mod assertions;
 mod catalog;
 mod driver;
 mod native;
+mod replacement;
+mod replacement_assertions;
 mod report;
 pub mod wire;
 
@@ -25,6 +27,12 @@ pub const IMPLEMENTED: &[&str] = &[
     "l06-front",
     "l06-native",
     "l06-destroy",
+    "l06-old-incarnation-replay",
+    "l07-completion-loss",
+    "l07-destroy-during-create",
+    "l08-reopen-frontend",
+    "l08-reopen-native",
+    "l09-before-create",
 ];
 pub struct Arguments {
     pub owned: OwnedParent,
@@ -66,7 +74,9 @@ fn implemented_disposition(variant: &str) -> Option<&'static str> {
     if !IMPLEMENTED.contains(&variant) {
         return None;
     }
-    if matches!(variant, "l05-failure" | "l05-pending" | "l05-stall") {
+    if matches!(variant, "l05-failure" | "l05-pending" | "l05-stall")
+        || replacement::incomplete(variant)
+    {
         Some("expected-incomplete")
     } else {
         Some("graceful")
@@ -86,5 +96,7 @@ pub fn run() -> Result<(), String> {
     }
     native::run(arguments)
 }
+#[cfg(test)]
+mod replacement_tests;
 #[cfg(test)]
 mod tests;

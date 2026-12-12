@@ -17,6 +17,12 @@ export function mountLifecycle(role) {
 	}
 	function render(state) {
 		output.textContent = `${state.config.variant}: generation ${state.generation}; ${state.fenced ? 'mutation fence closed' : 'mutation fence open'}; ${state.accepted ? 'accepted attempt' : 'not accepted'}. Application reports only. No native completion claim.`;
+		if (state.statusReadOnly) {
+			output.textContent =
+				'Old cleanup finished. Replacement validation remains pending. This status is read-only.';
+		} else if (state.replacement && !state.initialized) {
+			output.textContent = 'Inert replacement workspace. Waiting for native initialization grant.';
+		}
 		if (text) {
 			text.value = state.text;
 			text.disabled =
@@ -43,7 +49,8 @@ export function mountLifecycle(role) {
 				(state.config.variant === 'l01-window-control' && !state.cancelledOnce);
 		}
 		if (waiting) {
-			waiting.disabled = !state.ready || Boolean(state.waitingTask) || Boolean(state.error);
+			waiting.disabled =
+				!state.ready || state.statusReadOnly || Boolean(state.waitingTask) || Boolean(state.error);
 		}
 		if (switched) {
 			switched.disabled =
@@ -69,7 +76,7 @@ export function mountLifecycle(role) {
 		run(() => model.edit(proposed));
 	}
 	function preventFencedInput(event) {
-		if (model.fenced || model.busy || model.accepted || model.error) {
+		if (!model.ready || model.fenced || model.busy || model.accepted || model.error) {
 			event.preventDefault();
 		}
 	}
@@ -89,9 +96,13 @@ export function mountLifecycle(role) {
 		discard?.addEventListener('click', () => run(() => model.accept()));
 		waiting?.addEventListener('click', () => run(() => model.keepWaiting()));
 		switched?.addEventListener('click', () => run(() => model.operatorSwitchedApplication()));
-		const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
-		const nonce = Array.from(nonceBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-		run(() => model.start(role === 'workspace' ? generatedText(nonce) : undefined));
+		function generatePageText() {
+			const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
+			const nonce = Array.from(nonceBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+			return generatedText(nonce);
+		}
+		model.update();
+		run(() => model.start(role === 'workspace' ? generatePageText : undefined));
 	} catch (error) {
 		showError(error);
 	}

@@ -442,6 +442,7 @@ pub(super) fn case_proofs(variant: &str, trace: &[Trace]) -> Result<Vec<CaseProo
 }
 /// Rechecks raw observations independently of the published assertion flags.
 pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String> {
+    super::replacement_assertions::reject_additions(trace)?;
     if !new_case(variant) {
         return Ok(());
     }

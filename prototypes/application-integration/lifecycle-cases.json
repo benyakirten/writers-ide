@@ -195,7 +195,7 @@
 			"family": "L06",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": ["replay-labelled-as-injection", "old-destroy-cannot-release-current-owner"]
 		},
@@ -218,7 +218,7 @@
 			"family": "L07",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "expected-incomplete",
 			"assertions": [
 				"registered-before-create",
@@ -233,7 +233,7 @@
 			"family": "L07",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "expected-incomplete",
 			"assertions": [
 				"registered-before-create",
@@ -246,7 +246,7 @@
 			"family": "L08",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"native-reopen-during-frontend-barrier",
@@ -261,7 +261,7 @@
 			"family": "L08",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"native-reopen-during-native-barrier",
@@ -276,7 +276,7 @@
 			"family": "L09",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": ["explicit-before-create-barrier", "native-quit-wins", "no-managed-start"]
 		},

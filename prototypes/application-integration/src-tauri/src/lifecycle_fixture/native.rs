@@ -3,11 +3,23 @@ use super::{
     report::{Evidence, Recorder},
     wire, Arguments,
 };
+use crate::plugin_management::lifecycle::Owner;
 use serde_json::json;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Binding {
+    pub label: String,
+    pub document: String,
+    pub role: Role,
+    pub owner: Owner,
+    pub generation: u64,
+    pub attempt: Option<String>,
+    pub bootstrap: &'static str,
+}
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
         Arc, Mutex,
     },
@@ -36,7 +48,28 @@ impl Role {
         }
     }
 }
+impl Binding {
+    pub fn new(
+        role: Role,
+        document: String,
+        owner: Owner,
+        generation: u64,
+        attempt: Option<String>,
+        bootstrap: &'static str,
+    ) -> Self {
+        Self {
+            label: format!("lifecycle-{}-{document}", role.name()),
+            document,
+            role,
+            owner,
+            generation,
+            attempt,
+            bootstrap,
+        }
+    }
+}
 pub(super) struct Registration {
+    pub binding: Binding,
     pub document: String,
     pub role: Role,
     pub navigated: bool,
@@ -49,8 +82,6 @@ pub(super) struct Bridge {
     pub evidence: Evidence,
     pub owned: crate::owned::OwnedParent,
     pub registrations: Mutex<BTreeMap<String, Registration>>,
-    pub generation: AtomicU64,
-    pub attempt: Mutex<Option<String>>,
     pub exit: Mutex<Option<i32>>,
     pub deadline: Mutex<Instant>,
     pub stopped: AtomicBool,
@@ -79,12 +110,31 @@ impl Bridge {
         document: &str,
         detail: &str,
     ) -> Result<String, String> {
-        let attempt = self.attempt.lock().unwrap().clone();
-        let generation = self.generation.load(Ordering::SeqCst);
-        self.evidence
+        let binding = self
+            .registrations
             .lock()
             .unwrap()
-            .trace(origin, kind, document, attempt, generation, detail)
+            .values()
+            .find(|registration| registration.document == document)
+            .map(|registration| registration.binding.clone());
+        let binding = binding.ok_or("native evidence document not registered")?;
+        self.note_binding(&binding, origin, kind, detail)
+    }
+    pub fn note_binding(
+        &self,
+        binding: &Binding,
+        origin: &'static str,
+        kind: &str,
+        detail: &str,
+    ) -> Result<String, String> {
+        self.evidence.lock().unwrap().trace(
+            origin,
+            kind,
+            &binding.document,
+            binding.attempt.clone(),
+            binding.generation,
+            detail,
+        )
     }
     pub fn arm(&self) {
         *self.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(120);
@@ -100,23 +150,56 @@ fn fixed_url(url: &tauri::Url, role: Role) -> bool {
         && url.query().is_none()
         && url.fragment().is_none()
 }
+fn configuration(
+    document: &str,
+    variant: &str,
+    role: Role,
+    bootstrap: &'static str,
+) -> serde_json::Value {
+    let mut config = json!({"document":document,"variant":variant,"role":role.name(),"automatic": !super::manual(variant)});
+    if super::replacement::selected(variant) {
+        config["bootstrap"] = json!(bootstrap);
+    }
+    config
+}
 pub(super) fn create(
     bridge: &Arc<Bridge>,
     app: &tauri::AppHandle,
-    role: Role,
-    document: &str,
     variant: &str,
+    binding: Binding,
 ) -> Result<WebviewWindow, String> {
     let started = Instant::now();
+    let role = binding.role;
+    let document = binding.document.as_str();
+    let bootstrap = binding.bootstrap;
+    if binding.label != format!("lifecycle-{}-{document}", role.name())
+        || !matches!(
+            (role, bootstrap),
+            (
+                Role::Workspace,
+                "initial-workspace" | "replacement-workspace"
+            ) | (Role::Status, "status")
+        )
+    {
+        return Err("native purpose/bootstrap mismatch".into());
+    }
     let label = format!("lifecycle-{}-{document}", role.name());
     {
         let mut registrations = bridge.registrations.lock().unwrap();
+        let same_role: Vec<_> = registrations
+            .values()
+            .filter(|registration| registration.role == role)
+            .collect();
+        if same_role.iter().any(|registration| !registration.destroyed) || same_role.len() >= 2 {
+            return Err("native live/reserved or total lifetime bound exceeded".into());
+        }
         if registrations.contains_key(&label) {
             return Err("native label reuse refused".into());
         }
         registrations.insert(
             label.clone(),
             Registration {
+                binding: binding.clone(),
                 document: document.into(),
                 role,
                 navigated: false,
@@ -134,7 +217,8 @@ pub(super) fn create(
     )?;
     let nav = bridge.clone();
     let nav_label = label.clone();
-    let script = format!("Object.defineProperty(globalThis,'__LIFECYCLE_FIXTURE__',{{value:Object.freeze({}),writable:false,configurable:false}});", json!({"document":document,"variant":variant,"role":role.name(),"automatic": !super::manual(variant)}));
+    let config = configuration(document, variant, role, bootstrap);
+    let script = format!("Object.defineProperty(globalThis,'__LIFECYCLE_FIXTURE__',{{value:Object.freeze({config}),writable:false,configurable:false}});");
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(role.entry().into()))
         .title(format!("Lifecycle smoke: {}", role.name()))
         .visible(false)
@@ -181,6 +265,15 @@ pub(super) fn create(
         document,
         role.name(),
     )?;
+    if bootstrap == "replacement-workspace" {
+        if built
+            .is_visible()
+            .map_err(|_| "native visibility unavailable")?
+        {
+            return Err("replacement build unexpectedly visible".into());
+        }
+        return Ok(built);
+    }
     built
         .show()
         .map_err(|_| "native show failed or uncertain")?;
@@ -207,41 +300,41 @@ fn window_event(window: &tauri::Window, event: &WindowEvent) {
             registration.destroyed = true;
             registration.revoked = true;
         }
-        (registration.document.clone(), registration.role)
+        registration.binding.clone()
     };
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let evidence = bridge.note(
+            let evidence = bridge.note_binding(
+                &registration,
                 "native-hook",
                 "close-veto",
-                &registration.0,
                 "prevent_close called synchronously",
             );
             match evidence {
-                Ok(ordinal) => bridge.send(Input::Close(registration.1, ordinal)),
+                Ok(ordinal) => bridge.send(Input::Close(registration.clone(), ordinal)),
                 Err(error) => bridge.send(Input::Fatal(error)),
             }
         }
         WindowEvent::Focused(focused) => {
-            if let Err(error) = bridge.note(
+            if let Err(error) = bridge.note_binding(
+                &registration,
                 "native-hook",
                 "focus-changed",
-                &registration.0,
                 if *focused { "focused" } else { "unfocused" },
             ) {
                 bridge.send(Input::Fatal(error));
             }
         }
         WindowEvent::Destroyed => {
-            let evidence = bridge.note(
+            let evidence = bridge.note_binding(
+                &registration,
                 "native-hook",
                 "destroyed",
-                &registration.0,
                 "exact pre-registered native label",
             );
             match evidence {
-                Ok(ordinal) => bridge.send(Input::Destroyed(registration.1, ordinal)),
+                Ok(ordinal) => bridge.send(Input::Destroyed(registration.clone(), ordinal)),
                 Err(error) => bridge.send(Input::Fatal(error)),
             }
         }
@@ -258,7 +351,7 @@ async fn command(
     // url() can synchronously dispatch to the UI thread. No state lock spans it.
     let url = webview.url().map_err(|_| "actual caller URL unavailable")?;
     let bridge = webview.state::<Arc<Bridge>>().inner().clone();
-    {
+    let binding = {
         let mut registrations = bridge.registrations.lock().unwrap();
         let registration = registrations
             .get_mut(webview.label())
@@ -280,10 +373,11 @@ async fn command(
         } else if !registration.attached {
             return Err("attach required".into());
         }
-    }
+        registration.binding.clone()
+    };
     let (reply, receiver) = mpsc::sync_channel(1);
     bridge.send(Input::Request {
-        role,
+        binding,
         request,
         events,
         reply,
@@ -327,8 +421,6 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
         evidence,
         owned: arguments.owned.clone(),
         registrations: Mutex::new(BTreeMap::new()),
-        generation: AtomicU64::new(0),
-        attempt: Mutex::new(None),
         exit: Mutex::new(None),
         deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
         stopped: AtomicBool::new(false),
@@ -399,11 +491,9 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
             if !permitted {
                 api.prevent_exit();
                 // An unspecified exit source is not proof of explicit Quit.
-                let document = event_bridge.registrations.lock().unwrap().values()
-                    .find(|registration| registration.role == Role::Workspace)
-                    .map(|registration| registration.document.clone());
-                let attempt = event_bridge.attempt.lock().unwrap().clone();
-                let generation = event_bridge.generation.load(Ordering::SeqCst);
+                let binding = event_bridge.registrations.lock().unwrap().values()
+                    .find(|registration| registration.role == Role::Workspace && !registration.destroyed)
+                    .map(|registration| registration.binding.clone());
                 {
                     let mut recorder = event_bridge.evidence.lock().unwrap();
                     // The lab evidence interval ends atomically with its terminal marker.
@@ -411,8 +501,8 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
                     if recorder.is_closed() {
                         return;
                     }
-                    if let Some(document) = document {
-                        let recorded = recorder.trace("native-hook", "exit-veto", &document, attempt, generation, if code.is_none() { "prevent_exit called synchronously; source unclassified, not explicit Quit" } else { "prevent_exit called synchronously; no matching one-shot permit" });
+                    if let Some(binding) = binding {
+                        let recorded = recorder.trace("native-hook", "exit-veto", &binding.document, binding.attempt, binding.generation, if code.is_none() { "prevent_exit called synchronously; source unclassified, not explicit Quit" } else { "prevent_exit called synchronously; no matching one-shot permit" });
                         if recorded.is_err() {
                             drop(recorder);
                             event_bridge.emergency("cannot record native exit veto");
@@ -449,6 +539,27 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bootstrap_field_is_exclusive_to_the_six_automatic_variants() {
+        for variant in super::super::IMPLEMENTED {
+            for (role, bootstrap) in [
+                (Role::Workspace, "initial-workspace"),
+                (Role::Workspace, "replacement-workspace"),
+                (Role::Status, "status"),
+            ] {
+                let config = configuration(&"a".repeat(32), variant, role, bootstrap);
+                let object = config.as_object().unwrap();
+                if super::super::replacement::selected(variant) {
+                    assert_eq!(object.len(), 5);
+                    assert_eq!(object["bootstrap"], bootstrap);
+                    assert_eq!(object["automatic"], true);
+                } else {
+                    assert_eq!(object.len(), 4);
+                    assert!(!object.contains_key("bootstrap"));
+                }
+            }
+        }
+    }
     #[test]
     fn fixed_entries_are_role_specific() {
         for role in [Role::Workspace, Role::Status] {

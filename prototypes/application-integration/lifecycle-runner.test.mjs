@@ -18,6 +18,11 @@ import {
 	CATALOG,
 	SMOKE_IDS,
 	SLICE_DETAILS,
+	REPLACEMENT_IDS,
+	REPLACEMENT_DETAILS,
+	REPLACEMENT_BASE_DETAILS,
+	REPLACEMENT_PROOF_KINDS,
+	EXTRA_REOPEN_DETAIL,
 	GATES,
 	LIMITS,
 	PROOFS,
@@ -59,6 +64,9 @@ const variantFor = (id) => CATALOG.variants.find((row) => row.id === id);
 
 // Synthetic records test the portable verifier only. They are never desktop evidence.
 function fixture(id = 'l03-fast', runId = RUN) {
+	if (REPLACEMENT_IDS.includes(id)) {
+		return replacementFixture(id, runId);
+	}
 	const variant = variantFor(id);
 	const trace = [];
 	let attempt = null;
@@ -238,6 +246,225 @@ function fixture(id = 'l03-fast', runId = RUN) {
 		error: null,
 	};
 }
+function replacementFixture(id, runId = RUN) {
+	const report = fixture('l03-fast', runId);
+	const variant = variantFor(id);
+	report.variant = id;
+	report.termination = variant.expectedDisposition;
+	report.gracefulCleanupComplete = variant.expectedDisposition === 'graceful';
+	const trace = [];
+	let document = WORKSPACE;
+	let generation = '0';
+	let attempt = null;
+	const child = 'd'.repeat(32);
+	function note(
+		kind,
+		origin = 'native-observation',
+		detail = REPLACEMENT_DETAILS[kind] ??
+			REPLACEMENT_BASE_DETAILS[kind] ??
+			'synthetic portable test',
+		target = document,
+	) {
+		const entry = {
+			sequence: String(trace.length + 1),
+			elapsedMs: String(trace.length + 1),
+			origin,
+			kind,
+			document: target,
+			attempt,
+			generation,
+			detail,
+		};
+		trace.push(entry);
+		return entry;
+	}
+	function app(kind, detail) {
+		return note(kind, 'application-report', detail);
+	}
+	function fail(kind, detail) {
+		return note(kind, 'fixture-failpoint', detail);
+	}
+	function registration(service, predecessor) {
+		note('workspace-registered', 'native-observation', JSON.stringify({ service, predecessor }));
+		note('creation-reserved', 'native-observation', 'workspace');
+	}
+	function initialize() {
+		generation = '1';
+		app('generated-text-hash', 'e'.repeat(64));
+		app('workspace-ready');
+	}
+	function accept(service, seed) {
+		note('close-veto', 'native-hook');
+		attempt = seed.repeat(32);
+		const binding = {
+			service,
+			document,
+			request: (seed === 'b' ? '3' : '6').repeat(32),
+			attempt,
+			fence: (seed === 'b' ? '4' : '7').repeat(32),
+			generation,
+		};
+		note('workspace-close-bound', 'native-observation', JSON.stringify(binding));
+		note('visible-decision');
+		app('accepted-fenced-generation');
+		note('hidden');
+		return binding;
+	}
+	function frontend() {
+		app('consumer-complete');
+		app('provider-complete');
+	}
+	function nativeStart() {
+		note('native-sentinel-started');
+		note(
+			'native-sentinel-joined',
+			'native-observation',
+			'owned asynchronous sentinel task joined; completion delivery may still be held',
+		);
+	}
+	function destroyWorkspace() {
+		note('native-sentinel-complete');
+		note('destroy-requested');
+		const destroyed = note('destroyed', 'native-hook');
+		note('destroy-request-returned', 'native-observation', 'success is request result only');
+		note(
+			'destroyed-delivered',
+			'native-observation',
+			'exact native Destroyed observation delivered to shared model',
+		);
+		return destroyed;
+	}
+	function retireStatus() {
+		note('status-destroy-requested', 'native-observation', undefined, STATUS);
+		note('destroyed', 'native-hook', undefined, STATUS);
+		note('status-destroy-request-returned', 'native-observation', undefined, STATUS);
+	}
+	const service = '1'.repeat(32);
+	registration(service, null);
+	note('creation-returned', 'native-observation', 'workspace');
+	note('visible', 'native-observation', 'workspace');
+	initialize();
+	const predecessorBinding = accept(service, 'b');
+	frontend();
+	const nativeGate = id === 'l08-reopen-native';
+	if (nativeGate) {
+		nativeStart();
+	}
+	const gateName = nativeGate ? 'predecessor-native' : 'predecessor-frontend';
+	fail('replacement-gate-held', gateName);
+	fail('fixture-reopen-injected');
+	note('status-requested');
+	fail('fixture-reopen-injected');
+	fail('fixture-reopen-injected');
+	note('reopen-coalesced');
+	note('creation-reserved', 'native-observation', 'status', STATUS);
+	note('creation-returned', 'native-observation', 'status', STATUS);
+	note('visible', 'native-observation', 'status', STATUS);
+	note('status-ready', 'application-report', undefined, STATUS);
+	fail('replacement-gate-released', gateName);
+	if (!nativeGate) {
+		nativeStart();
+	}
+	const predecessorDestroyed = destroyWorkspace();
+	note('status-readonly', 'native-observation', undefined, STATUS);
+	if (id === 'l09-before-create') {
+		fail('replacement-gate-held', 'before-replacement-registration');
+		fail('fixture-quit-injected');
+		note('model-exit-permit-issued');
+		fail('replacement-gate-released', 'before-replacement-registration');
+		retireStatus();
+		note('model-exit-permit-consumed');
+	} else {
+		document = child;
+		generation = '0';
+		attempt = null;
+		registration('2'.repeat(32), predecessorBinding);
+		note('creation-returned', 'native-observation', 'workspace');
+		note('replacement-build-returned-hidden');
+		if (id.startsWith('l07-')) {
+			fail('replacement-gate-held', 'replacement-creation-delivery');
+			fail('creation-delivery-withheld');
+			if (id === 'l07-completion-loss') {
+				document = WORKSPACE;
+				generation = '1';
+				attempt = predecessorBinding.attempt;
+				fail('fixture-reopen-injected', EXTRA_REOPEN_DETAIL);
+				document = child;
+				generation = '0';
+				attempt = null;
+			} else {
+				note('destroy-requested');
+				note('destroyed', 'native-hook');
+				note('destroy-request-returned', 'native-observation', 'success is request result only');
+			}
+			note('replacement-ownership-retained');
+			document = WORKSPACE;
+			generation = '1';
+			attempt = predecessorBinding.attempt;
+		} else {
+			note('replacement-created-delivered');
+			app('replacement-ready-observed');
+			note('replacement-admitted');
+			note('replacement-show-requested');
+			note('replacement-visible');
+			note('replacement-shown-delivered');
+			if (id === 'l06-old-incarnation-replay') {
+				document = WORKSPACE;
+				generation = '1';
+				attempt = predecessorBinding.attempt;
+				fail(
+					'old-destruction-replayed',
+					JSON.stringify({ sourceSequence: predecessorDestroyed.sequence }),
+				);
+				document = child;
+				generation = '0';
+				attempt = null;
+				note('old-destruction-rejected');
+			}
+			document = WORKSPACE;
+			generation = '1';
+			attempt = predecessorBinding.attempt;
+			retireStatus();
+			document = child;
+			generation = '0';
+			attempt = null;
+			note('replacement-start-granted');
+			initialize();
+			accept('2'.repeat(32), '5');
+			frontend();
+			nativeStart();
+			destroyWorkspace();
+		}
+	}
+	fail('test-termination-permit');
+	report.trace = trace;
+	report.assertions = variant.assertions.map((name) => {
+		const kinds = REPLACEMENT_PROOF_KINDS[name];
+		const evidence = [];
+		for (const kind of kinds) {
+			let entries = trace.filter((entry) => entry.kind === kind);
+			if (name === 'explicit-before-create-barrier' && kind === 'replacement-gate-held') {
+				entries = entries.filter((entry) => entry.detail === 'before-replacement-registration');
+			}
+			if (['workspace-registered', 'destroyed'].includes(kind)) {
+				entries = entries.filter(
+					(entry) =>
+						entry.document ===
+						(kind === 'workspace-registered'
+							? child
+							: id === 'l07-destroy-during-create'
+								? child
+								: WORKSPACE),
+				);
+			}
+			evidence.push(entries[0].sequence);
+		}
+		evidence.sort((left, right) => Number(left) - Number(right));
+		return { name, passed: true, evidence };
+	});
+	return report;
+}
+
 function validate(report, extra = {}) {
 	const variant = variantFor(report.variant);
 	return validateLifecycleReport(JSON.stringify(report), {
@@ -311,7 +538,7 @@ test('frozen complete 47-variant catalog covers all twelve families and fixed pl
 	assert.equal(CATALOG.variants.length, 47);
 	assert.equal(new Set(CATALOG.variants.map((row) => row.family)).size, 12);
 	assert.equal(smoke.length, 10);
-	assert.equal(implemented.length, 13);
+	assert.equal(implemented.length, 19);
 	assert.equal(variantFor('l04-other-application').manual, true);
 	assert.ok(Object.isFrozen(SMOKE_IDS));
 	assert.deepEqual(SMOKE_IDS, [
@@ -344,10 +571,7 @@ test('catalog implemented IDs and required assertions agree with exact native so
 	const implementedBlock = /pub const IMPLEMENTED:[\s\S]*?= &\[([\s\S]*?)\];/.exec(module);
 	assert.ok(implementedBlock);
 	const nativeIds = [...implementedBlock[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-	assert.deepEqual(
-		implemented.map((row) => row.id),
-		nativeIds,
-	);
+	assert.deepEqual(implemented.map((row) => row.id).sort(), nativeIds.sort());
 	const report = await readFile(new URL('report.rs', base), 'utf8');
 	const rootFields = /pub struct Report \{([\s\S]*?)\n\}/.exec(report);
 	assert.ok(rootFields);
@@ -355,8 +579,28 @@ test('catalog implemented IDs and required assertions agree with exact native so
 		match[1].replace(/_([a-z])/g, (_whole, character) => character.toUpperCase()),
 	);
 	assert.deepEqual(Object.keys(fixture()).sort(), nativeFields.sort());
+	const traceFields = /pub struct Trace \{([\s\S]*?)\n\}/.exec(report);
+	assert.ok(traceFields);
+	const nativeTraceFields = [...traceFields[1].matchAll(/pub ([a-z_0-9]+):/g)].map((match) =>
+		match[1].replace(/_([a-z])/g, (_whole, character) => character.toUpperCase()),
+	);
+	assert.deepEqual(Object.keys(fixture().trace[0]).sort(), nativeTraceFields.sort());
 	const required = report.split('impl Recorder')[0].split('pub fn required_assertions')[1];
-	const arms = [...required.matchAll(/((?:"[^"]+"\s*\|?\s*)+)=>\s*&\[([\s\S]*?)\]/g)];
+	const replacement = await readFile(new URL('replacement.rs', base), 'utf8');
+	const replacementRequired = replacement.split('pub(super) fn required')[1];
+	assert.ok(replacementRequired, 'Native six-case required assertions are missing');
+	const arms = [
+		...(required + replacementRequired).matchAll(/((?:"[^"]+"\s*\|?\s*)+)=>\s*&\[([\s\S]*?)\]/g),
+	];
+	const nativeDetails = Object.fromEntries(
+		[
+			...replacement.matchAll(
+				/\(\s*"([^"]+)",\s*"(?:native-observation|application-report|fixture-failpoint)",\s*"([^"]+)",?\s*\)/g,
+			),
+		].map((match) => [match[1], match[2]]),
+	);
+	assert.deepEqual(nativeDetails, REPLACEMENT_DETAILS);
+	assert.ok(replacement.includes(JSON.stringify(EXTRA_REOPEN_DETAIL)));
 	const namesById = new Map();
 	for (const arm of arms) {
 		const ids = [...arm[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
@@ -365,7 +609,7 @@ test('catalog implemented IDs and required assertions agree with exact native so
 			namesById.set(id, names);
 		}
 	}
-	assert.equal(namesById.size, 13);
+	assert.equal(namesById.size, 19);
 	for (const row of implemented) {
 		assert.deepEqual(row.assertions, namesById.get(row.id));
 	}
@@ -1595,6 +1839,432 @@ test('result framing rejects duplicates, absent results, report overflow and pro
 	assert.throws(() => encodeLifecycleAggregate({ data: 'x'.repeat(LIMITS.report) }), /Aggregate/);
 });
 
+function rewriteReplacementTrace(report, trace) {
+	rewriteTrace(report, trace);
+	const replay = report.trace.find((entry) => entry.kind === 'old-destruction-replayed');
+	if (replay) {
+		const source = report.trace.find(
+			(entry) => entry.kind === 'destroyed' && entry.document === WORKSPACE,
+		);
+		if (source) {
+			replay.detail = JSON.stringify({ sourceSequence: source.sequence });
+		}
+	}
+}
+
+for (const id of REPLACEMENT_IDS) {
+	const baseline = fixture(id);
+	for (const [index, original] of baseline.trace.entries()) {
+		for (const mutation of [
+			'missing',
+			'duplicate',
+			'foreign-document',
+			'wrong-lifetime',
+			'stale-generation',
+			'stale-attempt',
+			'wrong-origin',
+		]) {
+			test(`${id} rejects ${mutation} ${original.kind} at ${index}`, () => {
+				const report = fixture(id);
+				const target = report.trace[index];
+				if (mutation === 'missing') {
+					rewriteReplacementTrace(
+						report,
+						report.trace.filter((entry) => entry !== target),
+					);
+				} else if (mutation === 'duplicate') {
+					const trace = [...report.trace];
+					trace.splice(index, 0, { ...target });
+					rewriteReplacementTrace(report, trace);
+				} else if (mutation === 'foreign-document') {
+					target.document = 'f'.repeat(32);
+				} else if (mutation === 'wrong-lifetime') {
+					target.document = target.document === WORKSPACE ? STATUS : WORKSPACE;
+				} else if (mutation === 'stale-generation') {
+					target.generation = '9';
+				} else if (mutation === 'stale-attempt') {
+					target.attempt = 'f'.repeat(32);
+				} else {
+					target.origin =
+						target.origin === 'fixture-failpoint' ? 'native-hook' : 'fixture-failpoint';
+				}
+				assert.throws(() => validate(report));
+			});
+		}
+		if (
+			REPLACEMENT_DETAILS[original.kind] ||
+			REPLACEMENT_BASE_DETAILS[original.kind] ||
+			[
+				'workspace-registered',
+				'workspace-close-bound',
+				'old-destruction-replayed',
+				'replacement-gate-held',
+				'replacement-gate-released',
+			].includes(original.kind)
+		) {
+			test(`${id} rejects malformed fixed or structured detail for ${original.kind} at ${index}`, () => {
+				const report = fixture(id);
+				report.trace[index].detail += ' ';
+				assert.throws(() => validate(report));
+			});
+		}
+	}
+	for (const assertion of baseline.assertions) {
+		for (const mutation of [
+			'empty',
+			'flag-only',
+			'terminal',
+			'duplicate',
+			'foreign-sequence',
+			...(assertion.evidence.length > 1 ? ['reordered'] : []),
+		]) {
+			test(`${id} rejects ${mutation} proof ${assertion.name}`, () => {
+				const report = fixture(id);
+				const target = report.assertions.find((entry) => entry.name === assertion.name);
+				if (mutation === 'empty') {
+					target.evidence = [];
+				}
+				if (mutation === 'flag-only') {
+					delete target.evidence;
+				}
+				if (mutation === 'terminal') {
+					target.evidence = [report.trace.at(-1).sequence];
+				}
+				if (mutation === 'duplicate') {
+					target.evidence.push(target.evidence[0]);
+				}
+				if (mutation === 'foreign-sequence') {
+					target.evidence = ['9223372036854775807'];
+				}
+				if (mutation === 'reordered') {
+					target.evidence.reverse();
+				}
+				assert.throws(() => validate(report));
+			});
+		}
+	}
+}
+
+for (const id of REPLACEMENT_IDS.filter(
+	(id) => !id.startsWith('l07-') && id !== 'l09-before-create',
+)) {
+	for (const [kind, targetKind] of [
+		['workspace-registered', 'destroyed'],
+		['replacement-admitted', 'replacement-created-delivered'],
+		['replacement-admitted', 'replacement-ready-observed'],
+		['replacement-show-requested', 'replacement-admitted'],
+		['replacement-visible', 'replacement-show-requested'],
+		['replacement-shown-delivered', 'replacement-visible'],
+		['replacement-start-granted', 'replacement-shown-delivered'],
+		['replacement-start-granted', 'status-destroy-requested'],
+		['generated-text-hash', 'replacement-start-granted'],
+		['workspace-ready', 'generated-text-hash'],
+		['accepted-fenced-generation', 'visible-decision'],
+		['consumer-complete', 'hidden'],
+		['native-sentinel-started', 'provider-complete'],
+		['destroy-requested', 'native-sentinel-complete'],
+	]) {
+		test(`${id} rejects early child ${kind} before ${targetKind}`, () => {
+			const report = fixture(id);
+			const child = 'd'.repeat(32);
+			const entry = report.trace.find((entry) => entry.kind === kind && entry.document === child);
+			const target = report.trace.find(
+				(entry) =>
+					entry.kind === targetKind &&
+					(targetKind === 'destroyed'
+						? entry.document === WORKSPACE
+						: targetKind === 'status-destroy-requested'
+							? entry.document === STATUS
+							: entry.document === child),
+			);
+			const trace = report.trace.filter((candidate) => candidate !== entry);
+			trace.splice(trace.indexOf(target), 0, entry);
+			rewriteReplacementTrace(report, trace);
+			assert.throws(() => validate(report));
+		});
+	}
+}
+
+for (const key of ['service', 'document', 'request', 'attempt', 'fence', 'generation']) {
+	test(`replacement registration rejects wrong predecessor ${key}`, () => {
+		const report = fixture('l08-reopen-frontend');
+		const registration = report.trace.filter((entry) => entry.kind === 'workspace-registered')[1];
+		const detail = JSON.parse(registration.detail);
+		detail.predecessor[key] = key === 'generation' ? '2' : 'f'.repeat(32);
+		registration.detail = JSON.stringify(detail);
+		assert.throws(() => validate(report));
+	});
+}
+for (const key of ['service', 'request', 'attempt', 'fence']) {
+	test(`replacement close cannot reuse predecessor ${key}`, () => {
+		const report = fixture('l08-reopen-native');
+		const closes = report.trace.filter((entry) => entry.kind === 'workspace-close-bound');
+		const original = JSON.parse(closes[0].detail);
+		const detail = JSON.parse(closes[1].detail);
+		detail[key] = original[key];
+		closes[1].detail = JSON.stringify(detail);
+		assert.throws(() => validate(report));
+	});
+}
+for (const value of ['01', '-1', '9223372036854775808', '18446744073709551615']) {
+	test(`replacement counters reject noncanonical or out-of-i64 ${value}`, () => {
+		const report = fixture('l08-reopen-frontend');
+		report.trace[0].generation = value;
+		assert.throws(() => validate(report));
+	});
+}
+for (const value of ['0', '01', '999', '9223372036854775808']) {
+	test(`replay rejects non-source ordinal ${value}`, () => {
+		const report = fixture('l06-old-incarnation-replay');
+		entry(report, 'old-destruction-replayed').detail = JSON.stringify({ sourceSequence: value });
+		assert.throws(() => validate(report));
+	});
+}
+for (const id of ['l07-completion-loss', 'l07-destroy-during-create']) {
+	for (const kind of [
+		'workspace-close-bound',
+		'workspace-ready',
+		'accepted-fenced-generation',
+		'consumer-complete',
+		'provider-complete',
+		'native-sentinel-complete',
+		'replacement-created-delivered',
+		'replacement-admitted',
+		'replacement-visible',
+		'replacement-start-granted',
+	]) {
+		test(`${id} rejects fake candidate ${kind}`, () => {
+			const report = fixture(id);
+			const reference = entry(report, 'replacement-build-returned-hidden');
+			const record = {
+				...reference,
+				kind,
+				origin:
+					kind === 'consumer-complete' ||
+					kind === 'provider-complete' ||
+					kind === 'workspace-ready' ||
+					kind === 'accepted-fenced-generation'
+						? 'application-report'
+						: 'native-observation',
+				detail: REPLACEMENT_DETAILS[kind] ?? 'fake cleanup',
+			};
+			const trace = [...report.trace];
+			trace.splice(trace.length - 1, 0, record);
+			rewriteReplacementTrace(report, trace);
+			assert.throws(() => validate(report));
+		});
+	}
+	test(`${id} requires code 2 independent of flags`, () => {
+		assert.throws(() => validate(fixture(id), { supervisor: { ...SUPERVISOR } }));
+	});
+}
+
+for (const id of REPLACEMENT_IDS) {
+	test(`${id} accepts native whole-trace proofs without treating flags as cleanup`, () => {
+		const report = fixture(id);
+		for (const assertion of report.assertions) {
+			assertion.evidence = report.trace.slice(0, -1).map((entry) => entry.sequence);
+		}
+		validate(report);
+	});
+}
+
+for (const id of ['l08-reopen-frontend', 'l08-reopen-native', 'l06-old-incarnation-replay']) {
+	test(`${id} accepts Ready before Created delivery without admitting early`, () => {
+		const report = fixture(id);
+		moveRecordBefore(
+			report,
+			entry(report, 'replacement-ready-observed'),
+			entry(report, 'replacement-created-delivered'),
+		);
+		validate(report);
+	});
+	test(`${id} accepts actual Destroyed before or after native destroy return`, () => {
+		const report = fixture(id);
+		const returned = report.trace.find(
+			(entry) => entry.kind === 'destroy-request-returned' && entry.document === 'd'.repeat(32),
+		);
+		const destroyed = report.trace.find(
+			(entry) => entry.kind === 'destroyed' && entry.document === 'd'.repeat(32),
+		);
+		moveRecordBefore(report, returned, destroyed);
+		validate(report);
+	});
+}
+
+function withChildStatus(report) {
+	const child = 'd'.repeat(32);
+	const status = '8'.repeat(32);
+	const accepted = report.trace.find(
+		(entry) => entry.kind === 'accepted-fenced-generation' && entry.document === child,
+	);
+	function record(
+		kind,
+		origin,
+		document,
+		detail = REPLACEMENT_BASE_DETAILS[kind] ?? 'synthetic portable test',
+	) {
+		return { ...accepted, kind, origin, document, detail };
+	}
+	const creation = [
+		record('status-requested', 'native-observation', child),
+		record('creation-reserved', 'native-observation', status, 'status'),
+		record('creation-returned', 'native-observation', status, 'status'),
+		record('visible', 'native-observation', status, 'status'),
+		record('status-ready', 'application-report', status),
+	];
+	const destruction = [
+		record('status-destroy-requested', 'native-observation', status),
+		record('destroyed', 'native-hook', status),
+		record('status-destroy-request-returned', 'native-observation', status),
+	];
+	const trace = [...report.trace];
+	const consumer = trace.findIndex(
+		(entry) => entry.kind === 'consumer-complete' && entry.document === child,
+	);
+	trace.splice(consumer, 0, ...creation);
+	trace.splice(trace.length - 1, 0, ...destruction);
+	rewriteReplacementTrace(report, trace);
+	for (const entry of trace.slice(trace.indexOf(creation[0]))) {
+		entry.elapsedMs = String(Number(entry.elapsedMs) + 5000);
+	}
+	return report;
+}
+
+test('both graceful workspaces may each own one independently retired status', () => {
+	validate(withChildStatus(fixture('l08-reopen-frontend')));
+});
+for (const mutation of [
+	'missing-destruction',
+	'foreign-attempt',
+	'reuse-first-document',
+	'overlapping-status',
+	'early-status',
+]) {
+	test(`second status rejects ${mutation}`, () => {
+		const report = withChildStatus(fixture('l08-reopen-frontend'));
+		const document = '8'.repeat(32);
+		if (mutation === 'missing-destruction') {
+			rewriteReplacementTrace(
+				report,
+				report.trace.filter((entry) => entry.kind !== 'destroyed' || entry.document !== document),
+			);
+		} else if (mutation === 'foreign-attempt') {
+			for (const entry of report.trace.filter((entry) => entry.document === document)) {
+				entry.attempt = 'b'.repeat(32);
+			}
+		} else if (mutation === 'reuse-first-document') {
+			for (const entry of report.trace.filter((entry) => entry.document === document)) {
+				entry.document = STATUS;
+			}
+		} else if (mutation === 'overlapping-status') {
+			const group = report.trace.filter(
+				(entry) =>
+					entry.document === document &&
+					['creation-reserved', 'creation-returned', 'visible', 'status-ready'].includes(
+						entry.kind,
+					),
+			);
+			const rest = report.trace.filter((entry) => !group.includes(entry));
+			const target = rest.findIndex((entry) => entry.kind === 'status-destroy-requested');
+			rest.splice(target, 0, ...group);
+			rewriteReplacementTrace(report, rest);
+		} else {
+			for (const entry of report.trace) {
+				entry.elapsedMs = entry.sequence;
+			}
+		}
+		assert.throws(() => validate(report));
+	});
+}
+
+for (const id of REPLACEMENT_IDS) {
+	for (const kind of ['workspace-registered', 'workspace-close-bound']) {
+		for (const mutation of [
+			'unknown-field',
+			'missing-field',
+			'duplicate-json-key',
+			'key-order',
+			'uppercase-id',
+			'nonhex-id',
+			'numeric-id',
+		]) {
+			test(`${id} rejects ${mutation} in canonical ${kind}`, () => {
+				const report = fixture(id);
+				const target = entry(report, kind);
+				const detail = JSON.parse(target.detail);
+				if (mutation === 'unknown-field') {
+					detail.extra = false;
+				}
+				if (mutation === 'missing-field') {
+					delete detail.service;
+				}
+				if (mutation === 'uppercase-id') {
+					detail.service = 'A'.repeat(32);
+				}
+				if (mutation === 'nonhex-id') {
+					detail.service = 'z'.repeat(32);
+				}
+				if (mutation === 'numeric-id') {
+					detail.service = 123;
+				}
+				target.detail = JSON.stringify(detail);
+				if (mutation === 'duplicate-json-key') {
+					target.detail = target.detail.replace('{', '{"service":"' + '1'.repeat(32) + '",');
+				}
+				if (mutation === 'key-order') {
+					target.detail = JSON.stringify(Object.fromEntries(Object.entries(detail).reverse()));
+				}
+				assert.throws(() => validate(report));
+			});
+		}
+	}
+}
+
+test('replacement native gate release cannot precede independent status Ready', () => {
+	const report = fixture('l08-reopen-native');
+	moveRecordBefore(
+		report,
+		entry(report, 'replacement-gate-released'),
+		entry(report, 'status-ready'),
+	);
+	assert.throws(() => validate(report));
+});
+test('pre-create Quit can release its driver gate before executing the issued exit effect', () => {
+	const report = fixture('l09-before-create');
+	const release = report.trace.find(
+		(entry) =>
+			entry.kind === 'replacement-gate-released' &&
+			entry.detail === 'before-replacement-registration',
+	);
+	moveRecordBefore(report, release, entry(report, 'model-exit-permit-issued'));
+	validate(report);
+});
+
+test('pre-create Quit permit cannot be consumed before actual status destruction', () => {
+	const report = fixture('l09-before-create');
+	moveRecordBefore(
+		report,
+		entry(report, 'model-exit-permit-consumed'),
+		entry(report, 'status-destroy-requested'),
+	);
+	assert.throws(() => validate(report));
+});
+test('original thirteen variants reject replacement records rather than waiving single-lifetime proofs', () => {
+	for (const variant of implemented.filter((variant) => !REPLACEMENT_IDS.includes(variant.id))) {
+		const report = fixture(variant.id);
+		const record = {
+			...report.trace[0],
+			kind: 'workspace-registered',
+			detail: JSON.stringify({ service: '1'.repeat(32), predecessor: null }),
+		};
+		const trace = [...report.trace];
+		trace.splice(1, 0, record);
+		rewriteTrace(report, trace);
+		assert.throws(() => validate(report));
+	}
+});
+
 async function harness(t, overrides = {}) {
 	const base = await mkdtemp(path.join(tmpdir(), 'lifecycle-portable-test-'));
 	t.after(() => rm(base, { recursive: true, force: true }));
@@ -1690,6 +2360,25 @@ test('smoke includes all ten native variants, including manual cases; negatives 
 		assert.equal(row.supervisor.expectedCode, row.expectedDisposition === 'graceful' ? 0 : 2);
 	}
 });
+for (const id of REPLACEMENT_IDS) {
+	test(`runner exact replacement selector ${id} retains its predefined disposition`, async (t) => {
+		const h = await harness(t, { args: [`--lifecycle=${id}`] });
+		const result = await runLifecycle(h.options);
+		assert.equal(result.ok, true);
+		assert.equal(result.qualification, false);
+		assert.equal(h.calls.length, 1);
+		assert.equal(h.calls[0].args[1], id);
+		assert.equal(result.unrunRequiredVariants.length, 46);
+		const row = result.runs[0];
+		const incomplete = id.startsWith('l07-');
+		assert.equal(row.scratchRetained, incomplete);
+		assert.equal(row.gracefulCleanupComplete, !incomplete);
+		assert.equal(row.supervisor.expectedCode, incomplete ? 2 : 0);
+		assert.equal(row.supervisor.processTreeCleaned, true);
+		assert.deepEqual(row.gates, GATES);
+	});
+}
+
 test('full matrix never launches unimplemented variants and is nonzero not-run', async (t) => {
 	const h = await harness(t, { args: ['--lifecycle=all'] });
 	const result = await runLifecycle(h.options);
@@ -1697,9 +2386,9 @@ test('full matrix never launches unimplemented variants and is nonzero not-run',
 	assert.equal(result.status, 'not-run');
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.runs.length, 47);
-	assert.equal(h.calls.length, 13);
-	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 34);
-	assert.equal(result.unrunRequiredVariants.length, 34);
+	assert.equal(h.calls.length, 19);
+	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 28);
+	assert.equal(result.unrunRequiredVariants.length, 28);
 	assert.deepEqual(
 		h.calls.map((call) => call.args[1]),
 		implemented.map((row) => row.id),
@@ -1707,7 +2396,7 @@ test('full matrix never launches unimplemented variants and is nonzero not-run',
 });
 test('specific planned and platform-inapplicable variants do not build or launch', async (t) => {
 	for (const [id, platform] of [
-		['l06-old-incarnation-replay', 'darwin'],
+		['l07-creation-refusal', 'darwin'],
 		['l10-dock-quit', 'linux'],
 	]) {
 		const h = await harness(t, { args: [`--lifecycle=${id}`], platform });
