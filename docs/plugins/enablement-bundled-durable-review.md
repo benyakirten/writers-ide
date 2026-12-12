@@ -2,7 +2,7 @@
 
 ## Status and goal
 
-**Owner-approved N1–N6; implemented internally on this branch.** The owner approved using the existing registry, explicit bundled identities without fabricated artifacts, one-time defaults with preserved choices, and continued production startup/qualification gates. The current application uses the [approved session-only design](enablement-application-review.md). Editor integration and Basic Menu start Enabled on each document reload. The remaining application integration goal is to preserve their choices across application restarts. Native storage is implemented, but it is not yet connected to that application session.
+**Owner-approved N1–N6; implemented internally on this branch.** The owner approved using the existing registry, explicit bundled identities without fabricated artifacts, one-time defaults with preserved choices, and continued production startup/qualification gates. The current application uses the [approved session-only design](enablement-application-review.md). Editor integration and Basic Menu start Enabled on each document reload. The remaining application integration goal is to preserve their choices across application restarts. Native storage and the approved W8 internal protocol submodels are implemented, but neither is connected to that application session.
 
 This internal implementation does not enable external packages, native plugin services or installation. It does not authorize a second preferences store or bypass the registry publication gate. The [plugin changelog](change-log.md#durable-bundled-plugin-planning) records planning status and validation.
 
@@ -34,7 +34,7 @@ The owner also approved persisted bundled ownership and initialization metadata,
 - Retain saved choices through application updates when the supported identities and scope remain unchanged. Do not key preferences by the application release number.
 - Adding, removing, externally replacing or changing the scope of a bundled component requires a later catalog-transition contract. Unknown catalog state must not be guessed or reset.
 
-This approval is not inherited from artifact selection or scope review. It is a separate approval of the bundled storage-and-identity direction. The persisted-metadata approach and atomic initialization semantics are approved. N1–N6 are approved and implemented internally. Production caller and live-execution contracts remain unapproved.
+This approval is not inherited from artifact selection or scope review. It is a separate approval of the bundled storage-and-identity direction. The persisted-metadata approach and atomic initialization semantics are approved. N1–N6 are approved and implemented internally. The internal W1–W8 protocol is also approved. Production caller wiring and live execution remain gated and unimplemented.
 
 ## Detailed native storage contract: approved and implemented
 
@@ -101,11 +101,11 @@ Current-schema backup/restore preserves the ownership row and both choices. Reta
 
 The owner approved N1–N6 together and authorized their internal implementation. Native regression coverage includes fresh ensure, repeated ensure, reopen, all choice combinations, missing membership/choices, foreign identity references, conflicting installation history, reserved-name artifact rejection and bypass setter attempts. Coverage also includes exact and excessive batch sizes, late edit failure, stale/foreign stamps, no-op revisions, revision exhaustion, bounded validation, rollback, caller abandonment and uncertainty. Migration tests cover schema-1 backup/upgrade, fresh schema-2 equivalence, current-schema restore preservation and old/unknown-version refusal.
 
-Use existing test-owned registry opening and bounded worker infrastructure. Add no production startup, IPC, frontend adapter, native planner change, policy toggle or external loading. N1–N6 approval covers this internal native storage implementation and its tests only. L1–L6 separately record approved production behavior; their exact protocol and runtime implementation still need approval. Multi-workspace expansion remains outside this first delivery.
+Use existing test-owned registry opening and bounded worker infrastructure. Add no production startup, IPC, frontend adapter, native planner change, policy toggle or external loading. N1–N6 approval covers this internal native storage implementation and its tests only. L1–L6 separately record approved production behavior. W1–W8 now approve the internal protocol and bounded submodels; production runtime wiring remains a separate gate. Multi-workspace expansion remains outside this first delivery.
 
 ## Production lifecycle proposal for review
 
-**Status: L1–L6 behavior approved; detailed protocol and implementation contracts remain under review.** The owner approved one native owner with one managed workspace initially, the existing manager dialog with explicit trusted-document authority, and editor startup independent of plugin storage. The owner also approved native-owned action completion, the failure-state distinctions below, saved recovery-policy integration, and the five-second exceptional-status threshold. This does not approve unspecified acquisition, wire, navigation or shutdown mechanisms. N1–N6 remain implemented internal storage operations. The normal application remains session-only.
+**Status: L1–L6 behavior and W1–W8 internal protocol approved; bounded W8 submodels implemented without production integration.** The owner approved one native owner with one managed workspace initially, the existing manager dialog with explicit trusted-document authority, and editor startup independent of plugin storage. The owner also approved native-owned action completion, the failure-state distinctions below, saved recovery-policy integration, and the five-second exceptional-status threshold. This does not approve unspecified acquisition, wire, navigation or shutdown mechanisms. N1–N6 remain implemented internal storage operations. The normal application remains session-only.
 
 ### L1. One native owner and one managed workspace initially
 
@@ -135,11 +135,11 @@ For managed features, the future startup sequence is:
 
 1. Obtain native lifecycle/location ownership and a ready registry through the approved selected-opening path. First creation and publication require qualified storage; fixture seeding is not a production path.
 2. Ensure the bundled configuration once before accepting management reviews. Preserve the established no-op revision behavior.
-3. Acquire both saved choices and the persisted blocked-activation policy coherently. The existing bundled read does not include that policy; the detailed acquisition contract must bind its separate read to the same service/revision rather than combine unrelated observations.
+3. Acquire both saved choices and the persisted blocked-activation policy coherently. The implemented T1 `read_bundled_management` operation returns both in one transaction under the same stamp; do not combine unrelated observations.
 4. Establish exact frontend/native catalog agreement, then register the sole workspace and obtain complete local runtime observations.
 5. Register both structural slots and reconcile the saved choices. Do not briefly start a saved-Disabled feature while waiting for native state.
 
-Catalog agreement must cover the two exact package/component pairs, application scope, API/version compatibility, Basic Menu's required provider binding and supported compiled implementation mapping. `writers-ide.bundled/1` is the contract identity, not sufficient evidence by itself. Keep explicit bundled provenance; do not construct artifact-backed snapshots. The canonical descriptor representation and comparison mechanism remain a detailed design checkpoint.
+Catalog agreement must cover the two exact package/component pairs, application scope, API/version compatibility, Basic Menu's required provider binding and supported compiled implementation mapping. `writers-ide.bundled/1` is the contract identity, not sufficient evidence by itself. Keep explicit bundled provenance; do not construct artifact-backed snapshots. T2 supplies the shared structural descriptor, and W8 implements its closed typed wire validation. A real startup handshake remains unconnected.
 
 The browser-only development/test route also needs an explicit mode contract before integration. It must never present a memory source as saved native preferences. Do not silently use it as fallback when a packaged app's native startup fails.
 
@@ -157,7 +157,7 @@ After a confirmed save, deliver only the retained execution plan to the workspac
 
 All permitted live writers must participate in one native admission/invalidation protocol. This includes successful no-op writes that advance the shared revision. Use explicit committed-state notifications and complete reacquisition; the shared revision is not a notification stream. New resource-settings writers cannot be added independently behind the broker.
 
-Native stamps stay in Rust. Durable revisions and native sequence counters cross IPC as canonical decimal strings. Document, attachment, service and review identities remain distinct. Exact command names, DTOs, receipt retention, size/count budgets, preparation deadlines and liveness capacity remain unapproved and must be specified before implementation. Do not copy fixture limits as production defaults.
+Native stamps stay in Rust. Durable revisions and native sequence counters cross IPC as canonical decimal strings. Document, attachment, service and review identities remain distinct. W5 and W8 approve the DTOs, receipt retention, size/count budgets, preparation deadlines and liveness capacity. Exact Tauri command names and permissions remain a later wiring checkpoint. Do not copy fixture limits as production defaults.
 
 ### L5. Storage failure, reload and recovery without document loss
 
@@ -190,7 +190,7 @@ Show a small plugin-free status window after five seconds of accepted shutdown c
 
 The current Svelte teardown initiates asynchronous release but cannot make Tauri wait for it. A production shutdown owner needs a separate awaited protocol and reliable progress while the workspace is hidden. Hidden-WebView scheduling and native status-window behavior require packaged validation; do not assume hide guarantees that browser work keeps running normally. The fixture's plugin-free shutdown window is a useful model, not an already-integrated production UI.
 
-Reopening during cleanup shows status rather than cancelling partially completed cleanup or constructing another workspace. Retain one reopen intent, not an unbounded queue. After successful cleanup, honor it by opening a fresh workspace and owner. Explicit Quit takes precedence over pending reopen intent. Exact native routing and race handling remain part of the protocol review.
+Reopening during cleanup shows status rather than cancelling partially completed cleanup or constructing another workspace. Retain one reopen intent, not an unbounded queue. After successful cleanup, honor it by opening a fresh workspace and owner. Explicit Quit takes precedence over pending reopen intent. W6–W8 define native intent ordering, and the internal lifecycle model implements the staged races. Actual native routing remains unimplemented.
 
 After the last window closes on macOS, finish cleanup and release the registry, plugin host and workspace. Keep only the application process available for a later open request; reopening creates a fresh workspace and owner. On Windows/Linux, exit after cleanup unless an accepted reopen intent requires a fresh workspace. Explicit Quit exits after cleanup on every platform. A close request is not a promise to keep the old manuscript in a hidden editor indefinitely. No tray icon or persistent background service is required. Forced process termination, operating-system shutdown and crashes can still interrupt work.
 
@@ -202,13 +202,13 @@ Keep the routine-confirmation checkbox session-only. It may skip display only fo
 
 ### Review order and next implementation boundary
 
-The owner approved L1–L6 behavior, including one workspace, native action ownership, the same-document authority limitation, editor-independent startup and failure handling. Shutdown hides first, surfaces status after five seconds or on failure, queues reopening behind cleanup, and follows the platform last-window rules above. Exact acquisition, transport, receipt retention, numerical budgets and lifetime evidence remain a concrete contract checkpoint. No implementation of L1–L6 is authorized yet.
+The owner approved L1–L6 behavior, including one workspace, native action ownership, the same-document authority limitation, editor-independent startup and failure handling. Shutdown hides first, surfaces status after five seconds or on failure, queues reopening behind cleanup, and follows the platform last-window rules above. T1–T2 coherent acquisition/catalog and the approved W8 bounded protocol submodels are implemented. W1–W8 define internal identity, transport, capacity and lifetime contracts. Production drivers, actual lifetime evidence and runtime integration remain gated.
 
-After those contracts are approved, a bounded internal protocol implementation can use an injected ready registry and test-owned disposable storage. It must not silently become normal startup or bypass qualification. Approval of this proposal's broad direction is not approval of unspecified DTOs, numerical limits, recovery actions or production rollout.
+The separate [W1–W8 management protocol review](enablement-bundled-protocol-review.md) records the approved typed contract and implemented bounded submodels in [`src-tauri/src/plugin_management/`](../../src-tauri/src/plugin_management/). They cover typed IDs/counters and time, native capabilities/attachment/renewal, protected RAII capacity accounting, strict closed wire/catalog validation, single-lane receipts and typed lifecycle effects. Reconciliation rejects consumed reports unless execution delivery exists and the durable result is Saved or Not needed. Final model-test verification is pending; the expected 83 tests include four reconciliation regressions. There is no dispatcher, broker, planner adapter, database/window driver or frontend document-mutation fence. `lib.rs` only declares the internal module; `run()` is unchanged. Native platform campaigns have not run. Planner extraction/parity, production assembly and platform/storage qualification remain gates.
 
 ## Next contract checkpoint: coherent acquisition and catalog agreement
 
-**Status: owner-approved T1–T2; implemented internally on this branch.** These contracts address startup inputs. They add no management IPC, document registration, shutdown or production startup. Exact message, retention and lifetime contracts remain subsequent work. No schema change or migration is needed for T1–T2.
+**Status: owner-approved T1–T2; implemented internally on this branch.** These contracts address startup inputs. They add no management IPC, document registration, shutdown or production startup. W1–W8 separately approve message, retention and lifetime contracts; production drivers remain subsequent work. No schema change or migration is needed for T1–T2.
 
 ### T1. Read choices and recovery policy together
 
@@ -230,7 +230,7 @@ The frontend retains explicit trusted static imports and a closed mapping from e
 
 The shared descriptor is the structural metadata source rather than two independently assembled catalogs. Native and frontend validation retain fixed semantic invariants, and the callback table remains explicit trusted code. Native validation is cached after a bounded parse with a 16 KiB source limit; this is a build-time descriptor bound, not a management wire budget. The fixture's native source fingerprint includes the descriptor, so compiled input changes affect its attribution. The exact handshake serialization and native document authority remain part of the transport contract; do not treat catalog agreement as caller authentication.
 
-The owner approved T1–T2 and their bounded internal acquisition/catalog implementation and tests. This approval does not authorize the remaining management protocol, a new native planning API or production wiring. Subsequent review must specify semantic request/reply fields, preparation and applied acknowledgements, bounded receipts and replay rejection, native document/navigation evidence, and the shutdown/reopen state machine against the already-approved L1–L6 behavior.
+The owner approved T1–T2 and their bounded internal acquisition/catalog implementation and tests. T1–T2 alone do not authorize a new native planning API or production wiring. W1–W8 separately approve semantic request/reply fields, preparation and applied acknowledgements, bounded receipts, replay rejection and the lifecycle model. Actual native document/navigation evidence and integration remain unverified.
 
 ## Behavior to preserve and failure decisions to settle
 
@@ -240,13 +240,13 @@ A confirmed database commit means choices were saved, not that activation succee
 
 **Approved failure policy:** if durable state cannot be acquired safely, keep the app-owned editor available but withhold managed feature startup and management writes. Explain the failure. Do not silently reset choices, create another store or switch to session-only edits. This policy changes feature availability during storage failure. The approved first delivery has no temporary-session fallback.
 
-Keep the routine-confirmation checkbox session-only unless separately approved. It is a UI preference, not an enablement choice. The persisted Automatic/Manual blocked-activation policy is separate. The approved first durable management delivery must honor that policy and include its management control; exact acquisition and distribution mechanisms still need review. Session-only fixed Automatic behavior does not complete that requirement. Command-resource settings remain a separate integration item and must not become an independent writer that bypasses review invalidation.
+Keep the routine-confirmation checkbox session-only unless separately approved. It is a UI preference, not an enablement choice. The persisted Automatic/Manual blocked-activation policy is separate. The approved first durable management delivery must honor that policy and include its management control. T1 implements coherent acquisition. Production write routing and distribution still need integration review. Session-only fixed Automatic behavior does not complete that requirement. Command-resource settings remain a separate integration item and must not become an independent writer that bypasses review invalidation.
 
 ## Delivery sequence and approval checkpoints
 
 1. **Storage and identity direction — approved.** Use the existing registry with explicit bundled identities, one-time defaults and preserved choices. Persisted ownership/initialization metadata, existing choice rows and separate initialize/read/atomic-write responsibilities are also approved. The exact N1–N6 contract is approved and implemented internally.
 2. **Bounded internal native model slice — approved and implemented.** N1–N6 specify the operation shapes, catalog representation, schema impact, transaction outcomes and budgets. Native tests use explicitly owned disposable databases. Do not wire normal startup or use fixture seeding as a production path.
-3. **Production lifecycle behavior — approved; exact protocol under review.** The owner approved L1–L6, including action completion, failure behavior, policy scope and shutdown. Specify exact acquisition, messages, bounded retention and native lifetime mechanisms before implementation. Reuse existing planner/coordinator semantics rather than inventing a second activation algorithm.
+3. **Production lifecycle behavior and internal protocol — approved; bounded submodels implemented.** L1–L6 and W1–W8 cover action completion, failure behavior, policy, messages, retention and lifecycle transitions. The pure models do not implement production drivers or establish native platform evidence. Reuse existing planner/coordinator semantics rather than inventing a second activation algorithm.
 4. **Complete storage qualification and startup prerequisites.** Obtain the evidence required by the existing publication contract before enabling first-run persistence. Windows work remains deferred but required; no platform is currently qualified.
 5. **Implement and verify the real application integration after approval.** Read saved choices before activation, retain reviewed management and test restart behavior in packaged applications. Updating the session-only notice is part of this delivery, not planning.
 
@@ -267,6 +267,8 @@ These requirements cover both the implemented storage slice and future applicati
 - Unsupported storage is refused without deleting or replacing user state. Qualification evidence remains separate from unit, browser and process-restart tests.
 
 ## Source and contract entry points
+
+- [`plugin_management/mod.rs`](../../src-tauri/src/plugin_management/mod.rs): internal protocol submodel entry point. The [implementation summary and focused test command](enablement-bundled-protocol-review.md#implemented-first-slice-and-remaining-integration) describe source ownership and pending validation.
 
 - [`bundled-catalog.json`](../../src/lib/plugins/bundled-catalog.json), [`bundled-catalog.ts`](../../src/lib/plugins/bundled-catalog.ts), [`bundled-catalog.svelte.test.ts`](../../src/lib/plugins/bundled-catalog.svelte.test.ts) and [`bundled_catalog.rs`](../../src-tauri/src/plugin_registry/bundled_catalog.rs): shared structural descriptor, closed callback mapping and agreement/rejection tests. [`build.rs`](../../prototypes/application-integration/src-tauri/build.rs) includes the descriptor in native fixture source attribution.
 

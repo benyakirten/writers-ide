@@ -14,6 +14,10 @@ mod plugin_resources;
 #[allow(dead_code)]
 mod plugin_registry;
 
+// Pure protocol and lifetime models only; no production drivers are connected.
+#[allow(dead_code)]
+mod plugin_management;
+
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 fn greet(name: &str) -> String {
