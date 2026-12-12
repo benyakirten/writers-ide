@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Lifecycle smoke workspace</title>
+	</head>
+	<body>
+		<main>
+			<h1>Disposable lifecycle workspace</h1>
+			<p>
+				Generated text only. Nothing is saved. No plugins, registry or real host cleanup are used.
+				This fixture does not establish production qualification.
+			</p>
+			<p>
+				For the physical-close case, use the actual window close control. Cancel the first decision.
+				Then use the window close control again and choose Discard.
+			</p>
+			<label for="generated-text">Generated test text (at most 4 KiB)</label>
+			<textarea id="generated-text" rows="8" cols="70" disabled></textarea>
+			<section id="decision" hidden aria-label="Document loss decision">
+				<p>Discard the generated test text and close? There is no Save action.</p>
+				<button id="cancel" type="button" disabled>Cancel</button>
+				<button id="discard" type="button" disabled>Discard test text and close</button>
+			</section>
+			<p id="state" role="status">Waiting for native attachment.</p>
+			<pre id="error" role="alert"></pre>
+		</main>
+		<script type="module" src="./lifecycle-workspace.mjs"></script>
+	</body>
+</html>

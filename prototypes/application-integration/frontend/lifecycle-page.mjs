@@ -1,0 +1,80 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { LifecycleModel, generatedText } from './lifecycle-model.mjs';
+import { createTransport, fixtureConfig } from './lifecycle-transport.mjs';
+
+export function mountLifecycle(role) {
+	const output = document.querySelector('#state');
+	const errorOutput = document.querySelector('#error');
+	const text = document.querySelector('#generated-text');
+	const decision = document.querySelector('#decision');
+	const cancel = document.querySelector('#cancel');
+	const discard = document.querySelector('#discard');
+	const waiting = document.querySelector('#keep-waiting');
+	let model;
+	function showError(error) {
+		errorOutput.textContent = `Application error: ${error instanceof Error ? error.message : String(error)}`;
+	}
+	function render(state) {
+		output.textContent = `${state.config.variant}: generation ${state.generation}; ${state.fenced ? 'mutation fence closed' : 'mutation fence open'}; ${state.accepted ? 'accepted attempt' : 'not accepted'}. Application reports only. No native completion claim.`;
+		if (text) {
+			text.value = state.text;
+			text.disabled =
+				state.fenced || state.busy || state.accepted || !state.ready || Boolean(state.error);
+		}
+		if (decision) {
+			decision.hidden = !state.decision || state.accepted;
+			cancel.disabled =
+				!state.decision || state.fenced || state.busy || state.accepted || Boolean(state.error);
+			discard.disabled =
+				!state.decision ||
+				state.busy ||
+				state.fenced ||
+				Boolean(state.error) ||
+				(state.config.variant === 'l01-window-control' && !state.cancelledOnce);
+		}
+		if (waiting) {
+			waiting.disabled = !state.ready || Boolean(state.waitingTask) || Boolean(state.error);
+		}
+		if (state.error) {
+			showError(state.error);
+		}
+	}
+	function run(action) {
+		try {
+			Promise.resolve(action()).catch((error) => model.fail(error));
+		} catch (error) {
+			model.fail(error);
+		}
+	}
+	function editText() {
+		const proposed = text.value;
+		text.value = model.text;
+		run(() => model.edit(proposed));
+	}
+	function preventFencedInput(event) {
+		if (model.fenced || model.busy || model.accepted || model.error) {
+			event.preventDefault();
+		}
+	}
+	try {
+		const config = fixtureConfig(globalThis.__LIFECYCLE_FIXTURE__, role);
+		const transport = createTransport({
+			config,
+			invoke,
+			Channel,
+			onEvent: (event) => model.event(event),
+			onError: (error) => model.fail(error),
+		});
+		model = new LifecycleModel({ config, send: transport.send, render, reportError: showError });
+		text?.addEventListener('beforeinput', preventFencedInput);
+		text?.addEventListener('input', editText);
+		cancel?.addEventListener('click', () => run(() => model.cancel()));
+		discard?.addEventListener('click', () => run(() => model.accept()));
+		waiting?.addEventListener('click', () => run(() => model.keepWaiting()));
+		const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
+		const nonce = Array.from(nonceBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+		run(() => model.start(role === 'workspace' ? generatedText(nonce) : undefined));
+	} catch (error) {
+		showError(error);
+	}
+}

@@ -1,0 +1,309 @@
+import { boundedText, fixtureConfig, generation, requireThat } from './lifecycle-transport.mjs';
+
+export async function hashText(text) {
+	const bytes = new TextEncoder().encode(boundedText(text));
+	const digest = await crypto.subtle.digest('SHA-256', bytes);
+	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+export function generatedText(nonce) {
+	requireThat(typeof nonce === 'string' && /^[0-9a-f]{32}$/.test(nonce), 'Page nonce required');
+	return `Generated lifecycle smoke text. Disposable page instance: ${nonce}.`;
+}
+export function boundedStall(now = () => performance.now()) {
+	const start = now();
+	let previous = start;
+	requireThat(Number.isFinite(start), 'Monotonic clock required');
+	while (previous - start < 15000) {
+		const current = now();
+		requireThat(Number.isFinite(current) && current >= previous, 'Clock moved backwards');
+		previous = current;
+	}
+}
+export function asynchronousSentinel() {
+	return new Promise((resolve) => setTimeout(resolve, 0));
+}
+function pendingSentinel() {
+	return new Promise(() => {});
+}
+async function failedSentinel() {
+	await asynchronousSentinel();
+	throw new Error('Deliberate synthetic consumer cleanup failure');
+}
+function sameTuple(left, right) {
+	return left.attempt === right.attempt && left.generation === right.generation;
+}
+export class LifecycleModel {
+	constructor({
+		config,
+		send,
+		render = () => {},
+		reportError = () => {},
+		hash = hashText,
+		consumer,
+		provider = asynchronousSentinel,
+		now,
+	}) {
+		this.config = fixtureConfig(config, config.role);
+		this.send = send;
+		this.render = render;
+		this.reportError = reportError;
+		this.hash = hash;
+		this.consumer =
+			consumer ??
+			(config.variant === 'l05-failure'
+				? failedSentinel
+				: ['l05-pending', 'l05-stall'].includes(config.variant)
+					? pendingSentinel
+					: asynchronousSentinel);
+		this.provider = provider;
+		this.now = now;
+		this.generation = '0';
+		this.attempt = null;
+		this.text = '';
+		this.fenced = false;
+		this.busy = false;
+		this.decision = null;
+		this.ready = false;
+		this.accepted = false;
+		this.cancelledOnce = false;
+		this.staleTest = false;
+		this.staleTestDone = false;
+		this.cleanupTask = null;
+		this.waitingTask = null;
+		this.automaticTask = Promise.resolve();
+		this.error = null;
+	}
+	binding() {
+		return { attempt: this.attempt, generation: this.generation };
+	}
+	update() {
+		this.render(this);
+	}
+	fail(error) {
+		this.error = error instanceof Error ? error.message : String(error);
+		this.update();
+		this.reportError(error);
+	}
+	async call(kind, binding = this.binding(), extra = {}, replyKind = kind) {
+		const reply = await this.send({ kind, ...extra }, binding);
+		requireThat(
+			reply.kind === replyKind && reply.document === this.config.document,
+			'Unexpected native reply',
+		);
+		requireThat(sameTuple(reply, binding), 'Native reply tuple mismatch');
+		return reply;
+	}
+	async start(text) {
+		const attached = await this.send({ kind: 'attach' }, { generation: '0', attempt: null });
+		requireThat(
+			attached.kind === 'attached' && attached.document === this.config.document,
+			'Invalid attachment reply',
+		);
+		generation(attached.generation);
+		if (this.config.role === 'workspace') {
+			requireThat(
+				attached.generation === '0' && attached.attempt === null,
+				'Invalid workspace attachment',
+			);
+			await this.edit(text);
+		} else {
+			requireThat(attached.attempt !== null, 'Status requires accepted attempt');
+			this.attempt = attached.attempt;
+			this.generation = attached.generation;
+		}
+		await this.call('ready');
+		this.ready = true;
+		this.update();
+		if (this.config.role === 'workspace' && this.config.variant !== 'l01-window-control') {
+			await this.close();
+		} else if (
+			this.config.role === 'status' &&
+			this.config.automatic &&
+			['l05-failure', 'l05-pending'].includes(this.config.variant)
+		) {
+			await this.keepWaiting();
+		}
+	}
+	async edit(text) {
+		requireThat(
+			this.config.role === 'workspace' && !this.fenced && !this.busy && !this.accepted,
+			'Mutation gate is closed',
+		);
+		boundedText(text);
+		const next = generation((BigInt(this.generation) + 1n).toString());
+		this.busy = true;
+		this.text = text;
+		this.generation = next;
+		this.update();
+		try {
+			const hash = await this.hash(text);
+			await this.call('changed', this.binding(), { hash, sentinel: 'generated-lifecycle-text' });
+		} finally {
+			this.busy = false;
+			this.update();
+		}
+	}
+	async close() {
+		requireThat(this.ready && !this.fenced && !this.busy && !this.accepted, 'Close unavailable');
+		requireThat(
+			this.config.variant !== 'l01-window-control',
+			'Use the physical window close control',
+		);
+		await this.call('close', this.binding(), {}, 'close-requested');
+	}
+	accept() {
+		const decision = this.decision;
+		requireThat(decision && !this.busy && !this.fenced && !this.accepted, 'Accept unavailable');
+		requireThat(sameTuple(decision, this.binding()), 'Stale local decision');
+		if (this.config.variant === 'l01-window-control') {
+			requireThat(this.cancelledOnce, 'Cancel the first physical close decision');
+		}
+		// Close every local edit path before any asynchronous invocation. A missing
+		// or rejected response does not restore permission to mutate.
+		this.fenced = true;
+		this.update();
+		return this.finishAccept(decision);
+	}
+	async finishAccept(decision) {
+		await this.call('accept', decision, { fenced: true }, 'accepted');
+		this.accepted = true;
+		this.update();
+	}
+	async cancel() {
+		const decision = this.decision;
+		requireThat(
+			decision && !this.fenced && !this.busy && !this.accepted && !this.cleanupTask,
+			'Cancel unavailable',
+		);
+		this.fenced = true;
+		this.busy = true;
+		this.update();
+		try {
+			await this.call('cancel', decision, {}, 'cancelled');
+			requireThat(
+				this.decision === decision && sameTuple(decision, this.binding()),
+				'Cancel no longer matches decision',
+			);
+		} finally {
+			this.busy = false;
+			this.update();
+		}
+		this.fenced = false;
+		this.decision = null;
+		this.cancelledOnce = true;
+		this.update();
+		// Fresh capture also proves that Cancel preserved exactly the same text.
+		await this.edit(this.text);
+	}
+	event(event) {
+		if (event.document !== this.config.document || this.config.role !== 'workspace') {
+			return;
+		}
+		if (event.generation !== this.generation) {
+			return;
+		}
+		if (event.kind === 'decision') {
+			if (event.attempt === null || this.accepted || this.cleanupTask || this.fenced) {
+				return;
+			}
+			if (this.decision && this.decision.attempt !== event.attempt) {
+				return;
+			}
+			if (this.decision && sameTuple(this.decision, event)) {
+				return;
+			}
+			this.attempt = event.attempt;
+			this.decision = event;
+			this.freshDecision?.(event);
+			this.update();
+			if (this.config.variant !== 'l01-window-control' && !this.staleTest) {
+				this.automaticTask = this.automaticTask.then(() => this.automaticDecision());
+				this.automaticTask.catch((error) => this.fail(error));
+			}
+		} else if (event.kind === 'cleanup' && this.fenced && sameTuple(event, this.binding())) {
+			if (!this.cleanupTask) {
+				this.accepted = true;
+				this.cleanupTask = this.cleanup(event);
+				this.cleanupTask.catch((error) => this.fail(error));
+			}
+		}
+		// Channel cancellation alone never unlocks a mutation fence.
+	}
+	async automaticDecision() {
+		if (this.config.variant === 'l01-cancel' && !this.cancelledOnce) {
+			await this.cancel();
+			await this.close();
+			return;
+		}
+		if (this.config.variant === 'l01-stale' && !this.staleTestDone) {
+			this.staleTest = true;
+			const old = this.decision;
+			const fresh = new Promise((resolve) => {
+				this.freshDecision = resolve;
+			});
+			await this.edit(`${this.text}\nGenerated stale-generation edit.`);
+			await fresh;
+			this.freshDecision = null;
+			this.fenced = true;
+			this.update();
+			let refused = false;
+			try {
+				await this.call('accept', old, { fenced: true }, 'accepted');
+			} catch (error) {
+				// Only the native invocation rejection proves refusal. Parsing errors
+				// and mismatched successful replies must remain visible failures.
+				if (error?.lifecycleInvokeRejected !== true) {
+					throw error;
+				}
+				refused = true;
+			}
+			requireThat(refused, 'Native incorrectly accepted stale generation');
+			requireThat(
+				this.decision !== old && this.decision?.generation === this.generation,
+				'Fresh native decision missing',
+			);
+			this.staleTestDone = true;
+			this.staleTest = false;
+			await this.finishAccept(this.decision);
+			return;
+		}
+		await this.accept();
+	}
+	async cleanup(binding) {
+		if (this.config.variant === 'l05-stall') {
+			const started = this.call('stall-started', binding);
+			// Do not yield between initiating the report and blocking JavaScript.
+			// Waiting for its reply first would create a responsive pre-stall gap.
+			boundedStall(this.now);
+			await started;
+			await this.call('stall-finished', binding);
+		}
+		try {
+			await this.consumer();
+		} catch (error) {
+			if (this.config.variant !== 'l05-failure') {
+				throw error;
+			}
+			await this.call('cleanup-failed', binding);
+			this.fail(error);
+			return;
+		}
+		await this.call('consumer-complete', binding);
+		await this.provider();
+		await this.call('provider-complete', binding);
+	}
+	keepWaiting() {
+		requireThat(this.config.role === 'status' && this.ready, 'Status not ready');
+		if (!this.waitingTask) {
+			this.waitingTask = this.observeWaiting();
+			this.update();
+		}
+		return this.waitingTask;
+	}
+	async observeWaiting() {
+		const binding = this.binding();
+		await this.call('keep-waiting', binding);
+		await this.call('keep-waiting-observed', binding);
+		this.update();
+	}
+}

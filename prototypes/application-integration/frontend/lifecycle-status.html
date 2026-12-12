@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Lifecycle smoke status</title>
+	</head>
+	<body>
+		<main>
+			<h1>Lifecycle cleanup remains unfinished</h1>
+			<p>
+				This independent page reports application acknowledgements only. It does not prove native
+				cleanup, destruction or production qualification. No registry or real plugin host is used.
+			</p>
+			<p>
+				In the manual stall case, click Keep waiting while the workspace JavaScript is stalled. The
+				application timing reports are not native proof of a CPU stall.
+			</p>
+			<button id="keep-waiting" type="button" autofocus disabled>Keep waiting</button>
+			<p>Force quit is not implemented in this smoke subset.</p>
+			<p id="state" role="status">Waiting for native attachment.</p>
+			<pre id="error" role="alert"></pre>
+		</main>
+		<script type="module" src="./lifecycle-status.mjs"></script>
+	</body>
+</html>

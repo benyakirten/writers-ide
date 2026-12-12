@@ -1,0 +1,280 @@
+//! Portable checks only. No test here constitutes native hook evidence.
+use super::{
+    report::{required_assertions, Recorder},
+    Arguments, IMPLEMENTED,
+};
+use crate::owned::{OwnedParent, MARKER};
+use std::fs;
+fn owned() -> (tempfile::TempDir, OwnedParent) {
+    let directory = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(directory.path()).unwrap();
+    let run_id = "a".repeat(32);
+    fs::write(
+        parent.join(MARKER),
+        format!("{{\"schema\":1,\"runId\":\"{run_id}\"}}"),
+    )
+    .unwrap();
+    let owned = OwnedParent::validate(parent, run_id, false).unwrap();
+    (directory, owned)
+}
+fn arguments(owned: &OwnedParent, variant: &str) -> Vec<String> {
+    vec![
+        "--lifecycle-variant".into(),
+        variant.into(),
+        "--parent".into(),
+        owned.parent.to_str().unwrap().into(),
+        "--run-id".into(),
+        owned.run_id.clone(),
+    ]
+}
+#[test]
+fn exclusive_selection_validates_ownership_without_registry_creation() {
+    let (_directory, owned) = owned();
+    for variant in IMPLEMENTED {
+        assert_eq!(
+            Arguments::parse(arguments(&owned, variant))
+                .unwrap()
+                .variant,
+            *variant
+        );
+    }
+    for extra in [
+        vec!["--inspect-ownership"],
+        vec!["--enablement=normal"],
+        vec!["--shutdown-scenario", "slow"],
+        vec!["--parent", "/tmp"],
+        vec!["--lifecycle-variant", "l03-fast"],
+    ] {
+        let mut mixed = arguments(&owned, "l03-fast");
+        mixed.extend(extra.into_iter().map(str::to_owned));
+        assert!(Arguments::parse(mixed).is_err());
+    }
+    for invalid in [
+        "L01-cancel",
+        "l00-cancel",
+        "l13-future",
+        "l01-",
+        "l01-../escape",
+        "l01-cancel\n",
+        "l01-cancel-unknown",
+        "l02-future",
+        "l11-navigation",
+    ] {
+        assert!(Arguments::parse(arguments(&owned, invalid)).is_err());
+    }
+    assert!(!owned.root().exists());
+    fs::remove_file(owned.parent.join(MARKER)).unwrap();
+    assert!(Arguments::parse(arguments(&owned, "l03-fast")).is_err());
+}
+#[test]
+fn catalogued_unimplemented_variant_closes_not_run_report_and_returns_error_without_windows() {
+    let (_directory, owned) = owned();
+    let selected = Arguments::parse(arguments(&owned, "l11-reload-before-attach")).unwrap();
+    assert!(!IMPLEMENTED.contains(&selected.variant.as_str()));
+    let result = super::finish_not_run(&selected);
+    assert!(result.is_err());
+    let encoded: serde_json::Value =
+        serde_json::from_slice(&fs::read(owned.parent.join("report.json")).unwrap()).unwrap();
+    assert_eq!(encoded["status"], "not-run");
+    assert_eq!(encoded["termination"], "not-run");
+    assert_eq!(encoded["gracefulCleanupComplete"], false);
+    assert_eq!(encoded["error"], serde_json::Value::Null);
+    assert!(encoded["trace"].as_array().unwrap().is_empty());
+    assert!(encoded["assertions"].as_array().unwrap().is_empty());
+    assert_eq!(encoded["schema"], "writers-ide.bundled-lifecycle/1");
+    assert_eq!(encoded["registryUsed"], false);
+    assert_eq!(encoded["realHostCleanup"], false);
+    assert_eq!(encoded["qualification"], false);
+    assert!(!owned.root().exists());
+}
+#[test]
+fn missing_undefined_and_forged_assertions_cannot_finish_successfully() {
+    let (_directory, owned) = owned();
+    let mut recorder = Recorder::new(&owned, "l03-fast");
+    assert!(recorder.finish(&owned, "graceful", None).is_err());
+    assert!(recorder
+        .assert("synchronous-close-veto", vec!["999".into()])
+        .is_err());
+    assert!(recorder
+        .assert("synchronous-close-veto", Vec::new())
+        .is_err());
+    let ordinal = recorder
+        .trace(
+            "fixture-failpoint",
+            "portable-test-only",
+            &"b".repeat(32),
+            None,
+            0,
+            "not a native callback",
+        )
+        .unwrap();
+    assert!(recorder.assert("undefined", vec![ordinal.clone()]).is_err());
+    // Pure tests never certify an actual native callback.
+    assert!(recorder
+        .assert("synchronous-close-veto", vec![ordinal.clone()])
+        .is_err());
+    assert!(recorder
+        .assert("synchronous-close-veto", vec![ordinal])
+        .is_err());
+    recorder
+        .finish(&owned, "failed", Some("portable expected failure".into()))
+        .unwrap();
+    assert_eq!(recorder.report.status, "failed");
+    assert!(!recorder.report.graceful_cleanup_complete);
+    assert!(recorder
+        .trace(
+            "fixture-failpoint",
+            "late",
+            &"b".repeat(32),
+            None,
+            0,
+            "closed"
+        )
+        .is_err());
+}
+#[test]
+fn trace_bounds_preserve_final_failure_space_and_canonical_ordinals() {
+    let (_directory, owned) = owned();
+    let mut recorder = Recorder::new(&owned, "l06-front");
+    assert!(recorder
+        .trace(
+            "fixture-failpoint",
+            "oversize",
+            &"b".repeat(32),
+            None,
+            0,
+            &"x".repeat(2048)
+        )
+        .is_err());
+    assert!(recorder.report.trace.is_empty());
+    let mut overflow = false;
+    for index in 1..=513 {
+        let result = recorder.trace(
+            "fixture-failpoint",
+            "portable-only",
+            &"b".repeat(32),
+            None,
+            0,
+            &"x".repeat(1000),
+        );
+        match result {
+            Ok(ordinal) => assert_eq!(ordinal, index.to_string()),
+            Err(_) => {
+                overflow = true;
+                break;
+            }
+        }
+    }
+    assert!(overflow);
+    recorder
+        .finish(&owned, "failed", Some("trace overflow".into()))
+        .unwrap();
+    assert!(
+        fs::metadata(owned.parent.join("report.json"))
+            .unwrap()
+            .len()
+            <= 256 * 1024
+    );
+}
+#[test]
+fn native_selection_and_smoke_metadata_match_actual_frozen_catalog() {
+    let (_directory, owned) = owned();
+    let catalog = super::catalog::load().unwrap();
+    assert_eq!(catalog.schema, "writers-ide.bundled-lifecycle-catalog/1");
+    assert_eq!(catalog.variants.len(), 47);
+    let implemented: Vec<&str> = catalog
+        .variants
+        .iter()
+        .filter(|case| case.implemented)
+        .map(|case| case.id.as_str())
+        .collect();
+    assert_eq!(implemented.as_slice(), IMPLEMENTED);
+    for case in &catalog.variants {
+        let selected = Arguments::parse(arguments(&owned, &case.id)).unwrap();
+        assert_eq!(selected.variant, case.id);
+        assert_eq!(IMPLEMENTED.contains(&case.id.as_str()), case.implemented);
+        assert!(!case.assertions.is_empty());
+        assert!(!case.platforms.is_empty());
+        assert_eq!(case.family.to_ascii_lowercase(), case.id[..3]);
+        if case.implemented {
+            let assertions: Vec<&str> = case.assertions.iter().map(String::as_str).collect();
+            assert_eq!(required_assertions(&case.id), assertions.as_slice());
+            assert_eq!(super::manual(&case.id), case.manual);
+            assert_eq!(
+                super::implemented_disposition(&case.id),
+                Some(case.expected_disposition.as_str())
+            );
+        } else {
+            assert_eq!(super::implemented_disposition(&case.id), None);
+            assert!(required_assertions(&case.id).is_empty());
+        }
+    }
+    assert!(!owned.root().exists());
+}
+#[test]
+fn every_smoke_variant_has_a_closed_nonempty_assertion_set() {
+    for variant in IMPLEMENTED {
+        let names = required_assertions(variant);
+        assert!(!names.is_empty());
+        let unique: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(names.len(), unique.len());
+    }
+}
+#[test]
+fn application_evidence_reordering_and_same_document_status_are_rejected() {
+    let trace = |sequence: &str, kind: &str, document: &str| super::report::Trace {
+        sequence: sequence.into(),
+        elapsed_ms: sequence.into(),
+        origin: "application-report",
+        kind: kind.into(),
+        document: document.into(),
+        attempt: Some("c".repeat(32)),
+        generation: "1".into(),
+        detail: "portable validation input only".into(),
+    };
+    let start = trace("1", "workspace-stall-started", &"a".repeat(32));
+    let keep = trace("2", "keep-waiting", &"b".repeat(32));
+    let observed = trace("3", "keep-waiting-observed", &"b".repeat(32));
+    let end = trace("4", "workspace-stall-finished", &"a".repeat(32));
+    let name = "keep-waiting-during-workspace-stall";
+    assert!(
+        super::assertions::validate("l05-stall", name, &[&start, &keep, &observed, &end]).is_ok()
+    );
+    assert!(
+        super::assertions::validate("l05-stall", name, &[&end, &keep, &observed, &start]).is_err()
+    );
+    let reversed_keep = trace("5", "keep-waiting", &"b".repeat(32));
+    assert!(super::assertions::validate(
+        "l05-stall",
+        name,
+        &[&start, &reversed_keep, &observed, &end]
+    )
+    .is_err());
+    let foreign_status = trace("2", "keep-waiting", &"a".repeat(32));
+    assert!(super::assertions::validate(
+        "l05-stall",
+        name,
+        &[&start, &foreign_status, &observed, &end]
+    )
+    .is_err());
+}
+#[test]
+fn negative_disposition_cannot_be_relabelled_graceful_or_not_run() {
+    let (_directory, owned) = owned();
+    let mut recorder = Recorder::new(&owned, "l05-pending");
+    for disposition in ["graceful", "not-run", "arbitrary"] {
+        assert!(recorder.finish(&owned, disposition, None).is_err());
+    }
+    assert!(!owned.parent.join("report.json").exists());
+}
+#[test]
+fn report_never_replaces_existing_owned_path() {
+    let (_directory, owned) = owned();
+    fs::write(owned.parent.join("report.json"), b"preserve").unwrap();
+    let mut recorder = Recorder::new(&owned, "l02-lost-reply");
+    assert!(recorder.finish(&owned, "not-run", None).is_err());
+    assert_eq!(
+        fs::read(owned.parent.join("report.json")).unwrap(),
+        b"preserve"
+    );
+}

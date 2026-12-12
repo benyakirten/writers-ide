@@ -1866,7 +1866,19 @@ export async function verifyOwnership(parent, runId) {
 }
 
 async function main() {
-	const enablementScenario = enablementSelector(process.argv.slice(2));
+	const args = process.argv.slice(2);
+	if (args.some((argument) => argument.startsWith('--lifecycle'))) {
+		const { runLifecycle } = await import('./lifecycle-runner.mjs');
+		function prepareLauncher(artifacts) {
+			launcherSnapshot = snapshotLauncher(artifacts);
+			return launcherSnapshot;
+		}
+		const result = await runLifecycle({ args, execute, prepareLauncher });
+		console.log(JSON.stringify(result, null, 2));
+		process.exitCode = result.exitCode;
+		return;
+	}
+	const enablementScenario = enablementSelector(args);
 	const target = defaultTarget;
 	const invocation = randomBytes(16).toString('hex');
 	const reports = path.join(root, 'reports', invocation);

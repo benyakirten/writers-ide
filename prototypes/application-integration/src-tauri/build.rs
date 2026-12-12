@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 fn collect(root: &Path, files: &mut Vec<PathBuf>) {
+    // Track directory membership as well as bytes, so newly added sources invalidate attribution.
+    println!("cargo:rerun-if-changed={}", root.display());
     for entry in fs::read_dir(root).expect("attribution source directory") {
         let path = entry.expect("source entry").path();
         let metadata = fs::symlink_metadata(&path).expect("source metadata");
@@ -50,6 +52,9 @@ fn main() {
             "tauri.conf.json",
             "../../../src-tauri/src/plugin_registry",
             "../../../src-tauri/src/plugin_management/planner/semantic.rs",
+            "../../../src-tauri/src/plugin_management/primitives.rs",
+            "../../../src-tauri/src/plugin_management/lifecycle",
+            "../lifecycle-cases.json",
             "../../../src/lib/plugins/bundled-catalog.json",
             "../../../src-tauri/src/plugin_integrity",
             "../../../src-tauri/src/plugin_manifest",
@@ -59,6 +64,8 @@ fn main() {
     fingerprint("FIXTURE_FRONTEND_SHA256", &["../dist"]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "lifecycle_workspace",
+            "lifecycle_status",
             "session_handshake",
             "bootstrap_status",
             "settings_read",

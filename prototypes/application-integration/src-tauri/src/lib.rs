@@ -8,11 +8,13 @@ mod enablement_commands;
 pub mod enablement_planner;
 mod enablement_router;
 mod enablement_wire;
+pub mod lifecycle_fixture;
 #[cfg(test)]
 mod native_tests;
 mod owned;
 #[path = "../../../../src-tauri/src/plugin_integrity/mod.rs"]
 pub(crate) mod plugin_integrity;
+mod plugin_management;
 #[path = "../../../../src-tauri/src/plugin_manifest/mod.rs"]
 pub(crate) mod plugin_manifest;
 #[path = "../../../../src-tauri/src/plugin_registry/mod.rs"]

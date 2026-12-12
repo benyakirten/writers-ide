@@ -40,12 +40,67 @@ export function assertShutdownGraph(modules) {
 		);
 	}
 }
+export function assertLifecycleGraph(modules) {
+	for (const original of modules) {
+		const id = original.replaceAll('\\', '/');
+		const lifecycleSource = /\/frontend\/lifecycle-[a-z-]+\.(?:mjs|html)(?:\?|$)/.test(id);
+		const tauriCore =
+			/\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?@tauri-apps\/api\/core\.(?:js|mjs)(?:\?|$)/.test(
+				id,
+			);
+		const tauriRuntimeHelper =
+			/\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?@tauri-apps\/api\/external\/tslib\/tslib\.es6\.js(?:\?|$)/.test(
+				id,
+			);
+		const runtimeId = id.startsWith('\u0000') ? id.slice(1) : id;
+		const buildRuntime = /^(?:vite\/|rolldown\/runtime)/.test(runtimeId);
+		assert(
+			lifecycleSource || tauriCore || tauriRuntimeHelper || buildRuntime,
+			`Lifecycle imports forbidden module: ${original}`,
+		);
+		assert(
+			!/svelte|packages-js|\/src\/lib\//i.test(id),
+			`Lifecycle imports forbidden dependency: ${original}`,
+		);
+	}
+}
+export function auditEntryGraph({ graphs, entry, getModuleInfo, audit = assertLifecycleGraph }) {
+	assert(graphs[entry]?.entry, `Missing graph entry ${entry}`);
+	const sourceIds = new Set();
+	function visitSource(id) {
+		if (sourceIds.has(id)) {
+			return;
+		}
+		sourceIds.add(id);
+		const info = getModuleInfo(id);
+		assert(info, `Missing source module ${id}`);
+		[...info.importedIds, ...info.dynamicallyImportedIds].forEach(visitSource);
+	}
+	visitSource(graphs[entry].entry);
+	audit(sourceIds);
+	const seen = new Set();
+	function visitChunk(name) {
+		if (seen.has(name)) {
+			return;
+		}
+		seen.add(name);
+		assert(graphs[name], `Missing emitted import ${name}`);
+		audit(graphs[name].modules);
+		graphs[name].imports.forEach(visitChunk);
+	}
+	visitChunk(entry);
+	return sourceIds;
+}
 export async function buildFixture({ outDir = path.join(directory, 'dist'), write = true } = {}) {
 	const graphs = {};
-	const entryPairs = ['manager', 'workspace', 'probe', 'shutdown'].map((role) => [
-		role,
-		path.join(directory, `frontend/${role}.html`),
-	]);
+	const entryPairs = [
+		'manager',
+		'workspace',
+		'probe',
+		'shutdown',
+		'lifecycle-workspace',
+		'lifecycle-status',
+	].map((role) => [role, path.join(directory, `frontend/${role}.html`)]);
 	const input = Object.fromEntries(entryPairs);
 	function generateBundle(_options, bundle) {
 		for (const [name, output] of Object.entries(bundle)) {
@@ -61,40 +116,24 @@ export async function buildFixture({ outDir = path.join(directory, 'dist'), writ
 		for (const [role, audit] of [
 			['manager', assertManagerGraph],
 			['shutdown', assertShutdownGraph],
+			['lifecycle-workspace', assertLifecycleGraph],
+			['lifecycle-status', assertLifecycleGraph],
 		]) {
 			const entry = Object.keys(graphs).find((name) =>
 				graphs[name].entry?.endsWith(`/${role}.html`),
 			);
 			assert(entry, `Missing ${role} entry`);
-			const sourceIds = new Set();
-			const visitSource = (id) => {
-				if (sourceIds.has(id)) {
-					return;
-				}
-				sourceIds.add(id);
-				const info = this.getModuleInfo(id);
-				if (info) {
-					[...info.importedIds, ...info.dynamicallyImportedIds].forEach(visitSource);
-				}
-			};
-			visitSource(graphs[entry].entry);
-			audit(sourceIds);
+			const sourceIds = auditEntryGraph({
+				graphs,
+				entry,
+				audit,
+				getModuleInfo: (id) => this.getModuleInfo(id),
+			});
 			this.emitFile({
 				type: 'asset',
 				fileName: `${role}-source-graph.json`,
 				source: JSON.stringify([...sourceIds], null, 2),
 			});
-			const seen = new Set();
-			const visit = (name) => {
-				if (seen.has(name)) {
-					return;
-				}
-				seen.add(name);
-				assert(graphs[name], `Missing emitted import ${name}`);
-				audit(graphs[name].modules);
-				graphs[name].imports.forEach(visit);
-			};
-			visit(entry);
 		}
 		this.emitFile({
 			type: 'asset',

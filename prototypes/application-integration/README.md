@@ -53,6 +53,57 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
 The native seed and campaign processes use the fixture directory as their working directory when launched by the runner. Do not manually launch the native executable against an arbitrary path or real app data.
 
+## Bundled lifecycle campaign
+
+The [approved lifecycle fixture plan](../../docs/plugins/bundled-lifecycle-fixture-plan.md) defines a separate opt-in campaign in this prototype. Its lab design and implementation are approved. Native, frontend and runner infrastructure is implemented. **Desktop execution is not approved, and no desktop case has run.** The commands below describe available entry points, not permission to launch them.
+
+This campaign tests the shared lifecycle model with a generated-text workspace and an independent plugin-free status window. It opens no registry, performs no seeding and uses no manuscript files or real plugin host. Frontend consumer/provider callbacks and a separately awaited native sentinel are synthetic cleanup obligations. They do not prove registry draining or real host disposal. Reports retain `registryUsed:false`, `realHostCleanup:false` and `qualification:false`.
+
+[`lifecycle-cases.json`](lifecycle-cases.json) fixes 47 variant IDs and their platform/manual flags. Ten are implemented:
+
+- `l01-cancel`, `l01-stale`, `l01-window-control`;
+- `l03-fast`;
+- `l05-failure`, `l05-pending`, `l05-stall`;
+- `l06-front`, `l06-native`, `l06-destroy`.
+
+The other 37 are explicitly not-run. They remain part of the required full matrix. The full selector cannot PASS while required cases are not-run. Renderer-crash triggering, platform-native Quit routing, complete navigation evidence and minimum-version/architecture coverage remain unresolved gates.
+
+### Portable lifecycle checks
+
+Use Node 26, installed repository dependencies and cached locked fixture Rust dependencies. Build the static frontend before native compilation. Do not rebuild it concurrently with Cargo. Run from the repository root:
+
+```sh
+node prototypes/application-integration/build.mjs
+node --test prototypes/application-integration/lifecycle-frontend.test.mjs
+node --test prototypes/application-integration/lifecycle-runner.test.mjs
+cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --lib lifecycle_fixture
+```
+
+On Windows, first prepare the native process launcher as described under [Build and test](#build-and-test). These checks do not launch a desktop app. The [cumulative validation record](../../docs/plugins/change-log.md#durable-bundled-plugin-planning) records passing portable checks and remaining platform limitations.
+
+The [native/frontend contract](src-tauri/src/lifecycle_fixture/FRONTEND.md) defines the fixed documents, private `lifecycle_workspace` and `lifecycle_status` commands, authenticated callers, strict messages and evidence ordering. The frontend build audits both import graphs. Neither graph may import feature plugins, the component host, editor, settings workspace or enablement workspace. Commands and fixed-entry permissions belong only to this opt-in fixture path. Production startup and permissions are unchanged.
+
+### Desktop selectors and manual steps
+
+Before any desktop invocation, obtain separate owner approval and complete the [dependency/native prebuild](#prepare-dependencies-and-native-builds) and [platform prerequisites](#packaged-campaign). Windows also needs the [absolute pnpm CLI and desktop preflight setup](#windows-pnpm-cli-and-desktop-preflight). Linux needs the documented X11/D-Bus environment. These commands run from the repository root on a prepared desktop; they have not been executed for this work:
+
+```sh
+node prototypes/application-integration/run.mjs --lifecycle=smoke
+node prototypes/application-integration/run.mjs --lifecycle=all
+node prototypes/application-integration/run.mjs --lifecycle=l03-fast
+```
+
+Choose exactly one selector per invocation. `smoke` selects all ten implemented variants, including the two manual variants. `all` selects the complete catalog. An exact ID selects one known variant; unknown IDs reject. Do not combine lifecycle and enablement selectors, repeat selectors or add another argument. With no selector, the existing eight default campaigns still run; lifecycle is never implicit. Existing enablement campaigns and the older shutdown campaign's two-second threshold remain unchanged.
+
+After desktop execution is separately approved, the manual variants require these actions:
+
+1. **`l01-window-control`:** wait for the generated text to be ready. Use the actual window close control. Choose Cancel in the visible loss decision. Confirm the same text remains. Use the actual close control again, then choose Discard test text and close. The fixture disables Discard until the first Cancel has completed. A programmatic close is not a substitute.
+2. **`l05-stall`:** choose Discard test text and close when the workspace shows its decision. The workspace hides and blocks its JavaScript thread for at most 15 seconds. Use Keep waiting in the independent status window during that stall. The native reply and its frontend acknowledgement must bind the same accepted attempt. Do not automate this click or use polling, script evaluation or unhide to wake the workspace. A missed step is not-run or failed evidence, never PASS.
+
+The three L05 variants declare expected-incomplete termination with native exit code `2`. The seven other implemented variants require graceful termination with code `0`. Passing an expected-incomplete assertion never means successful cleanup. Force confirmation is not implemented in this smoke subset and no functioning Force control is exposed.
+
+The runner uses fresh owned scratch and retained reports under `reports/<invocation>/`, distinct native and aggregate schemas, bounded output and evidence, strict source hashes and process-tree containment. It does not run the database seed path. Approved lab limits include one variant process at a time, 30-second setup, 120-second armed cases, 10-second containment grace and a 32-minute aggregate deadline. Unavailable prerequisites, failed assertions and not-run required cases produce nonzero results. An expected runner stop after verified negative assertions is test containment, not application Force or graceful cleanup. No automatic retries, production integration, VM runs or new privileges are authorized.
+
 ## Native enablement campaigns
 
 The owner separately approved B1–B9 for bounded native enablement in this fixture. Use `node prototypes/application-integration/run.mjs --enablement=normal` or `--enablement=faults` from the repository root. Each selector creates a separate owned invocation and a report with `campaign: 'enablement'`. Do not combine it with another campaign selector. The normal and faults selectors retain 13 and 18 required stages respectively. The argument-free runner has eight default scenarios.
@@ -141,7 +192,7 @@ On Linux, run inside an X11 and D-Bus session. For a virtual desktop, use:
 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a dbus-run-session -- node prototypes/application-integration/run.mjs
 ```
 
-The runner takes no arguments. It builds the platform artifact through the repository's Tauri CLI and builds the separate `seed` binary. Build output stays in this prototype's `src-tauri/target/`. Linux requires `dpkg-deb` and a usable display session. Its native `environment_probe` loads GTK and WebKitGTK 4.1 through `dlopen`, reads the WebKit version and calls `gtk_init_check` to attempt a real display connection. It inherits the run's backend/display environment and creates no window or WebView. This is stronger than checking `DISPLAY`, but it does not prove that application WebViews will start.
+With no selector, the runner executes the default campaign. Separate enablement and lifecycle selectors are described above and cannot be combined. The default path builds the platform artifact through the repository's Tauri CLI and builds the separate `seed` binary. Build output stays in this prototype's `src-tauri/target/`. Linux requires `dpkg-deb` and a usable display session. Its native `environment_probe` loads GTK and WebKitGTK 4.1 through `dlopen`, reads the WebKit version and calls `gtk_init_check` to attempt a real display connection. It inherits the run's backend/display environment and creates no window or WebView. This is stronger than checking `DISPLAY`, but it does not prove that application WebViews will start.
 
 A probe must exit `0` and return validated JSON. The Linux probe's JSON is parsed from stdout only. GTK diagnostics on stderr remain visible in the job output and retained in `environment.log`; they do not become JSON input. Both streams count toward the shared output budget. Extra text or multiple JSON objects on stdout still fail validation. A negative `available: false` report uses `desktop-unavailable` or `webkit-unavailable` on Linux, and `desktop-unavailable` or `webview2-unavailable` on Windows. These confirmed negative observations produce aggregate `unavailable` status with a nonzero exit. Native probe error `125`, malformed output, supervisor errors and timeouts produce `failed`, not `unavailable`. Linux classifies missing libraries as unavailability; incompatible libraries, missing symbols and other probe errors remain failures.
 

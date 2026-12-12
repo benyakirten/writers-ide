@@ -325,6 +325,16 @@ cargo clippy --locked --manifest-path prototypes/application-integration/src-tau
 
 The native fixture suite includes shared modules and separate integration regressions. It does not replace the main native library suite. For shared adapter changes, also run `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib` from the root.
 
+The separate [bundled lifecycle campaign](prototypes/application-integration/README.md#bundled-lifecycle-campaign) has approved lab design and implemented native/frontend/runner infrastructure. Ten of 47 variants are implemented; 37 are explicitly not-run, so its full selector cannot PASS. It uses no registry, real feature host or manuscript data, and qualification remains false. After the frontend build above, run its portable checks from the repository root with Node 26 and cached locked fixture Rust dependencies:
+
+```sh
+node --test prototypes/application-integration/lifecycle-frontend.test.mjs
+node --test prototypes/application-integration/lifecycle-runner.test.mjs
+cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --lib lifecycle_fixture
+```
+
+These checks do not launch the app. The exclusive desktop selectors `--lifecycle=smoke|all|<exact-id>` exist, but desktop execution is not approved and no desktop case has run. Smoke includes physical-close and CPU-stall Keep waiting variants that require manual actions. Follow the README's prerequisites and manual steps only after separate execution approval. The default and enablement campaigns are unchanged. See the [cumulative validation record](docs/plugins/change-log.md#durable-bundled-plugin-planning) for current portable results and remaining platform limitations.
+
 For packaged runs, follow the README's [dependency and native prebuild steps](prototypes/application-integration/README.md#prepare-dependencies-and-native-builds). Its all-binary prebuild uses `--features custom-protocol`. Windows also requires [absolute pnpm JavaScript CLI setup](prototypes/application-integration/README.md#windows-pnpm-cli-and-desktop-preflight): `WIDE_FIXTURE_PNPM_CLI` must name the installed `pnpm.cjs`, not `pnpm.cmd`. The workflow resolves it through `pnpm/action-setup`; the README also shows discovery for an existing global npm installation.
 
 On macOS or a prepared Windows desktop, run the packaged campaign from the repository root:

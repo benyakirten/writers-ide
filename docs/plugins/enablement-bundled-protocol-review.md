@@ -177,7 +177,7 @@ A successful `destroy()` request, page-load callback, navigation callback or hea
 
 For the first managed delivery, allow only controlled initial document loading in a native incarnation. Deny later document-replacing navigation without automatically destroying the editor. Same-document navigation may be allowed only after it is reliably distinguished. An explicit reload needs document-loss consent and a controlled replacement procedure. If the native adapter cannot establish that the original document survived, suspend management and replacement starts rather than minting a new host at the same URL.
 
-Before Tauri wiring, run targeted platform checks for:
+Before production Tauri wiring, run targeted platform checks for:
 
 - Native destruction notifications, partial window creation, delayed events and label reuse.
 - Initial navigation, reload, redirects, frames, history restoration and renderer crashes. The portable URL callback does not itself provide a document identity or portable main-frame context.
@@ -187,6 +187,8 @@ Before Tauri wiring, run targeted platform checks for:
 - A usable independent status window when workspace JavaScript is stalled, including token expiry and failed cleanup retention.
 
 These checks are integration gates, not completed evidence. If a target cannot meet an approved behavior, present the limitation and options before changing the contract. Do not hide a platform limitation behind an always-successful test adapter.
+
+The [approved bundled lifecycle fixture plan](bundled-lifecycle-fixture-plan.md) defines twelve case families, evidence rules, lab bounds and staged platform coverage. Its lab design and implementation are approved. The separate plugin-free prototype campaign uses the shared lifecycle model, no registry, no real feature host and no manuscript data. Native/frontend/runner infrastructure and ten of 47 catalog variants are implemented; 37 remain explicitly not-run. The exclusive opt-in selectors are `--lifecycle=smoke|all|<exact-id>`. The full selector cannot PASS, and every report retains `qualification:false`. Physical close and CPU-stall Keep waiting require manual actions. The [native/frontend contract](../../prototypes/application-integration/src-tauri/src/lifecycle_fixture/FRONTEND.md) defines fixture messages and evidence ordering; the [README](../../prototypes/application-integration/README.md#bundled-lifecycle-campaign) explains commands and prerequisites. Desktop execution is not approved and no desktop case has run. Renderer-crash, native Quit routing, complete navigation and minimum-target gates remain unresolved.
 
 ## W8. Typed contract and first implementation slice
 
