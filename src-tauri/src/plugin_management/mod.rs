@@ -2,6 +2,7 @@
 pub(crate) mod authority;
 pub(crate) mod capacity;
 pub(crate) mod lifecycle;
+pub(crate) mod planner;
 mod primitives;
 pub(crate) mod receipts;
 pub(crate) mod wire;

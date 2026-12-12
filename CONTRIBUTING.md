@@ -257,6 +257,27 @@ pnpm test:smoke --workers=2
 
 The browser suite uses the actual workspace in Chromium and WebKit. It checks reviewed choices, dependency consent, editor and undo preservation, docking/floating retention, reload defaults and dialog focus. Unit tests cover stale reviews, setup failure, exact Retry, source atomicity and failed cleanup ownership. Continue to run the shared planner, host, native-parity and dedicated browser fixtures after changing the shared core. Packaged-app smoke verification remains separate from browser tests.
 
+### Bundled native planner checks
+
+The [internal planner contract](docs/plugins/enablement-bundled-protocol-review.md#implemented-first-slice-and-remaining-integration) covers pure bundled planning, original-stamp capture and typed plan/work/write intent. It shares private semantic code with the strict installed-artifact fixture adapter. Neither adapter wires production startup or executes its planned effects.
+
+Use Node 26 on `PATH`, installed JavaScript dependencies and cached locked Rust dependencies for the main crate, application fixture and [manifest-runtime producer](docs/plugins/manifest-runtime-plan.md#setup-and-validation-commands). Build the fixture frontend before native fixture compilation. Run from the repository root:
+
+```sh
+node prototypes/application-integration/build.mjs
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_management::planner::tests
+cargo test --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --lib enablement_planner::tests
+cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin enablement_planner_probe
+node --test prototypes/application-integration/enablement-parity.test.mjs prototypes/application-integration/bundled-planner-parity.test.mjs
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_management
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo fmt --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --check
+cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo clippy --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+The first Node suite preserves strict artifact-fixture parity and rejection coverage. The bundled suite independently builds the actual TypeScript planner and compares complete native plan, ordered work and write-intent projections across 1,296 cases. It explicitly invokes the ignored Rust reference-input test with a bounded temporary input file. An ordinary Cargo test run does not execute that differential test. Artifact provenance belongs only to the installed TypeScript reference fixture; the bundled native adapter receives no fabricated artifacts. The application fixture fingerprints the exact shared `planner/semantic.rs` source. The manual Application Integration workflow includes both parity suites. Focused results do not establish production drivers, native lifetime behavior or storage qualification. See the [cumulative validation record](docs/plugins/change-log.md#durable-bundled-plugin-planning) for verified results and pending checks.
+
 ### Internal live enablement checks
 
 The [live enablement guide](docs/plugins/enablement-live-review.md#internal-caller-setup-and-inputs) documents the owner-approved internal in-process fixture. Its source requires a valid complete planner snapshot with empty `windows` and `instances`; the coordinator supplies live observations. Use Node 26 on `PATH` and run from the repository root:
