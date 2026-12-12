@@ -4,7 +4,10 @@ export const VARIANTS = Object.freeze([
 	'l01-cancel',
 	'l01-stale',
 	'l01-window-control',
+	'l02-lost-reply',
 	'l03-fast',
+	'l04-hidden',
+	'l04-other-application',
 	'l05-failure',
 	'l05-pending',
 	'l05-stall',
@@ -13,6 +16,14 @@ export const VARIANTS = Object.freeze([
 	'l06-destroy',
 ]);
 const eventKinds = new Set([
+	'close-status',
+	'close-recovery-observed',
+	'hidden-ipc-started',
+	'hidden-ipc-complete',
+	'hidden-probe-observed',
+	'hidden-check-released',
+	'hidden-probes-ready',
+	'operator-switched-application',
 	'attached',
 	'ready',
 	'decision',
@@ -30,6 +41,11 @@ const eventKinds = new Set([
 	'cleanup-failed',
 ]);
 const operationKinds = new Set([
+	'close-status',
+	'close-recovery-observed',
+	'hidden-ipc-start',
+	'hidden-probe-observed',
+	'operator-switched-application',
 	'attach',
 	'ready',
 	'changed',
@@ -107,9 +123,54 @@ export function parseStrict(raw) {
 }
 export function parseEvent(raw) {
 	const value = parseStrict(raw);
-	exactKeys(value, ['kind', 'document', 'attempt', 'generation']);
+	const keys = ['kind', 'document', 'attempt', 'generation'];
+	if (value?.kind === 'close-status') {
+		keys.push('state');
+	}
+	exactKeys(value, keys);
 	tuple(value);
 	requireThat(eventKinds.has(value.kind), 'Unknown event');
+	if (value.kind === 'close-status') {
+		const state = value.state;
+		exactKeys(state, ['outcome', 'acceptedGeneration', 'host', 'drain', 'destroyed']);
+		requireThat(
+			['awaiting', 'cancelled', 'accepted'].includes(state.outcome),
+			'Invalid close outcome',
+		);
+		if (state.acceptedGeneration !== null) {
+			generation(state.acceptedGeneration);
+		}
+		requireThat(
+			state.outcome === 'accepted'
+				? state.acceptedGeneration === value.generation
+				: state.acceptedGeneration === null,
+			'Invalid accepted generation',
+		);
+		for (const barrier of [state.host, state.drain]) {
+			requireThat(
+				['not-requested', 'pending', 'complete', 'failed'].includes(barrier),
+				'Invalid close barrier',
+			);
+		}
+		requireThat(
+			typeof state.destroyed === 'boolean' && value.attempt !== null,
+			'Invalid close state',
+		);
+		Object.freeze(state);
+	}
+	if (
+		[
+			'close-recovery-observed',
+			'hidden-ipc-started',
+			'hidden-ipc-complete',
+			'hidden-probe-observed',
+			'hidden-check-released',
+			'hidden-probes-ready',
+			'operator-switched-application',
+		].includes(value.kind)
+	) {
+		requireThat(value.attempt !== null, 'Accepted attempt required');
+	}
 	return Object.freeze(value);
 }
 export function encodeRequest(value) {
@@ -123,11 +184,25 @@ export function encodeRequest(value) {
 			hex(operation.hash, 64) && operation.sentinel === 'generated-lifecycle-text',
 			'Generated hash and fixed sentinel required',
 		);
-	} else if (operation.kind === 'accept') {
+	} else if (operation.kind === 'accept' || operation.kind === 'close-recovery-observed') {
 		exactKeys(operation, ['kind', 'fenced']);
 		requireThat(operation.fenced === true, 'Closed mutation fence required');
+	} else if (operation.kind === 'hidden-probe-observed') {
+		exactKeys(operation, ['kind', 'probe']);
+		requireThat(operation.probe === 'timer' || operation.probe === 'ipc', 'Invalid hidden probe');
 	} else {
 		exactKeys(operation, ['kind']);
+	}
+	if (
+		[
+			'close-status',
+			'close-recovery-observed',
+			'hidden-ipc-start',
+			'hidden-probe-observed',
+			'operator-switched-application',
+		].includes(operation.kind)
+	) {
+		requireThat(value.attempt !== null, 'Current attempt required');
 	}
 	return boundedText(JSON.stringify(value));
 }
@@ -139,7 +214,9 @@ export function fixtureConfig(value, role) {
 		hex(value.document, 32) && value.role === role && VARIANTS.includes(value.variant),
 		'Invalid native configuration',
 	);
-	const automatic = !['l01-window-control', 'l05-stall'].includes(value.variant);
+	const automatic = !['l01-window-control', 'l05-stall', 'l04-other-application'].includes(
+		value.variant,
+	);
 	requireThat(value.automatic === automatic, 'Invalid automation policy');
 	return value;
 }
@@ -150,6 +227,12 @@ export function createTransport({ config, invoke, Channel, onEvent, onError }) {
 		try {
 			const event = parseEvent(raw);
 			if (event.document !== config.document) {
+				requireThat(
+					!['hidden-ipc-complete', 'hidden-check-released', 'hidden-probes-ready'].includes(
+						event.kind,
+					),
+					'Hidden continuation document mismatch',
+				);
 				return;
 			}
 			Promise.resolve(onEvent(event)).catch(onError);

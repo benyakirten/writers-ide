@@ -31,7 +31,7 @@ function config(variant = 'l03-fast', role = 'workspace') {
 		document,
 		variant,
 		role,
-		automatic: !['l01-window-control', 'l05-stall'].includes(variant),
+		automatic: !['l01-window-control', 'l05-stall', 'l04-other-application'].includes(variant),
 	});
 }
 function frame(kind, binding = { generation: '1', attempt }) {
@@ -149,6 +149,481 @@ function kinds(h) {
 	return h.calls.map((row) => row.operation.kind);
 }
 
+function retainedState() {
+	return {
+		outcome: 'accepted',
+		acceptedGeneration: '1',
+		host: 'pending',
+		drain: 'not-requested',
+		destroyed: false,
+	};
+}
+function recoveryHarness(options = {}) {
+	let accepts = 0;
+	return harness('l02-lost-reply', 'workspace', {
+		...options,
+		async invoke(row, context) {
+			const kind = row.operation.kind;
+			if (options.invoke) {
+				const result = await options.invoke(row, context);
+				if (result !== undefined) {
+					return result;
+				}
+			}
+			if (kind === 'accept') {
+				accepts++;
+				if (accepts === 1) {
+					throw 'fixture-accept-reply-withheld';
+				}
+				return JSON.stringify(
+					frame('accepted', { generation: row.generation, attempt: row.attempt }),
+				);
+			}
+			if (kind === 'close-status') {
+				return JSON.stringify({ ...frame('close-status'), state: retainedState() });
+			}
+			if (kind === 'cancel') {
+				throw 'accepted close cannot be cancelled';
+			}
+			if (kind === 'close-recovery-observed') {
+				context.emit('cleanup');
+			}
+		},
+	});
+}
+function hiddenHarness(variant = 'l04-hidden', options = {}) {
+	const timer = deferred();
+	const durations = [];
+	const h = harness(variant, 'workspace', {
+		...options,
+		invoke(row, context) {
+			if (options.invoke) {
+				const result = options.invoke(row, context);
+				if (result !== undefined) {
+					return result;
+				}
+			}
+			if (row.operation.kind === 'hidden-ipc-start') {
+				return JSON.stringify(frame('hidden-ipc-started'));
+			}
+		},
+		model: {
+			...options.model,
+			delay(milliseconds) {
+				durations.push(milliseconds);
+				return timer.promise;
+			},
+		},
+	});
+	return { ...h, timer, durations };
+}
+
+test('new private frames remain closed, bounded, canonical and duplicate-free', () => {
+	const status = { ...frame('close-status'), state: retainedState() };
+	assert.deepEqual(parseEvent(JSON.stringify(status)), status);
+	for (const state of [
+		{ ...retainedState(), extra: true },
+		{ ...retainedState(), outcome: 'unknown' },
+		{ ...retainedState(), acceptedGeneration: '01' },
+		{ ...retainedState(), acceptedGeneration: '9223372036854775808' },
+		{ ...retainedState(), acceptedGeneration: '2' },
+		{ ...retainedState(), acceptedGeneration: null },
+		{ ...retainedState(), host: 'hidden' },
+		{ ...retainedState(), drain: null },
+		{ ...retainedState(), destroyed: 'false' },
+		{ ...retainedState(), outcome: 'awaiting' },
+	]) {
+		assert.throws(() => parseEvent(JSON.stringify({ ...status, state })));
+	}
+	const raw = JSON.stringify(status);
+	assert.throws(() =>
+		parseEvent(raw.replace('"host":"pending"', '"host":"pending","\\u0068ost":"pending"')),
+	);
+	assert.throws(() => parseEvent(JSON.stringify({ ...status, state: undefined })));
+	assert.throws(() => parseEvent(JSON.stringify({ ...status, attempt: null })));
+	assert.throws(() => parseEvent(`${raw}${' '.repeat(4096)}`));
+	for (const kind of [
+		'close-recovery-observed',
+		'hidden-ipc-started',
+		'hidden-ipc-complete',
+		'hidden-probe-observed',
+		'hidden-check-released',
+		'operator-switched-application',
+	]) {
+		assert.equal(parseEvent(JSON.stringify(frame(kind))).kind, kind);
+		assert.throws(() => parseEvent(JSON.stringify({ ...frame(kind), state: retainedState() })));
+		assert.throws(() =>
+			parseEvent(JSON.stringify(frame(kind, { attempt: null, generation: '1' }))),
+		);
+		assert.throws(() =>
+			parseEvent(JSON.stringify(frame(kind)).replace('"generation":"1"', '"generation":"01"')),
+		);
+	}
+	for (const operation of [
+		{ kind: 'close-status' },
+		{ kind: 'close-recovery-observed', fenced: true },
+		{ kind: 'hidden-ipc-start' },
+		{ kind: 'hidden-probe-observed', probe: 'timer' },
+		{ kind: 'hidden-probe-observed', probe: 'ipc' },
+		{ kind: 'operator-switched-application' },
+	]) {
+		const value = { ...request(operation), attempt, generation: '1' };
+		assert.equal(parseStrict(encodeRequest(value)).operation.kind, operation.kind);
+		assert.throws(() => encodeRequest(request(operation)));
+		assert.throws(() => encodeRequest({ ...value, operation: { ...operation, payload: true } }));
+	}
+	assert.throws(() =>
+		encodeRequest({ ...request({ kind: 'close-recovery-observed', fenced: false }), attempt }),
+	);
+	assert.throws(() =>
+		encodeRequest({ ...request({ kind: 'hidden-probe-observed', probe: 'native' }), attempt }),
+	);
+	assert.throws(() => parseEvent(JSON.stringify({ ...frame('accepted'), state: retainedState() })));
+});
+
+test('L02 recovers the exact retained tuple without reopening edits or repeating cleanup', async () => {
+	let consumers = 0;
+	let providers = 0;
+	const h = recoveryHarness({
+		model: {
+			consumer: async () => {
+				consumers++;
+			},
+			provider: async () => {
+				providers++;
+			},
+		},
+	});
+	await h.model.start(text);
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'changed',
+		'ready',
+		'close',
+		'accept',
+		'close-status',
+		'accept',
+		'cancel',
+		'close-status',
+		'close-recovery-observed',
+		'consumer-complete',
+		'provider-complete',
+	]);
+	assert.equal(consumers, 1);
+	assert.equal(providers, 1);
+	assert.equal(h.model.fenced, true);
+	assert.equal(h.model.accepted, true);
+	await assert.rejects(h.model.edit('forbidden'), /Mutation gate/);
+	assert.throws(() => h.model.accept(), /Accept unavailable/);
+	await assert.rejects(h.model.cancel(), /Cancel unavailable/);
+	assert.deepEqual(h.errors, []);
+	h.emit('cleanup');
+	assert.match(h.model.error, /Unexpected recovery cleanup/);
+	assert.equal(consumers, 1);
+});
+
+test('L02 rejects unexpected acceptance errors, successful initial replies and malformed recovery states', async () => {
+	for (const cause of ['transport unavailable', new Error('fixture-accept-reply-withheld')]) {
+		const h = recoveryHarness({
+			invoke(row) {
+				if (row.operation.kind === 'accept') {
+					throw cause;
+				}
+			},
+		});
+		await h.model.start(text);
+		await assert.rejects(h.model.automaticTask);
+		assert.equal(h.model.fenced, true);
+		assert(!kinds(h).includes('close-status'));
+	}
+	for (const override of [
+		(row) => (row.operation.kind === 'accept' ? JSON.stringify(frame('accepted')) : undefined),
+		(row) =>
+			row.operation.kind === 'close-status'
+				? JSON.stringify({
+						...frame('close-status'),
+						state: { ...retainedState(), host: 'complete' },
+					})
+				: undefined,
+		(row) =>
+			row.operation.kind === 'close-status'
+				? JSON.stringify({
+						...frame('close-status', { attempt: otherAttempt, generation: '1' }),
+						state: retainedState(),
+					})
+				: undefined,
+		(row) => {
+			if (row.operation.kind === 'cancel') {
+				throw 'unexpected refusal';
+			}
+		},
+		(row) => (row.operation.kind === 'cancel' ? JSON.stringify(frame('cancelled')) : undefined),
+	]) {
+		const h = recoveryHarness({ invoke: override });
+		await h.model.start(text);
+		await assert.rejects(h.model.automaticTask);
+		assert.equal(h.model.fenced, true);
+		assert(!kinds(h).includes('close-recovery-observed'));
+		assert.equal(h.model.cleanupTask, null);
+	}
+});
+
+test('L02 rejects premature cleanup and changed second close-status state', async () => {
+	let reads = 0;
+	const h = recoveryHarness({
+		invoke(row) {
+			if (row.operation.kind === 'close-status') {
+				reads++;
+				if (reads === 2) {
+					return JSON.stringify({
+						...frame('close-status'),
+						state: { ...retainedState(), drain: 'pending' },
+					});
+				}
+			}
+		},
+	});
+	await h.model.start(text);
+	await assert.rejects(h.model.automaticTask, /Retained close state/);
+	assert(!kinds(h).includes('close-recovery-observed'));
+	h.emit('cleanup');
+	assert.match(h.model.error, /Unexpected recovery cleanup/);
+	assert.equal(h.model.cleanupTask, null);
+});
+
+for (const order of ['timer-first', 'ipc-first']) {
+	test(`L04 ${order} awaits independent probes and native release before consumer/provider`, async () => {
+		const orderLog = [];
+		const h = hiddenHarness('l04-hidden', {
+			model: {
+				consumer: async () => {
+					orderLog.push('consumer');
+				},
+				provider: async () => {
+					orderLog.push('provider');
+				},
+			},
+		});
+		await h.model.start(text);
+		await h.model.automaticTask;
+		await flush();
+		assert.deepEqual(h.durations, [60000]);
+		assert.equal(kinds(h).filter((kind) => kind === 'hidden-ipc-start').length, 1);
+		assert(!kinds(h).includes('hidden-probe-observed'));
+		if (order === 'timer-first') {
+			h.timer.resolve();
+		} else {
+			h.emit('hidden-ipc-complete');
+		}
+		await flush();
+		assert.deepEqual(
+			h.calls
+				.filter((row) => row.operation.kind === 'hidden-probe-observed')
+				.map((row) => row.operation.probe),
+			[order === 'timer-first' ? 'timer' : 'ipc'],
+		);
+		assert.deepEqual(orderLog, []);
+		if (order === 'timer-first') {
+			h.emit('hidden-ipc-complete');
+		} else {
+			h.timer.resolve();
+		}
+		await flush();
+		assert.equal(h.calls.filter((row) => row.operation.kind === 'hidden-probe-observed').length, 2);
+		assert.deepEqual(orderLog, []);
+		h.emit('hidden-check-released');
+		await h.model.cleanupTask;
+		assert.deepEqual(orderLog, ['consumer', 'provider']);
+		assert.deepEqual(h.errors, []);
+	});
+}
+
+test('L04 manual decision never starts acceptance or probes automatically', async () => {
+	const h = hiddenHarness('l04-other-application');
+	await h.model.start(text);
+	await h.model.automaticTask;
+	assert(h.model.decision);
+	assert.equal(h.model.fenced, false);
+	assert.deepEqual(h.durations, []);
+	assert(!kinds(h).includes('accept'));
+	await h.model.accept();
+	await flush();
+	assert.deepEqual(h.durations, [60000]);
+	h.timer.resolve();
+	h.emit('hidden-ipc-complete');
+	await flush();
+	assert(!kinds(h).includes('consumer-complete'));
+	assert(!kinds(h).includes('operator-switched-application'));
+	h.emit('hidden-check-released');
+	await h.model.cleanupTask;
+	assert.deepEqual(h.errors, []);
+});
+
+test('L04 rejects early, duplicate and foreign-tuple continuation events', async () => {
+	for (const kind of ['hidden-ipc-complete', 'hidden-check-released']) {
+		const h = hiddenHarness();
+
+		assert.throws(() => h.model.event(frame(kind)), /Unexpected hidden continuation/);
+	}
+	for (const binding of [
+		{ attempt: otherAttempt, generation: '1' },
+		{ attempt, generation: '2' },
+		{ attempt, generation: '1', document: 'f'.repeat(32) },
+	]) {
+		const h = hiddenHarness();
+		await h.model.start(text);
+		await h.model.automaticTask;
+		assert.throws(
+			() => h.model.event(frame('hidden-ipc-complete', binding)),
+			/Unexpected hidden continuation/,
+		);
+		assert(!kinds(h).includes('hidden-probe-observed'));
+	}
+	const h = hiddenHarness();
+	await h.model.start(text);
+	await h.model.automaticTask;
+	h.emit('hidden-check-released');
+	assert.match(h.model.error, /Early or duplicate hidden release/);
+	assert(!kinds(h).includes('consumer-complete'));
+	const duplicate = hiddenHarness();
+	await duplicate.model.start(text);
+	await duplicate.model.automaticTask;
+	duplicate.emit('hidden-ipc-complete');
+	await flush();
+	duplicate.emit('hidden-ipc-complete');
+	assert.match(duplicate.model.error, /Duplicate hidden IPC completion/);
+	assert(!kinds(duplicate).includes('consumer-complete'));
+});
+
+test('manual switch report is explicit, one-shot, status-only and checks the accepted reply tuple', async () => {
+	const h = harness('l04-other-application', 'status');
+	assert.throws(() => h.model.operatorSwitchedApplication(), /unavailable/);
+	await h.model.start();
+	assert.deepEqual(kinds(h), ['attach', 'ready']);
+	assert.throws(() => h.model.operatorSwitchedApplication(), /unavailable/);
+	h.emit('hidden-probes-ready');
+	await h.model.operatorSwitchedApplication();
+	assert.deepEqual(h.calls.at(-1), {
+		document,
+		generation: '7',
+		attempt,
+		operation: { kind: 'operator-switched-application' },
+	});
+	assert.throws(() => h.model.operatorSwitchedApplication(), /unavailable/);
+	const wrongTuple = harness('l04-other-application', 'status', {
+		invoke(row) {
+			if (row.operation.kind === 'operator-switched-application') {
+				return JSON.stringify(frame('operator-switched-application'));
+			}
+		},
+	});
+	await wrongTuple.model.start();
+	wrongTuple.emit('hidden-probes-ready');
+	await assert.rejects(wrongTuple.model.operatorSwitchedApplication(), /tuple mismatch/);
+	for (const [variant, role] of [
+		['l04-hidden', 'status'],
+		['l04-other-application', 'workspace'],
+		['l05-stall', 'status'],
+	]) {
+		const other = harness(variant, role);
+		other.model.ready = true;
+		assert.throws(() => other.model.operatorSwitchedApplication(), /unavailable/);
+		assert.deepEqual(other.calls, []);
+	}
+});
+
+test('manual status readiness rejects premature, duplicate and foreign notifications', async () => {
+	const early = harness('l04-other-application', 'status');
+	assert.throws(
+		() => early.model.event(frame('hidden-probes-ready', { generation: '7', attempt })),
+		/readiness binding or order/,
+	);
+	for (const binding of [
+		{ generation: '8', attempt },
+		{ generation: '7', attempt: otherAttempt },
+		{ generation: '7', attempt, document: 'f'.repeat(32) },
+	]) {
+		const h = harness('l04-other-application', 'status');
+		await h.model.start();
+		h.emit('hidden-probes-ready', binding);
+		assert(h.model.error);
+		assert.equal(h.model.hiddenProbesReady, false);
+		assert.throws(() => h.model.operatorSwitchedApplication(), /unavailable/);
+	}
+	const duplicate = harness('l04-other-application', 'status');
+	await duplicate.model.start();
+	duplicate.emit('hidden-probes-ready');
+	assert.equal(duplicate.model.hiddenProbesReady, true);
+	duplicate.emit('hidden-probes-ready');
+	assert.match(duplicate.model.error, /readiness binding or order/);
+	assert.throws(() => duplicate.model.operatorSwitchedApplication(), /unavailable/);
+});
+
+test('manual readiness may arrive during the Ready invocation without enabling early confirmation', async () => {
+	const h = harness('l04-other-application', 'status', {
+		invoke(row, { emit }) {
+			if (row.operation.kind === 'ready') {
+				emit('hidden-probes-ready');
+				assert.equal(h.model.ready, false);
+				assert.equal(h.model.hiddenProbesReady, true);
+				assert.throws(() => h.model.operatorSwitchedApplication(), /unavailable/);
+			}
+		},
+	});
+	await h.model.start();
+	await h.model.operatorSwitchedApplication();
+	assert.deepEqual(h.errors, []);
+});
+
+test('L04 missing continuations stay pending and duplicate cleanup never schedules another timer', async () => {
+	for (const missing of ['timer', 'ipc']) {
+		const h = hiddenHarness();
+		await h.model.start(text);
+		await h.model.automaticTask;
+		if (missing === 'timer') {
+			h.emit('hidden-ipc-complete');
+		} else {
+			h.timer.resolve();
+		}
+		await flush();
+		assert.equal(h.calls.filter((row) => row.operation.kind === 'hidden-probe-observed').length, 1);
+		assert(!kinds(h).includes('consumer-complete'));
+		h.emit('cleanup');
+		assert.match(h.model.error, /Unexpected hidden cleanup/);
+		assert.deepEqual(h.durations, [60000]);
+		assert.equal(kinds(h).filter((kind) => kind === 'hidden-ipc-start').length, 1);
+	}
+});
+
+test('L04 rejects failed or mismatched immediate IPC and probe replies without cleanup completion', async () => {
+	for (const operation of ['hidden-ipc-start', 'hidden-probe-observed']) {
+		for (const failure of ['reject', 'tuple']) {
+			const h = hiddenHarness('l04-hidden', {
+				invoke(row) {
+					if (row.operation.kind !== operation) {
+						return undefined;
+					}
+					if (failure === 'reject') {
+						throw 'unexpected transport failure';
+					}
+					const kind = operation === 'hidden-ipc-start' ? 'hidden-ipc-started' : operation;
+					return JSON.stringify(frame(kind, { generation: '1', attempt: otherAttempt }));
+				},
+			});
+			await h.model.start(text);
+			await h.model.automaticTask;
+			if (operation === 'hidden-probe-observed') {
+				h.timer.resolve();
+			}
+			await assert.rejects(h.model.cleanupTask);
+			assert(!kinds(h).includes('consumer-complete'));
+			assert(!kinds(h).includes('provider-complete'));
+		}
+	}
+});
+
 test('strict closed frames reject missing null, unknown fields/kinds, duplicate escaped keys and invalid counters', () => {
 	assert.equal(parseEvent(JSON.stringify(frame('decision'))).attempt, attempt);
 	assert.equal(parseStrict('{"a":"quoted \\\" key", "b":1}').b, 1);
@@ -205,7 +680,7 @@ test('both raw envelope and UTF-8 text limits count actual encoded bytes and esc
 	assert.throws(() => parseStrict(JSON.stringify({ a: '\u0000'.repeat(800) })));
 });
 
-test('exact ten implemented variants and frozen initial policy', async () => {
+test('exact thirteen implemented variants and frozen initial policy', async () => {
 	const source = await readFile(
 		new URL('./src-tauri/src/lifecycle_fixture/mod.rs', import.meta.url),
 		'utf8',
@@ -213,7 +688,27 @@ test('exact ten implemented variants and frozen initial policy', async () => {
 	const implemented = source.match(/pub const IMPLEMENTED:[\s\S]*?= &\[([\s\S]*?)\];/)[1];
 	const ids = Array.from(implemented.matchAll(/"([^"]+)"/g), (match) => match[1]);
 	assert.deepEqual(VARIANTS, ids);
-	assert.equal(VARIANTS.length, 10);
+	assert.deepEqual(VARIANTS, [
+		'l01-cancel',
+		'l01-stale',
+		'l01-window-control',
+		'l02-lost-reply',
+		'l03-fast',
+		'l04-hidden',
+		'l04-other-application',
+		'l05-failure',
+		'l05-pending',
+		'l05-stall',
+		'l06-front',
+		'l06-native',
+		'l06-destroy',
+	]);
+	assert.throws(() =>
+		fixtureConfig(
+			Object.freeze({ ...config('l04-other-application'), automatic: true }),
+			'workspace',
+		),
+	);
 	assert.throws(() => fixtureConfig({ ...config() }, 'workspace'));
 	assert.throws(() =>
 		fixtureConfig(Object.freeze({ ...config('l05-stall'), automatic: true }), 'workspace'),

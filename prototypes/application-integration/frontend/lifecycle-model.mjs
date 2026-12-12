@@ -42,6 +42,7 @@ export class LifecycleModel {
 		consumer,
 		provider = asynchronousSentinel,
 		now,
+		delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
 	}) {
 		this.config = fixtureConfig(config, config.role);
 		this.send = send;
@@ -57,6 +58,9 @@ export class LifecycleModel {
 					: asynchronousSentinel);
 		this.provider = provider;
 		this.now = now;
+		this.delay = delay;
+		this.recoveryStage = null;
+		this.hiddenProgress = null;
 		this.generation = '0';
 		this.attempt = null;
 		this.text = '';
@@ -64,12 +68,15 @@ export class LifecycleModel {
 		this.busy = false;
 		this.decision = null;
 		this.ready = false;
+		this.readyRequested = false;
+		this.hiddenProbesReady = false;
 		this.accepted = false;
 		this.cancelledOnce = false;
 		this.staleTest = false;
 		this.staleTestDone = false;
 		this.cleanupTask = null;
 		this.waitingTask = null;
+		this.switchedTask = null;
 		this.automaticTask = Promise.resolve();
 		this.error = null;
 	}
@@ -111,6 +118,7 @@ export class LifecycleModel {
 			this.attempt = attached.attempt;
 			this.generation = attached.generation;
 		}
+		this.readyRequested = true;
 		await this.call('ready');
 		this.ready = true;
 		this.update();
@@ -165,9 +173,68 @@ export class LifecycleModel {
 		return this.finishAccept(decision);
 	}
 	async finishAccept(decision) {
-		await this.call('accept', decision, { fenced: true }, 'accepted');
+		if (this.config.variant === 'l02-lost-reply') {
+			await this.recoverAcceptance(decision);
+		} else {
+			await this.call('accept', decision, { fenced: true }, 'accepted');
+		}
 		this.accepted = true;
 		this.update();
+	}
+	async recoverAcceptance(binding) {
+		this.recoveryStage = 'accepting';
+		let withheld = false;
+		try {
+			await this.call('accept', binding, { fenced: true }, 'accepted');
+		} catch (error) {
+			if (
+				error?.lifecycleInvokeRejected !== true ||
+				error.cause !== 'fixture-accept-reply-withheld'
+			) {
+				throw error;
+			}
+			withheld = true;
+		}
+		requireThat(withheld, 'Acceptance reply was not withheld');
+		this.recoveryStage = 'checking';
+		await this.checkRetainedClose(binding);
+		// These two probes deliberately bypass UI guards only in this exact case.
+		await this.call('accept', binding, { fenced: true }, 'accepted');
+		let refused = false;
+		try {
+			await this.call('cancel', binding, {}, 'cancelled');
+		} catch (error) {
+			if (
+				error?.lifecycleInvokeRejected !== true ||
+				error.cause !== 'accepted close cannot be cancelled'
+			) {
+				throw error;
+			}
+			refused = true;
+		}
+		requireThat(refused, 'Native incorrectly allowed late Cancel');
+		await this.checkRetainedClose(binding);
+		requireThat(
+			!this.error && this.fenced && sameTuple(binding, this.binding()) && !this.cleanupTask,
+			'Recovery fence or order changed',
+		);
+		this.recoveryStage = 'acknowledging';
+		await this.call('close-recovery-observed', binding, { fenced: true });
+		this.recoveryStage = 'observed';
+	}
+	async checkRetainedClose(binding) {
+		const { state } = await this.call('close-status', binding);
+		requireThat(
+			!this.error &&
+				this.fenced &&
+				sameTuple(binding, this.binding()) &&
+				state.outcome === 'accepted' &&
+				state.acceptedGeneration === binding.generation &&
+				state.host === 'pending' &&
+				state.drain === 'not-requested' &&
+				state.destroyed === false,
+			'Retained close state changed',
+		);
 	}
 	async cancel() {
 		const decision = this.decision;
@@ -195,7 +262,75 @@ export class LifecycleModel {
 		// Fresh capture also proves that Cancel preserved exactly the same text.
 		await this.edit(this.text);
 	}
+	isHiddenVariant() {
+		return ['l04-hidden', 'l04-other-application'].includes(this.config.variant);
+	}
 	event(event) {
+		if (event.kind === 'hidden-probes-ready') {
+			requireThat(
+				!this.error &&
+					this.config.role === 'status' &&
+					this.config.variant === 'l04-other-application' &&
+					this.readyRequested &&
+					event.document === this.config.document &&
+					sameTuple(event, this.binding()) &&
+					!this.hiddenProbesReady &&
+					!this.switchedTask,
+				'Unexpected hidden readiness binding or order',
+			);
+			this.hiddenProbesReady = true;
+			this.update();
+			return;
+		}
+		if (['hidden-ipc-complete', 'hidden-check-released'].includes(event.kind)) {
+			requireThat(
+				!this.error &&
+					this.config.role === 'workspace' &&
+					this.isHiddenVariant() &&
+					event.document === this.config.document &&
+					sameTuple(event, this.binding()) &&
+					this.fenced &&
+					this.hiddenProgress,
+				'Unexpected hidden continuation binding or order',
+			);
+			const progress = this.hiddenProgress;
+			if (event.kind === 'hidden-ipc-complete') {
+				requireThat(!progress.ipcReceived, 'Duplicate hidden IPC completion');
+				progress.ipcReceived = true;
+				progress.resolveIpc();
+			} else {
+				requireThat(
+					progress.timerSent && progress.ipcSent && !progress.released,
+					'Early or duplicate hidden release',
+				);
+				progress.released = true;
+				progress.resolveRelease();
+			}
+			return;
+		}
+		if (event.kind === 'cleanup' && this.isHiddenVariant()) {
+			requireThat(
+				!this.error &&
+					this.config.role === 'workspace' &&
+					this.fenced &&
+					event.document === this.config.document &&
+					sameTuple(event, this.binding()) &&
+					!this.cleanupTask,
+				'Unexpected hidden cleanup binding or order',
+			);
+		}
+		if (event.kind === 'cleanup' && this.config.variant === 'l02-lost-reply') {
+			requireThat(
+				!this.error &&
+					this.config.role === 'workspace' &&
+					this.fenced &&
+					event.document === this.config.document &&
+					sameTuple(event, this.binding()) &&
+					['acknowledging', 'observed'].includes(this.recoveryStage) &&
+					!this.cleanupTask,
+				'Unexpected recovery cleanup binding or order',
+			);
+		}
 		if (event.document !== this.config.document || this.config.role !== 'workspace') {
 			return;
 		}
@@ -269,7 +404,33 @@ export class LifecycleModel {
 		}
 		await this.accept();
 	}
+	async hiddenContinuations(binding) {
+		requireThat(!this.hiddenProgress, 'Hidden probes are one-shot');
+		const progress = { ipcReceived: false, timerSent: false, ipcSent: false, released: false };
+		const ipc = new Promise((resolve) => {
+			progress.resolveIpc = resolve;
+		});
+		const release = new Promise((resolve) => {
+			progress.resolveRelease = resolve;
+		});
+		this.hiddenProgress = progress;
+		const timer = this.delay(60000);
+		async function reportProbe(model, continuation, probe) {
+			await continuation;
+			requireThat(!model.error, 'Hidden probe stopped after application error');
+			progress[`${probe}Sent`] = true;
+			await model.call('hidden-probe-observed', binding, { probe });
+		}
+		const timerReport = reportProbe(this, timer, 'timer');
+		const ipcReport = this.call('hidden-ipc-start', binding, {}, 'hidden-ipc-started').then(() =>
+			reportProbe(this, ipc, 'ipc'),
+		);
+		await Promise.all([timerReport, ipcReport, release]);
+	}
 	async cleanup(binding) {
+		if (this.isHiddenVariant()) {
+			await this.hiddenContinuations(binding);
+		}
 		if (this.config.variant === 'l05-stall') {
 			const started = this.call('stall-started', binding);
 			// Do not yield between initiating the report and blocking JavaScript.
@@ -291,6 +452,20 @@ export class LifecycleModel {
 		await this.call('consumer-complete', binding);
 		await this.provider();
 		await this.call('provider-complete', binding);
+	}
+	operatorSwitchedApplication() {
+		requireThat(
+			this.config.role === 'status' &&
+				this.config.variant === 'l04-other-application' &&
+				this.ready &&
+				this.hiddenProbesReady &&
+				!this.error &&
+				!this.switchedTask,
+			'Operator confirmation unavailable',
+		);
+		this.switchedTask = this.call('operator-switched-application');
+		this.update();
+		return this.switchedTask;
 	}
 	keepWaiting() {
 		requireThat(this.config.role === 'status' && this.ready, 'Status not ready');

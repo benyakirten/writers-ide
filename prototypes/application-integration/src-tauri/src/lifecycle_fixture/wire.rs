@@ -20,6 +20,11 @@ pub enum Operation {
     Close {},
     Accept { fenced: bool },
     Cancel {},
+    CloseStatus {},
+    CloseRecoveryObserved { fenced: bool },
+    HiddenIpcStart {},
+    HiddenProbeObserved { probe: Probe },
+    OperatorSwitchedApplication {},
     ConsumerComplete {},
     ProviderComplete {},
     CleanupFailed {},
@@ -27,6 +32,77 @@ pub enum Operation {
     StallFinished {},
     KeepWaiting {},
     KeepWaitingObserved {},
+}
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Probe {
+    Timer,
+    Ipc,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CloseState {
+    pub outcome: Outcome,
+    #[serde(deserialize_with = "required_nullable")]
+    pub accepted_generation: Option<String>,
+    pub host: BarrierState,
+    pub drain: BarrierState,
+    pub destroyed: bool,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    Awaiting,
+    Cancelled,
+    Accepted,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum BarrierState {
+    NotRequested,
+    Pending,
+    Complete,
+    Failed,
+}
+impl CloseState {
+    pub(crate) fn project(status: &crate::plugin_management::lifecycle::CloseStatus) -> Self {
+        use crate::plugin_management::lifecycle::{Barrier, CloseOutcome};
+        fn barrier(value: Barrier) -> BarrierState {
+            match value {
+                Barrier::NotRequested => BarrierState::NotRequested,
+                Barrier::Pending => BarrierState::Pending,
+                Barrier::Complete => BarrierState::Complete,
+                Barrier::Failed => BarrierState::Failed,
+            }
+        }
+        Self {
+            outcome: match status.outcome {
+                CloseOutcome::Awaiting => Outcome::Awaiting,
+                CloseOutcome::Cancelled => Outcome::Cancelled,
+                CloseOutcome::Accepted => Outcome::Accepted,
+            },
+            accepted_generation: status
+                .accepted_generation
+                .map(|value| value.get().to_string()),
+            host: barrier(status.host),
+            drain: barrier(status.drain),
+            destroyed: status.destroyed,
+        }
+    }
+    pub(crate) fn retained(&self, generation: &str) -> bool {
+        self.outcome == Outcome::Accepted
+            && self.accepted_generation.as_deref() == Some(generation)
+            && self.host == BarrierState::Pending
+            && self.drain == BarrierState::NotRequested
+            && !self.destroyed
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusReply {
+    #[serde(flatten)]
+    pub event: Event,
+    pub state: CloseState,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

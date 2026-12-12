@@ -15,7 +15,10 @@ pub const IMPLEMENTED: &[&str] = &[
     "l01-cancel",
     "l01-stale",
     "l01-window-control",
+    "l02-lost-reply",
     "l03-fast",
+    "l04-hidden",
+    "l04-other-application",
     "l05-failure",
     "l05-pending",
     "l05-stall",
@@ -54,7 +57,10 @@ impl Arguments {
     }
 }
 fn manual(variant: &str) -> bool {
-    matches!(variant, "l01-window-control" | "l05-stall")
+    matches!(
+        variant,
+        "l01-window-control" | "l04-other-application" | "l05-stall"
+    )
 }
 fn implemented_disposition(variant: &str) -> Option<&'static str> {
     if !IMPLEMENTED.contains(&variant) {

@@ -17,6 +17,16 @@
 				application timing reports are not native proof of a CPU stall.
 			</p>
 			<button id="keep-waiting" type="button" autofocus disabled>Keep waiting</button>
+			<section id="switch-confirmation" hidden>
+				<p>
+					The confirmation button becomes available after native code has received both hidden probe
+					reports. After using another application during the hidden interval, return here and
+					confirm below. Elapsed time alone does not enable confirmation.
+				</p>
+				<button id="switched-application" type="button" disabled>
+					I switched to another application
+				</button>
+			</section>
 			<p>Force quit is not implemented in this smoke subset.</p>
 			<p id="state" role="status">Waiting for native attachment.</p>
 			<pre id="error" role="alert"></pre>

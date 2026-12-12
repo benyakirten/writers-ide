@@ -193,6 +193,20 @@ export const CATALOG = freeze(
 	),
 );
 
+// Execution approval is independent of implementation availability.
+export const SMOKE_IDS = Object.freeze([
+	'l01-cancel',
+	'l01-stale',
+	'l01-window-control',
+	'l03-fast',
+	'l05-failure',
+	'l05-pending',
+	'l05-stall',
+	'l06-front',
+	'l06-native',
+	'l06-destroy',
+]);
+
 export function parseLifecycleSelector(args) {
 	check(Array.isArray(args) && args.every((item) => typeof item === 'string'), 'Invalid arguments');
 	if (args.length === 0) {
@@ -213,6 +227,62 @@ export function parseLifecycleSelector(args) {
 }
 
 export const PROOFS = freeze({
+	'retained-acceptance-status': [
+		['fixture-failpoint', 'accept-reply-withheld'],
+		['native-observation', 'close-status-read'],
+		['native-observation', 'close-status-read'],
+	],
+	'one-cleanup-attempt': [
+		['fixture-failpoint', 'cleanup-delivery-held'],
+		['fixture-failpoint', 'accept-reply-withheld'],
+		['native-observation', 'close-status-read'],
+		['native-observation', 'duplicate-accept-no-effects'],
+		['native-observation', 'late-cancel-refused'],
+		['native-observation', 'close-status-read'],
+		['application-report', 'close-recovery-observed'],
+		['fixture-failpoint', 'cleanup-delivery-released'],
+	],
+	'duplicate-accept-idempotent-and-late-cancel-refused': [
+		['native-observation', 'close-status-read'],
+		['native-observation', 'duplicate-accept-no-effects'],
+		['native-observation', 'late-cancel-refused'],
+		['native-observation', 'close-status-read'],
+	],
+	'mutation-fence-retained': [
+		['application-report', 'accepted-fenced-generation'],
+		['fixture-failpoint', 'accept-reply-withheld'],
+		['application-report', 'close-recovery-observed'],
+		['fixture-failpoint', 'cleanup-delivery-released'],
+	],
+	'sixty-second-hidden-interval': [
+		['native-observation', 'hidden'],
+		['native-observation', 'hidden-ipc-scheduled'],
+		['native-observation', 'hidden-ipc-completion-sent'],
+		['native-observation', 'hidden-check-released'],
+	],
+	'passive-timer-progress': [
+		['native-observation', 'hidden'],
+		['application-report', 'hidden-timer-observed'],
+		['native-observation', 'hidden-check-released'],
+	],
+	'awaited-ipc-progress': [
+		['native-observation', 'hidden'],
+		['native-observation', 'hidden-ipc-scheduled'],
+		['native-observation', 'hidden-ipc-completion-sent'],
+		['application-report', 'hidden-ipc-observed'],
+		['native-observation', 'hidden-check-released'],
+	],
+	'no-workspace-wake-probes': [
+		['native-observation', 'hidden'],
+		['native-observation', 'hidden-ipc-scheduled'],
+		['native-observation', 'hidden-ipc-completion-sent'],
+		['native-observation', 'hidden-check-released'],
+	],
+	'operator-switched-application': [
+		['native-observation', 'hidden'],
+		['application-report', 'operator-switched-application'],
+		['native-observation', 'hidden-check-released'],
+	],
 	'synchronous-close-veto': [['native-hook', 'close-veto']],
 	'visible-decision': [['native-observation', 'visible-decision']],
 	'cancel-preserves-document': [
@@ -352,6 +422,12 @@ function validateProof(assertion, trace, variant) {
 			BigInt(entries[2].elapsedMs) - BigInt(entries[0].elapsedMs) < 15_000n &&
 				BigInt(entries[3].elapsedMs) - BigInt(entries[0].elapsedMs) <= 17_000n,
 			'Status reply outside stall interval',
+		);
+	} else if (name === 'operator-switched-application') {
+		sameBinding(entries, { document: false });
+		check(
+			entries[0].document === entries[2].document && entries[0].document !== entries[1].document,
+			'Operator report must belong to independent status',
 		);
 	} else if (name === 'independent-status-keep-waiting') {
 		sameBinding(entries, { document: false });
@@ -647,6 +723,7 @@ function validateLifecycleSemantics(report, graceful) {
 			'Status requested before threshold without failure or Reopen',
 		);
 	}
+	validateRecoveryAndHidden(report, accepted, hidden);
 	validateHeldBarrier(report, accepted, permit);
 	validateStatusEvidence(report, accepted, graceful);
 	if (!graceful) {
@@ -684,6 +761,208 @@ function validateLifecycleSemantics(report, graceful) {
 					trace[Number(sequence) - 1].document === workspace,
 					'Assertion belongs to foreign workspace',
 				);
+			}
+		}
+	}
+}
+
+export const SLICE_DETAILS = Object.freeze({
+	'accept-reply-withheld': 'fixture-only acceptance reply withheld after native acceptance',
+	'cleanup-delivery-held': 'original CleanupHost effect retained for accepted-close recovery',
+	'cleanup-delivery-released':
+		'original CleanupHost effect released after fenced recovery acknowledgement',
+	'duplicate-accept-no-effects': 'shared model accepted duplicate with no effects',
+	'late-cancel-refused': 'shared model refused Cancel after acceptance',
+	'close-recovery-observed':
+		'frontend reports both retained-state reads checked and local mutation fence closed',
+	'hidden-ipc-scheduled': 'one delayed channel completion scheduled from confirmed native hiding',
+	'hidden-ipc-completion-sent':
+		'one delayed channel completion sent after sixty seconds; native workspace still hidden',
+	'hidden-timer-observed':
+		'frontend reports passive timer continuation; native receipt after sixty hidden seconds',
+	'hidden-ipc-observed':
+		'frontend reports awaited channel continuation; native receipt after sixty hidden seconds',
+	'hidden-probes-ready-sent':
+		'both hidden probe reports validated; registered status notified once',
+	'operator-switched-application':
+		'operator self-report of switching application; not native foreground identity evidence',
+	'hidden-check-released':
+		'both hidden continuations and required operator report received; native workspace still hidden',
+});
+
+function validateRecoveryAndHidden(report, accepted, hidden) {
+	const lost = report.variant === 'l02-lost-reply';
+	const sustained = ['l04-hidden', 'l04-other-application'].includes(report.variant);
+	const manual = report.variant === 'l04-other-application';
+	const records = new Map();
+	const rules = [
+		['accept-reply-withheld', 'fixture-failpoint', lost ? 1 : 0],
+		['cleanup-delivery-held', 'fixture-failpoint', lost ? 1 : 0],
+		['cleanup-delivery-released', 'fixture-failpoint', lost ? 1 : 0],
+		['close-status-read', 'native-observation', lost ? 2 : 0],
+		['duplicate-accept-no-effects', 'native-observation', lost ? 1 : 0],
+		['late-cancel-refused', 'native-observation', lost ? 1 : 0],
+		['close-recovery-observed', 'application-report', lost ? 1 : 0],
+		['hidden-ipc-scheduled', 'native-observation', sustained ? 1 : 0],
+		['hidden-ipc-completion-sent', 'native-observation', sustained ? 1 : 0],
+		['hidden-timer-observed', 'application-report', sustained ? 1 : 0],
+		['hidden-ipc-observed', 'application-report', sustained ? 1 : 0],
+		['hidden-check-released', 'native-observation', sustained ? 1 : 0],
+		['operator-switched-application', 'application-report', manual ? 1 : 0],
+		['hidden-probes-ready-sent', 'native-observation', manual ? 1 : 0],
+	];
+	for (const [kind, origin, count] of rules) {
+		const entries = report.trace.filter((entry) => entry.kind === kind);
+		check(entries.length === count, `Unexpected, missing or duplicate ${kind}`);
+		for (const entry of entries) {
+			check(entry.origin === origin, `Wrong ${kind} origin`);
+			if (kind !== 'close-status-read') {
+				check(entry.detail === SLICE_DETAILS[kind], `Wrong ${kind} detail`);
+			}
+			sameBinding([accepted, entry], {
+				document: !['operator-switched-application', 'hidden-probes-ready-sent'].includes(kind),
+			});
+			check(BigInt(entry.sequence) > BigInt(hidden.sequence), `${kind} before hiding`);
+		}
+		records.set(kind, entries);
+	}
+	function get(kind) {
+		return records.get(kind)[0];
+	}
+	function before(left, right) {
+		check(BigInt(left.sequence) < BigInt(right.sequence), 'Recovery or hidden evidence reordered');
+	}
+	const consumer = report.trace.find((entry) => entry.kind === 'consumer-complete');
+	const provider = report.trace.find((entry) => entry.kind === 'provider-complete');
+	if (lost || sustained) {
+		before(consumer, provider);
+		// These cases retain their approved catalog assertions, but cannot omit
+		// the common graceful proof merely because it has no separate assertion flag.
+		const evidence = PROOFS['separate-graceful-barriers'].map(([origin, kind]) => {
+			const entry = report.trace.find(
+				(entry) =>
+					entry.kind === kind && entry.origin === origin && entry.document === accepted.document,
+			);
+			check(entry, `Missing common graceful evidence ${kind}`);
+			return entry.sequence;
+		});
+		validateProof(
+			{ name: 'separate-graceful-barriers', passed: true, evidence },
+			report.trace,
+			report.variant,
+		);
+	}
+	if (lost) {
+		const reads = records.get('close-status-read');
+		for (const read of reads) {
+			const state = parseStrictJson(read.detail);
+			fields(state, ['outcome', 'acceptedGeneration', 'host', 'drain', 'destroyed']);
+			const expected = {
+				outcome: 'accepted',
+				acceptedGeneration: accepted.generation,
+				host: 'pending',
+				drain: 'not-requested',
+				destroyed: false,
+			};
+			check(
+				Object.keys(expected).every((key) => state[key] === expected[key]),
+				'Close status did not retain accepted pending cleanup',
+			);
+			check(read.detail === JSON.stringify(expected), 'Noncanonical close status projection');
+		}
+		const ordered = [
+			hidden,
+			get('cleanup-delivery-held'),
+			get('accept-reply-withheld'),
+			reads[0],
+			get('duplicate-accept-no-effects'),
+			get('late-cancel-refused'),
+			reads[1],
+			get('close-recovery-observed'),
+			get('cleanup-delivery-released'),
+			consumer,
+		];
+		for (let index = 1; index < ordered.length; index++) {
+			before(ordered[index - 1], ordered[index]);
+		}
+	}
+	if (sustained) {
+		const scheduled = get('hidden-ipc-scheduled');
+		const sent = get('hidden-ipc-completion-sent');
+		const timer = get('hidden-timer-observed');
+		const ipc = get('hidden-ipc-observed');
+		const released = get('hidden-check-released');
+		before(hidden, scheduled);
+		before(scheduled, sent);
+		before(sent, ipc);
+		for (const entry of [sent, timer, ipc, released]) {
+			check(
+				BigInt(entry.elapsedMs) - BigInt(hidden.elapsedMs) >= 60_000n,
+				'Hidden continuation before sixty native seconds',
+			);
+		}
+		before(timer, released);
+		before(ipc, released);
+		before(released, consumer);
+		const requested = report.trace.filter((entry) => entry.kind === 'status-requested');
+		const ready = report.trace.filter((entry) => entry.kind === 'status-ready');
+		check(requested.length === 1 && ready.length === 1, 'Hidden status request/readiness missing');
+		before(requested[0], ready[0]);
+		before(ready[0], released);
+		if (manual) {
+			const notification = get('hidden-probes-ready-sent');
+			const operator = get('operator-switched-application');
+			sameBinding([ready[0], notification, operator]);
+			before(ready[0], notification);
+			before(timer, notification);
+			before(ipc, notification);
+			before(notification, operator);
+			before(ready[0], operator);
+			before(timer, operator);
+			before(ipc, operator);
+			before(operator, released);
+		}
+		// During the hidden interval only the approved one-shot continuations and
+		// independent status work are allowed. Unknown traffic cannot certify no wake probes.
+		const allowed = new Set([
+			'hidden-ipc-scheduled',
+			'hidden-ipc-completion-sent',
+			'hidden-timer-observed',
+			'hidden-ipc-observed',
+			'operator-switched-application',
+			'hidden-probes-ready-sent',
+			'status-requested',
+			'creation-reserved',
+			'creation-returned',
+			'visible',
+			'status-ready',
+			'keep-waiting',
+			'keep-waiting-observed',
+			'focus-changed',
+		]);
+		for (const entry of report.trace) {
+			if (
+				BigInt(entry.sequence) > BigInt(hidden.sequence) &&
+				BigInt(entry.sequence) < BigInt(released.sequence)
+			) {
+				check(allowed.has(entry.kind), 'Unapproved hidden probe traffic');
+				if (entry.kind === 'focus-changed') {
+					check(
+						entry.origin === 'native-hook' && ['focused', 'unfocused'].includes(entry.detail),
+						'Forged native focus observation',
+					);
+					check(
+						[accepted.document, ready[0].document].includes(entry.document),
+						'Foreign native focus observation',
+					);
+					sameBinding([accepted, entry], { document: false });
+				}
+				if (['creation-reserved', 'creation-returned', 'visible'].includes(entry.kind)) {
+					check(
+						entry.document !== accepted.document && entry.detail === 'status',
+						'Hidden workspace shown or recreated',
+					);
+				}
 			}
 		}
 	}

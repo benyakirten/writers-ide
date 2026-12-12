@@ -28,6 +28,7 @@ import {
 } from './platform.mjs';
 import {
 	CATALOG,
+	SMOKE_IDS,
 	GATES,
 	LIMITS,
 	sha256,
@@ -349,7 +350,9 @@ export async function runLifecycle({
 	const invocation = id();
 	requireCondition(/^[a-f0-9]{32}$/.test(invocation), 'Invalid invocation ID');
 	const selected = CATALOG.variants.filter(
-		(row) => selector === 'all' || (selector === 'smoke' ? row.implemented : row.id === selector),
+		(row) =>
+			selector === 'all' ||
+			(selector === 'smoke' ? SMOKE_IDS.includes(row.id) : row.id === selector),
 	);
 	const applicable = CATALOG.variants.filter((row) => row.platforms.includes(platform));
 	const reports = path.join(reportBase, invocation);

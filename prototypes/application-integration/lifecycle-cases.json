@@ -48,12 +48,12 @@
 			"family": "L02",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"retained-acceptance-status",
 				"one-cleanup-attempt",
-				"duplicate-and-late-cancel-refused",
+				"duplicate-accept-idempotent-and-late-cancel-refused",
 				"mutation-fence-retained"
 			]
 		},
@@ -77,7 +77,7 @@
 			"family": "L04",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"sixty-second-hidden-interval",
@@ -92,7 +92,7 @@
 			"family": "L04",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": true,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"operator-switched-application",

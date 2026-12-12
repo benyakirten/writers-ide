@@ -10,6 +10,7 @@ export function mountLifecycle(role) {
 	const cancel = document.querySelector('#cancel');
 	const discard = document.querySelector('#discard');
 	const waiting = document.querySelector('#keep-waiting');
+	const switched = document.querySelector('#switched-application');
 	let model;
 	function showError(error) {
 		errorOutput.textContent = `Application error: ${error instanceof Error ? error.message : String(error)}`;
@@ -20,6 +21,15 @@ export function mountLifecycle(role) {
 			text.value = state.text;
 			text.disabled =
 				state.fenced || state.busy || state.accepted || !state.ready || Boolean(state.error);
+		}
+		const manualSwitch = state.config.variant === 'l04-other-application';
+		const switchInstructions = document.querySelector('#switch-instructions');
+		const switchConfirmation = document.querySelector('#switch-confirmation');
+		if (switchInstructions) {
+			switchInstructions.hidden = !manualSwitch;
+		}
+		if (switchConfirmation) {
+			switchConfirmation.hidden = !manualSwitch;
 		}
 		if (decision) {
 			decision.hidden = !state.decision || state.accepted;
@@ -34,6 +44,13 @@ export function mountLifecycle(role) {
 		}
 		if (waiting) {
 			waiting.disabled = !state.ready || Boolean(state.waitingTask) || Boolean(state.error);
+		}
+		if (switched) {
+			switched.disabled =
+				!state.ready ||
+				!state.hiddenProbesReady ||
+				Boolean(state.switchedTask) ||
+				Boolean(state.error);
 		}
 		if (state.error) {
 			showError(state.error);
@@ -71,6 +88,7 @@ export function mountLifecycle(role) {
 		cancel?.addEventListener('click', () => run(() => model.cancel()));
 		discard?.addEventListener('click', () => run(() => model.accept()));
 		waiting?.addEventListener('click', () => run(() => model.keepWaiting()));
+		switched?.addEventListener('click', () => run(() => model.operatorSwitchedApplication()));
 		const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
 		const nonce = Array.from(nonceBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 		run(() => model.start(role === 'workspace' ? generatedText(nonce) : undefined));

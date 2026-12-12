@@ -65,6 +65,27 @@ pub fn required_assertions(variant: &str) -> &'static [&'static str] {
             "stale-acceptance-rejected",
             "separate-graceful-barriers",
         ],
+        "l02-lost-reply" => &[
+            "retained-acceptance-status",
+            "one-cleanup-attempt",
+            "duplicate-accept-idempotent-and-late-cancel-refused",
+            "mutation-fence-retained",
+        ],
+        "l04-hidden" => &[
+            "sixty-second-hidden-interval",
+            "passive-timer-progress",
+            "awaited-ipc-progress",
+            "native-five-second-status",
+            "no-workspace-wake-probes",
+        ],
+        "l04-other-application" => &[
+            "operator-switched-application",
+            "sixty-second-hidden-interval",
+            "passive-timer-progress",
+            "awaited-ipc-progress",
+            "native-five-second-status",
+            "no-workspace-wake-probes",
+        ],
         "l03-fast" => &[
             "synchronous-close-veto",
             "visible-decision",
@@ -215,6 +236,15 @@ impl Recorder {
         assertion.evidence = evidence;
         Ok(())
     }
+    pub fn prove_case(&mut self) -> Result<(), String> {
+        let proofs = super::assertions::case_proofs(&self.report.variant, &self.report.trace)?;
+        for (name, evidence) in proofs {
+            if !self.has(name) {
+                self.assert(name, evidence)?;
+            }
+        }
+        Ok(())
+    }
     pub fn has(&self, name: &str) -> bool {
         self.report
             .assertions
@@ -265,6 +295,9 @@ impl Recorder {
             if !allowed {
                 return Err("termination disposition not predefined for variant".into());
             }
+        }
+        if error.is_none() && disposition == "graceful" {
+            super::assertions::validate_case(&self.report.variant, &self.report.trace)?;
         }
         let complete = self
             .report

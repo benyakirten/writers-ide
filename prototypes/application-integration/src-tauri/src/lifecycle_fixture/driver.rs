@@ -29,6 +29,7 @@ pub(super) enum Input {
     Close(Role, String),
     Destroyed(Role, String),
     NativeDone(CloseTag),
+    HiddenIpcDue(CloseTag),
     Quit,
     ExitVeto(Option<i32>),
     Fatal(String),
@@ -108,6 +109,80 @@ enum GateCompletion {
     Native(CloseTag),
     Destroyed(String),
 }
+const HIDDEN_INTERVAL: Duration = Duration::from_secs(60);
+#[derive(Default)]
+struct Recovery {
+    held: Option<Effect>,
+    reads: Vec<(wire::CloseState, String)>,
+    duplicate: Option<String>,
+    late_cancel: Option<String>,
+    withheld: Option<String>,
+    held_ordinal: Option<String>,
+    acknowledged: Option<String>,
+    released: Option<String>,
+}
+impl Recovery {
+    fn ready(&self, state: &wire::CloseState, generation: &str) -> bool {
+        self.held.is_some()
+            && self.withheld.is_some()
+            && self.reads.len() == 2
+            && self.reads.iter().all(|(read, _)| read == state)
+            && state.retained(generation)
+            && self.duplicate.is_some()
+            && self.late_cancel.is_some()
+            && self.acknowledged.is_none()
+            && self.released.is_none()
+    }
+}
+#[derive(Default)]
+struct HiddenProgress {
+    since: Option<Instant>,
+    scheduled: Option<String>,
+    sent: Option<String>,
+    timer: Option<String>,
+    ipc: Option<String>,
+    operator: Option<String>,
+    readiness_sent: Option<String>,
+    released: Option<String>,
+}
+impl HiddenProgress {
+    fn due(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|since| now.saturating_duration_since(since) >= HIDDEN_INTERVAL)
+    }
+    fn startable(&self) -> bool {
+        self.since.is_some()
+            && self.scheduled.is_none()
+            && self.sent.is_none()
+            && self.released.is_none()
+    }
+    fn reportable(&self, probe: wire::Probe, now: Instant) -> bool {
+        self.due(now)
+            && self.scheduled.is_some()
+            && self.released.is_none()
+            && match probe {
+                wire::Probe::Timer => self.timer.is_none(),
+                wire::Probe::Ipc => self.ipc.is_none() && self.sent.is_some(),
+            }
+    }
+    fn needs_status_notification(&self, manual: bool, status_ready: bool) -> bool {
+        manual
+            && status_ready
+            && self.timer.is_some()
+            && self.ipc.is_some()
+            && self.readiness_sent.is_none()
+            && self.released.is_none()
+    }
+    fn releasable(&self, manual: bool) -> bool {
+        self.timer.is_some()
+            && self.ipc.is_some()
+            && (!manual || (self.readiness_sent.is_some() && self.operator.is_some()))
+            && self.released.is_none()
+    }
+}
+fn hidden_variant(variant: &str) -> bool {
+    matches!(variant, "l04-hidden" | "l04-other-application")
+}
 pub(super) struct Driver {
     bridge: Arc<Bridge>,
     variant: String,
@@ -131,6 +206,8 @@ pub(super) struct Driver {
     cancel_ordinal: Option<String>,
     changed_after_decision: Option<String>,
     hidden: Option<String>,
+    recovery: Recovery,
+    progress: HiddenProgress,
     consumer: Option<String>,
     provider: Option<String>,
     drain: Option<String>,
@@ -192,6 +269,8 @@ impl Driver {
             cancel_ordinal: None,
             changed_after_decision: None,
             hidden: None,
+            recovery: Recovery::default(),
+            progress: HiddenProgress::default(),
             consumer: None,
             provider: None,
             drain: None,
@@ -288,6 +367,7 @@ impl Driver {
                     self.native_done(tag)?;
                 }
             }
+            Input::HiddenIpcDue(tag) => self.hidden_ipc_due(tag)?,
             Input::Quit => {
                 let ordinal = self.note(
                     "operator-action",
@@ -329,7 +409,31 @@ impl Driver {
             .note(origin, kind, &id(&self.owner.document), detail)
     }
     fn assertion(&self, name: &str, evidence: Vec<String>) -> Result<(), String> {
-        self.bridge.evidence.lock().unwrap().assert(name, evidence)
+        let mut recorder = self.bridge.evidence.lock().unwrap();
+        if !super::required_assertions(&self.variant).contains(&name)
+            && (self.variant == "l02-lost-reply" || hidden_variant(&self.variant))
+            && matches!(
+                name,
+                "synchronous-close-veto" | "visible-decision" | "separate-graceful-barriers"
+            )
+        {
+            let entries: Option<Vec<_>> = evidence
+                .iter()
+                .map(|ordinal| {
+                    recorder
+                        .report
+                        .trace
+                        .iter()
+                        .find(|entry| &entry.sequence == ordinal)
+                })
+                .collect();
+            return super::assertions::validate(
+                &self.variant,
+                name,
+                &entries.ok_or("missing common proof")?,
+            );
+        }
+        recorder.assert(name, evidence)
     }
     fn has(&self, name: &str) -> bool {
         self.bridge.evidence.lock().unwrap().has(name)
@@ -354,6 +458,9 @@ impl Driver {
         };
         let message =
             serde_json::to_string(&self.event(role, kind)).map_err(|_| "event encoding failed")?;
+        if message.len() > wire::MAX_REQUEST {
+            return Err("event exceeds 4 KiB".into());
+        }
         sink.as_ref()
             .ok_or("document sink missing")?
             .send(message)
@@ -415,14 +522,36 @@ impl Driver {
     ) -> Result<String, String> {
         let result = self.application_request(role, &request, events);
         match result {
-            Ok(kind) => serde_json::to_string(&self.event(role, kind))
-                .map_err(|_| "reply encoding failed".into()),
+            Ok(kind) => {
+                let encoded = if kind == "close-status" {
+                    let state = self.close_state()?;
+                    serde_json::to_string(&wire::StatusReply {
+                        event: self.event(role, kind),
+                        state,
+                    })
+                } else {
+                    serde_json::to_string(&self.event(role, kind))
+                }
+                .map_err(|_| "reply encoding failed")?;
+                if encoded.len() > wire::MAX_REQUEST {
+                    return Err("reply exceeds 4 KiB".into());
+                }
+                Ok(encoded)
+            }
             Err(error) => {
                 // Expected stale acceptance is a refusal, not a failed campaign.
-                if !(matches!(request.operation, Operation::Accept { .. })
-                    && self.variant == "l01-stale"
-                    && wire::decimal(&request.generation)
-                        .is_ok_and(|generation| generation < self.generation))
+                let injected = self.variant == "l02-lost-reply"
+                    && ((matches!(request.operation, Operation::Accept { fenced: true })
+                        && error == "fixture-accept-reply-withheld"
+                        && self.recovery.withheld.is_some())
+                        || (matches!(request.operation, Operation::Cancel {})
+                            && self.recovery.late_cancel.is_some()
+                            && error == "accepted close cannot be cancelled"));
+                if !injected
+                    && !(matches!(request.operation, Operation::Accept { .. })
+                        && self.variant == "l01-stale"
+                        && wire::decimal(&request.generation)
+                            .is_ok_and(|generation| generation < self.generation))
                 {
                     self.bridge.send(Input::Fatal(error.clone()));
                 }
@@ -569,7 +698,32 @@ impl Driver {
                     .map_err(|_| "native close request failed")?;
                 Ok("close-requested")
             }
+            Operation::CloseStatus {} => self.recovery_status(),
+            Operation::CloseRecoveryObserved { fenced } => self.recovery_observed(*fenced),
+            Operation::HiddenIpcStart {} => self.hidden_ipc_start(),
+            Operation::HiddenProbeObserved { probe } => self.hidden_probe(*probe),
             Operation::Accept { fenced } => {
+                let tag = self.tag.clone().ok_or("decision missing")?;
+                if *fenced && self.accepted.is_some() {
+                    if self.variant == "l02-lost-reply"
+                        && (self.recovery.reads.len() != 1 || self.recovery.duplicate.is_some())
+                    {
+                        return Err("duplicate Accept recovery sequence mismatch".into());
+                    }
+                    let effects = protocol(self.model.accept(&tag))?;
+                    if !effects.is_empty() {
+                        return Err("duplicate Accept issued effects".into());
+                    }
+                    let ordinal = self.note(
+                        "native-observation",
+                        "duplicate-accept-no-effects",
+                        super::assertions::DUPLICATE_ACCEPT,
+                    )?;
+                    if self.variant == "l02-lost-reply" {
+                        self.recovery.duplicate = Some(ordinal);
+                    }
+                    return Ok("accepted");
+                }
                 if !fenced || !self.visible()? {
                     return Err("exact visible mutation fence required".into());
                 }
@@ -591,10 +745,35 @@ impl Driver {
                     "application reports closed textarea mutation gate; exact tuple accepted by shared model",
                 )?);
                 self.effects(effects)?;
+                if self.variant == "l02-lost-reply" {
+                    self.recovery.withheld = Some(self.note(
+                        "fixture-failpoint",
+                        "accept-reply-withheld",
+                        super::assertions::REPLY_WITHHELD,
+                    )?);
+                    return Err("fixture-accept-reply-withheld".into());
+                }
                 Ok("accepted")
             }
             Operation::Cancel {} => {
                 let tag = self.tag.clone().ok_or("decision missing")?;
+                if self.variant == "l02-lost-reply" && self.accepted.is_some() {
+                    if self.recovery.duplicate.is_none()
+                        || self.recovery.late_cancel.is_some()
+                        || self.recovery.reads.len() != 1
+                    {
+                        return Err("late Cancel recovery sequence mismatch".into());
+                    }
+                    if self.model.cancel(&tag).is_ok() {
+                        return Err("shared model allowed Cancel after acceptance".into());
+                    }
+                    self.recovery.late_cancel = Some(self.note(
+                        "native-observation",
+                        "late-cancel-refused",
+                        super::assertions::LATE_CANCEL,
+                    )?);
+                    return Err("accepted close cannot be cancelled".into());
+                }
                 let effects = protocol(self.model.cancel(&tag))?;
                 self.cancelled_hash = self.hash.clone();
                 self.cancel_ordinal = Some(self.note(
@@ -606,7 +785,12 @@ impl Driver {
                 Ok("cancelled")
             }
             Operation::ConsumerComplete {} => {
-                if self.hidden.is_none() || self.consumer.is_some() || self.accepted.is_none() {
+                if self.hidden.is_none()
+                    || self.consumer.is_some()
+                    || self.accepted.is_none()
+                    || (hidden_variant(&self.variant) && self.progress.released.is_none())
+                    || (self.variant == "l02-lost-reply" && self.recovery.released.is_none())
+                {
                     return Err("consumer completion out of order".into());
                 }
                 self.consumer = Some(self.note(
@@ -715,6 +899,172 @@ impl Driver {
             _ => Err("operation not permitted for workspace".into()),
         }
     }
+    fn close_state(&self) -> Result<wire::CloseState, String> {
+        let tag = self.tag.as_ref().ok_or("close decision missing")?;
+        let status = protocol(self.model.close_status(&self.owner, &tag.request))?;
+        if status.tag != *tag {
+            return Err("retained close tuple mismatch".into());
+        }
+        Ok(wire::CloseState::project(&status))
+    }
+    fn recovery_status(&mut self) -> Result<&'static str, String> {
+        if self.variant != "l02-lost-reply" {
+            return Err("close status is restricted to lost-reply variant".into());
+        }
+        let state = self.close_state()?;
+        if self.accepted.is_some()
+            && (self.recovery.withheld.is_none()
+                || self.recovery.released.is_some()
+                || self.recovery.reads.len() >= 2
+                || (self.recovery.reads.len() == 1 && self.recovery.late_cancel.is_none())
+                || !state.retained(&self.generation.to_string()))
+        {
+            return Err("close status recovery sequence mismatch".into());
+        }
+        let detail = serde_json::to_string(&state).map_err(|_| "close status encoding failed")?;
+        let ordinal = self.note("native-observation", "close-status-read", &detail)?;
+        if self.accepted.is_some() {
+            self.recovery.reads.push((state, ordinal));
+        }
+        Ok("close-status")
+    }
+    fn recovery_observed(&mut self, fenced: bool) -> Result<&'static str, String> {
+        if self.variant != "l02-lost-reply" || !fenced {
+            return Err("exact recovery mutation fence required".into());
+        }
+        let state = self.close_state()?;
+        if !self.recovery.ready(&state, &self.generation.to_string()) {
+            return Err("recovery checks missing or retained state changed".into());
+        }
+        let tag = self.tag.as_ref().ok_or("accepted tag missing")?;
+        match self.recovery.held.as_ref() {
+            Some(Effect::CleanupHost { tag: held }) if held == tag => {}
+            _ => return Err("original cleanup effect binding changed".into()),
+        }
+        self.recovery.acknowledged = Some(self.note(
+            "application-report",
+            "close-recovery-observed",
+            super::assertions::RECOVERY_FENCED,
+        )?);
+        self.recovery.released = Some(self.note(
+            "fixture-failpoint",
+            "cleanup-delivery-released",
+            super::assertions::CLEANUP_RELEASED,
+        )?);
+        let effect = self.recovery.held.take().ok_or("cleanup effect missing")?;
+        self.effects(vec![effect])?;
+        Ok("close-recovery-observed")
+    }
+    fn require_hidden_due(&self) -> Result<(), String> {
+        if !hidden_variant(&self.variant)
+            || self.accepted.is_none()
+            || !self.progress.due(Instant::now())
+            || self.visible()?
+        {
+            return Err("continuation requires sixty seconds and native hidden observation".into());
+        }
+        let state = self.close_state()?;
+        if !state.retained(&self.generation.to_string()) {
+            return Err("hidden continuation lost accepted cleanup binding".into());
+        }
+        Ok(())
+    }
+    fn hidden_ipc_start(&mut self) -> Result<&'static str, String> {
+        if !hidden_variant(&self.variant)
+            || self.accepted.is_none()
+            || self.hidden.is_none()
+            || !self.progress.startable()
+            || self.visible()?
+        {
+            return Err("hidden IPC start requires accepted hiding exactly once".into());
+        }
+        if !self.close_state()?.retained(&self.generation.to_string()) {
+            return Err("hidden IPC start lost accepted binding".into());
+        }
+        let deadline = self.progress.since.ok_or("hidden time missing")? + HIDDEN_INTERVAL;
+        self.progress.scheduled = Some(self.note(
+            "native-observation",
+            "hidden-ipc-scheduled",
+            super::assertions::IPC_SCHEDULED,
+        )?);
+        let bridge = self.bridge.clone();
+        let tag = self.tag.clone().ok_or("accepted tag missing")?;
+        tauri::async_runtime::spawn(async move {
+            // This existing asynchronous delay helper yields off the serialized driver.
+            // No native window or evidence lock is held across its wait.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let millis = remaining.as_millis() as u64 + 1;
+            crate::campaign::pause(millis).await;
+            bridge.send(Input::HiddenIpcDue(tag));
+        });
+        Ok("hidden-ipc-started")
+    }
+    fn hidden_ipc_due(&mut self, tag: CloseTag) -> Result<(), String> {
+        if self.tag.as_ref() != Some(&tag)
+            || self.progress.scheduled.is_none()
+            || self.progress.sent.is_some()
+            || self.progress.released.is_some()
+        {
+            return Err("unexpected or duplicate hidden IPC completion".into());
+        }
+        self.require_hidden_due()?;
+        self.emit(Role::Workspace, "hidden-ipc-complete")?;
+        self.progress.sent = Some(self.note(
+            "native-observation",
+            "hidden-ipc-completion-sent",
+            super::assertions::IPC_SENT,
+        )?);
+        Ok(())
+    }
+    fn hidden_probe(&mut self, probe: wire::Probe) -> Result<&'static str, String> {
+        self.require_hidden_due()?;
+        if !self.progress.reportable(probe, Instant::now()) {
+            return Err("hidden probe early, duplicate, unscheduled or IPC event not sent".into());
+        }
+        let (kind, detail) = match probe {
+            wire::Probe::Timer => ("hidden-timer-observed", super::assertions::TIMER_OBSERVED),
+            wire::Probe::Ipc => ("hidden-ipc-observed", super::assertions::IPC_OBSERVED),
+        };
+        let ordinal = self.note("application-report", kind, detail)?;
+        match probe {
+            wire::Probe::Timer => self.progress.timer = Some(ordinal),
+            wire::Probe::Ipc => self.progress.ipc = Some(ordinal),
+        }
+        self.release_hidden()?;
+        Ok("hidden-probe-observed")
+    }
+    fn release_hidden(&mut self) -> Result<(), String> {
+        if self
+            .progress
+            .needs_status_notification(self.variant == "l04-other-application", self.status_ready)
+        {
+            self.require_hidden_due()?;
+            let document = self
+                .status_document
+                .as_ref()
+                .ok_or("status identity missing")?;
+            self.emit(Role::Status, "hidden-probes-ready")?;
+            self.progress.readiness_sent = Some(self.bridge.note(
+                "native-observation",
+                "hidden-probes-ready-sent",
+                document,
+                super::assertions::PROBES_READY,
+            )?);
+        }
+        if self
+            .progress
+            .releasable(self.variant == "l04-other-application")
+        {
+            self.require_hidden_due()?;
+            self.emit(Role::Workspace, "hidden-check-released")?;
+            self.progress.released = Some(self.note(
+                "native-observation",
+                "hidden-check-released",
+                super::assertions::HIDDEN_RELEASED,
+            )?);
+        }
+        Ok(())
+    }
     fn status_request(&mut self, request: &Request) -> Result<&'static str, String> {
         let tag = self.tag.clone().ok_or("accepted tag missing")?;
         if request.attempt.as_deref() != Some(id(&tag.attempt).as_str())
@@ -745,7 +1095,35 @@ impl Driver {
                     &id(&document),
                     "independent document ready",
                 )?;
+                if hidden_variant(&self.variant) {
+                    self.release_hidden()?;
+                }
                 Ok("ready")
+            }
+            Operation::OperatorSwitchedApplication {} => {
+                if self.variant != "l04-other-application"
+                    || !self.status_ready
+                    || self.progress.timer.is_none()
+                    || self.progress.ipc.is_none()
+                    || self.progress.readiness_sent.is_none()
+                    || self.progress.operator.is_some()
+                    || self.progress.released.is_some()
+                {
+                    return Err(
+                        "operator confirmation requires both hidden continuations exactly once"
+                            .into(),
+                    );
+                }
+                self.require_hidden_due()?;
+                let ordinal = self.bridge.note(
+                    "application-report",
+                    "operator-switched-application",
+                    &id(&document),
+                    super::assertions::OPERATOR_SWITCHED,
+                )?;
+                self.progress.operator = Some(ordinal);
+                self.release_hidden()?;
+                Ok("operator-switched-application")
             }
             Operation::KeepWaiting {} => {
                 if !self.status_ready || self.keep_waiting_ordinal.is_some() {
@@ -797,7 +1175,7 @@ impl Driver {
                             "status reply not observed during bounded stall interval".into()
                         );
                     }
-                } else {
+                } else if matches!(self.variant.as_str(), "l05-failure" | "l05-pending") {
                     self.assertion(
                         "independent-status-keep-waiting",
                         vec![
@@ -843,16 +1221,29 @@ impl Driver {
                         "native is_visible false after hide",
                     )?;
                     self.hidden = Some(ordinal);
+                    self.progress.since = Some(Instant::now());
                     queue.extend(protocol(
                         self.model
                             .complete(Completion::Hidden { tag, success: true }),
                     )?);
                 }
-                Effect::CleanupHost { .. } => {
+                effect @ Effect::CleanupHost { .. } => {
                     if self.hidden.is_none() {
                         return Err("cleanup dispatched before native hide observation".into());
                     }
-                    self.emit(Role::Workspace, "cleanup")?;
+                    if self.variant == "l02-lost-reply" && self.recovery.released.is_none() {
+                        if self.recovery.held.is_some() {
+                            return Err("cleanup effect already retained".into());
+                        }
+                        self.recovery.held_ordinal = Some(self.note(
+                            "fixture-failpoint",
+                            "cleanup-delivery-held",
+                            super::assertions::CLEANUP_HELD,
+                        )?);
+                        self.recovery.held = Some(effect);
+                    } else {
+                        self.emit(Role::Workspace, "cleanup")?;
+                    }
                 }
                 Effect::DrainNative { tag } => {
                     self.native_started = Some(self.note(
@@ -921,7 +1312,9 @@ impl Driver {
                             "failure-requests-status-immediately",
                             vec![self.failure.clone().unwrap(), ordinal.clone()],
                         )?;
-                    } else if matches!(self.variant.as_str(), "l05-pending" | "l05-stall") {
+                    } else if matches!(self.variant.as_str(), "l05-pending" | "l05-stall")
+                        || hidden_variant(&self.variant)
+                    {
                         if self.accepted.ok_or("acceptance missing")?.elapsed()
                             < Duration::from_secs(5)
                         {
@@ -1162,6 +1555,7 @@ impl Driver {
             )?;
             self.assertion("no-status-before-fast-completion", vec![ordinal])?;
         }
+        self.bridge.evidence.lock().unwrap().prove_case()?;
         self.finish("graceful", 0)
     }
     fn finish(&mut self, disposition: &'static str, code: i32) -> Result<(), String> {

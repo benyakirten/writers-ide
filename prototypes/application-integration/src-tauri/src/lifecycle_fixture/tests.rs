@@ -17,6 +17,283 @@ fn owned() -> (tempfile::TempDir, OwnedParent) {
     let owned = OwnedParent::validate(parent, run_id, false).unwrap();
     (directory, owned)
 }
+// Synthetic validator inputs only. These are never emitted as desktop evidence.
+fn new_case_trace(variant: &str) -> Vec<super::report::Trace> {
+    use super::assertions::*;
+    let workspace = "a".repeat(32);
+    let status = "b".repeat(32);
+    let mut entries: Vec<(&str, &str, &str, u64, String)> = vec![
+        ("native-hook", "close-veto", workspace.as_str(), 0, "prevent_close called synchronously".into()),
+        ("native-observation", "visible-decision", workspace.as_str(), 1, "same registered workspace visible; no cleanup or destruction requested".into()),
+        ("application-report", "accepted-fenced-generation", workspace.as_str(), 2, "application reports closed textarea mutation gate; exact tuple accepted by shared model".into()),
+        ("native-observation", "hidden", workspace.as_str(), 3, "native is_visible false after hide".into()),
+    ];
+    let completed_at = if variant == "l02-lost-reply" {
+        let state = super::wire::CloseState {
+            outcome: super::wire::Outcome::Accepted,
+            accepted_generation: Some("1".into()),
+            host: super::wire::BarrierState::Pending,
+            drain: super::wire::BarrierState::NotRequested,
+            destroyed: false,
+        };
+        let detail = serde_json::to_string(&state).unwrap();
+        entries.extend([
+            (
+                "fixture-failpoint",
+                "cleanup-delivery-held",
+                workspace.as_str(),
+                4,
+                CLEANUP_HELD.into(),
+            ),
+            (
+                "fixture-failpoint",
+                "accept-reply-withheld",
+                workspace.as_str(),
+                5,
+                REPLY_WITHHELD.into(),
+            ),
+            (
+                "native-observation",
+                "close-status-read",
+                workspace.as_str(),
+                6,
+                detail.clone(),
+            ),
+            (
+                "native-observation",
+                "duplicate-accept-no-effects",
+                workspace.as_str(),
+                7,
+                DUPLICATE_ACCEPT.into(),
+            ),
+            (
+                "native-observation",
+                "late-cancel-refused",
+                workspace.as_str(),
+                8,
+                LATE_CANCEL.into(),
+            ),
+            (
+                "native-observation",
+                "close-status-read",
+                workspace.as_str(),
+                9,
+                detail,
+            ),
+            (
+                "application-report",
+                "close-recovery-observed",
+                workspace.as_str(),
+                10,
+                RECOVERY_FENCED.into(),
+            ),
+            (
+                "fixture-failpoint",
+                "cleanup-delivery-released",
+                workspace.as_str(),
+                11,
+                CLEANUP_RELEASED.into(),
+            ),
+        ]);
+        12
+    } else {
+        entries.extend([
+            (
+                "native-observation",
+                "hidden-ipc-scheduled",
+                workspace.as_str(),
+                4,
+                IPC_SCHEDULED.into(),
+            ),
+            (
+                "native-observation",
+                "status-requested",
+                workspace.as_str(),
+                5_002,
+                "shared model effect; native scheduler or failure transition".into(),
+            ),
+            (
+                "native-observation",
+                "creation-reserved",
+                status.as_str(),
+                5_003,
+                "status".into(),
+            ),
+            (
+                "native-observation",
+                "creation-returned",
+                status.as_str(),
+                5_004,
+                "status".into(),
+            ),
+            (
+                "native-observation",
+                "visible",
+                status.as_str(),
+                5_005,
+                "status".into(),
+            ),
+            (
+                "application-report",
+                "status-ready",
+                status.as_str(),
+                5_006,
+                "independent document ready".into(),
+            ),
+            (
+                "native-observation",
+                "hidden-ipc-completion-sent",
+                workspace.as_str(),
+                60_003,
+                IPC_SENT.into(),
+            ),
+            (
+                "application-report",
+                "hidden-timer-observed",
+                workspace.as_str(),
+                60_004,
+                TIMER_OBSERVED.into(),
+            ),
+            (
+                "application-report",
+                "hidden-ipc-observed",
+                workspace.as_str(),
+                60_005,
+                IPC_OBSERVED.into(),
+            ),
+        ]);
+        if variant == "l04-other-application" {
+            entries.push((
+                "native-observation",
+                "hidden-probes-ready-sent",
+                status.as_str(),
+                60_005,
+                PROBES_READY.into(),
+            ));
+            entries.push((
+                "application-report",
+                "operator-switched-application",
+                status.as_str(),
+                60_006,
+                OPERATOR_SWITCHED.into(),
+            ));
+        }
+        entries.push((
+            "native-observation",
+            "hidden-check-released",
+            workspace.as_str(),
+            60_007,
+            HIDDEN_RELEASED.into(),
+        ));
+        60_008
+    };
+    entries.extend([
+        (
+            "application-report",
+            "consumer-complete",
+            workspace.as_str(),
+            completed_at,
+            "awaited synthetic consumer callback".into(),
+        ),
+        (
+            "application-report",
+            "provider-complete",
+            workspace.as_str(),
+            completed_at + 1,
+            "awaited synthetic provider callback".into(),
+        ),
+        (
+            "native-observation",
+            "native-sentinel-started",
+            workspace.as_str(),
+            completed_at + 2,
+            "separate owned asynchronous task; no registry involved".into(),
+        ),
+        (
+            "native-observation",
+            "native-sentinel-joined",
+            workspace.as_str(),
+            completed_at + 3,
+            "owned asynchronous sentinel task joined; completion delivery may still be held".into(),
+        ),
+        (
+            "native-observation",
+            "native-sentinel-complete",
+            workspace.as_str(),
+            completed_at + 4,
+            "owned asynchronous task joined; not registry drain".into(),
+        ),
+        (
+            "native-observation",
+            "destroy-requested",
+            workspace.as_str(),
+            completed_at + 5,
+            "request only; completion is not destruction".into(),
+        ),
+        (
+            "native-observation",
+            "destroy-request-returned",
+            workspace.as_str(),
+            completed_at + 6,
+            DESTROY_REQUEST_SUCCEEDED.into(),
+        ),
+        (
+            "native-hook",
+            "destroyed",
+            workspace.as_str(),
+            completed_at + 7,
+            "exact pre-registered native label".into(),
+        ),
+        (
+            "native-observation",
+            "destroyed-delivered",
+            workspace.as_str(),
+            completed_at + 8,
+            "exact native Destroyed observation delivered to shared model".into(),
+        ),
+    ]);
+    if variant != "l02-lost-reply" {
+        entries.extend([
+            (
+                "native-observation",
+                "status-destroy-requested",
+                status.as_str(),
+                completed_at + 9,
+                "workspace released; await separate status Destroyed callback".into(),
+            ),
+            (
+                "native-observation",
+                "status-destroy-request-returned",
+                status.as_str(),
+                completed_at + 10,
+                "request result only; not actual status destruction".into(),
+            ),
+            (
+                "native-hook",
+                "destroyed",
+                status.as_str(),
+                completed_at + 11,
+                "exact pre-registered native label".into(),
+            ),
+        ]);
+    }
+    entries
+        .into_iter()
+        .enumerate()
+        .map(
+            |(index, (origin, kind, document, elapsed, detail))| super::report::Trace {
+                sequence: (index + 1).to_string(),
+                elapsed_ms: elapsed.to_string(),
+                origin,
+                kind: kind.into(),
+                document: document.into(),
+                attempt: Some("c".repeat(32)),
+                generation: "1".into(),
+                detail,
+            },
+        )
+        .collect()
+}
 fn arguments(owned: &OwnedParent, variant: &str) -> Vec<String> {
     vec![
         "--lifecycle-variant".into(),
@@ -322,4 +599,295 @@ fn report_never_replaces_existing_owned_path() {
         fs::read(owned.parent.join("report.json")).unwrap(),
         b"preserve"
     );
+}
+#[test]
+fn three_case_proofs_and_independent_validation_use_raw_bound_observations() {
+    for variant in ["l02-lost-reply", "l04-hidden", "l04-other-application"] {
+        let (_directory, owned) = owned();
+        let mut recorder = Recorder::new(&owned, variant);
+        recorder.report.trace = new_case_trace(variant);
+        assert!(super::assertions::validate_case(variant, &recorder.report.trace).is_ok());
+        recorder.prove_case().unwrap();
+        assert!(recorder
+            .report
+            .assertions
+            .iter()
+            .all(|assertion| assertion.passed));
+        // Independent validation still refuses missing raw evidence despite all flags being true.
+        recorder.report.trace.retain(|entry| entry.kind != "hidden");
+        assert!(recorder.finish(&owned, "graceful", None).is_err());
+        assert!(!owned.parent.join("report.json").exists());
+    }
+}
+#[test]
+fn recovery_projection_rejects_unknown_missing_duplicate_noncanonical_and_changed_fields() {
+    let trace = new_case_trace("l02-lost-reply");
+    let read = trace
+        .iter()
+        .find(|entry| entry.kind == "close-status-read")
+        .unwrap();
+    for detail in [
+        read.detail
+            .replace("\"destroyed\":false", "\"destroyed\":true"),
+        read.detail
+            .replace("\"host\":\"pending\"", "\"host\":\"complete\""),
+        read.detail.replace(
+            "\"acceptedGeneration\":\"1\"",
+            "\"acceptedGeneration\":null",
+        ),
+        read.detail.replace(
+            "\"acceptedGeneration\":\"1\"",
+            "\"acceptedGeneration\":\"2\"",
+        ),
+        read.detail.replace("\"acceptedGeneration\":\"1\",", ""),
+        read.detail.replace(
+            "\"destroyed\":false",
+            "\"destroyed\":false,\"destroyed\":false",
+        ),
+        read.detail.replace(
+            "\"destroyed\":false",
+            "\"destroyed\":false,\"nativeProof\":true",
+        ),
+        format!(" {}", read.detail),
+    ] {
+        let mut invalid = trace.clone();
+        invalid
+            .iter_mut()
+            .find(|entry| entry.kind == "close-status-read")
+            .unwrap()
+            .detail = detail;
+        assert!(super::assertions::validate_case("l02-lost-reply", &invalid).is_err());
+    }
+}
+#[test]
+fn missing_forged_duplicate_stale_or_reordered_new_observations_cannot_pass() {
+    for variant in ["l02-lost-reply", "l04-hidden", "l04-other-application"] {
+        let trace = new_case_trace(variant);
+        let kinds: &[&str] = if variant == "l02-lost-reply" {
+            &[
+                "cleanup-delivery-held",
+                "accept-reply-withheld",
+                "duplicate-accept-no-effects",
+                "late-cancel-refused",
+                "close-recovery-observed",
+                "cleanup-delivery-released",
+            ]
+        } else {
+            &[
+                "hidden-ipc-scheduled",
+                "hidden-ipc-completion-sent",
+                "hidden-timer-observed",
+                "hidden-ipc-observed",
+                "hidden-check-released",
+                "status-ready",
+            ]
+        };
+        for kind in kinds {
+            let index = trace.iter().position(|entry| entry.kind == *kind).unwrap();
+            let mut missing = trace.clone();
+            missing.remove(index);
+            for (index, entry) in missing.iter_mut().enumerate() {
+                entry.sequence = (index + 1).to_string();
+            }
+            assert!(
+                super::assertions::validate_case(variant, &missing).is_err(),
+                "missing {variant} {kind}"
+            );
+            let mut duplicate = trace.clone();
+            duplicate.push(trace[index].clone());
+            let last = duplicate.len();
+            duplicate.last_mut().unwrap().sequence = last.to_string();
+            duplicate.last_mut().unwrap().elapsed_ms = trace.last().unwrap().elapsed_ms.clone();
+            assert!(
+                super::assertions::validate_case(variant, &duplicate).is_err(),
+                "duplicate {kind}"
+            );
+            let mut forged = trace.clone();
+            forged[index].origin = if trace[index].origin == "fixture-failpoint" {
+                "native-observation"
+            } else {
+                "fixture-failpoint"
+            };
+            assert!(
+                super::assertions::validate_case(variant, &forged).is_err(),
+                "forged {kind}"
+            );
+            for field in ["document", "generation", "attempt"] {
+                let mut stale = trace.clone();
+                match field {
+                    "document" => stale[index].document = "f".repeat(32),
+                    "generation" => stale[index].generation = "2".into(),
+                    _ => stale[index].attempt = Some("e".repeat(32)),
+                }
+                assert!(
+                    super::assertions::validate_case(variant, &stale).is_err(),
+                    "stale {kind} {field}"
+                );
+            }
+            let mut reordered = trace.clone();
+            reordered[index].sequence = "0".into();
+            assert!(
+                super::assertions::validate_case(variant, &reordered).is_err(),
+                "reordered {kind}"
+            );
+        }
+    }
+}
+#[test]
+fn hidden_probes_require_sixty_seconds_and_status_requires_five_seconds() {
+    for variant in ["l04-hidden", "l04-other-application"] {
+        let trace = new_case_trace(variant);
+        for kind in [
+            "hidden-ipc-completion-sent",
+            "hidden-timer-observed",
+            "hidden-ipc-observed",
+            "hidden-check-released",
+        ] {
+            let mut early = trace.clone();
+            early
+                .iter_mut()
+                .find(|entry| entry.kind == kind)
+                .unwrap()
+                .elapsed_ms = "60002".into();
+            assert!(
+                super::assertions::validate_case(variant, &early).is_err(),
+                "early {kind}"
+            );
+        }
+        let mut early = trace.clone();
+        early
+            .iter_mut()
+            .find(|entry| entry.kind == "status-requested")
+            .unwrap()
+            .elapsed_ms = "5001".into();
+        assert!(super::assertions::validate_case(variant, &early).is_err());
+        // Either frontend continuation may report first, after the native IPC event.
+        let mut reversed = trace.clone();
+        let timer = reversed
+            .iter()
+            .position(|entry| entry.kind == "hidden-timer-observed")
+            .unwrap();
+        let ipc = reversed
+            .iter()
+            .position(|entry| entry.kind == "hidden-ipc-observed")
+            .unwrap();
+        reversed.swap(timer, ipc);
+        reversed[timer].elapsed_ms = "60004".into();
+        reversed[ipc].elapsed_ms = "60005".into();
+        for (index, entry) in reversed.iter_mut().enumerate() {
+            entry.sequence = (index + 1).to_string();
+        }
+        assert!(super::assertions::validate_case(variant, &reversed).is_ok());
+    }
+}
+#[test]
+fn manual_self_report_requires_both_probes_and_no_workspace_wake_is_accepted() {
+    let variant = "l04-other-application";
+    let trace = new_case_trace(variant);
+    for kind in ["hidden-timer-observed", "hidden-ipc-observed"] {
+        let mut early = trace.clone();
+        let sequence = early
+            .iter()
+            .find(|entry| entry.kind == kind)
+            .unwrap()
+            .sequence
+            .clone();
+        early
+            .iter_mut()
+            .find(|entry| entry.kind == "operator-switched-application")
+            .unwrap()
+            .sequence = sequence;
+        assert!(super::assertions::validate_case(variant, &early).is_err());
+    }
+    let mut missing = trace.clone();
+    missing.retain(|entry| entry.kind != "operator-switched-application");
+    assert!(super::assertions::validate_case(variant, &missing).is_err());
+    for kind in ["visible", "script-evaluated", "heartbeat", "workspace-poll"] {
+        let mut invalid = trace.clone();
+        let mut wake = invalid
+            .iter()
+            .find(|entry| entry.kind == "hidden-ipc-scheduled")
+            .unwrap()
+            .clone();
+        wake.kind = kind.into();
+        invalid.push(wake);
+        assert!(super::assertions::validate_case(variant, &invalid).is_err());
+    }
+}
+#[test]
+fn manual_readiness_notification_is_bound_one_shot_and_after_both_probes() {
+    let variant = "l04-other-application";
+    let trace = new_case_trace(variant);
+    let notification = trace
+        .iter()
+        .find(|entry| entry.kind == "hidden-probes-ready-sent")
+        .unwrap();
+    for field in ["origin", "document", "attempt", "generation", "detail"] {
+        let mut invalid = trace.clone();
+        let entry = invalid
+            .iter_mut()
+            .find(|entry| entry.kind == notification.kind)
+            .unwrap();
+        match field {
+            "origin" => entry.origin = "application-report",
+            "document" => entry.document = "f".repeat(32),
+            "attempt" => entry.attempt = Some("f".repeat(32)),
+            "generation" => entry.generation = "9".into(),
+            _ => entry.detail = "unverified readiness".into(),
+        }
+        assert!(super::assertions::validate_case(variant, &invalid).is_err());
+    }
+    for kind in [
+        "hidden-timer-observed",
+        "hidden-ipc-observed",
+        "status-ready",
+    ] {
+        let mut early = trace.clone();
+        let sequence = trace
+            .iter()
+            .find(|entry| entry.kind == kind)
+            .unwrap()
+            .sequence
+            .clone();
+        early
+            .iter_mut()
+            .find(|entry| entry.kind == notification.kind)
+            .unwrap()
+            .sequence = sequence;
+        assert!(super::assertions::validate_case(variant, &early).is_err());
+    }
+    let mut missing = trace.clone();
+    missing.retain(|entry| entry.kind != notification.kind);
+    assert!(super::assertions::validate_case(variant, &missing).is_err());
+    let mut duplicate = trace.clone();
+    duplicate.push(notification.clone());
+    assert!(super::assertions::validate_case(variant, &duplicate).is_err());
+}
+#[test]
+fn new_closed_operations_cannot_forge_native_evidence_or_accept_extra_payloads() {
+    use super::wire;
+    let raw = |operation: &str| {
+        format!("{{\"document\":\"{}\",\"generation\":\"1\",\"attempt\":\"{}\",\"operation\":{operation}}}", "a".repeat(32), "c".repeat(32))
+    };
+    for operation in [
+        r#"{"kind":"close-status"}"#,
+        r#"{"kind":"close-recovery-observed","fenced":true}"#,
+        r#"{"kind":"hidden-ipc-start"}"#,
+        r#"{"kind":"hidden-probe-observed","probe":"timer"}"#,
+        r#"{"kind":"hidden-probe-observed","probe":"ipc"}"#,
+        r#"{"kind":"operator-switched-application"}"#,
+    ] {
+        assert!(wire::parse(&raw(operation)).is_ok());
+        let extra = operation.replace('}', ",\"nativeHidden\":true}");
+        assert!(wire::parse(&raw(&extra)).is_err());
+    }
+    for operation in [
+        r#"{"kind":"hidden-ipc-complete"}"#,
+        r#"{"kind":"hidden-check-released"}"#,
+        r#"{"kind":"hidden-probe-observed","probe":"native"}"#,
+        r#"{"kind":"close-recovery-observed"}"#,
+        r#"{"kind":"hidden-probe-observed","probe":"ipc","probe":"timer"}"#,
+    ] {
+        assert!(wire::parse(&raw(operation)).is_err());
+    }
 }

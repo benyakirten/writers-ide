@@ -16,6 +16,8 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
 	CATALOG,
+	SMOKE_IDS,
+	SLICE_DETAILS,
 	GATES,
 	LIMITS,
 	PROOFS,
@@ -51,7 +53,8 @@ const SUPERVISOR = {
 	processTreeCleaned: true,
 	deadlineExceeded: false,
 };
-const smoke = CATALOG.variants.filter((row) => row.implemented);
+const smoke = SMOKE_IDS.map((id) => CATALOG.variants.find((row) => row.id === id));
+const implemented = CATALOG.variants.filter((row) => row.implemented);
 const variantFor = (id) => CATALOG.variants.find((row) => row.id === id);
 
 // Synthetic records test the portable verifier only. They are never desktop evidence.
@@ -64,7 +67,7 @@ function fixture(id = 'l03-fast', runId = RUN) {
 	function note(
 		origin,
 		kind,
-		{ document = WORKSPACE, detail = 'synthetic portable test', time } = {},
+		{ document = WORKSPACE, detail = SLICE_DETAILS[kind] ?? 'synthetic portable test', time } = {},
 	) {
 		elapsed = time ?? elapsed + 1;
 		const entry = {
@@ -120,6 +123,39 @@ function fixture(id = 'l03-fast', runId = RUN) {
 	}
 	app('accepted-fenced-generation', { time: 100 });
 	native('hidden');
+	if (id === 'l02-lost-reply') {
+		const detail = JSON.stringify({
+			outcome: 'accepted',
+			acceptedGeneration: generation,
+			host: 'pending',
+			drain: 'not-requested',
+			destroyed: false,
+		});
+		note('fixture-failpoint', 'cleanup-delivery-held');
+		note('fixture-failpoint', 'accept-reply-withheld');
+		native('close-status-read', { detail });
+		native('duplicate-accept-no-effects');
+		native('late-cancel-refused');
+		native('close-status-read', { detail });
+		app('close-recovery-observed');
+		note('fixture-failpoint', 'cleanup-delivery-released');
+	}
+	if (id === 'l04-hidden' || id === 'l04-other-application') {
+		native('hidden-ipc-scheduled');
+		native('status-requested', { time: 5100 });
+		native('creation-reserved', { document: STATUS, detail: 'status' });
+		native('creation-returned', { document: STATUS, detail: 'status' });
+		native('visible', { document: STATUS, detail: 'status' });
+		app('status-ready', { document: STATUS });
+		native('hidden-ipc-completion-sent', { time: 60102 });
+		app('hidden-timer-observed');
+		app('hidden-ipc-observed');
+		if (id === 'l04-other-application') {
+			native('hidden-probes-ready-sent', { document: STATUS });
+			app('operator-switched-application', { document: STATUS });
+		}
+		native('hidden-check-released');
+	}
 	if (variant.expectedDisposition === 'expected-incomplete') {
 		if (id === 'l05-failure') {
 			app('consumer-cleanup-failed', { time: 200 });
@@ -162,6 +198,11 @@ function fixture(id = 'l03-fast', runId = RUN) {
 		});
 		if (id === 'l03-fast') {
 			native('fast-complete-without-status');
+		}
+		if (id === 'l04-hidden' || id === 'l04-other-application') {
+			native('status-destroy-requested', { document: STATUS });
+			note('native-hook', 'destroyed', { document: STATUS });
+			native('status-destroy-request-returned', { document: STATUS });
 		}
 	}
 	note('fixture-failpoint', 'test-termination-permit');
@@ -270,6 +311,21 @@ test('frozen complete 47-variant catalog covers all twelve families and fixed pl
 	assert.equal(CATALOG.variants.length, 47);
 	assert.equal(new Set(CATALOG.variants.map((row) => row.family)).size, 12);
 	assert.equal(smoke.length, 10);
+	assert.equal(implemented.length, 13);
+	assert.equal(variantFor('l04-other-application').manual, true);
+	assert.ok(Object.isFrozen(SMOKE_IDS));
+	assert.deepEqual(SMOKE_IDS, [
+		'l01-cancel',
+		'l01-stale',
+		'l01-window-control',
+		'l03-fast',
+		'l05-failure',
+		'l05-pending',
+		'l05-stall',
+		'l06-front',
+		'l06-native',
+		'l06-destroy',
+	]);
 	assert.deepEqual(
 		smoke.filter((row) => row.manual).map((row) => row.id),
 		['l01-window-control', 'l05-stall'],
@@ -289,7 +345,7 @@ test('catalog implemented IDs and required assertions agree with exact native so
 	assert.ok(implementedBlock);
 	const nativeIds = [...implementedBlock[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
 	assert.deepEqual(
-		smoke.map((row) => row.id),
+		implemented.map((row) => row.id),
 		nativeIds,
 	);
 	const report = await readFile(new URL('report.rs', base), 'utf8');
@@ -309,17 +365,23 @@ test('catalog implemented IDs and required assertions agree with exact native so
 			namesById.set(id, names);
 		}
 	}
-	assert.equal(namesById.size, 10);
-	for (const row of smoke) {
+	assert.equal(namesById.size, 13);
+	for (const row of implemented) {
 		assert.deepEqual(row.assertions, namesById.get(row.id));
 	}
 	const assertions = await readFile(new URL('assertions.rs', base), 'utf8');
+	for (const detail of Object.values(SLICE_DETAILS)) {
+		assert.ok(
+			assertions.includes(JSON.stringify(detail)),
+			`Native fixed detail differs: ${detail}`,
+		);
+	}
 	function verifyNativeProof(name, proof, variant) {
-		const start = assertions.indexOf(`"${name}" =>`);
+		const start = assertions.indexOf(`"${name}"`);
 		assert.ok(start >= 0, name);
 		let arm = assertions.slice(start);
 		if (variant) {
-			const variantStart = arm.indexOf(`"${variant}" =>`);
+			const variantStart = arm.indexOf(`"${variant}"`);
 			assert.ok(variantStart >= 0, `${name}: missing ${variant}`);
 			arm = arm.slice(variantStart);
 		}
@@ -398,7 +460,7 @@ test('strict JSON rejects duplicate fields at every depth, escaped duplicates an
 	});
 	assert.throws(() => parseStrictJson(' '.repeat(LIMITS.report) + '{}'), /limit/);
 });
-for (const variant of smoke) {
+for (const variant of implemented) {
 	test(`native-compatible portable proof accepts ${variant.id} without qualification`, () => {
 		const report = validate(fixture(variant.id));
 		assert.equal(report.qualification, false);
@@ -1205,6 +1267,319 @@ test('status threshold, immediate failure, caller identity and stall reply order
 		assert.throws(() => validate(report), id);
 	}
 });
+const newCaseKinds = {
+	'l02-lost-reply': [
+		'cleanup-delivery-held',
+		'accept-reply-withheld',
+		'close-status-read',
+		'duplicate-accept-no-effects',
+		'late-cancel-refused',
+		'close-recovery-observed',
+		'cleanup-delivery-released',
+	],
+	'l04-hidden': [
+		'hidden-ipc-scheduled',
+		'hidden-ipc-completion-sent',
+		'hidden-timer-observed',
+		'hidden-ipc-observed',
+		'hidden-check-released',
+		'status-ready',
+	],
+	'l04-other-application': [
+		'hidden-ipc-scheduled',
+		'hidden-ipc-completion-sent',
+		'hidden-timer-observed',
+		'hidden-ipc-observed',
+		'hidden-check-released',
+		'hidden-probes-ready-sent',
+		'operator-switched-application',
+		'status-ready',
+	],
+};
+for (const [id, kinds] of Object.entries(newCaseKinds)) {
+	for (const kind of kinds) {
+		for (const mutation of ['missing', 'extra', 'origin', 'document', 'attempt', 'generation']) {
+			test(`${id} rejects ${mutation} ${kind} independently of passed flags`, () => {
+				const report = fixture(id);
+				const target = entry(report, kind);
+				if (mutation === 'missing') {
+					rewriteTrace(
+						report,
+						report.trace.filter((row) => row !== target),
+						{ preserveTiming: true },
+					);
+				} else if (mutation === 'extra') {
+					const trace = [...report.trace];
+					trace.splice(trace.indexOf(target), 0, { ...target });
+					rewriteTrace(report, trace, { preserveTiming: true });
+				} else if (mutation === 'origin') {
+					target.origin =
+						target.origin === 'application-report' ? 'native-observation' : 'application-report';
+				} else if (mutation === 'document') {
+					target.document = 'f'.repeat(32);
+				} else if (mutation === 'attempt') {
+					target.attempt = 'e'.repeat(32);
+				} else {
+					target.generation = '0';
+				}
+				assert.throws(() => validate(report));
+			});
+		}
+	}
+	for (const kind of kinds.filter((kind) => SLICE_DETAILS[kind])) {
+		test(`${id} rejects changed fixed detail for ${kind}`, () => {
+			for (const detail of [
+				'arbitrary report',
+				'{"state":{"outcome":"accepted"}}',
+				'native observed another application',
+			]) {
+				const report = fixture(id);
+				entry(report, kind).detail = detail;
+				assert.throws(() => validate(report));
+			}
+		});
+	}
+	for (const key of ['gracefulCleanupComplete', 'qualification']) {
+		test(`${id} cannot relabel graceful cleanup or qualification through ${key}`, () => {
+			const report = fixture(id);
+			report[key] = !report[key];
+			assert.throws(() => validate(report));
+		});
+	}
+	test(`${id} still requires all common graceful barriers`, () => {
+		for (const kind of [
+			'consumer-complete',
+			'provider-complete',
+			'native-sentinel-complete',
+			'destroyed-delivered',
+		]) {
+			const report = fixture(id);
+			rewriteTrace(
+				report,
+				report.trace.filter((row) => row !== entry(report, kind)),
+				{ preserveTiming: true },
+			);
+			assert.throws(() => validate(report), kind);
+		}
+	});
+}
+for (const readIndex of [0, 1]) {
+	for (const [label, detail] of [
+		[
+			'extra field',
+			'{"outcome":"accepted","acceptedGeneration":"1","host":"pending","drain":"not-requested","destroyed":false,"extra":0}',
+		],
+		[
+			'missing nullable field',
+			'{"outcome":"accepted","host":"pending","drain":"not-requested","destroyed":false}',
+		],
+		[
+			'duplicate field',
+			'{"outcome":"accepted","outcome":"accepted","acceptedGeneration":"1","host":"pending","drain":"not-requested","destroyed":false}',
+		],
+		[
+			'whitespace',
+			' {"outcome":"accepted","acceptedGeneration":"1","host":"pending","drain":"not-requested","destroyed":false}',
+		],
+		[
+			'reordered fields',
+			'{"acceptedGeneration":"1","outcome":"accepted","host":"pending","drain":"not-requested","destroyed":false}',
+		],
+	]) {
+		test(`retained close-status read ${readIndex + 1} rejects ${label}`, () => {
+			const report = fixture('l02-lost-reply');
+			report.trace.filter((row) => row.kind === 'close-status-read')[readIndex].detail = detail;
+			assert.throws(() => validate(report));
+		});
+	}
+	for (const [key, value] of [
+		['outcome', 'awaiting'],
+		['outcome', 'cancelled'],
+		['acceptedGeneration', null],
+		['acceptedGeneration', '0'],
+		['acceptedGeneration', 1],
+		['host', 'not-requested'],
+		['host', 'complete'],
+		['host', 'failed'],
+		['drain', 'pending'],
+		['drain', 'complete'],
+		['destroyed', true],
+		['destroyed', 'false'],
+	]) {
+		test(`retained close-status read ${readIndex + 1} rejects ${key}=${value}`, () => {
+			const report = fixture('l02-lost-reply');
+			const read = report.trace.filter((row) => row.kind === 'close-status-read')[readIndex];
+			const state = JSON.parse(read.detail);
+			state[key] = value;
+			read.detail = JSON.stringify(state);
+			assert.throws(() => validate(report));
+		});
+	}
+}
+function moveRecordBefore(report, moved, target) {
+	const trace = report.trace.filter((row) => row !== moved);
+	trace.splice(trace.indexOf(target), 0, moved);
+	rewriteTrace(report, trace, { preserveTiming: true });
+}
+for (const [moved, target] of [
+	['accept-reply-withheld', 'cleanup-delivery-held'],
+	['duplicate-accept-no-effects', 'close-status-read'],
+	['late-cancel-refused', 'duplicate-accept-no-effects'],
+	['close-recovery-observed', 'late-cancel-refused'],
+	['cleanup-delivery-released', 'close-recovery-observed'],
+	['consumer-complete', 'cleanup-delivery-released'],
+]) {
+	test(`lost reply rejects ${moved} before ${target}`, () => {
+		const report = fixture('l02-lost-reply');
+		moveRecordBefore(report, entry(report, moved), entry(report, target));
+		assert.throws(() => validate(report));
+	});
+}
+for (const id of ['l04-hidden', 'l04-other-application']) {
+	for (const kind of [
+		'hidden-timer-observed',
+		'hidden-ipc-observed',
+		'hidden-ipc-completion-sent',
+	]) {
+		test(`${id} rejects early ${kind} with otherwise valid sequence`, () => {
+			const report = fixture(id);
+			const hiddenTime = BigInt(entry(report, 'hidden').elapsedMs);
+			for (const row of report.trace) {
+				if (BigInt(row.elapsedMs) >= 60000n) {
+					row.elapsedMs = String(hiddenTime + 59999n);
+				}
+				if (row.kind === kind) {
+					break;
+				}
+			}
+			assert.throws(() => validate(report), /sixty/);
+		});
+	}
+	for (const [moved, target] of [
+		['hidden-ipc-observed', 'hidden-ipc-completion-sent'],
+		['hidden-check-released', 'hidden-timer-observed'],
+		['hidden-check-released', 'hidden-ipc-observed'],
+		['consumer-complete', 'hidden-check-released'],
+	]) {
+		test(`${id} rejects ${moved} before ${target}`, () => {
+			const report = fixture(id);
+			moveRecordBefore(report, entry(report, moved), entry(report, target));
+			assert.throws(() => validate(report));
+		});
+	}
+	test(`${id} permits passive timer before delayed IPC event without wake traffic`, () => {
+		const report = fixture(id);
+		moveRecordBefore(
+			report,
+			entry(report, 'hidden-timer-observed'),
+			entry(report, 'hidden-ipc-completion-sent'),
+		);
+		validate(report);
+	});
+	test(`${id} rejects an early passive timer even when native IPC is not early`, () => {
+		const report = fixture(id);
+		const timer = entry(report, 'hidden-timer-observed');
+		timer.elapsedMs = String(BigInt(entry(report, 'hidden').elapsedMs) + 59999n);
+		moveRecordBefore(report, timer, entry(report, 'hidden-ipc-completion-sent'));
+		assert.throws(() => validate(report), /sixty/);
+	});
+	test(`${id} requires native five-second status and rejects a missing request`, () => {
+		const early = fixture(id);
+		entry(early, 'status-requested').elapsedMs = '5099';
+		assert.throws(() => validate(early), /five|threshold/);
+		const missing = fixture(id);
+		rewriteTrace(
+			missing,
+			missing.trace.filter((row) => row.kind !== 'status-requested'),
+			{ preserveTiming: true },
+		);
+		assert.throws(() => validate(missing));
+	});
+	test(`${id} accepts IPC continuation before passive timer`, () => {
+		const report = fixture(id);
+		moveRecordBefore(
+			report,
+			entry(report, 'hidden-ipc-observed'),
+			entry(report, 'hidden-timer-observed'),
+		);
+		validate(report);
+	});
+	for (const kind of [
+		'workspace-show',
+		'poll',
+		'evaluate-script',
+		'hidden-ipc-start',
+		'wake-probe',
+		'visible',
+	]) {
+		test(`${id} rejects unapproved hidden traffic ${kind}`, () => {
+			const report = fixture(id);
+			const target = entry(report, 'hidden-ipc-scheduled');
+			const trace = [...report.trace];
+			trace.splice(trace.indexOf(target) + 1, 0, { ...target, kind });
+			rewriteTrace(report, trace, { preserveTiming: true });
+			assert.throws(() => validate(report));
+		});
+	}
+}
+for (const target of ['hidden-timer-observed', 'hidden-ipc-observed', 'status-ready']) {
+	test(`manual readiness notification cannot precede ${target}`, () => {
+		const report = fixture('l04-other-application');
+		moveRecordBefore(report, entry(report, 'hidden-probes-ready-sent'), entry(report, target));
+		assert.throws(() => validate(report));
+	});
+}
+for (const target of [
+	'hidden-timer-observed',
+	'hidden-ipc-observed',
+	'status-ready',
+	'hidden-probes-ready-sent',
+]) {
+	test(`manual operator report cannot precede ${target}`, () => {
+		const report = fixture('l04-other-application');
+		moveRecordBefore(report, entry(report, 'operator-switched-application'), entry(report, target));
+		assert.throws(() => validate(report));
+	});
+}
+test('manual operator report cannot follow release or claim native external identity', () => {
+	const report = fixture('l04-other-application');
+	moveRecordBefore(
+		report,
+		entry(report, 'hidden-check-released'),
+		entry(report, 'operator-switched-application'),
+	);
+	assert.throws(() => validate(report));
+	const forged = fixture('l04-other-application');
+	entry(forged, 'operator-switched-application').origin = 'native-observation';
+	assert.throws(() => validate(forged));
+});
+test('new recovery and hidden evidence is forbidden in unrelated variants', () => {
+	for (const kind of [
+		...newCaseKinds['l02-lost-reply'],
+		...newCaseKinds['l04-other-application'],
+	].filter((kind) => kind !== 'status-ready')) {
+		const report = fixture();
+		const target = entry(report, 'hidden');
+		const trace = [...report.trace];
+		trace.splice(trace.indexOf(target) + 1, 0, { ...target, kind });
+		rewriteTrace(report, trace, { preserveTiming: true });
+		assert.throws(() => validate(report), kind);
+	}
+});
+for (const id of Object.keys(newCaseKinds)) {
+	test(`runner exact selector ${id} launches only its requested case`, async (t) => {
+		const h = await harness(t, { args: [`--lifecycle=${id}`] });
+		const result = await runLifecycle(h.options);
+		assert.equal(result.ok, true);
+		assert.equal(result.qualification, false);
+		assert.equal(h.calls.length, 1);
+		assert.deepEqual(
+			result.runs.map((row) => row.id),
+			[id],
+		);
+	});
+}
+
 test('result framing rejects duplicates, absent results, report overflow and process overflow', () => {
 	const raw = JSON.stringify(fixture());
 	assert.equal(parseLifecycleOutput(`diagnostic\n${RESULT_PREFIX}${raw}\n`), raw);
@@ -1298,6 +1673,12 @@ test('smoke includes all ten native variants, including manual cases; negatives 
 	assert.equal(result.ok, true);
 	assert.equal(result.qualification, false);
 	assert.equal(h.calls.length, 10);
+	for (const id of ['l02-lost-reply', 'l04-hidden', 'l04-other-application']) {
+		assert.ok(
+			result.unrunRequiredVariants.includes(id),
+			`${id} must remain required outside smoke`,
+		);
+	}
 	assert.deepEqual(
 		result.runs.map((row) => row.id),
 		smoke.map((row) => row.id),
@@ -1316,13 +1697,17 @@ test('full matrix never launches unimplemented variants and is nonzero not-run',
 	assert.equal(result.status, 'not-run');
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.runs.length, 47);
-	assert.equal(h.calls.length, 10);
-	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 37);
-	assert.equal(result.unrunRequiredVariants.length, 37);
+	assert.equal(h.calls.length, 13);
+	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 34);
+	assert.equal(result.unrunRequiredVariants.length, 34);
+	assert.deepEqual(
+		h.calls.map((call) => call.args[1]),
+		implemented.map((row) => row.id),
+	);
 });
 test('specific planned and platform-inapplicable variants do not build or launch', async (t) => {
 	for (const [id, platform] of [
-		['l02-lost-reply', 'darwin'],
+		['l06-old-incarnation-replay', 'darwin'],
 		['l10-dock-quit', 'linux'],
 	]) {
 		const h = await harness(t, { args: [`--lifecycle=${id}`], platform });

@@ -223,6 +223,16 @@ fn window_event(window: &tauri::Window, event: &WindowEvent) {
                 Err(error) => bridge.send(Input::Fatal(error)),
             }
         }
+        WindowEvent::Focused(focused) => {
+            if let Err(error) = bridge.note(
+                "native-hook",
+                "focus-changed",
+                &registration.0,
+                if *focused { "focused" } else { "unfocused" },
+            ) {
+                bridge.send(Input::Fatal(error));
+            }
+        }
         WindowEvent::Destroyed => {
             let evidence = bridge.note(
                 "native-hook",
