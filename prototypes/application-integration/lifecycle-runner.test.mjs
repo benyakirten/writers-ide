@@ -19,6 +19,12 @@ import {
 	SMOKE_IDS,
 	SLICE_DETAILS,
 	REPLACEMENT_IDS,
+	QUIT_RACE_IDS,
+	QUIT_GATES,
+	QUIT_DETAILS,
+	EMPTY_HASH,
+	EMPTY_SENTINEL,
+	EXTRA_SHOW_REOPEN_DETAIL,
 	REPLACEMENT_DETAILS,
 	REPLACEMENT_BASE_DETAILS,
 	REPLACEMENT_PROOF_KINDS,
@@ -61,10 +67,35 @@ const SUPERVISOR = {
 const smoke = SMOKE_IDS.map((id) => CATALOG.variants.find((row) => row.id === id));
 const implemented = CATALOG.variants.filter((row) => row.implemented);
 const variantFor = (id) => CATALOG.variants.find((row) => row.id === id);
+const QUIT_ASSERTIONS = {
+	'l09-during-create': [
+		'explicit-during-create-barrier',
+		'native-quit-wins',
+		'created-owner-retained-until-destroyed',
+		'no-managed-start',
+	],
+	'l09-before-admit': ['explicit-before-admit-barrier', 'native-quit-wins', 'no-managed-start'],
+	'l09-before-show': [
+		'explicit-before-show-barrier',
+		'native-quit-wins',
+		'unshown-replacement-not-started',
+	],
+	'l09-show-success': [
+		'quit-during-show-barrier',
+		'actual-show-observed',
+		'fresh-visible-loss-decision',
+		'predecessor-consent-not-reused',
+	],
+	'l09-show-uncertain': [
+		'quit-during-show-barrier',
+		'uncertain-show-retains-owner',
+		'no-second-replacement',
+	],
+};
 
 // Synthetic records test the portable verifier only. They are never desktop evidence.
 function fixture(id = 'l03-fast', runId = RUN) {
-	if (REPLACEMENT_IDS.includes(id)) {
+	if (REPLACEMENT_IDS.includes(id) || QUIT_RACE_IDS.includes(id)) {
 		return replacementFixture(id, runId);
 	}
 	const variant = variantFor(id);
@@ -334,6 +365,89 @@ function replacementFixture(id, runId = RUN) {
 		);
 		return destroyed;
 	}
+	function quitCandidate() {
+		const show = id.startsWith('l09-show-');
+		const uncertain = id === 'l09-show-uncertain';
+		const target = QUIT_GATES[id];
+		if (id !== 'l09-during-create') {
+			note('replacement-created-delivered');
+			app('replacement-ready-observed');
+		}
+		if (show || id === 'l09-before-show') {
+			note('replacement-admitted');
+			note('replacement-show-ready');
+		}
+		if (show) {
+			note('replacement-show-dispatch-started');
+			note('replacement-show-requested');
+			note('replacement-visible');
+			fail('show-completion-held');
+		}
+		fail('replacement-gate-held', target);
+		fail('fixture-quit-injected', `fixed native Quit at ${target}; not an OS route`);
+		fail('replacement-gate-released', target);
+		if (show) {
+			note('quit-race-retained');
+			if (uncertain) {
+				fail('show-completion-withheld');
+				fail('fixture-reopen-injected', EXTRA_SHOW_REOPEN_DETAIL);
+				note('quit-race-reopen-refused');
+				document = WORKSPACE;
+				generation = '1';
+				attempt = predecessorBinding.attempt;
+				return;
+			}
+			note('replacement-shown-delivered');
+			note('shown-quit-close-requested');
+			document = WORKSPACE;
+			generation = '1';
+			attempt = predecessorBinding.attempt;
+			retireStatus();
+			document = child;
+			generation = '0';
+			attempt = '5'.repeat(32);
+			const binding = {
+				service: '2'.repeat(32),
+				document,
+				request: '6'.repeat(32),
+				attempt,
+				fence: '7'.repeat(32),
+				generation,
+			};
+			note('workspace-close-bound', 'native-observation', JSON.stringify(binding));
+			note('visible-decision');
+			note('replacement-consent-issued');
+			app(
+				'replacement-consent-observed',
+				JSON.stringify({ hash: EMPTY_HASH, sentinel: EMPTY_SENTINEL }),
+			);
+			app('accepted-fenced-generation');
+			note('hidden');
+			frontend();
+			nativeStart();
+			destroyWorkspace();
+			note('model-exit-permit-issued');
+			note('model-exit-permit-consumed');
+		} else {
+			if (id === 'l09-during-create') {
+				note('replacement-created-delivered');
+			}
+			if (id === 'l09-before-show') {
+				note('replacement-show-dispatch-refused');
+			}
+			note('replacement-abort-requested');
+			note('destroy-requested');
+			note('destroyed', 'native-hook');
+			note('destroy-request-returned', 'native-observation', 'success is request result only');
+			note('replacement-abort-delivered');
+			document = WORKSPACE;
+			generation = '1';
+			attempt = predecessorBinding.attempt;
+			note('model-exit-permit-issued');
+			retireStatus();
+			note('model-exit-permit-consumed');
+		}
+	}
 	function retireStatus() {
 		note('status-destroy-requested', 'native-observation', undefined, STATUS);
 		note('destroyed', 'native-hook', undefined, STATUS);
@@ -381,7 +495,9 @@ function replacementFixture(id, runId = RUN) {
 		registration('2'.repeat(32), predecessorBinding);
 		note('creation-returned', 'native-observation', 'workspace');
 		note('replacement-build-returned-hidden');
-		if (id.startsWith('l07-')) {
+		if (QUIT_RACE_IDS.includes(id)) {
+			quitCandidate();
+		} else if (id.startsWith('l07-')) {
 			fail('replacement-gate-held', 'replacement-creation-delivery');
 			fail('creation-delivery-withheld');
 			if (id === 'l07-completion-loss') {
@@ -438,7 +554,10 @@ function replacementFixture(id, runId = RUN) {
 	}
 	fail('test-termination-permit');
 	report.trace = trace;
-	report.assertions = variant.assertions.map((name) => {
+	report.assertions = (QUIT_ASSERTIONS[id] ?? variant.assertions).map((name) => {
+		if (QUIT_RACE_IDS.includes(id)) {
+			return { name, passed: true, evidence: trace.slice(0, -1).map((entry) => entry.sequence) };
+		}
 		const kinds = REPLACEMENT_PROOF_KINDS[name];
 		const evidence = [];
 		for (const kind of kinds) {
@@ -479,6 +598,225 @@ function entry(report, kind) {
 	const found = report.trace.find((row) => row.kind === kind);
 	assert.ok(found, `Missing ${kind}`);
 	return found;
+}
+
+// Validator-unit inputs use the approved private contract independently of catalog rollout.
+function validateQuit(report, extra = {}) {
+	const row = variantFor(report.variant);
+	const assertions = QUIT_ASSERTIONS[report.variant];
+	return validate(report, { variant: { ...row, implemented: true, assertions }, ...extra });
+}
+function rewriteQuit(report, trace) {
+	report.trace = trace;
+	for (const [index, entry] of trace.entries()) {
+		entry.sequence = String(index + 1);
+		entry.elapsedMs = String(index + 1);
+	}
+	for (const assertion of report.assertions) {
+		assertion.evidence = trace.slice(0, -1).map((entry) => entry.sequence);
+	}
+}
+const QUIT_ADJACENT_EDGES = new Set([
+	'replacement-show-dispatch-started',
+	'replacement-show-requested',
+	'replacement-visible',
+	'show-completion-held',
+	'fixture-quit-injected',
+	'replacement-gate-released',
+	'quit-race-retained',
+	'replacement-show-dispatch-refused',
+	'replacement-abort-requested',
+	'replacement-abort-delivered',
+	'shown-quit-close-requested',
+	'replacement-consent-issued',
+	'replacement-consent-observed',
+	'show-completion-withheld',
+	'quit-race-reopen-refused',
+	'test-termination-permit',
+]);
+for (const id of QUIT_RACE_IDS) {
+	test(`${id} independently accepts the exact portable Quit proof`, () => {
+		const result = validateQuit(fixture(id));
+		assert.equal(result.gracefulCleanupComplete, id !== 'l09-show-uncertain');
+		assert.equal(result.qualification, false);
+	});
+	const baseline = fixture(id);
+	for (const [index, original] of baseline.trace.entries()) {
+		for (const mutation of [
+			'missing',
+			'duplicate',
+			'foreign-document',
+			'stale-generation',
+			'stale-attempt',
+			'wrong-origin',
+		]) {
+			test(`${id} independent Quit validator rejects ${mutation} ${original.kind} at ${index}`, () => {
+				const report = fixture(id);
+				const target = report.trace[index];
+				if (mutation === 'missing') {
+					rewriteQuit(
+						report,
+						report.trace.filter((entry) => entry !== target),
+					);
+				} else if (mutation === 'duplicate') {
+					const trace = [...report.trace];
+					trace.splice(index, 0, { ...target });
+					rewriteQuit(report, trace);
+				} else if (mutation === 'foreign-document') {
+					target.document = 'f'.repeat(32);
+				} else if (mutation === 'stale-generation') {
+					target.generation = '9';
+				} else if (mutation === 'stale-attempt') {
+					target.attempt = 'f'.repeat(32);
+				} else {
+					target.origin = 'operator-action';
+				}
+				assert.throws(() => validateQuit(report));
+			});
+		}
+		if (index > 0 && QUIT_ADJACENT_EDGES.has(original.kind)) {
+			test(`${id} rejects moving ${original.kind} before its predecessor at ${index}`, () => {
+				const report = fixture(id);
+				const trace = [...report.trace];
+				const previous = trace[index - 1];
+				trace[index - 1] = trace[index];
+				trace[index] = previous;
+				rewriteQuit(report, trace);
+				assert.throws(() => validateQuit(report));
+			});
+		}
+		if (
+			QUIT_DETAILS[original.kind] ||
+			original.kind === 'replacement-consent-observed' ||
+			original.kind === 'fixture-quit-injected'
+		) {
+			test(`${id} rejects malformed closed Quit detail ${original.kind}`, () => {
+				const report = fixture(id);
+				report.trace[index].detail += ' ';
+				assert.throws(() => validateQuit(report));
+			});
+		}
+	}
+	for (const kind of [...Object.keys(QUIT_DETAILS), 'replacement-consent-observed']) {
+		if (baseline.trace.some((entry) => entry.kind === kind)) {
+			continue;
+		}
+		test(`${id} rejects forbidden additional ${kind}`, () => {
+			const report = fixture(id);
+			const reference = report.trace.find(
+				(entry) => entry.kind === 'replacement-build-returned-hidden',
+			);
+			const trace = [...report.trace];
+			trace.splice(-1, 0, {
+				...reference,
+				kind,
+				detail:
+					QUIT_DETAILS[kind] ?? JSON.stringify({ hash: EMPTY_HASH, sentinel: EMPTY_SENTINEL }),
+			});
+			rewriteQuit(report, trace);
+			assert.throws(() => validateQuit(report));
+		});
+	}
+	test(`${id} refuses flag-only and terminal-only assertions`, () => {
+		for (const evidence of [[], [baseline.trace.at(-1).sequence]]) {
+			const report = fixture(id);
+			report.assertions[0].evidence = evidence;
+			assert.throws(() => validateQuit(report));
+		}
+	});
+}
+for (const id of QUIT_RACE_IDS) {
+	for (const kind of [
+		'replacement-start-granted',
+		'generated-text-hash',
+		'workspace-ready',
+		'close-veto',
+	]) {
+		test(`${id} forbids normal initialization and fabricated child close callbacks: ${kind}`, () => {
+			const report = fixture(id);
+			const reference = report.trace.find(
+				(entry) => entry.kind === 'replacement-build-returned-hidden',
+			);
+			const trace = [...report.trace];
+			trace.splice(-1, 0, {
+				...reference,
+				kind,
+				detail: REPLACEMENT_DETAILS[kind] ?? 'e'.repeat(64),
+			});
+			rewriteQuit(report, trace);
+			assert.throws(() => validateQuit(report));
+		});
+	}
+}
+test('all original nineteen proofs refuse the Quit-only consent exception', () => {
+	for (const row of implemented.filter((row) => !QUIT_RACE_IDS.includes(row.id))) {
+		const report = fixture(row.id);
+		const trace = [...report.trace];
+		trace.splice(-1, 0, {
+			...report.trace[0],
+			kind: 'replacement-consent-observed',
+			origin: 'application-report',
+			detail: JSON.stringify({ hash: EMPTY_HASH, sentinel: EMPTY_SENTINEL }),
+		});
+		rewriteReplacementTrace(report, trace);
+		assert.throws(() => validate(report));
+	}
+});
+test('shown child consent cannot borrow a predecessor identity or hide without acknowledgement', () => {
+	for (const key of ['service', 'request', 'attempt', 'fence']) {
+		const report = fixture('l09-show-success');
+		const bindings = report.trace.filter((entry) => entry.kind === 'workspace-close-bound');
+		const old = JSON.parse(bindings[0].detail);
+		const child = JSON.parse(bindings[1].detail);
+		child[key] = old[key];
+		bindings[1].detail = JSON.stringify(child);
+		if (key === 'attempt') {
+			for (const entry of report.trace) {
+				if (entry.document === child.document && entry.attempt !== null) {
+					entry.attempt = child.attempt;
+				}
+			}
+		}
+		assert.throws(() => validateQuit(report));
+	}
+	for (const detail of [
+		JSON.stringify({ hash: 'e'.repeat(64), sentinel: EMPTY_SENTINEL }),
+		JSON.stringify({ sentinel: EMPTY_SENTINEL, hash: EMPTY_HASH }),
+		`{"hash":"${EMPTY_HASH}","hash":"${EMPTY_HASH}","sentinel":"${EMPTY_SENTINEL}"}`,
+	]) {
+		const report = fixture('l09-show-success');
+		entry(report, 'replacement-consent-observed').detail = detail;
+		assert.throws(() => validateQuit(report));
+	}
+});
+test('Show-uncertain is visible and retained, never graceful code zero', () => {
+	const report = fixture('l09-show-uncertain');
+	assert.ok(
+		report.trace.some(
+			(entry) => entry.kind === 'replacement-visible' && entry.document === 'd'.repeat(32),
+		),
+	);
+	validateQuit(report);
+	assert.throws(() => validateQuit(report, { supervisor: { ...SUPERVISOR, expectedCode: 0 } }));
+	report.gracefulCleanupComplete = true;
+	assert.throws(() => validateQuit(report));
+});
+for (const id of QUIT_RACE_IDS.filter((id) => !id.startsWith('l09-show-'))) {
+	test(`${id} allows actual candidate callback inside destruction request`, () => {
+		const report = fixture(id);
+		const trace = [...report.trace];
+		const actual = trace.findIndex(
+			(entry) => entry.document === 'd'.repeat(32) && entry.kind === 'destroyed',
+		);
+		const returned = trace.findIndex(
+			(entry) => entry.document === 'd'.repeat(32) && entry.kind === 'destroy-request-returned',
+		);
+		const callback = trace[actual];
+		trace[actual] = trace[returned];
+		trace[returned] = callback;
+		rewriteQuit(report, trace);
+		validateQuit(report);
+	});
 }
 
 const expectedCatalogIds = [
@@ -538,7 +876,7 @@ test('frozen complete 47-variant catalog covers all twelve families and fixed pl
 	assert.equal(CATALOG.variants.length, 47);
 	assert.equal(new Set(CATALOG.variants.map((row) => row.family)).size, 12);
 	assert.equal(smoke.length, 10);
-	assert.equal(implemented.length, 19);
+	assert.equal(implemented.length, 24);
 	assert.equal(variantFor('l04-other-application').manual, true);
 	assert.ok(Object.isFrozen(SMOKE_IDS));
 	assert.deepEqual(SMOKE_IDS, [
@@ -588,7 +926,7 @@ test('catalog implemented IDs and required assertions agree with exact native so
 	const required = report.split('impl Recorder')[0].split('pub fn required_assertions')[1];
 	const replacement = await readFile(new URL('replacement.rs', base), 'utf8');
 	const replacementRequired = replacement.split('pub(super) fn required')[1];
-	assert.ok(replacementRequired, 'Native six-case required assertions are missing');
+	assert.ok(replacementRequired, 'Native replacement required assertions are missing');
 	const arms = [
 		...(required + replacementRequired).matchAll(/((?:"[^"]+"\s*\|?\s*)+)=>\s*&\[([\s\S]*?)\]/g),
 	];
@@ -609,7 +947,7 @@ test('catalog implemented IDs and required assertions agree with exact native so
 			namesById.set(id, names);
 		}
 	}
-	assert.equal(namesById.size, 19);
+	assert.equal(namesById.size, 24);
 	for (const row of implemented) {
 		assert.deepEqual(row.assertions, namesById.get(row.id));
 	}
@@ -2251,7 +2589,9 @@ test('pre-create Quit permit cannot be consumed before actual status destruction
 	assert.throws(() => validate(report));
 });
 test('original thirteen variants reject replacement records rather than waiving single-lifetime proofs', () => {
-	for (const variant of implemented.filter((variant) => !REPLACEMENT_IDS.includes(variant.id))) {
+	for (const variant of implemented.filter(
+		(variant) => !REPLACEMENT_IDS.includes(variant.id) && !QUIT_RACE_IDS.includes(variant.id),
+	)) {
 		const report = fixture(variant.id);
 		const record = {
 			...report.trace[0],
@@ -2360,7 +2700,7 @@ test('smoke includes all ten native variants, including manual cases; negatives 
 		assert.equal(row.supervisor.expectedCode, row.expectedDisposition === 'graceful' ? 0 : 2);
 	}
 });
-for (const id of REPLACEMENT_IDS) {
+for (const id of [...REPLACEMENT_IDS, ...QUIT_RACE_IDS]) {
 	test(`runner exact replacement selector ${id} retains its predefined disposition`, async (t) => {
 		const h = await harness(t, { args: [`--lifecycle=${id}`] });
 		const result = await runLifecycle(h.options);
@@ -2370,7 +2710,7 @@ for (const id of REPLACEMENT_IDS) {
 		assert.equal(h.calls[0].args[1], id);
 		assert.equal(result.unrunRequiredVariants.length, 46);
 		const row = result.runs[0];
-		const incomplete = id.startsWith('l07-');
+		const incomplete = id.startsWith('l07-') || id === 'l09-show-uncertain';
 		assert.equal(row.scratchRetained, incomplete);
 		assert.equal(row.gracefulCleanupComplete, !incomplete);
 		assert.equal(row.supervisor.expectedCode, incomplete ? 2 : 0);
@@ -2386,9 +2726,9 @@ test('full matrix never launches unimplemented variants and is nonzero not-run',
 	assert.equal(result.status, 'not-run');
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.runs.length, 47);
-	assert.equal(h.calls.length, 19);
-	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 28);
-	assert.equal(result.unrunRequiredVariants.length, 28);
+	assert.equal(h.calls.length, 24);
+	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 23);
+	assert.equal(result.unrunRequiredVariants.length, 23);
 	assert.deepEqual(
 		h.calls.map((call) => call.args[1]),
 		implemented.map((row) => row.id),

@@ -505,10 +505,23 @@ impl<C: Clock> Lifecycle<C> {
             return Ok(self.abort_replacement());
         }
         let replacement = self.replacement.as_mut().unwrap();
+        replacement.stage = ReplacementStage::ReadyToShow;
+        self.warning = None;
+        Ok(vec![Effect::ShowReplacement { tag }])
+    }
+
+    // Native-only dispatch boundary. The driver must call the real Show API in
+    // the same serialized turn, without yielding after this succeeds.
+    pub(crate) fn begin_show(&mut self, tag: &ReplacementTag) -> Result<()> {
+        self.check_replacement(tag, ReplacementStage::ReadyToShow)?;
+        if self.quit || !self.reopen {
+            return Err(ProtocolError::Unavailable);
+        }
+        let replacement = self.replacement.as_mut().unwrap();
         replacement.stage = ReplacementStage::Showing;
         replacement.may_have_writing = true;
         self.warning = None;
-        Ok(vec![Effect::ShowReplacement { tag }])
+        Ok(())
     }
 
     fn shown(&mut self, tag: ReplacementTag, success: bool) -> Result<Vec<Effect>> {

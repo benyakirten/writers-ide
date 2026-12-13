@@ -4,6 +4,8 @@ import {
 	generation,
 	requireThat,
 	REPLACEMENT_VARIANTS,
+	QUIT_RACE_VARIANTS,
+	EMPTY_REPLACEMENT_HASH,
 } from './lifecycle-transport.mjs';
 
 export async function hashText(text) {
@@ -68,6 +70,8 @@ export class LifecycleModel {
 		this.replacement = config.bootstrap === 'replacement-workspace';
 		this.replacementReadyStage = null;
 		this.replacementStart = false;
+		this.consentDecision = null;
+		this.consentStage = null;
 		this.initializationTask = null;
 		this.initialized = false;
 		this.statusReadOnly = false;
@@ -135,6 +139,7 @@ export class LifecycleModel {
 					this.replacementReadyStage = 'failed';
 					throw error;
 				}
+				await this.presentReplacementConsent();
 				await this.initializeReplacement();
 				return;
 			}
@@ -146,6 +151,39 @@ export class LifecycleModel {
 			this.generation = attached.generation;
 		}
 		await this.finishStart();
+	}
+	presentReplacementConsent() {
+		if (this.replacementReadyStage !== 'succeeded' || !this.consentDecision || this.error) {
+			return;
+		}
+		if (this.consentStage !== 'pending') {
+			return;
+		}
+		this.consentStage = 'observing';
+		this.attempt = this.consentDecision.attempt;
+		this.decision = this.consentDecision;
+		this.update();
+		this.automaticTask = this.observeReplacementConsent(this.decision);
+		this.automaticTask.catch((error) => this.fail(error));
+		return this.automaticTask;
+	}
+	async observeReplacementConsent(decision) {
+		requireThat(this.text === '' && this.generation === '0', 'Replacement must remain empty');
+		const hash = await this.hash(this.text);
+		if (['cancelling', 'cancelled'].includes(this.consentStage)) {
+			return;
+		}
+		requireThat(!this.error && hash === EMPTY_REPLACEMENT_HASH, 'Invalid empty replacement hash');
+		await this.call('replacement-consent-observed', decision, {
+			hash,
+			sentinel: 'empty-replacement-document',
+		});
+		if (['cancelling', 'cancelled'].includes(this.consentStage)) {
+			return;
+		}
+		requireThat(!this.error && this.decision === decision, 'Consent decision changed');
+		this.consentStage = 'observed';
+		await this.accept();
 	}
 	initializeReplacement() {
 		if (this.replacementReadyStage !== 'succeeded' || !this.replacementStart || this.error) {
@@ -211,6 +249,10 @@ export class LifecycleModel {
 	}
 	accept() {
 		const decision = this.decision;
+		requireThat(
+			!this.error && (!this.consentDecision || this.consentStage === 'observed'),
+			'Consent acknowledgement required before Accept',
+		);
 		requireThat(decision && !this.busy && !this.fenced && !this.accepted, 'Accept unavailable');
 		requireThat(sameTuple(decision, this.binding()), 'Stale local decision');
 		if (this.config.variant === 'l01-window-control') {
@@ -219,6 +261,9 @@ export class LifecycleModel {
 		// Close every local edit path before any asynchronous invocation. A missing
 		// or rejected response does not restore permission to mutate.
 		this.fenced = true;
+		if (this.consentDecision) {
+			this.consentStage = 'accepting';
+		}
 		this.update();
 		return this.finishAccept(decision);
 	}
@@ -229,6 +274,9 @@ export class LifecycleModel {
 			await this.call('accept', decision, { fenced: true }, 'accepted');
 		}
 		this.accepted = true;
+		if (this.consentDecision) {
+			this.consentStage = 'accepted';
+		}
 		this.update();
 	}
 	async recoverAcceptance(binding) {
@@ -289,11 +337,14 @@ export class LifecycleModel {
 	async cancel() {
 		const decision = this.decision;
 		requireThat(
-			decision && !this.fenced && !this.busy && !this.accepted && !this.cleanupTask,
+			decision && !this.error && !this.fenced && !this.busy && !this.accepted && !this.cleanupTask,
 			'Cancel unavailable',
 		);
 		this.fenced = true;
 		this.busy = true;
+		if (this.consentDecision) {
+			this.consentStage = 'cancelling';
+		}
 		this.update();
 		try {
 			await this.call('cancel', decision, {}, 'cancelled');
@@ -309,6 +360,11 @@ export class LifecycleModel {
 		this.decision = null;
 		this.cancelledOnce = true;
 		this.update();
+		if (this.consentDecision) {
+			this.consentStage = 'cancelled';
+			this.update();
+			return;
+		}
 		// Fresh capture also proves that Cancel preserved exactly the same text.
 		await this.edit(this.text);
 	}
@@ -316,7 +372,29 @@ export class LifecycleModel {
 		return ['l04-hidden', 'l04-other-application'].includes(this.config.variant);
 	}
 	event(event) {
+		if (event.kind === 'replacement-consent') {
+			requireThat(
+				!this.error &&
+					this.replacement &&
+					this.config.variant === 'l09-show-success' &&
+					['pending', 'succeeded'].includes(this.replacementReadyStage) &&
+					!this.consentDecision &&
+					!this.initialized &&
+					this.text === '' &&
+					this.generation === '0' &&
+					this.attempt === null &&
+					event.document === this.config.document &&
+					event.generation === '0' &&
+					typeof event.attempt === 'string' &&
+					/^[0-9a-f]{32}$/.test(event.attempt),
+				'Unexpected replacement consent binding or order',
+			);
+			this.consentDecision = event;
+			this.consentStage = 'pending';
+			return this.presentReplacementConsent();
+		}
 		if (event.kind === 'replacement-start') {
+			requireThat(!QUIT_RACE_VARIANTS.includes(this.config.variant), 'Quit race forbids starts');
 			requireThat(
 				!this.error &&
 					this.replacement &&
@@ -346,7 +424,20 @@ export class LifecycleModel {
 			this.update();
 			return;
 		}
-		requireThat(!this.replacement || this.initialized, 'Replacement initialization not granted');
+		if (this.replacement && this.consentDecision) {
+			requireThat(
+				!this.error &&
+					event.document === this.config.document &&
+					sameTuple(event, this.binding()) &&
+					((event.kind === 'cleanup' &&
+						this.fenced &&
+						['accepting', 'accepted'].includes(this.consentStage)) ||
+						(event.kind === 'cancelled' && this.consentStage === 'cancelling')),
+				'Unexpected consent-only event binding or order',
+			);
+		} else {
+			requireThat(!this.replacement || this.initialized, 'Replacement initialization not granted');
+		}
 		if (event.kind === 'hidden-probes-ready') {
 			requireThat(
 				!this.error &&

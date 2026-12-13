@@ -1,4 +1,6 @@
 //! Portable model/adapter regressions with injected clocks; no app or native event loop.
+#[path = "quit_race_tests.rs"]
+mod quit_races;
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -216,6 +218,7 @@ fn predecessor_replay_is_stale_and_cannot_finish_fresh_child_cleanup() {
             success: true,
         })
         .unwrap();
+    model.begin_show(&tag).unwrap();
     model
         .complete(Completion::Shown { tag, success: true })
         .unwrap();

@@ -509,6 +509,7 @@ fn quit_racing_show_gets_new_loss_decision_not_old_destruction() {
             tag: replacement.clone()
         }]
     );
+    model.begin_show(&replacement).unwrap();
     assert!(model.native_quit(None).unwrap().is_empty());
     let effects = model
         .complete(Completion::Shown {
@@ -564,6 +565,7 @@ fn normal_replacement_has_fresh_owner_and_stale_completions_cannot_retire_it() {
     let replacement = replacement(&mut model, &old);
     created(&mut model, &replacement);
     admitted(&mut model, &replacement);
+    model.begin_show(&replacement).unwrap();
     assert!(!model.starts_allowed());
     model
         .complete(Completion::Shown {
@@ -633,6 +635,7 @@ fn unexpected_death_of_shown_replacement_cannot_reuse_old_cleanup_evidence() {
     let replacement = replacement(&mut model, &old);
     created(&mut model, &replacement);
     admitted(&mut model, &replacement);
+    model.begin_show(&replacement).unwrap();
     model
         .complete(Completion::Shown {
             tag: replacement.clone(),
@@ -687,6 +690,7 @@ fn uncertain_show_never_uses_old_acceptance_to_destroy_new_writing() {
     let replacement = replacement(&mut model, &tag);
     created(&mut model, &replacement);
     admitted(&mut model, &replacement);
+    model.begin_show(&replacement).unwrap();
     model
         .complete(Completion::Shown {
             tag: replacement.clone(),
@@ -789,12 +793,19 @@ fn force_cancellation_and_status_read_are_bound_to_actual_status_registration() 
 
 #[test]
 fn replacement_invalidation_prevents_late_admission_and_show() {
-    for showing in [false, true] {
+    for stage in [
+        ReplacementStage::Admitting,
+        ReplacementStage::ReadyToShow,
+        ReplacementStage::Showing,
+    ] {
         let (mut model, _, tag) = fixture(Platform::MacOs);
         let replacement = replacement(&mut model, &tag);
         created(&mut model, &replacement);
-        if showing {
+        if stage != ReplacementStage::Admitting {
             admitted(&mut model, &replacement);
+        }
+        if stage == ReplacementStage::Showing {
+            model.begin_show(&replacement).unwrap();
         }
         let wrong = NativeEvidence::RegistryInvalidated {
             owner: replacement.owner.clone(),
@@ -810,7 +821,8 @@ fn replacement_invalidation_prevents_late_admission_and_show() {
             effects.first(),
             Some(Effect::SuspendStarts { .. })
         ));
-        let late = if showing {
+        assert_eq!(model.begin_show(&replacement), Err(ProtocolError::Stale));
+        let late = if stage != ReplacementStage::Admitting {
             Completion::Shown {
                 tag: replacement.clone(),
                 success: true,
@@ -825,6 +837,300 @@ fn replacement_invalidation_prevents_late_admission_and_show() {
         assert_eq!(model.replacement().unwrap().1, ReplacementStage::Uncertain);
         assert!(!model.starts_allowed());
     }
+}
+
+// Include every mutable lifecycle field so refused dispatch cannot silently
+// change an unrelated permission, warning or cleanup obligation.
+fn snapshot(model: &Lifecycle<TestClock>) -> String {
+    format!(
+        "{:?}{:?}{:?}",
+        (
+            &model.owner,
+            model.generation,
+            model.phase,
+            &model.close,
+            &model.retired_close,
+            model.quit,
+            model.reopen,
+            model.starts_allowed,
+        ),
+        (
+            model.invalidated,
+            model.native_destroyed,
+            model.pending_failure,
+            model.replacement_ready,
+            &model.replacement,
+            &model.status_document,
+        ),
+        (
+            &model.warning,
+            model.warning_version,
+            &model.exit_permit,
+            model.unfinished_termination,
+        ),
+    )
+}
+
+#[test]
+fn admission_is_only_a_pending_show_and_early_shown_is_stale() {
+    let (mut model, _, old) = fixture(Platform::MacOs);
+    let replacement = replacement(&mut model, &old);
+    created(&mut model, &replacement);
+    assert_eq!(
+        admitted(&mut model, &replacement),
+        vec![Effect::ShowReplacement {
+            tag: replacement.clone(),
+        }]
+    );
+    assert_eq!(
+        model.replacement().unwrap().1,
+        ReplacementStage::ReadyToShow
+    );
+    assert!(!model.replacement.as_ref().unwrap().may_have_writing);
+    let before = snapshot(&model);
+    for success in [true, false] {
+        assert_eq!(
+            model.complete(Completion::Shown {
+                tag: replacement.clone(),
+                success,
+            }),
+            Err(ProtocolError::Stale)
+        );
+        assert_eq!(snapshot(&model), before);
+    }
+    assert_eq!(model.begin_show(&replacement), Ok(()));
+    assert_eq!(model.replacement().unwrap().1, ReplacementStage::Showing);
+    assert!(model.replacement.as_ref().unwrap().may_have_writing);
+    assert_eq!(model.owner(), None);
+    assert!(!model.starts_allowed());
+    assert!(model.exit_permit.is_none());
+}
+
+#[test]
+fn begin_show_requires_exact_tag_stage_and_intent_without_mutating_on_refusal() {
+    let (mut model, _, old) = fixture(Platform::MacOs);
+    let replacement = replacement(&mut model, &old);
+    let before = snapshot(&model);
+    assert_eq!(model.begin_show(&replacement), Err(ProtocolError::Stale));
+    assert_eq!(snapshot(&model), before);
+    created(&mut model, &replacement);
+    let before = snapshot(&model);
+    assert_eq!(model.begin_show(&replacement), Err(ProtocolError::Stale));
+    assert_eq!(snapshot(&model), before);
+    admitted(&mut model, &replacement);
+    let retained_warning = warning(&mut model, &old, 250);
+    let before = snapshot(&model);
+    let mut wrong_tags = Vec::new();
+    let mut wrong = replacement.clone();
+    wrong.owner.service = owner(500).service;
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.owner.document = owner(500).document;
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.generation = Counter::new(1).unwrap();
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.predecessor.owner = owner(500);
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.predecessor.request = CloseRequestId::parse(&id(500)).unwrap();
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.predecessor.attempt = CleanupAttemptId::parse(&id(500)).unwrap();
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.predecessor.fence = FenceId::parse(&id(500)).unwrap();
+    wrong_tags.push(wrong);
+    let mut wrong = replacement.clone();
+    wrong.predecessor.generation = Counter::new(1).unwrap();
+    wrong_tags.push(wrong);
+    for wrong in wrong_tags {
+        assert_eq!(model.begin_show(&wrong), Err(ProtocolError::Stale));
+        assert_eq!(snapshot(&model), before);
+    }
+    // These inconsistent states cannot be reached through ordinary Quit, which
+    // already changes the stage. Exercise the defensive intent checks directly.
+    for (quit, reopen) in [(false, false), (true, true), (true, false)] {
+        model.quit = quit;
+        model.reopen = reopen;
+        let before = snapshot(&model);
+        assert_eq!(
+            model.begin_show(&replacement),
+            Err(ProtocolError::Unavailable)
+        );
+        assert_eq!(snapshot(&model), before);
+    }
+    model.quit = false;
+    model.reopen = true;
+    assert_eq!(model.warning.as_ref(), Some(&retained_warning));
+    model.begin_show(&replacement).unwrap();
+    let before = snapshot(&model);
+    assert_eq!(model.begin_show(&replacement), Err(ProtocolError::Stale));
+    assert_eq!(snapshot(&model), before);
+}
+
+#[test]
+fn admission_and_begin_show_each_revoke_force_warnings() {
+    let (mut model, _, old) = fixture(Platform::MacOs);
+    let replacement = replacement(&mut model, &old);
+    created(&mut model, &replacement);
+    let earlier = warning(&mut model, &old, 250);
+    admitted(&mut model, &replacement);
+    assert_eq!(
+        model.confirm_force(&earlier.status_document, &earlier),
+        Err(ProtocolError::Stale)
+    );
+    let intervening = warning(&mut model, &old, 251);
+    model.begin_show(&replacement).unwrap();
+    assert!(model.warning.is_none());
+    assert_eq!(
+        model.confirm_force(&intervening.status_document, &intervening),
+        Err(ProtocolError::Unavailable)
+    );
+    assert!(!model.starts_allowed());
+    assert!(model.exit_permit.is_none());
+}
+
+#[test]
+fn quit_before_begin_show_aborts_and_queued_show_cannot_dispatch() {
+    let (mut model, _, old) = fixture(Platform::MacOs);
+    let replacement = replacement(&mut model, &old);
+    created(&mut model, &replacement);
+    let queued = admitted(&mut model, &replacement);
+    assert_eq!(
+        queued,
+        vec![Effect::ShowReplacement {
+            tag: replacement.clone()
+        }]
+    );
+    assert_eq!(
+        model.native_quit(None).unwrap(),
+        vec![Effect::DestroyReplacement {
+            tag: replacement.clone()
+        }]
+    );
+    assert!(!model.reopen);
+    assert!(!model.replacement.as_ref().unwrap().may_have_writing);
+    let before = snapshot(&model);
+    assert_eq!(model.begin_show(&replacement), Err(ProtocolError::Stale));
+    assert_eq!(snapshot(&model), before);
+    for success in [true, false] {
+        assert_eq!(
+            model.complete(Completion::Shown {
+                tag: replacement.clone(),
+                success
+            }),
+            Err(ProtocolError::Stale)
+        );
+    }
+    assert!(model.native_quit(None).unwrap().is_empty());
+    assert!(model.native_reopen().unwrap().is_empty());
+    model
+        .complete(Completion::ReplacementDestroyRequested {
+            tag: replacement.clone(),
+            success: true,
+        })
+        .unwrap();
+    assert!(model.replacement().is_some());
+    assert!(model.exit_permit.is_none());
+    assert!(!model.starts_allowed());
+    let effects = model
+        .native_evidence(NativeEvidence::Destroyed {
+            owner: replacement.owner.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        effects,
+        vec![Effect::Exit {
+            permit: ExitPermit {
+                tag: old,
+                unfinished_cleanup: false,
+            }
+        }]
+    );
+    let before = snapshot(&model);
+    assert_eq!(model.begin_show(&replacement), Err(ProtocolError::Stale));
+    assert_eq!(snapshot(&model), before);
+}
+
+#[test]
+fn quit_after_begin_show_retains_unresolved_ownership_and_refuses_reopen() {
+    let (mut model, clock, old) = fixture(Platform::MacOs);
+    let replacement = replacement(&mut model, &old);
+    created(&mut model, &replacement);
+    admitted(&mut model, &replacement);
+    model.begin_show(&replacement).unwrap();
+    assert!(model.native_quit(None).unwrap().is_empty());
+    assert!(model.native_reopen().unwrap().is_empty());
+    assert!(model.native_quit(None).unwrap().is_empty());
+    clock.set(u64::MAX);
+    assert!(model.tick().is_empty());
+    assert_eq!(
+        model.replacement(),
+        Some((&replacement, ReplacementStage::Showing))
+    );
+    assert!(model.replacement.as_ref().unwrap().may_have_writing);
+    assert!(!model.replacement.as_ref().unwrap().destroy_requested);
+    assert_eq!(
+        model.register_replacement(owner(500)),
+        Err(ProtocolError::Unavailable)
+    );
+    assert_eq!(model.owner(), None);
+    assert!(!model.starts_allowed());
+    assert!(model.exit_permit.is_none());
+}
+
+#[test]
+fn cancelling_fresh_quit_decision_retains_shown_child_without_starts_or_disposal() {
+    let (mut model, _, old) = fixture(Platform::MacOs);
+    let replacement = replacement(&mut model, &old);
+    created(&mut model, &replacement);
+    admitted(&mut model, &replacement);
+    model.begin_show(&replacement).unwrap();
+    model.native_quit(None).unwrap();
+    assert_eq!(
+        model
+            .complete(Completion::Shown {
+                tag: replacement.clone(),
+                success: true,
+            })
+            .unwrap(),
+        vec![Effect::RequestCloseForShownReplacement {
+            tag: replacement.clone(),
+            generation: Counter::ZERO,
+        }]
+    );
+    let fresh = tag(400, replacement.owner.clone(), Counter::ZERO);
+    assert_eq!(
+        model.native_quit(Some(fresh.clone())).unwrap(),
+        vec![
+            Effect::RetireReviewsAndPause { tag: fresh.clone() },
+            Effect::RequestDocumentDecision { tag: fresh.clone() },
+        ]
+    );
+    assert_eq!(
+        model.cancel(&fresh).unwrap(),
+        vec![
+            Effect::ReleaseDocumentFence { tag: fresh.clone() },
+            Effect::CaptureBeforeResume { tag: fresh.clone() },
+        ]
+    );
+    // The consent-only native driver must not fabricate FreshCapture or grant
+    // initialization when it receives CaptureBeforeResume.
+    assert_eq!(model.owner(), Some(&replacement.owner));
+    assert_eq!(model.phase(), Phase::Open);
+    assert!(!model.starts_allowed());
+    assert!(model.replacement().is_none());
+    assert!(model.exit_permit.is_none());
+    assert!(model.tick().is_empty());
+    assert!(model.cancel(&fresh).unwrap().is_empty());
+    assert_eq!(model.accept(&old), Err(ProtocolError::Stale));
+    let status = model.close_status(&fresh.owner, &fresh.request).unwrap();
+    assert_eq!(status.outcome, CloseOutcome::Cancelled);
+    assert_eq!(status.host, Barrier::NotRequested);
+    assert_eq!(status.drain, Barrier::NotRequested);
+    assert!(!status.destroyed);
 }
 
 #[test]

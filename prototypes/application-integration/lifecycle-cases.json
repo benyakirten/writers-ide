@@ -285,7 +285,7 @@
 			"family": "L09",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"explicit-during-create-barrier",
@@ -299,7 +299,7 @@
 			"family": "L09",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": ["explicit-before-admit-barrier", "native-quit-wins", "no-managed-start"]
 		},
@@ -308,12 +308,12 @@
 			"family": "L09",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"explicit-before-show-barrier",
 				"native-quit-wins",
-				"unshown-replacement-not-admitted"
+				"unshown-replacement-not-started"
 			]
 		},
 		{
@@ -321,7 +321,7 @@
 			"family": "L09",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"quit-during-show-barrier",
@@ -335,7 +335,7 @@
 			"family": "L09",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "expected-incomplete",
 			"assertions": [
 				"quit-during-show-barrier",

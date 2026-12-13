@@ -151,6 +151,7 @@ pub(crate) enum Effect {
     AdmitReplacement {
         tag: ReplacementTag,
     },
+    // Pending instruction only. Native dispatch requires begin_show first.
     ShowReplacement {
         tag: ReplacementTag,
     },
@@ -238,6 +239,7 @@ pub(crate) enum NativeEvidence {
 pub(crate) enum ReplacementStage {
     Creating,
     Admitting,
+    ReadyToShow,
     Showing,
     Destroying,
     Uncertain,

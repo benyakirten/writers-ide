@@ -33,5 +33,21 @@ pub(super) fn load() -> Result<Catalog, String> {
     if ids.len() != catalog.variants.len() {
         return Err("duplicate lifecycle catalog ID".into());
     }
+    for variant in super::replacement::QUIT_CASES {
+        let case = catalog
+            .variants
+            .iter()
+            .find(|case| case.id == *variant)
+            .ok_or("missing Quit-race catalog variant")?;
+        let assertions: Vec<_> = case.assertions.iter().map(String::as_str).collect();
+        if !case.implemented
+            || case.manual
+            || case.family != "L09"
+            || Some(case.expected_disposition.as_str()) != super::implemented_disposition(variant)
+            || assertions != super::replacement::required(variant)
+        {
+            return Err("Quit-race catalog differs from approved native contract".into());
+        }
+    }
     Ok(catalog)
 }

@@ -604,6 +604,9 @@ impl Driver {
         if let Some(kind) = self.replacement_request(role, request, &events)? {
             return Ok(kind);
         }
+        if role == Role::Workspace && self.replacement.adopted && !self.replacement.started {
+            self.check_consent_request(request)?;
+        }
         let generation = wire::decimal(&request.generation)?;
         if let Operation::Attach {} = request.operation {
             if request.attempt.is_some() || generation != 0 && role == Role::Workspace {
@@ -657,6 +660,9 @@ impl Driver {
             return Err("attempt mismatch".into());
         }
         match &request.operation {
+            Operation::ReplacementConsentObserved { hash, sentinel } => {
+                self.observe_replacement_consent(request, hash, sentinel)
+            }
             Operation::Ready {} => {
                 if self.ready || self.hash.is_none() {
                     return Err("readiness requires generated text and is one-shot".into());
@@ -816,6 +822,22 @@ impl Driver {
                     return Err("accepted close cannot be cancelled".into());
                 }
                 let effects = protocol(self.model.cancel(&tag))?;
+                if self.replacement.adopted && !self.replacement.started {
+                    if !self.visible()?
+                        || self.model.owner() != Some(&self.owner)
+                        || self.model.starts_allowed()
+                    {
+                        return Err("consent cancellation lost paused visible child".into());
+                    }
+                    self.replacement.consent_cancelled = true;
+                    self.note(
+                        "application-report",
+                        "replacement-consent-cancelled",
+                        "consent-only decision cancelled; visible bootstrap retained",
+                    )?;
+                    self.effects(effects)?;
+                    return Ok("cancelled");
+                }
                 self.cancelled_hash = self.hash.clone();
                 self.cancel_ordinal = Some(self.note(
                     "application-report",
@@ -1400,10 +1422,16 @@ impl Driver {
                 effect @ (Effect::ReplacementReady { .. }
                 | Effect::CreateReplacement { .. }
                 | Effect::AdmitReplacement { .. }
-                | Effect::ShowReplacement { .. }) => self.replacement_effect(effect)?,
+                | Effect::ShowReplacement { .. }
+                | Effect::DestroyReplacement { .. }
+                | Effect::RequestCloseForShownReplacement { .. }) => {
+                    self.replacement_effect(effect)?
+                }
                 Effect::EnterIdle { .. } => self.graceful(None)?,
                 Effect::Exit { permit } => {
-                    if self.variant == "l09-before-create" {
+                    if self.variant == "l09-before-create"
+                        || super::replacement::quit_race(&self.variant)
+                    {
                         self.replacement_exit(permit)?;
                         continue;
                     }

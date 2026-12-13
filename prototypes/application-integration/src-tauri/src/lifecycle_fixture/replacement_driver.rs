@@ -28,6 +28,14 @@ pub(super) struct State {
     pub admit_pending: bool,
     pub shown: bool,
     pub started: bool,
+    pub adopted: bool,
+    pub show_dispatched: bool,
+    pub quit_injected: bool,
+    pub abort_requested: bool,
+    pub abort_delivered: bool,
+    pub consent_issued: bool,
+    pub consent_observed: bool,
+    pub consent_cancelled: bool,
     pub readonly: bool,
     pub retained: Option<Retired>,
     pub retired_status: Option<RetiredStatus>,
@@ -45,6 +53,23 @@ enum StatusFinalization {
     Complete,
 }
 impl State {
+    fn consent_operation_allowed(&self, operation: &Operation, accepted: bool) -> bool {
+        if !self.adopted || !self.consent_issued || self.started || self.consent_cancelled {
+            return false;
+        }
+        if accepted {
+            return matches!(
+                operation,
+                Operation::ConsumerComplete {} | Operation::ProviderComplete {}
+            );
+        }
+        match operation {
+            Operation::ReplacementConsentObserved { .. } => !self.consent_observed,
+            Operation::Accept { fenced } => *fenced && self.consent_observed,
+            Operation::Cancel {} => true,
+            _ => false,
+        }
+    }
     fn status_finalization(
         &mut self,
         live: bool,
@@ -110,20 +135,31 @@ impl Driver {
         binding: &Binding,
         request: &Request,
     ) -> Result<(), String> {
-        let registrations = self.bridge.registrations.lock().unwrap();
-        let registration = registrations
-            .get(&binding.label)
-            .ok_or("queued caller registration missing")?;
-        if registration.revoked
-            || registration.destroyed
-            || !registration.attached
-            || registration.binding.owner != binding.owner
-            || registration.binding.document != request.document
-            || registration.binding.role != binding.role
-            || registration.binding.bootstrap != binding.bootstrap
+        self.recheck_request_with_visibility(binding, request, || self.visible())
+    }
+    fn recheck_request_with_visibility(
+        &self,
+        binding: &Binding,
+        request: &Request,
+        visible: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<(), String> {
         {
-            return Err("queued caller revoked or foreign".into());
+            let registrations = self.bridge.registrations.lock().unwrap();
+            let registration = registrations
+                .get(&binding.label)
+                .ok_or("queued caller registration missing")?;
+            if registration.revoked
+                || registration.destroyed
+                || !registration.attached
+                || registration.binding.owner != binding.owner
+                || registration.binding.document != request.document
+                || registration.binding.role != binding.role
+                || registration.binding.bootstrap != binding.bootstrap
+            {
+                return Err("queued caller revoked or foreign".into());
+            }
         }
+        // Visibility can dispatch to the UI thread, whose callbacks need registrations.
         if binding.role == Role::Workspace {
             let reserved = self
                 .replacement
@@ -131,7 +167,9 @@ impl Driver {
                 .as_ref()
                 .is_some_and(|tag| tag.owner == binding.owner)
                 && !self.replacement.started;
-            if reserved {
+            if reserved && self.replacement.adopted {
+                self.check_consent_request_with_visibility(request, visible)?;
+            } else if reserved {
                 if !matches!(
                     request.operation,
                     Operation::Attach {} | Operation::ReplacementReady {}
@@ -276,6 +314,7 @@ impl Driver {
     ) -> Result<Option<&'static str>, String> {
         if role != Role::Workspace
             || self.replacement.started
+            || self.replacement.adopted
             || !self
                 .replacement
                 .tag
@@ -375,7 +414,16 @@ impl Driver {
                 self.replacement.window = Some(window);
                 self.check_candidate(&tag, ReplacementStage::Creating)?;
                 self.replacement_note("replacement-build-returned-hidden", true)?;
-                if replacement::incomplete(&self.variant) {
+                if self.variant == "l09-during-create" {
+                    let effects = self.inject_quit_race()?;
+                    if !effects.is_empty() {
+                        return Err("Creating Quit must await actual creation completion".into());
+                    }
+                }
+                if matches!(
+                    self.variant.as_str(),
+                    "l07-completion-loss" | "l07-destroy-during-create"
+                ) {
                     self.replacement_gate(
                         "replacement-gate-held",
                         "replacement-creation-delivery",
@@ -432,9 +480,29 @@ impl Driver {
                 self.replacement.admit_pending = true;
             }
             Effect::ShowReplacement { tag } => {
-                self.check_candidate(&tag, ReplacementStage::Showing)?;
+                self.check_candidate(&tag, ReplacementStage::ReadyToShow)?;
+                if replacement::quit_race(&self.variant) {
+                    self.replacement_note("replacement-show-ready", true)?;
+                }
+                if self.variant == "l09-before-show" {
+                    let effects = self.inject_quit_race()?;
+                    if self.model.begin_show(&tag)
+                        != Err(crate::plugin_management::ProtocolError::Stale)
+                    {
+                        return Err("queued Show did not refuse after Quit".into());
+                    }
+                    self.replacement_note("replacement-show-dispatch-refused", true)?;
+                    self.effects(effects)?;
+                    return Ok(());
+                }
                 if !self.replacement.page_ready || self.replacement.sink.is_none() {
                     return Err("Show before ready".into());
+                }
+                self.check_hidden_candidate(&tag, ReplacementStage::ReadyToShow)?;
+                protocol(self.model.begin_show(&tag))?;
+                self.replacement.show_dispatched = true;
+                if replacement::quit_race(&self.variant) {
+                    self.replacement_note("replacement-show-dispatch-started", true)?;
                 }
                 self.replacement_note("replacement-show-requested", true)?;
                 let window = self
@@ -460,10 +528,51 @@ impl Driver {
                     }
                 }
                 self.check_candidate(&tag, ReplacementStage::Showing)?;
+                if replacement::quit_race(&self.variant) {
+                    self.replacement_note("show-completion-held", true)?;
+                    let effects = self.inject_quit_race()?;
+                    if !effects.is_empty() {
+                        return Err("started Show Quit issued disposal effects".into());
+                    }
+                    self.check_show_retained()?;
+                    self.replacement_note("quit-race-retained", true)?;
+                    if self.variant == "l09-show-uncertain" {
+                        self.replacement_note("show-completion-withheld", true)?;
+                        self.candidate_trace(
+                            "fixture-failpoint",
+                            "fixture-reopen-injected",
+                            replacement::EXTRA_SHOW_REOPEN,
+                        )?;
+                        let effects = protocol(self.model.native_reopen())?;
+                        if !effects.is_empty() {
+                            return Err("unresolved Show Reopen produced effects".into());
+                        }
+                        self.check_show_retained()?;
+                        self.replacement_note("quit-race-reopen-refused", true)?;
+                        return Ok(());
+                    }
+                }
                 let effects = protocol(self.model.complete(Completion::Shown {
                     tag: tag.clone(),
                     success: true,
                 }))?;
+                if self.variant == "l09-show-success" {
+                    if effects
+                        != vec![Effect::RequestCloseForShownReplacement {
+                            tag: tag.clone(),
+                            generation: Counter::ZERO,
+                        }]
+                        || self.model.owner() != Some(&tag.owner)
+                        || self.model.starts_allowed()
+                        || self.model.replacement().is_some()
+                    {
+                        return Err("shown Quit did not request fresh paused child decision".into());
+                    }
+                    self.replacement_note("replacement-shown-delivered", true)?;
+                    self.replacement.shown = true;
+                    self.effects(effects)?;
+                    return Ok(());
+                }
                 if !effects.is_empty()
                     || self.model.owner() != Some(&tag.owner)
                     || self.model.phase() != Phase::Open
@@ -477,6 +586,20 @@ impl Driver {
                 if self.variant == "l06-old-incarnation-replay" {
                     self.replay_predecessor(&tag)?;
                 }
+                self.retire_status()?;
+            }
+            Effect::DestroyReplacement { tag } => self.abort_candidate(&tag)?,
+            Effect::RequestCloseForShownReplacement { tag, generation } => {
+                if self.variant != "l09-show-success"
+                    || generation != Counter::ZERO
+                    || self.replacement.tag.as_ref() != Some(&tag)
+                    || !self.replacement.shown
+                    || self.model.owner() != Some(&tag.owner)
+                    || self.model.starts_allowed()
+                {
+                    return Err("unexpected shown-child close effect".into());
+                }
+                self.replacement_note("shown-quit-close-requested", true)?;
                 self.retire_status()?;
             }
             _ => return Err("unapproved replacement effect".into()),
@@ -589,7 +712,9 @@ impl Driver {
         Ok(())
     }
     pub(super) fn replacement_exit(&mut self, permit: ExitPermit) -> Result<(), String> {
-        if self.replacement.tag.is_some()
+        if (self.replacement.tag.is_some()
+            && !self.replacement.abort_delivered
+            && !self.replacement.adopted)
             || self.replacement.permit.is_some()
             || self.model.owner().is_some()
             || permit.unfinished_cleanup
@@ -599,7 +724,11 @@ impl Driver {
         }
         self.replacement_note("model-exit-permit-issued", false)?;
         self.replacement.permit = Some(permit);
-        self.retire_status()
+        if self.replacement.adopted {
+            self.replacement_graceful()
+        } else {
+            self.retire_status()
+        }
     }
     pub(super) fn replacement_destroyed(
         &mut self,
@@ -616,7 +745,25 @@ impl Driver {
                 .as_ref()
                 .is_some_and(|tag| tag.owner == binding.owner)
             && !self.replacement.started
+            && !self.replacement.adopted
         {
+            if self.replacement.abort_requested {
+                let tag = self.replacement.tag.clone().ok_or("abort tag missing")?;
+                self.check_candidate(&tag, ReplacementStage::Destroying)?;
+                if self.replacement.abort_delivered || self.replacement.show_dispatched {
+                    return Err("duplicate or exposed candidate abort".into());
+                }
+                let effects = protocol(self.model.native_evidence(NativeEvidence::Destroyed {
+                    owner: binding.owner.clone(),
+                }))?;
+                if self.model.replacement().is_some() || self.model.owner().is_some() {
+                    return Err("actual candidate abort did not release reservation".into());
+                }
+                self.replacement.abort_delivered = true;
+                self.replacement_note("replacement-abort-delivered", true)?;
+                self.effects(effects)?;
+                return Ok(true);
+            }
             if self.variant != "l07-destroy-during-create"
                 || !self.replacement.negative_destroy_requested
                 || !self.replacement.negative_destroy_returned
@@ -652,7 +799,12 @@ impl Driver {
                 self.replacement_note("model-exit-permit-consumed", false)?;
                 self.replacement_graceful()?;
             } else if self.replacement.shown {
-                self.start_replacement()?;
+                if self.variant == "l09-show-success" {
+                    self.adopt_replacement()?;
+                    self.issue_replacement_consent()?;
+                } else {
+                    self.start_replacement()?;
+                }
             } else {
                 return Err("status destroyed before shown replacement".into());
             }
@@ -733,6 +885,20 @@ impl Driver {
             .unwrap(),
         )
         .map_err(|_| "replacement start delivery failed")?;
+        self.adopt_replacement()?;
+        self.replacement.started = true;
+        Ok(())
+    }
+    fn adopt_replacement(&mut self) -> Result<(), String> {
+        let tag = self.replacement.tag.clone().ok_or("candidate missing")?;
+        if self.replacement.adopted
+            || !self.replacement.shown
+            || !self.status_destroyed
+            || self.model.owner() != Some(&tag.owner)
+            || self.model.replacement().is_some()
+        {
+            return Err("adoption before current ownership and status destruction".into());
+        }
         let evidence = self.current_cleanup_evidence()?;
         self.replacement.retained = Some(Retired {
             owner: self.owner.clone(),
@@ -791,9 +957,232 @@ impl Driver {
         self.status_destroy_requested = false;
         self.status_destroyed = false;
         self.status_request = None;
-        self.replacement.started = true;
+        self.replacement.adopted = true;
         self.replacement.readonly = false;
         Ok(())
+    }
+    fn inject_quit_race(&mut self) -> Result<Vec<Effect>, String> {
+        let gate = replacement::quit_gate(&self.variant).ok_or("no Quit gate for case")?;
+        if self.replacement.quit_injected {
+            return Err("Quit gate repeated".into());
+        }
+        self.replacement_gate("replacement-gate-held", gate, true)?;
+        self.candidate_trace(
+            "fixture-failpoint",
+            "fixture-quit-injected",
+            &format!("fixed native Quit at {gate}; not an OS route"),
+        )?;
+        let effects = protocol(self.model.native_quit(None))?;
+        self.replacement.quit_injected = true;
+        self.replacement_gate("replacement-gate-released", gate, true)?;
+        Ok(effects)
+    }
+    fn check_hidden_candidate(
+        &self,
+        tag: &ReplacementTag,
+        stage: ReplacementStage,
+    ) -> Result<(), String> {
+        self.check_candidate(tag, stage)?;
+        let registrations = self.bridge.registrations.lock().unwrap();
+        let registration = registrations
+            .get(&format!("lifecycle-workspace-{}", id(&tag.owner.document)))
+            .ok_or("candidate registration missing")?;
+        if registration.destroyed || registration.revoked || registration.binding.owner != tag.owner
+        {
+            return Err("candidate registration unavailable".into());
+        }
+        drop(registrations);
+        if self
+            .replacement
+            .window
+            .as_ref()
+            .ok_or("candidate handle missing")?
+            .is_visible()
+            .map_err(|_| "candidate visibility unknown")?
+        {
+            return Err("candidate must still be hidden".into());
+        }
+        Ok(())
+    }
+    fn abort_candidate(&mut self, tag: &ReplacementTag) -> Result<(), String> {
+        if !matches!(
+            self.variant.as_str(),
+            "l09-during-create" | "l09-before-admit" | "l09-before-show"
+        ) || !self.replacement.quit_injected
+            || self.replacement.show_dispatched
+            || self.replacement.started
+            || self.replacement.abort_requested
+        {
+            return Err("unauthorized candidate abort".into());
+        }
+        self.check_hidden_candidate(tag, ReplacementStage::Destroying)?;
+        self.replacement.abort_requested = true;
+        self.replacement.admit_pending = false;
+        self.replacement_note("replacement-abort-requested", true)?;
+        self.candidate_trace(
+            "native-observation",
+            "destroy-requested",
+            "request only; completion is not destruction",
+        )?;
+        self.replacement
+            .window
+            .as_ref()
+            .ok_or("candidate missing")?
+            .destroy()
+            .map_err(|_| "candidate abort request failed")?;
+        self.candidate_trace(
+            "native-observation",
+            "destroy-request-returned",
+            super::super::assertions::DESTROY_REQUEST_SUCCEEDED,
+        )?;
+        let effects = protocol(
+            self.model
+                .complete(Completion::ReplacementDestroyRequested {
+                    tag: tag.clone(),
+                    success: true,
+                }),
+        )?;
+        if !effects.is_empty() {
+            return Err("candidate request result released ownership".into());
+        }
+        self.check_candidate(tag, ReplacementStage::Destroying)?;
+        Ok(())
+    }
+    fn check_show_retained(&self) -> Result<(), String> {
+        let tag = self.replacement.tag.as_ref().ok_or("Show tag missing")?;
+        self.check_candidate(tag, ReplacementStage::Showing)?;
+        if !self.replacement.show_dispatched
+            || !self.replacement.quit_injected
+            || self.model.owner().is_some()
+            || self.model.starts_allowed()
+            || self.replacement.started
+            || self.replacement.adopted
+            || self.replacement.abort_requested
+            || self.replacement.permit.is_some()
+        {
+            return Err("unresolved Show ownership not retained".into());
+        }
+        let registrations = self.bridge.registrations.lock().unwrap();
+        let registration = registrations
+            .get(&format!("lifecycle-workspace-{}", id(&tag.owner.document)))
+            .ok_or("Show registration missing")?;
+        if registration.destroyed || registration.revoked || registration.binding.owner != tag.owner
+        {
+            return Err("unresolved Show lost native candidate".into());
+        }
+        drop(registrations);
+        if !self
+            .replacement
+            .window
+            .as_ref()
+            .ok_or("Show handle missing")?
+            .is_visible()
+            .map_err(|_| "Show visibility unknown")?
+        {
+            return Err("observed Show no longer visible".into());
+        }
+        Ok(())
+    }
+    fn issue_replacement_consent(&mut self) -> Result<(), String> {
+        if self.variant != "l09-show-success"
+            || !self.replacement.adopted
+            || self.replacement.started
+            || self.replacement.consent_issued
+            || self.model.owner() != Some(&self.owner)
+            || self.model.starts_allowed()
+            || self.generation != 0
+            || !self.visible()?
+        {
+            return Err("consent requires current visible uninitialized child".into());
+        }
+        let tag = CloseTag {
+            owner: self.owner.clone(),
+            request: CloseRequestId::parse(&crate::owned::random_marker()).unwrap(),
+            attempt: CleanupAttemptId::parse(&crate::owned::random_marker()).unwrap(),
+            fence: FenceId::parse(&crate::owned::random_marker()).unwrap(),
+            generation: Counter::ZERO,
+        };
+        let effects = protocol(self.model.native_quit(Some(tag.clone())))?;
+        if effects
+            != vec![
+                Effect::RetireReviewsAndPause { tag: tag.clone() },
+                Effect::RequestDocumentDecision { tag: tag.clone() },
+            ]
+        {
+            return Err("fresh child Quit decision not issued".into());
+        }
+        self.tag = Some(tag.clone());
+        self.sync_workspace_binding();
+        self.record_close_binding(&tag)?;
+        if !self.visible()? {
+            return Err("consent child visibility lost".into());
+        }
+        self.note(
+            "native-observation",
+            "visible-decision",
+            "same registered workspace visible; no cleanup or destruction requested",
+        )?;
+        self.replacement.consent_issued = true;
+        self.replacement_note("replacement-consent-issued", false)?;
+        self.emit(Role::Workspace, "replacement-consent")
+    }
+    pub(super) fn check_consent_request(&self, request: &Request) -> Result<(), String> {
+        self.check_consent_request_with_visibility(request, || self.visible())
+    }
+    fn check_consent_request_with_visibility(
+        &self,
+        request: &Request,
+        visible: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<(), String> {
+        if self.variant != "l09-show-success"
+            || !self.replacement.consent_issued
+            || self.replacement.consent_cancelled
+            || self.replacement.started
+            || self.model.owner() != Some(&self.owner)
+            || self.model.starts_allowed()
+            || request.document != id(&self.owner.document)
+            || request.generation != "0"
+            || request.attempt != self.tag.as_ref().map(|tag| id(&tag.attempt))
+            || request.attempt.is_none()
+        {
+            return Err("consent-only tuple or phase mismatch".into());
+        }
+        let permitted = self
+            .replacement
+            .consent_operation_allowed(&request.operation, self.accepted.is_some());
+        if !permitted || (self.accepted.is_none() && !visible()?) {
+            return Err("consent-only operation refused".into());
+        }
+
+        Ok(())
+    }
+    pub(super) fn observe_replacement_consent(
+        &mut self,
+        request: &Request,
+        hash: &str,
+        sentinel: &str,
+    ) -> Result<&'static str, String> {
+        self.check_consent_request(request)?;
+        if self.replacement.consent_observed
+            || hash != replacement::EMPTY_HASH
+            || sentinel != replacement::EMPTY_SENTINEL
+        {
+            return Err("duplicate or invalid empty-document acknowledgement".into());
+        }
+        #[derive(serde::Serialize)]
+        struct EmptyDocument<'a> {
+            hash: &'a str,
+            sentinel: &'a str,
+        }
+        let detail = serde_json::to_string(&EmptyDocument { hash, sentinel })
+            .map_err(|_| "consent encoding failed")?;
+        self.note(
+            "application-report",
+            "replacement-consent-observed",
+            &detail,
+        )?;
+        self.replacement.consent_observed = true;
+        Ok("replacement-consent-observed")
     }
     fn current_cleanup_evidence(&self) -> Result<Vec<String>, String> {
         [
@@ -896,6 +1285,11 @@ impl Driver {
                 return Err("admission requires hidden native window".into());
             }
             self.replacement.admit_pending = false;
+            if self.variant == "l09-before-admit" {
+                let effects = self.inject_quit_race()?;
+                self.effects(effects)?;
+                return Ok(());
+            }
             let effects = protocol(
                 self.model
                     .complete(Completion::Admitted { tag, success: true }),
@@ -903,8 +1297,14 @@ impl Driver {
             self.replacement_note("replacement-admitted", true)?;
             self.effects(effects)?;
         }
-        if replacement::incomplete(&self.variant)
-            && self.replacement.tag.is_some()
+        if self.variant == "l09-show-uncertain" && self.replacement.quit_injected {
+            self.check_show_retained()?;
+            return self.complete_replacement_report("expected-incomplete", 2);
+        }
+        if matches!(
+            self.variant.as_str(),
+            "l07-completion-loss" | "l07-destroy-during-create"
+        ) && self.replacement.tag.is_some()
             && (self.variant == "l07-completion-loss"
                 || self.replacement.negative_destroyed.is_some())
         {
@@ -944,7 +1344,15 @@ impl Driver {
         ) {
             StatusFinalization::WaitForReady | StatusFinalization::AwaitDestroyed => Ok(()),
             StatusFinalization::RequestDestruction => self.retire_status(),
-            StatusFinalization::Complete => self.complete_replacement_report("graceful", 0),
+            StatusFinalization::Complete => {
+                if let Some(permit) = self.replacement.permit.take() {
+                    if !self.model.consume_exit_permit(&permit) {
+                        return Err("exact child Quit permit refused".into());
+                    }
+                    self.replacement_note("model-exit-permit-consumed", false)?;
+                }
+                self.complete_replacement_report("graceful", 0)
+            }
         }
     }
     pub(super) fn resume_replacement_graceful(&mut self) -> Result<(), String> {

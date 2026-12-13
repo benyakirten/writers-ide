@@ -540,7 +540,7 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn bootstrap_field_is_exclusive_to_the_six_automatic_variants() {
+    fn bootstrap_field_is_exclusive_to_the_automatic_replacement_variants() {
         for variant in super::super::IMPLEMENTED {
             for (role, bootstrap) in [
                 (Role::Workspace, "initial-workspace"),

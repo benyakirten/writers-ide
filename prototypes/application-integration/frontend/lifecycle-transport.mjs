@@ -15,6 +15,15 @@ export const VARIANTS = Object.freeze([
 	'l06-native',
 	'l06-destroy',
 ]);
+export const EMPTY_REPLACEMENT_HASH =
+	'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+export const QUIT_RACE_VARIANTS = Object.freeze([
+	'l09-during-create',
+	'l09-before-admit',
+	'l09-before-show',
+	'l09-show-success',
+	'l09-show-uncertain',
+]);
 export const REPLACEMENT_VARIANTS = Object.freeze([
 	'l08-reopen-frontend',
 	'l08-reopen-native',
@@ -22,8 +31,11 @@ export const REPLACEMENT_VARIANTS = Object.freeze([
 	'l07-completion-loss',
 	'l07-destroy-during-create',
 	'l09-before-create',
+	...QUIT_RACE_VARIANTS,
 ]);
 const eventKinds = new Set([
+	'replacement-consent',
+	'replacement-consent-observed',
 	'replacement-attached',
 	'replacement-ready',
 	'replacement-start',
@@ -53,6 +65,7 @@ const eventKinds = new Set([
 	'cleanup-failed',
 ]);
 const operationKinds = new Set([
+	'replacement-consent-observed',
 	'replacement-ready',
 	'close-status',
 	'close-recovery-observed',
@@ -187,6 +200,9 @@ export function parseEvent(raw) {
 	if (['replacement-attached', 'replacement-ready', 'replacement-start'].includes(value.kind)) {
 		requireThat(value.generation === '0' && value.attempt === null, 'Invalid replacement tuple');
 	}
+	if (['replacement-consent', 'replacement-consent-observed'].includes(value.kind)) {
+		requireThat(value.generation === '0' && value.attempt !== null, 'Invalid consent tuple');
+	}
 	if (value.kind === 'replacement-status') {
 		requireThat(value.attempt !== null, 'Accepted attempt required');
 	}
@@ -197,7 +213,15 @@ export function encodeRequest(value) {
 	tuple(value);
 	const operation = value.operation;
 	requireThat(operation && operationKinds.has(operation.kind), 'Unknown operation');
-	if (operation.kind === 'changed') {
+	if (operation.kind === 'replacement-consent-observed') {
+		exactKeys(operation, ['kind', 'hash', 'sentinel']);
+		requireThat(
+			operation.hash === EMPTY_REPLACEMENT_HASH &&
+				operation.sentinel === 'empty-replacement-document',
+			'Exact empty replacement hash and sentinel required',
+		);
+		requireThat(value.generation === '0' && value.attempt !== null, 'Invalid consent tuple');
+	} else if (operation.kind === 'changed') {
 		exactKeys(operation, ['kind', 'hash', 'sentinel']);
 		requireThat(
 			hex(operation.hash, 64) && operation.sentinel === 'generated-lifecycle-text',
@@ -266,6 +290,8 @@ export function createTransport({ config, invoke, Channel, onEvent, onError }) {
 			if (event.document !== config.document) {
 				requireThat(
 					![
+						'replacement-consent',
+						'replacement-consent-observed',
 						'replacement-start',
 						'replacement-status',
 						'hidden-ipc-complete',

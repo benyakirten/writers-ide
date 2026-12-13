@@ -14,6 +14,8 @@ import {
 	MAX_GENERATION,
 	VARIANTS,
 	REPLACEMENT_VARIANTS,
+	QUIT_RACE_VARIANTS,
+	EMPTY_REPLACEMENT_HASH,
 	boundedText,
 	createTransport,
 	encodeRequest,
@@ -67,6 +69,10 @@ function harness(variant = 'l03-fast', role = 'workspace', options = {}) {
 		}
 	}
 	function emit(kind, binding = { generation: nativeGeneration, attempt: nativeAttempt }) {
+		if (kind === 'replacement-consent') {
+			nativeGeneration = binding.generation;
+			nativeAttempt = binding.attempt;
+		}
 		sink.onmessage(JSON.stringify(frame(kind, binding)));
 	}
 	async function invoke(command, args) {
@@ -1256,8 +1262,9 @@ function replacementHarness(
 }
 const zeroBinding = { generation: '0', attempt: null };
 
-test('six replacement configs require exactly five fields and role-matched bootstrap', () => {
-	assert.equal(REPLACEMENT_VARIANTS.length, 6);
+test('eleven replacement configs require exactly five fields and role-matched bootstrap', () => {
+	assert.equal(REPLACEMENT_VARIANTS.length, 11);
+	assert.equal(VARIANTS.length + REPLACEMENT_VARIANTS.length, 24);
 	for (const variant of REPLACEMENT_VARIANTS) {
 		for (const bootstrap of ['initial-workspace', 'replacement-workspace', 'status']) {
 			const value = replacementConfig(variant, bootstrap);
@@ -1311,7 +1318,7 @@ test('replacement messages are closed, canonical, duplicate-free and tuple-bound
 	}
 });
 
-test('all six replacement pages remain inert without a native grant', async () => {
+test('all eleven replacement pages remain inert without a native grant', async () => {
 	for (const variant of REPLACEMENT_VARIANTS) {
 		let generated = 0;
 		const h = replacementHarness({}, 'replacement-workspace', variant);
@@ -1469,7 +1476,7 @@ test('predecessor status may become read-only during Ready without retargeting a
 	assert.deepEqual(h.model.binding(), { generation: '7', attempt });
 });
 
-test('all six initial workspaces use ordinary automatic fresh close decisions', async () => {
+test('all eleven initial workspaces use ordinary automatic fresh close decisions', async () => {
 	for (const variant of REPLACEMENT_VARIANTS) {
 		const h = replacementHarness({}, 'initial-workspace', variant);
 		await h.model.start(() => text);
@@ -1531,6 +1538,483 @@ test('status revocation during Keep waiting suppresses its later acknowledgement
 	assert.deepEqual(kinds(h), ['attach', 'ready', 'keep-waiting']);
 	assert.throws(() => h.model.keepWaiting(), /not ready/);
 	assert.deepEqual(h.model.binding(), { generation: '7', attempt });
+});
+
+const consentBinding = { generation: '0', attempt: otherAttempt };
+function consentHarness(
+	options = {},
+	bootstrap = 'replacement-workspace',
+	variant = 'l09-show-success',
+) {
+	return replacementHarness(options, bootstrap, variant);
+}
+function assertInertConsent(h) {
+	assert.equal(h.model.text, '');
+	assert.equal(h.model.generation, '0');
+	assert.equal(h.model.initialized, false);
+	assert.equal(h.model.replacementStart, false);
+	assert.equal(h.model.ready, false);
+	assert.equal(h.model.initializationTask, null);
+	for (const kind of ['changed', 'ready', 'close']) {
+		assert.equal(kinds(h).includes(kind), false);
+	}
+}
+
+test('consent wire shapes require an exact empty hash, sentinel and nonnull zero tuple', () => {
+	for (const kind of ['replacement-consent', 'replacement-consent-observed']) {
+		const value = frame(kind, consentBinding);
+		const raw = JSON.stringify(value);
+		assert.deepEqual(parseEvent(raw), value);
+		for (const change of [
+			{ attempt: null },
+			{ generation: '1' },
+			{ generation: '00' },
+			{ extra: true },
+		]) {
+			assert.throws(() => parseEvent(JSON.stringify({ ...value, ...change })));
+		}
+		assert.throws(() =>
+			parseEvent(raw.replace('"kind":', '"kind":"replacement-consent","ki\\u006ed":')),
+		);
+	}
+	const operation = {
+		kind: 'replacement-consent-observed',
+		hash: EMPTY_REPLACEMENT_HASH,
+		sentinel: 'empty-replacement-document',
+	};
+	const value = { document, ...consentBinding, operation };
+	assert.deepEqual(parseStrict(encodeRequest(value)), value);
+	for (const change of [
+		{ hash: '0'.repeat(64) },
+		{ hash: EMPTY_REPLACEMENT_HASH.toUpperCase() },
+		{ sentinel: 'generated-lifecycle-text' },
+		{ text: '' },
+		{ path: '/tmp' },
+	]) {
+		assert.throws(() => encodeRequest({ ...value, operation: { ...operation, ...change } }));
+	}
+	for (const change of [{ attempt: null }, { generation: '1' }]) {
+		assert.throws(() => encodeRequest({ ...value, ...change }));
+	}
+	const raw = encodeRequest(value);
+	assert.throws(() => parseStrict(raw.replace('"hash":', '"hash":"x","ha\\u0073h":')));
+	assert.throws(() => encodeRequest({ ...value, operation: { kind: 'replacement-consent' } }));
+});
+
+test('all five Quit-race children reject starts and consent is exclusive to Show-success', async () => {
+	assert.deepEqual(QUIT_RACE_VARIANTS, [
+		'l09-during-create',
+		'l09-before-admit',
+		'l09-before-show',
+		'l09-show-success',
+		'l09-show-uncertain',
+	]);
+	for (const variant of QUIT_RACE_VARIANTS) {
+		const h = consentHarness({}, 'replacement-workspace', variant);
+		await h.model.start(() => assert.fail('Must not generate text'));
+		h.emit('replacement-start', zeroBinding);
+		assert.equal(h.errors.length, 1);
+		assertInertConsent(h);
+	}
+	for (const variant of REPLACEMENT_VARIANTS.filter((value) => value !== 'l09-show-success')) {
+		const h = consentHarness({}, 'replacement-workspace', variant);
+		await h.model.start(() => text);
+		h.emit('replacement-consent', consentBinding);
+		assert.equal(h.errors.length, 1);
+		assert.equal(h.model.consentDecision, null);
+		assertInertConsent(h);
+	}
+	for (const bootstrap of ['initial-workspace', 'status']) {
+		const h = consentHarness({}, bootstrap);
+		assert.throws(() => h.model.event(frame('replacement-consent', consentBinding)));
+	}
+});
+
+test('Show-success acknowledges the empty child then accepts its fresh zero tuple and awaits cleanup', async () => {
+	const order = [];
+	const consumer = deferred();
+	const h = consentHarness({
+		model: {
+			hash: async (value) => {
+				assert.equal(value, '');
+				order.push('hash');
+				return EMPTY_REPLACEMENT_HASH;
+			},
+			consumer: async () => {
+				order.push('consumer');
+				await consumer.promise;
+			},
+			provider: async () => {
+				order.push('provider');
+			},
+		},
+	});
+	await h.model.start(() => assert.fail('No initialization allowed'));
+	h.emit('replacement-consent', consentBinding);
+	await h.model.automaticTask;
+	assert.equal(h.model.accepted, true);
+	assert.equal(h.model.fenced, true);
+	assert.equal(h.model.decision.attempt, otherAttempt);
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'replacement-ready',
+		'replacement-consent-observed',
+		'accept',
+	]);
+	assert.deepEqual(h.calls[2], {
+		document,
+		...consentBinding,
+		operation: {
+			kind: 'replacement-consent-observed',
+			hash: EMPTY_REPLACEMENT_HASH,
+			sentinel: 'empty-replacement-document',
+		},
+	});
+	assert.deepEqual(h.calls[3], {
+		document,
+		...consentBinding,
+		operation: { kind: 'accept', fenced: true },
+	});
+	consumer.resolve();
+	await h.model.cleanupTask;
+	assert.deepEqual(order, ['hash', 'consumer', 'provider']);
+	assert.deepEqual(kinds(h).slice(-2), ['consumer-complete', 'provider-complete']);
+	assert.equal(h.errors.length, 0);
+	assertInertConsent(h);
+	await assert.rejects(h.model.edit(text), /gate/);
+});
+
+test('consent during pending readiness is retained but neither presented nor acknowledged early', async () => {
+	const ready = deferred();
+	const h = consentHarness({
+		invoke(row, context) {
+			if (row.operation.kind === 'replacement-ready') {
+				context.emit('replacement-consent', consentBinding);
+				return ready.promise;
+			}
+		},
+	});
+	const startup = h.model.start(() => assert.fail('No text generation'));
+	await flush();
+	assert.equal(h.model.consentDecision.attempt, otherAttempt);
+	assert.equal(h.model.decision, null);
+	assert.equal(h.model.attempt, null);
+	assert.deepEqual(kinds(h), ['attach', 'replacement-ready']);
+	assert.throws(() => h.model.accept());
+	ready.resolve(JSON.stringify(frame('replacement-ready', zeroBinding)));
+	await startup;
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.equal(h.model.accepted, true);
+	assertInertConsent(h);
+});
+
+test('missing, rejected and malformed readiness never release retained consent', async () => {
+	for (const outcome of ['pending', 'rejected', 'wrong-kind', 'wrong-tuple']) {
+		const ready = deferred();
+		const h = consentHarness({
+			invoke(row, context) {
+				if (row.operation.kind === 'replacement-ready') {
+					context.emit('replacement-consent', consentBinding);
+					return ready.promise;
+				}
+			},
+		});
+		const startup = h.model.start(() => text);
+		const rejection = outcome === 'pending' ? null : assert.rejects(startup);
+		await flush();
+		if (outcome === 'rejected') {
+			ready.reject('lost readiness');
+		} else if (outcome !== 'pending') {
+			ready.resolve(
+				JSON.stringify(
+					frame(
+						outcome === 'wrong-kind' ? 'ready' : 'replacement-ready',
+						outcome === 'wrong-tuple' ? { ...zeroBinding, document: 'f'.repeat(32) } : zeroBinding,
+					),
+				),
+			);
+		}
+		if (rejection) {
+			await rejection;
+		}
+		await h.model.presentReplacementConsent();
+		assert.equal(h.model.decision, null);
+		assert.deepEqual(kinds(h), ['attach', 'replacement-ready']);
+		assertInertConsent(h);
+	}
+});
+
+test('consent refuses premature, duplicate, foreign and nonzero events without accepting', async () => {
+	const early = consentHarness();
+	assert.throws(() => early.model.event(frame('replacement-consent', consentBinding)));
+	for (const binding of [
+		{ ...consentBinding, document: 'f'.repeat(32) },
+		{ ...consentBinding, generation: '1' },
+		{ ...consentBinding, attempt: null },
+	]) {
+		const h = consentHarness();
+		await h.model.start(() => text);
+		h.emit('replacement-consent', binding);
+		assert.equal(h.errors.length, 1);
+		assert.equal(h.model.consentDecision, null);
+		assertInertConsent(h);
+	}
+	const hash = deferred();
+	const h = consentHarness({ model: { hash: () => hash.promise } });
+	await h.model.start(() => text);
+	h.emit('replacement-consent', consentBinding);
+	h.emit('replacement-consent', consentBinding);
+	hash.resolve(EMPTY_REPLACEMENT_HASH);
+	await assert.rejects(h.model.automaticTask);
+	assert.equal(kinds(h).includes('accept'), false);
+	assertInertConsent(h);
+});
+
+test('consent acknowledgement must succeed before Accept; failed and missing replies fail closed', async () => {
+	for (const outcome of [
+		'pending',
+		'rejected',
+		'wrong-kind',
+		'wrong-attempt',
+		'wrong-generation',
+		'malformed',
+	]) {
+		const ack = deferred();
+		const h = consentHarness({
+			invoke(row) {
+				if (row.operation.kind === 'replacement-consent-observed') {
+					return ack.promise;
+				}
+			},
+		});
+		await h.model.start(() => text);
+		h.emit('replacement-consent', consentBinding);
+		await flush();
+		assert.throws(() => h.model.accept(), /acknowledgement/);
+		const rejected = outcome === 'pending' ? null : assert.rejects(h.model.automaticTask);
+		if (outcome === 'rejected') {
+			ack.reject('ack lost');
+		} else if (outcome === 'malformed') {
+			ack.resolve('{}');
+		} else if (outcome !== 'pending') {
+			ack.resolve(
+				JSON.stringify(
+					frame(outcome === 'wrong-kind' ? 'ready' : 'replacement-consent-observed', {
+						generation: outcome === 'wrong-generation' ? '1' : '0',
+						attempt: outcome === 'wrong-attempt' ? attempt : otherAttempt,
+					}),
+				),
+			);
+		}
+		if (rejected) {
+			await rejected;
+		}
+		assert.equal(kinds(h).includes('accept'), false);
+		h.emit('cleanup', consentBinding);
+		assert.equal(h.model.cleanupTask, null);
+		assertInertConsent(h);
+	}
+});
+
+test('consent Cancel stops automatic acceptance without FreshCapture, starts or normal initialization', async () => {
+	for (const boundary of ['hash', 'ack']) {
+		const pending = deferred();
+		const h = consentHarness({
+			model: boundary === 'hash' ? { hash: () => pending.promise } : {},
+			invoke(row) {
+				if (boundary === 'ack' && row.operation.kind === 'replacement-consent-observed') {
+					return pending.promise;
+				}
+			},
+		});
+		await h.model.start(() => text);
+		h.emit('replacement-consent', consentBinding);
+		await flush();
+		await h.model.cancel();
+		assert.equal(h.model.consentStage, 'cancelled');
+		assert.equal(h.model.decision, null);
+		assert.equal(h.model.fenced, false);
+		assert.equal(h.model.accepted, false);
+		assert.equal(h.model.cleanupTask, null);
+		pending.resolve(
+			boundary === 'hash'
+				? EMPTY_REPLACEMENT_HASH
+				: JSON.stringify(frame('replacement-consent-observed', consentBinding)),
+		);
+		await h.model.automaticTask;
+		assert.equal(kinds(h).includes('accept'), false);
+		assert.equal(h.errors.length, 0);
+		assert.deepEqual(h.calls.at(-1), {
+			document,
+			...consentBinding,
+			operation: { kind: 'cancel' },
+		});
+		await assert.rejects(h.model.edit(text), /gate/);
+		await assert.rejects(h.model.close(), /unavailable/);
+		assert.throws(() => h.model.accept());
+		assertInertConsent(h);
+		h.emit('cleanup', consentBinding);
+		assert.equal(h.model.cleanupTask, null);
+		h.emit('replacement-consent', consentBinding);
+		assert.equal(kinds(h).includes('accept'), false);
+	}
+});
+
+test('lost or rejected consent Accept retains the fence and never retries', async () => {
+	for (const outcome of ['pending', 'rejected', 'wrong-tuple']) {
+		const acceptance = deferred();
+		const h = consentHarness({
+			cleanup: false,
+			invoke(row) {
+				if (row.operation.kind === 'accept') {
+					return acceptance.promise;
+				}
+			},
+		});
+		await h.model.start(() => text);
+		h.emit('replacement-consent', consentBinding);
+		await flush();
+		const rejected = outcome === 'pending' ? null : assert.rejects(h.model.automaticTask);
+		if (outcome === 'rejected') {
+			acceptance.reject('accept lost');
+		}
+		if (outcome === 'wrong-tuple') {
+			acceptance.resolve(JSON.stringify(frame('accepted', { generation: '0', attempt })));
+		}
+		if (rejected) {
+			await rejected;
+		}
+		assert.equal(h.model.fenced, true);
+		assert.equal(h.model.accepted, false);
+		assert.equal(h.model.cleanupTask, null);
+		assert.throws(() => h.model.accept());
+		await assert.rejects(h.model.cancel());
+		await assert.rejects(h.model.edit(text));
+		assert.equal(kinds(h).filter((kind) => kind === 'accept').length, 1);
+		assertInertConsent(h);
+	}
+});
+
+test('consent cleanup needs exact acceptance phase and rejects ordinary decision or stale tuples', async () => {
+	for (const event of [
+		frame('cleanup', consentBinding),
+		frame('decision', consentBinding),
+		frame('ready', consentBinding),
+		frame('replacement-consent-observed', consentBinding),
+	]) {
+		const ack = deferred();
+		const h = consentHarness({
+			invoke(row) {
+				if (row.operation.kind === 'replacement-consent-observed') {
+					return ack.promise;
+				}
+			},
+		});
+		await h.model.start(() => text);
+		h.emit('replacement-consent', consentBinding);
+		await flush();
+		assert.throws(() => h.model.event(event), /consent-only/);
+		assert.equal(h.model.cleanupTask, null);
+	}
+	const h = consentHarness({ cleanup: false });
+	await h.model.start(() => text);
+	h.emit('replacement-consent', consentBinding);
+	await h.model.automaticTask;
+	for (const binding of [
+		{ generation: '0', attempt },
+		{ generation: '1', attempt: otherAttempt },
+		{ ...consentBinding, document: 'f'.repeat(32) },
+	]) {
+		assert.throws(() => h.model.event(frame('cleanup', binding)), /consent-only/);
+	}
+	assert.equal(h.model.cleanupTask, null);
+	h.emit('cleanup', consentBinding);
+	await h.model.cleanupTask;
+	assert.deepEqual(kinds(h).slice(-2), ['consumer-complete', 'provider-complete']);
+});
+
+test('consent rejects nonempty documents and incorrect empty hash evidence', async () => {
+	const nonempty = consentHarness();
+	await nonempty.model.start(() => text);
+	nonempty.model.text = text;
+	nonempty.emit('replacement-consent', consentBinding);
+	assert.equal(nonempty.errors.length, 1);
+	assert.deepEqual(kinds(nonempty), ['attach', 'replacement-ready']);
+	const wrongHash = consentHarness({ model: { hash: async () => '0'.repeat(64) } });
+	await wrongHash.model.start(() => text);
+	wrongHash.emit('replacement-consent', consentBinding);
+	await assert.rejects(wrongHash.model.automaticTask, /hash/);
+	assert.deepEqual(kinds(wrongHash), ['attach', 'replacement-ready']);
+	assert.equal(wrongHash.model.cleanupTask, null);
+	assertInertConsent(wrongHash);
+});
+
+test('lost or rejected consent Cancel never opens its fence or resumes the success script', async () => {
+	for (const outcome of ['pending', 'rejected', 'wrong-tuple']) {
+		const hash = deferred();
+		const cancel = deferred();
+		const h = consentHarness({
+			model: { hash: () => hash.promise },
+			invoke(row) {
+				if (row.operation.kind === 'cancel') {
+					return cancel.promise;
+				}
+			},
+		});
+		await h.model.start(() => text);
+		h.emit('replacement-consent', consentBinding);
+		const cancellation = h.model.cancel();
+		const rejected = outcome === 'pending' ? null : assert.rejects(cancellation);
+		h.emit('cancelled', consentBinding);
+		assert.equal(h.model.fenced, true);
+		if (outcome === 'rejected') {
+			cancel.reject('cancel reply lost');
+		} else if (outcome === 'wrong-tuple') {
+			cancel.resolve(JSON.stringify(frame('cancelled', { generation: '0', attempt })));
+		}
+		if (rejected) {
+			await rejected;
+		}
+		hash.resolve(EMPTY_REPLACEMENT_HASH);
+		await h.model.automaticTask;
+		assert.equal(h.model.fenced, true);
+		assert.equal(h.model.consentStage, 'cancelling');
+		assert.equal(h.model.decision.attempt, otherAttempt);
+		assert.equal(h.model.cleanupTask, null);
+		assert.deepEqual(kinds(h), ['attach', 'replacement-ready', 'cancel']);
+		assertInertConsent(h);
+	}
+});
+
+test('exact native cleanup can finish with the consent Accept reply still pending', async () => {
+	const accept = deferred();
+	const h = consentHarness({
+		invoke(row, context) {
+			if (row.operation.kind === 'accept') {
+				context.emit('cleanup', consentBinding);
+				return accept.promise;
+			}
+		},
+	});
+	await h.model.start(() => text);
+	h.emit('replacement-consent', consentBinding);
+	await flush();
+	await h.model.cleanupTask;
+	assert.equal(h.model.fenced, true);
+	assert.equal(h.model.accepted, true);
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'replacement-ready',
+		'replacement-consent-observed',
+		'accept',
+		'consumer-complete',
+		'provider-complete',
+	]);
+	assertInertConsent(h);
+	accept.resolve(JSON.stringify(frame('accepted', consentBinding)));
+	await h.model.automaticTask;
+	assert.equal(h.errors.length, 0);
 });
 
 test('status rejects early and foreign replacement status without changing its old tuple', async () => {

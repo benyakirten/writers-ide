@@ -582,11 +582,11 @@ export function validateLifecycleReport(raw, { variant, runId, expectedHashes, s
 			'Unknown or duplicate assertion',
 		);
 		names.add(assertion.name);
-		if (!REPLACEMENT_IDS.includes(report.variant)) {
+		if (!replacementCase(report.variant)) {
 			validateProof(assertion, report.trace, report.variant);
 		}
 	}
-	if (REPLACEMENT_IDS.includes(report.variant)) {
+	if (replacementCase(report.variant)) {
 		validateReplacementSemantics(report, graceful);
 	} else {
 		check(
@@ -1223,7 +1223,43 @@ export const REPLACEMENT_IDS = Object.freeze([
 	'l08-reopen-native',
 	'l09-before-create',
 ]);
+export const QUIT_RACE_IDS = Object.freeze([
+	'l09-during-create',
+	'l09-before-admit',
+	'l09-before-show',
+	'l09-show-success',
+	'l09-show-uncertain',
+]);
+const quitRace = (id) => QUIT_RACE_IDS.includes(id);
+const replacementCase = (id) => REPLACEMENT_IDS.includes(id) || quitRace(id);
+export const QUIT_GATES = Object.freeze({
+	'l09-during-create': 'quit-during-create',
+	'l09-before-admit': 'quit-before-admit',
+	'l09-before-show': 'quit-before-show',
+	'l09-show-success': 'quit-show-result',
+	'l09-show-uncertain': 'quit-show-result',
+});
+export const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+export const EMPTY_SENTINEL = 'empty-replacement-document';
+export const EXTRA_SHOW_REOPEN_DETAIL =
+	'fixed Reopen after withheld Show; no new candidate allowed';
+export const QUIT_DETAILS = Object.freeze({
+	'replacement-show-ready': 'admission complete; native Show not dispatched',
+	'replacement-show-dispatch-started': 'native-only begin_show succeeded; Show may expose document',
+	'replacement-show-dispatch-refused': 'pending Show refused after native Quit; no Show dispatched',
+	'show-completion-held': 'actual native Show observed; model completion held',
+	'show-completion-withheld': 'actual Show completion not delivered; model outcome unresolved',
+	'quit-race-retained': 'Quit retained unresolved Show; no starts, disposal or new replacement',
+	'replacement-abort-requested': 'shared model requested destruction of never-shown candidate',
+	'replacement-abort-delivered':
+		'exact native candidate destruction delivered; reservation released',
+	'replacement-consent-issued': 'fresh visible decision issued without initialization permission',
+	'replacement-consent-cancelled': 'consent-only decision cancelled; visible bootstrap retained',
+	'shown-quit-close-requested': 'shared model requested a fresh close for shown replacement',
+	'quit-race-reopen-refused': 'Reopen refused while Quit retains unresolved Show',
+});
 export const REPLACEMENT_DETAILS = Object.freeze({
+	...QUIT_DETAILS,
 	'replacement-build-returned-hidden': 'native build returned; replacement visibility false',
 	'replacement-created-delivered': 'actual creation success delivered to shared model',
 	'replacement-ready-observed': 'inert replacement page reports attached sink ready',
@@ -1289,6 +1325,34 @@ export const REPLACEMENT_PROOF_KINDS = Object.freeze({
 		'model-exit-permit-consumed',
 	],
 	'no-managed-start': ['model-exit-permit-consumed'],
+	'explicit-during-create-barrier': ['replacement-gate-held', 'fixture-quit-injected'],
+	'created-owner-retained-until-destroyed': [
+		'replacement-abort-requested',
+		'destroyed',
+		'replacement-abort-delivered',
+	],
+	'explicit-before-admit-barrier': ['replacement-gate-held', 'fixture-quit-injected'],
+	'explicit-before-show-barrier': ['replacement-show-ready', 'fixture-quit-injected'],
+	'unshown-replacement-not-started': [
+		'replacement-show-dispatch-refused',
+		'replacement-abort-delivered',
+	],
+	'quit-during-show-barrier': [
+		'show-completion-held',
+		'fixture-quit-injected',
+		'quit-race-retained',
+	],
+	'actual-show-observed': ['replacement-show-dispatch-started', 'replacement-visible'],
+	'fresh-visible-loss-decision': [
+		'shown-quit-close-requested',
+		'workspace-close-bound',
+		'replacement-consent-issued',
+		'replacement-consent-observed',
+		'accepted-fenced-generation',
+	],
+	'predecessor-consent-not-reused': ['workspace-close-bound', 'replacement-consent-observed'],
+	'uncertain-show-retains-owner': ['show-completion-withheld', 'quit-race-retained'],
+	'no-second-replacement': ['quit-race-reopen-refused'],
 });
 const REPLACEMENT_KINDS = new Set([
 	...Object.keys(REPLACEMENT_DETAILS),
@@ -1297,7 +1361,34 @@ const REPLACEMENT_KINDS = new Set([
 	'replacement-gate-held',
 	'replacement-gate-released',
 	'old-destruction-replayed',
+	'replacement-consent-observed',
 ]);
+
+function validateQuitCardinalities(report) {
+	const race = quitRace(report.variant);
+	const show = report.variant.startsWith('l09-show-');
+	const success = report.variant === 'l09-show-success';
+	const uncertain = report.variant === 'l09-show-uncertain';
+	const rules = {
+		'replacement-show-ready': show || report.variant === 'l09-before-show',
+		'replacement-show-dispatch-started': show,
+		'show-completion-held': show,
+		'replacement-show-dispatch-refused': report.variant === 'l09-before-show',
+		'replacement-abort-requested': !show,
+		'replacement-abort-delivered': !show,
+		'quit-race-retained': show,
+		'shown-quit-close-requested': success,
+		'replacement-consent-issued': success,
+		'replacement-consent-observed': success,
+		'replacement-consent-cancelled': false,
+		'show-completion-withheld': uncertain,
+		'quit-race-reopen-refused': uncertain,
+	};
+	for (const [kind, expected] of Object.entries(rules)) {
+		const entries = report.trace.filter((entry) => entry.kind === kind);
+		check(entries.length === Number(race && expected), `Wrong Quit cardinality: ${kind}`);
+	}
+}
 
 function validateReplacementSemantics(report, graceful) {
 	const trace = report.trace;
@@ -1356,8 +1447,12 @@ function validateReplacementSemantics(report, graceful) {
 		);
 		return value;
 	}
+	const race = quitRace(report.variant);
+	const showSuccess = report.variant === 'l09-show-success';
+	const uncertain = report.variant === 'l09-show-uncertain';
+	const abort = race && !report.variant.startsWith('l09-show-');
 	const quit = report.variant === 'l09-before-create';
-	const negative = report.variant.startsWith('l07-');
+	const negative = report.variant.startsWith('l07-') || uncertain;
 	const replay = report.variant === 'l06-old-incarnation-replay';
 	const nativeGate = report.variant === 'l08-reopen-native';
 	const registrations = records('workspace-registered');
@@ -1399,12 +1494,13 @@ function validateReplacementSemantics(report, graceful) {
 				'Replacement identity reused from predecessor',
 			);
 		}
-		const closed = index === 0 || !negative;
+		const closed = index === 0 || (!negative && !abort);
 		if (closed) {
 			const close = one('workspace-close-bound', 'native-observation', registration.document);
 			const value = binding(close);
 			check(
-				value.service === detail.service && value.generation === '1',
+				value.service === detail.service &&
+					value.generation === (index > 0 && showSuccess ? '0' : '1'),
 				'Close belongs to wrong service or generation',
 			);
 			if (index > 0) {
@@ -1449,9 +1545,12 @@ function validateReplacementSemantics(report, graceful) {
 		}
 		if (REPLACEMENT_DETAILS[entry.kind]) {
 			const extra =
-				report.variant === 'l07-completion-loss' &&
-				entry.kind === 'fixture-reopen-injected' &&
-				entry.detail === EXTRA_REOPEN_DETAIL;
+				(entry.kind === 'fixture-reopen-injected' &&
+					((report.variant === 'l07-completion-loss' && entry.detail === EXTRA_REOPEN_DETAIL) ||
+						(uncertain && entry.detail === EXTRA_SHOW_REOPEN_DETAIL))) ||
+				(race &&
+					entry.kind === 'fixture-quit-injected' &&
+					entry.detail === `fixed native Quit at ${QUIT_GATES[report.variant]}; not an OS route`);
 			check(
 				extra || entry.detail === REPLACEMENT_DETAILS[entry.kind],
 				'Wrong fixed replacement detail',
@@ -1460,9 +1559,11 @@ function validateReplacementSemantics(report, graceful) {
 				'fixture-reopen-injected',
 				'fixture-quit-injected',
 				'creation-delivery-withheld',
+				'show-completion-held',
+				'show-completion-withheld',
 			].includes(entry.kind)
 				? 'fixture-failpoint'
-				: entry.kind === 'replacement-ready-observed'
+				: ['replacement-ready-observed', 'replacement-consent-cancelled'].includes(entry.kind)
 					? 'application-report'
 					: 'native-observation';
 			check(entry.origin === origin, 'Wrong fixed replacement origin');
@@ -1470,7 +1571,9 @@ function validateReplacementSemantics(report, graceful) {
 	}
 	const childKinds = Object.keys(REPLACEMENT_DETAILS).filter(
 		(kind) =>
-			kind.startsWith('replacement-') ||
+			(kind.startsWith('replacement-') &&
+				kind !== 'replacement-consent-issued' &&
+				kind !== 'replacement-consent-cancelled') ||
 			kind === 'creation-delivery-withheld' ||
 			kind === 'old-destruction-rejected',
 	);
@@ -1541,7 +1644,7 @@ function validateReplacementSemantics(report, graceful) {
 			live.delete(entry.document);
 		}
 	}
-	const closedWorkspaces = negative || quit ? [predecessor] : workspaces;
+	const closedWorkspaces = negative || quit || abort ? [predecessor] : workspaces;
 	const chains = new Map();
 	for (const document of closedWorkspaces) {
 		const registration = registrations[workspaces.indexOf(document)];
@@ -1549,20 +1652,39 @@ function validateReplacementSemantics(report, graceful) {
 		const reserved = one('creation-reserved', 'native-observation', document);
 		check(reserved.detail === 'workspace', 'Wrong workspace reservation role');
 		before(registration, reserved);
-		const changed = one('generated-text-hash', 'application-report', document);
-		check(
-			changed.generation === '1' && changed.attempt === null && hex64.test(changed.detail),
-			'Missing fresh generation-one Changed',
-		);
-		const ready = one('workspace-ready', 'application-report', document);
-		sameBinding([changed, ready]);
-		before(changed, ready);
-		const veto = one('close-veto', 'native-hook', document);
-		sameBinding([ready, veto]);
+		const consent = showSuccess && document === child;
+		if (consent) {
+			absent(['generated-text-hash', 'workspace-ready', 'close-veto'], document);
+		}
+		const changed = consent ? null : one('generated-text-hash', 'application-report', document);
+		if (!consent) {
+			check(
+				changed.generation === '1' && changed.attempt === null && hex64.test(changed.detail),
+				'Missing fresh generation-one Changed',
+			);
+			const ready = one('workspace-ready', 'application-report', document);
+			sameBinding([changed, ready]);
+			before(changed, ready);
+			const veto = one('close-veto', 'native-hook', document);
+			sameBinding([ready, veto]);
+			before(ready, veto);
+			before(veto, close);
+		}
+		const ready = consent ? null : one('workspace-ready', 'application-report', document);
 		const decision = one('visible-decision', 'native-observation', document);
 		const accepted = one('accepted-fenced-generation', 'application-report', document);
-		before(ready, veto);
-		before(veto, close);
+		if (consent) {
+			const issued = one('replacement-consent-issued', 'native-observation', child);
+			const observed = one('replacement-consent-observed', 'application-report', child);
+			sameBinding([close, issued, observed]);
+			check(
+				observed.detail === JSON.stringify({ hash: EMPTY_HASH, sentinel: EMPTY_SENTINEL }),
+				'Missing canonical empty consent',
+			);
+			before(decision, issued);
+			before(issued, observed);
+			before(observed, accepted);
+		}
 		before(close, decision);
 		before(decision, accepted);
 		sameBinding([close, decision, accepted]);
@@ -1683,7 +1805,8 @@ function validateReplacementSemantics(report, graceful) {
 	const held = records('replacement-gate-held');
 	const released = records('replacement-gate-released');
 	check(
-		held.length === (quit || negative ? 2 : 1) && released.length === (negative ? 1 : held.length),
+		held.length === (quit || negative || race ? 2 : 1) &&
+			released.length === (negative && !race ? 1 : held.length),
 		'Wrong replacement gate count',
 	);
 	const gateName = nativeGate ? 'predecessor-native' : 'predecessor-frontend';
@@ -1708,7 +1831,7 @@ function validateReplacementSemantics(report, graceful) {
 	);
 	check(
 		initialReopens.length === 3 &&
-			injections.length === (report.variant === 'l07-completion-loss' ? 4 : 3),
+			injections.length === (report.variant === 'l07-completion-loss' || uncertain ? 4 : 3),
 		'Wrong fixed Reopen count',
 	);
 	let last = held[0];
@@ -1737,7 +1860,10 @@ function validateReplacementSemantics(report, graceful) {
 			predecessor,
 		),
 	);
-	if (quit) {
+	validateQuitCardinalities(report);
+	if (race) {
+		validateQuitCandidate();
+	} else if (quit) {
 		gate(held[1], 'before-replacement-registration', initial.accepted);
 		gate(released[1], 'before-replacement-registration', initial.accepted);
 		before(readonly, held[1]);
@@ -1879,20 +2005,242 @@ function validateReplacementSemantics(report, graceful) {
 	if (!replay) {
 		absent(['old-destruction-replayed', 'old-destruction-rejected']);
 	}
-	if (!quit) {
+	if (!quit && !race) {
 		absent(['fixture-quit-injected', 'model-exit-permit-issued', 'model-exit-permit-consumed']);
 	}
-	if (!negative) {
+	if (!negative || race) {
 		absent(['creation-delivery-withheld', 'replacement-ownership-retained']);
 	}
 	const terminal = one('test-termination-permit', 'fixture-failpoint');
 	check(terminal === trace.at(-1), 'Evidence after terminal marker');
-	const finalBinding = !negative && !quit ? chains.get(child).accepted : initial.accepted;
+	const finalBinding = !negative && !quit && !abort ? chains.get(child).accepted : initial.accepted;
 	sameBinding([finalBinding, terminal]);
+	if (race && graceful) {
+		before(one('model-exit-permit-consumed', 'native-observation'), terminal);
+	}
 	if (graceful) {
 		check(live.size === 0, 'Graceful result retains native windows');
 	}
+	function validateQuitCandidate() {
+		const id = report.variant;
+		const show = id.startsWith('l09-show-');
+		const zero = registrations[1];
+		const reserved = one('creation-reserved', 'native-observation', child);
+		const returned = one('creation-returned', 'native-observation', child);
+		const built = one('replacement-build-returned-hidden', 'native-observation', child);
+		check(
+			reserved.detail === 'workspace' && returned.detail === 'workspace',
+			'Wrong candidate role',
+		);
+		sameBinding([zero, reserved, returned, built]);
+		before(readonly, zero);
+		before(initial.delivered, zero);
+		before(zero, reserved);
+		before(reserved, returned);
+		before(returned, built);
+		absent(
+			['replacement-start-granted', 'generated-text-hash', 'workspace-ready', 'close-veto'],
+			child,
+		);
+		const phases = {
+			'replacement-created-delivered': true,
+			'replacement-ready-observed': id !== 'l09-during-create',
+			'replacement-admitted': show || id === 'l09-before-show',
+			'replacement-show-requested': show,
+			'replacement-visible': show,
+			'replacement-shown-delivered': showSuccess,
+		};
+		for (const [kind, expected] of Object.entries(phases)) {
+			const entries = records(kind);
+			if (kind === 'replacement-ready-observed' && !expected) {
+				check(entries.length <= 1, 'Duplicate inert readiness');
+			} else {
+				check(entries.length === Number(expected), `Wrong Quit phase ${kind}`);
+			}
+			for (const entry of entries) {
+				sameBinding([zero, entry]);
+			}
+		}
+		for (const kind of Object.keys(QUIT_DETAILS)) {
+			if (kind === 'replacement-consent-issued') {
+				continue;
+			}
+			for (const entry of records(kind)) {
+				sameBinding([zero, entry]);
+			}
+		}
+		const target = QUIT_GATES[id];
+		gate(held[1], target, zero);
+		gate(released[1], target, zero);
+		const injected = one('fixture-quit-injected', 'fixture-failpoint', child);
+		sameBinding([zero, injected]);
+		before(built, held[1]);
+		before(held[1], injected);
+		before(injected, released[1]);
+		const created = one('replacement-created-delivered', 'native-observation', child);
+		before(built, created);
+		if (id === 'l09-during-create') {
+			before(released[1], created);
+		} else {
+			before(created, held[1]);
+			before(one('replacement-ready-observed', 'application-report', child), held[1]);
+		}
+		if (show || id === 'l09-before-show') {
+			const admitted = one('replacement-admitted', 'native-observation', child);
+			before(created, admitted);
+			before(one('replacement-ready-observed', 'application-report', child), admitted);
+			before(admitted, one('replacement-show-ready', 'native-observation', child));
+			before(one('replacement-show-ready', 'native-observation', child), held[1]);
+		}
+		if (show) {
+			const ordered = [
+				'replacement-show-ready',
+				'replacement-show-dispatch-started',
+				'replacement-show-requested',
+				'replacement-visible',
+				'show-completion-held',
+			];
+			let previous = one(ordered[0], 'native-observation', child);
+			for (const kind of ordered.slice(1)) {
+				const entry = one(
+					kind,
+					kind === 'show-completion-held' ? 'fixture-failpoint' : 'native-observation',
+					child,
+				);
+				before(previous, entry);
+				previous = entry;
+			}
+			before(previous, held[1]);
+			before(released[1], one('quit-race-retained', 'native-observation', child));
+			for (const entry of records('visible', child)) {
+				check(
+					entry.origin === 'native-observation' && entry.detail === 'workspace',
+					'Wrong real Show observation',
+				);
+				sameBinding([zero, entry]);
+				before(one('replacement-show-requested', 'native-observation', child), entry);
+				before(entry, one('replacement-visible', 'native-observation', child));
+			}
+			check(records('visible', child).length <= 1, 'Duplicate real Show visibility');
+		} else {
+			absent(
+				[
+					'visible',
+					'workspace-close-bound',
+					'visible-decision',
+					'accepted-fenced-generation',
+					'hidden',
+					'consumer-complete',
+					'provider-complete',
+					'native-sentinel-started',
+					'native-sentinel-joined',
+					'native-sentinel-complete',
+					'destroyed-delivered',
+					'status-requested',
+				],
+				child,
+			);
+			if (id === 'l09-before-show') {
+				before(released[1], one('replacement-show-dispatch-refused', 'native-observation', child));
+				before(
+					one('replacement-show-dispatch-refused', 'native-observation', child),
+					one('replacement-abort-requested', 'native-observation', child),
+				);
+			}
+			const authorized = one('replacement-abort-requested', 'native-observation', child);
+			const request = one('destroy-requested', 'native-observation', child);
+			const result = one('destroy-request-returned', 'native-observation', child);
+			const actual = one('destroyed', 'native-hook', child);
+			const delivered = one('replacement-abort-delivered', 'native-observation', child);
+			sameBinding([zero, request, result, actual]);
+			check(result.detail === 'success is request result only', 'Abort request failed');
+			before(released[1], authorized);
+			before(created, authorized);
+			before(authorized, request);
+			before(request, result);
+			before(request, actual);
+			before(actual, delivered);
+			before(result, delivered);
+		}
+		if (uncertain) {
+			check(
+				statuses.length === 1 && live.has(child) && live.has(status) && live.size === 2,
+				'Uncertain Show lost ownership',
+			);
+			absent(
+				[
+					'workspace-close-bound',
+					'visible-decision',
+					'accepted-fenced-generation',
+					'hidden',
+					'consumer-complete',
+					'provider-complete',
+					'native-sentinel-started',
+					'native-sentinel-joined',
+					'native-sentinel-complete',
+					'destroy-requested',
+					'destroy-request-returned',
+					'destroyed',
+					'destroyed-delivered',
+					'status-requested',
+				],
+				child,
+			);
+			absent(['model-exit-permit-issued', 'model-exit-permit-consumed']);
+			const withheld = one('show-completion-withheld', 'fixture-failpoint', child);
+			const extra = injections.find((entry) => entry.detail === EXTRA_SHOW_REOPEN_DETAIL);
+			check(extra, 'Missing extra unresolved Show Reopen');
+			sameBinding([zero, extra]);
+			before(one('quit-race-retained', 'native-observation', child), withheld);
+			before(withheld, extra);
+			before(extra, one('quit-race-reopen-refused', 'native-observation', child));
+		} else {
+			const final = showSuccess ? chains.get(child).accepted : initial.accepted;
+			if (showSuccess) {
+				const shown = one('replacement-shown-delivered', 'native-observation', child);
+				const requested = one('shown-quit-close-requested', 'native-observation', child);
+				before(one('quit-race-retained', 'native-observation', child), shown);
+				before(shown, requested);
+				before(requested, one('status-destroy-requested', 'native-observation', status));
+				before(
+					one('destroyed', 'native-hook', status),
+					one('workspace-close-bound', 'native-observation', child),
+				);
+			} else {
+				check(statuses.length === 1, 'Abort created child status');
+			}
+			const issued = one('model-exit-permit-issued', 'native-observation', final.document);
+			const consumed = one('model-exit-permit-consumed', 'native-observation', final.document);
+			sameBinding([final, issued, consumed]);
+			before(
+				showSuccess
+					? chains.get(child).delivered
+					: one('replacement-abort-delivered', 'native-observation', child),
+				issued,
+			);
+			before(issued, consumed);
+			if (!showSuccess) {
+				before(issued, one('status-destroy-requested', 'native-observation', status));
+			}
+			for (const document of statuses) {
+				const owner = document === status ? predecessor : child;
+				before(
+					chains.get(owner).delivered,
+					one('status-destroy-requested', 'native-observation', document),
+				);
+				before(one('destroyed', 'native-hook', document), consumed);
+			}
+		}
+		// A second target gate cannot overlap the predecessor gate.
+		before(released[0], held[1]);
+	}
 	function proofDocument(name, kind) {
+		if (race) {
+			if (['model-exit-permit-issued', 'model-exit-permit-consumed'].includes(kind)) {
+				return showSuccess ? child : predecessor;
+			}
+			return child;
+		}
 		if (kind === 'status-ready') {
 			return status;
 		}

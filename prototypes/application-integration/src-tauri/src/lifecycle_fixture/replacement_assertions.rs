@@ -6,6 +6,496 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+const QUIT_RECORDS: &[(&str, u8)] = &[
+    ("replacement-show-ready", 1),
+    ("replacement-show-dispatch-started", 2),
+    ("show-completion-held", 2),
+    ("replacement-show-dispatch-refused", 3),
+    ("replacement-abort-requested", 4),
+    ("replacement-abort-delivered", 4),
+    ("quit-race-retained", 2),
+    ("shown-quit-close-requested", 5),
+    ("replacement-consent-issued", 5),
+    ("replacement-consent-observed", 5),
+    ("replacement-consent-cancelled", 0),
+    ("show-completion-withheld", 6),
+    ("quit-race-reopen-refused", 6),
+];
+fn validate_quit_cardinalities(variant: &str, trace: &[Trace]) -> Result<(), String> {
+    let race = replacement::quit_race(variant);
+    let show = variant.starts_with("l09-show-");
+    for (kind, rule) in QUIT_RECORDS {
+        let expected = race
+            && match rule {
+                1 => show || variant == "l09-before-show",
+                2 => show,
+                3 => variant == "l09-before-show",
+                4 => !show,
+                5 => variant == "l09-show-success",
+                6 => variant == "l09-show-uncertain",
+                _ => false,
+            };
+        count(trace, kind, usize::from(expected))?;
+    }
+    Ok(())
+}
+fn validate_quit_case(
+    variant: &str,
+    trace: &[Trace],
+    predecessor: &CloseBinding,
+    bindings: &BTreeMap<String, CloseBinding>,
+    statuses: &[String],
+) -> Result<(), String> {
+    if trace.len() > 512 {
+        return Err("Quit trace budget exceeded".into());
+    }
+    for entry in trace {
+        let encoded = serde_json::to_vec(entry).map_err(|_| "Quit trace encoding failed")?;
+        if encoded.len() > 2048 {
+            return Err("Quit trace entry budget exceeded".into());
+        }
+    }
+    let registrations = records(trace, "workspace-registered");
+    let child = registrations[1];
+    let detail: RegistrationDetail = canonical(&child.detail)?;
+    let old_ids = [
+        &predecessor.service,
+        &predecessor.document,
+        &predecessor.request,
+        &predecessor.attempt,
+        &predecessor.fence,
+    ];
+    if child.origin != "native-observation"
+        || detail.predecessor.as_ref() != Some(predecessor)
+        || !wire::hex(&detail.service, 32)
+        || detail.service == child.document
+        || old_ids.contains(&&detail.service)
+        || old_ids.contains(&&child.document)
+    {
+        return Err("invalid Quit candidate lineage".into());
+    }
+    tuple(child, &child.document, None, "0")?;
+    let scoped: Vec<_> = trace
+        .iter()
+        .filter(|entry| entry.document == child.document)
+        .cloned()
+        .collect();
+    let previous: Vec<_> = trace
+        .iter()
+        .filter(|entry| entry.document == predecessor.document)
+        .cloned()
+        .collect();
+    let status: Vec<_> = trace
+        .iter()
+        .filter(|entry| entry.document == statuses[0])
+        .cloned()
+        .collect();
+    let reopen = records(trace, "fixture-reopen-injected")
+        .into_iter()
+        .find(|entry| entry.detail == "fixed native Reopen stimulus; not an OS route")
+        .ok_or("missing initial Reopen")?;
+    if wire::decimal(&one(&previous, "status-requested")?.elapsed_ms)?
+        .saturating_sub(wire::decimal(&reopen.elapsed_ms)?)
+        > 100
+    {
+        return Err("Reopen status effect was not immediate".into());
+    }
+    before(one(&previous, "destroyed-delivered")?, child)?;
+    before(one(&status, "status-readonly")?, child)?;
+    let built = one(&scoped, "replacement-build-returned-hidden")?;
+    tuple(built, &child.document, None, "0")?;
+    before(one(&scoped, "creation-returned")?, built)?;
+    for entry in trace {
+        let workspace_kind = matches!(
+            entry.kind.as_str(),
+            "workspace-registered"
+                | "workspace-close-bound"
+                | "generated-text-hash"
+                | "workspace-ready"
+                | "close-veto"
+                | "visible-decision"
+                | "accepted-fenced-generation"
+                | "hidden"
+                | "consumer-complete"
+                | "provider-complete"
+                | "native-sentinel-started"
+                | "native-sentinel-joined"
+                | "native-sentinel-complete"
+                | "destroy-requested"
+                | "destroy-request-returned"
+                | "destroyed-delivered"
+                | "status-requested"
+        );
+        let status_kind = matches!(
+            entry.kind.as_str(),
+            "status-ready"
+                | "status-readonly"
+                | "status-destroy-requested"
+                | "status-destroy-request-returned"
+        );
+        if (workspace_kind && statuses.contains(&entry.document))
+            || (status_kind && !statuses.contains(&entry.document))
+        {
+            return Err("evidence attributed to wrong native role".into());
+        }
+        if entry.kind == "replacement-start-granted" {
+            return Err("Quit race granted managed starts".into());
+        }
+    }
+    let initial_visible = one(&previous, "visible")?;
+    if initial_visible.origin != "native-observation" || initial_visible.detail != "workspace" {
+        return Err("initial workspace visibility not observed".into());
+    }
+    tuple(initial_visible, &predecessor.document, None, "0")?;
+    before(one(&previous, "creation-returned")?, initial_visible)?;
+    before(initial_visible, one(&previous, "generated-text-hash")?)?;
+    let show = variant.starts_with("l09-show-");
+    let success = variant == "l09-show-success";
+    let uncertain = variant == "l09-show-uncertain";
+    for kind in [
+        "replacement-start-granted",
+        "generated-text-hash",
+        "workspace-ready",
+        "close-veto",
+    ] {
+        count(&scoped, kind, 0)?;
+    }
+    for (kind, expected) in [
+        ("replacement-created-delivered", true),
+        ("replacement-ready-observed", variant != "l09-during-create"),
+        ("replacement-admitted", show || variant == "l09-before-show"),
+        ("replacement-show-requested", show),
+        ("replacement-visible", show),
+        ("replacement-shown-delivered", success),
+    ] {
+        if kind == "replacement-ready-observed" && !expected {
+            if records(trace, kind).len() > 1 {
+                return Err("duplicate inert readiness".into());
+            }
+        } else {
+            count(trace, kind, usize::from(expected))?;
+        }
+        for entry in records(trace, kind) {
+            tuple(entry, &child.document, None, "0")?;
+        }
+    }
+    for (kind, _) in QUIT_RECORDS {
+        if matches!(
+            *kind,
+            "replacement-consent-issued" | "replacement-consent-observed"
+        ) {
+            continue;
+        }
+        for entry in records(trace, kind) {
+            tuple(entry, &child.document, None, "0")?;
+        }
+    }
+    let held = records(trace, "replacement-gate-held")[1];
+    let released = records(trace, "replacement-gate-released")[1];
+    let quit = one(trace, "fixture-quit-injected")?;
+    if held.detail != replacement::quit_gate(variant).unwrap() {
+        return Err("wrong Quit target gate".into());
+    }
+    for entry in [held, released, quit] {
+        tuple(entry, &child.document, None, "0")?;
+    }
+    before(built, held)?;
+    before(held, quit)?;
+    before(quit, released)?;
+    let created = one(trace, "replacement-created-delivered")?;
+    before(built, created)?;
+    if variant == "l09-during-create" {
+        before(released, created)?;
+    } else {
+        before(created, held)?;
+        before(one(trace, "replacement-ready-observed")?, held)?;
+    }
+    if show || variant == "l09-before-show" {
+        let admitted = one(trace, "replacement-admitted")?;
+        before(created, admitted)?;
+        before(one(trace, "replacement-ready-observed")?, admitted)?;
+        before(admitted, one(trace, "replacement-show-ready")?)?;
+        before(one(trace, "replacement-show-ready")?, held)?;
+    }
+    if show {
+        let observations = records(&scoped, "visible");
+        if observations.len() > 1 {
+            return Err("duplicate real Show visibility".into());
+        }
+        for entry in observations {
+            if entry.origin != "native-observation" || entry.detail != "workspace" {
+                return Err("invalid real Show observation".into());
+            }
+            tuple(entry, &child.document, None, "0")?;
+            before(one(trace, "replacement-show-requested")?, entry)?;
+            before(entry, one(trace, "replacement-visible")?)?;
+        }
+        for pair in [
+            [
+                "replacement-show-ready",
+                "replacement-show-dispatch-started",
+            ],
+            [
+                "replacement-show-dispatch-started",
+                "replacement-show-requested",
+            ],
+            ["replacement-show-requested", "replacement-visible"],
+            ["replacement-visible", "show-completion-held"],
+            ["show-completion-held", "replacement-gate-held"],
+        ] {
+            if pair[1] == "replacement-gate-held" {
+                before(one(trace, pair[0])?, held)?;
+            } else {
+                before(one(trace, pair[0])?, one(trace, pair[1])?)?;
+            }
+        }
+        before(released, one(trace, "quit-race-retained")?)?;
+    } else {
+        count(&scoped, "visible", 0)?;
+        for kind in [
+            "workspace-close-bound",
+            "visible-decision",
+            "accepted-fenced-generation",
+            "hidden",
+            "consumer-complete",
+            "provider-complete",
+            "native-sentinel-started",
+            "native-sentinel-joined",
+            "native-sentinel-complete",
+            "destroyed-delivered",
+            "status-requested",
+        ] {
+            count(&scoped, kind, 0)?;
+        }
+        if variant == "l09-before-show" {
+            before(released, one(trace, "replacement-show-dispatch-refused")?)?;
+            before(
+                one(trace, "replacement-show-dispatch-refused")?,
+                one(trace, "replacement-abort-requested")?,
+            )?;
+        }
+        let requested = one(trace, "replacement-abort-requested")?;
+        let request = one(&scoped, "destroy-requested")?;
+        let returned = one(&scoped, "destroy-request-returned")?;
+        let actual = one(&scoped, "destroyed")?;
+        let delivered = one(trace, "replacement-abort-delivered")?;
+        before(released, requested)?;
+        before(created, requested)?;
+        before(requested, request)?;
+        before(request, returned)?;
+        before(request, actual)?;
+        before(returned, delivered)?;
+        before(actual, delivered)?;
+        for entry in [request, returned, actual] {
+            tuple(entry, &child.document, None, "0")?;
+        }
+        if request.origin != "native-observation"
+            || request.detail != "request only; completion is not destruction"
+            || returned.origin != "native-observation"
+            || returned.detail != super::assertions::DESTROY_REQUEST_SUCCEEDED
+            || actual.origin != "native-hook"
+            || actual.detail != "exact pre-registered native label"
+        {
+            return Err("abort lacks actual native destruction".into());
+        }
+    }
+    if uncertain {
+        before(
+            one(trace, "quit-race-retained")?,
+            one(trace, "show-completion-withheld")?,
+        )?;
+        let extra = records(trace, "fixture-reopen-injected")
+            .into_iter()
+            .find(|entry| entry.detail == replacement::EXTRA_SHOW_REOPEN)
+            .ok_or("missing unresolved Show Reopen")?;
+        tuple(extra, &child.document, None, "0")?;
+        before(one(trace, "show-completion-withheld")?, extra)?;
+        before(extra, one(trace, "quit-race-reopen-refused")?)?;
+        for kind in [
+            "workspace-close-bound",
+            "visible-decision",
+            "accepted-fenced-generation",
+            "hidden",
+            "consumer-complete",
+            "provider-complete",
+            "native-sentinel-started",
+            "native-sentinel-joined",
+            "native-sentinel-complete",
+            "destroy-requested",
+            "destroy-request-returned",
+            "destroyed",
+            "destroyed-delivered",
+            "status-requested",
+        ] {
+            count(&scoped, kind, 0)?;
+        }
+    }
+    let final_binding = if success {
+        let binding = bindings
+            .get(&child.document)
+            .ok_or("missing fresh child consent binding")?;
+        for value in [
+            &binding.service,
+            &binding.document,
+            &binding.request,
+            &binding.attempt,
+            &binding.fence,
+        ] {
+            if old_ids.contains(&value) {
+                return Err("borrowed predecessor consent identity".into());
+            }
+        }
+        workspace_cleanup_mode(&scoped, binding, true)?;
+        before(
+            one(trace, "quit-race-retained")?,
+            one(trace, "replacement-shown-delivered")?,
+        )?;
+        before(
+            one(trace, "replacement-shown-delivered")?,
+            one(trace, "shown-quit-close-requested")?,
+        )?;
+        before(
+            one(trace, "shown-quit-close-requested")?,
+            one(&status, "status-destroy-requested")?,
+        )?;
+        before(
+            one(&status, "destroyed")?,
+            one(&scoped, "workspace-close-bound")?,
+        )?;
+        binding
+    } else {
+        predecessor
+    };
+    if statuses.len() > 1 {
+        if !success {
+            return Err("unexpected child status".into());
+        }
+        let second: Vec<_> = trace
+            .iter()
+            .filter(|entry| entry.document == statuses[1])
+            .cloned()
+            .collect();
+        status_proof(&second, final_binding, true)?;
+        let request = one(&scoped, "status-requested")?;
+        tuple(request, &child.document, Some(&final_binding.attempt), "0")?;
+        let accepted = one(&scoped, "accepted-fenced-generation")?;
+        before(accepted, request)?;
+        if request.origin != "native-observation"
+            || request.detail != "shared model effect; native scheduler or failure transition"
+            || wire::decimal(&request.elapsed_ms)?
+                .saturating_sub(wire::decimal(&accepted.elapsed_ms)?)
+                < 5000
+        {
+            return Err("child status lacks native threshold proof".into());
+        }
+        before(request, one(&second, "creation-reserved")?)?;
+        before(
+            one(&scoped, "destroyed-delivered")?,
+            one(&second, "status-destroy-requested")?,
+        )?;
+    }
+    for scoped_trace in [&previous, &scoped] {
+        if let Some(accepted) = records(scoped_trace, "accepted-fenced-generation").first() {
+            let hidden = one(scoped_trace, "hidden")?;
+            if wire::decimal(&hidden.elapsed_ms)?
+                .saturating_sub(wire::decimal(&accepted.elapsed_ms)?)
+                > 5000
+            {
+                return Err("accepted Quit document was not hidden promptly".into());
+            }
+        }
+    }
+    if !uncertain {
+        let issued = one(trace, "model-exit-permit-issued")?;
+        let consumed = one(trace, "model-exit-permit-consumed")?;
+        for entry in [issued, consumed] {
+            tuple(
+                entry,
+                &final_binding.document,
+                Some(&final_binding.attempt),
+                &final_binding.generation,
+            )?;
+        }
+        before(
+            if success {
+                one(&scoped, "destroyed-delivered")?
+            } else {
+                one(trace, "replacement-abort-delivered")?
+            },
+            issued,
+        )?;
+        before(issued, consumed)?;
+        if !success {
+            before(issued, one(&status, "status-destroy-requested")?)?;
+        }
+        for document in statuses {
+            let actual = trace
+                .iter()
+                .find(|entry| entry.document == *document && entry.kind == "destroyed")
+                .ok_or("status retirement missing")?;
+            before(actual, consumed)?;
+        }
+    }
+    // Count reservations until their actual callback, including hidden candidates.
+    let mut live = BTreeMap::new();
+    for entry in trace {
+        if entry.kind == "creation-reserved" {
+            if live
+                .insert(entry.document.clone(), entry.detail.clone())
+                .is_some()
+                || live.len() > 2
+            {
+                return Err("overlapping reservation".into());
+            }
+            for role in ["workspace", "status"] {
+                if live.values().filter(|value| value.as_str() == role).count() > 1 {
+                    return Err("overlapping role lifetime".into());
+                }
+            }
+        } else if entry.kind == "destroyed" && live.remove(&entry.document).is_none() {
+            return Err("unowned destruction".into());
+        }
+    }
+    if live.len() != if uncertain { 2 } else { 0 } {
+        return Err("wrong terminal retained windows".into());
+    }
+    let ready = one(&previous, "workspace-ready")?;
+    if wire::decimal(&ready.elapsed_ms)? > 30000
+        || wire::decimal(&trace.last().ok_or("empty trace")?.elapsed_ms)?
+            .saturating_sub(wire::decimal(&ready.elapsed_ms)?)
+            > 120000
+    {
+        return Err("Quit deadline exceeded".into());
+    }
+    let terminal = records(trace, "test-termination-permit");
+    if terminal.len() > 1 {
+        return Err("duplicate terminal marker".into());
+    }
+    if let Some(entry) = terminal.first() {
+        tuple(
+            entry,
+            &final_binding.document,
+            Some(&final_binding.attempt),
+            &final_binding.generation,
+        )?;
+        if ordinal(entry)? != trace.len() as u64
+            || entry.origin != "fixture-failpoint"
+            || entry.detail
+                != if uncertain {
+                    "fixed expected-incomplete lab termination; not production Force"
+                } else {
+                    "fixture ends after graceful workspace release; not last-window platform qualification"
+                }
+        {
+            return Err("invalid Quit terminal marker".into());
+        }
+        if !uncertain {
+            before(one(trace, "model-exit-permit-consumed")?, entry)?;
+        }
+    }
+    Ok(())
+}
+
 fn ordinal(entry: &Trace) -> Result<u64, String> {
     wire::decimal(&entry.sequence)
 }
@@ -54,8 +544,14 @@ fn canonical<T: serde::de::DeserializeOwned + serde::Serialize>(detail: &str) ->
     Ok(parsed)
 }
 fn workspace_cleanup(trace: &[Trace], binding: &CloseBinding) -> Result<(), String> {
+    workspace_cleanup_mode(trace, binding, false)
+}
+fn workspace_cleanup_mode(
+    trace: &[Trace],
+    binding: &CloseBinding,
+    consent: bool,
+) -> Result<(), String> {
     let kinds = [
-        "close-veto",
         "visible-decision",
         "workspace-close-bound",
         "accepted-fenced-generation",
@@ -84,25 +580,53 @@ fn workspace_cleanup(trace: &[Trace], binding: &CloseBinding) -> Result<(), Stri
         &binding.generation,
     )?;
     let close = one(trace, "workspace-close-bound")?;
-    let close_hook = one(trace, "close-veto")?;
-    tuple(close_hook, &binding.document, None, &binding.generation)?;
-    if close_hook.detail != "prevent_close called synchronously" {
-        return Err("close callback lacks synchronous veto proof".into());
-    }
-    let changed = one(trace, "generated-text-hash")?;
-    let ready = one(trace, "workspace-ready")?;
-    for entry in [changed, ready] {
-        tuple(entry, &binding.document, None, "1")?;
-        if entry.origin != "application-report" {
-            return Err("initialization lacks application report".into());
+    if consent {
+        count(trace, "close-veto", 0)?;
+        count(trace, "generated-text-hash", 0)?;
+        count(trace, "workspace-ready", 0)?;
+        if binding.generation != "0" {
+            return Err("consent child must remain generation zero".into());
         }
+        let issued = one(trace, "replacement-consent-issued")?;
+        let observed = one(trace, "replacement-consent-observed")?;
+        let expected = format!(
+            "{{\"hash\":\"{}\",\"sentinel\":\"{}\"}}",
+            replacement::EMPTY_HASH,
+            replacement::EMPTY_SENTINEL
+        );
+        if observed.origin != "application-report" || observed.detail != expected {
+            return Err("missing canonical empty-document acknowledgement".into());
+        }
+        for entry in [issued, observed] {
+            tuple(entry, &binding.document, Some(&binding.attempt), "0")?;
+        }
+        before(close, one(trace, "visible-decision")?)?;
+        before(one(trace, "visible-decision")?, issued)?;
+        before(issued, observed)?;
+        before(observed, accepted)?;
+    } else {
+        let close_hook = one(trace, "close-veto")?;
+        tuple(close_hook, &binding.document, None, &binding.generation)?;
+        if close_hook.detail != "prevent_close called synchronously" {
+            return Err("close callback lacks synchronous veto proof".into());
+        }
+        let changed = one(trace, "generated-text-hash")?;
+        let ready = one(trace, "workspace-ready")?;
+        for entry in [changed, ready] {
+            tuple(entry, &binding.document, None, "1")?;
+            if entry.origin != "application-report" {
+                return Err("initialization lacks application report".into());
+            }
+        }
+        if !wire::hex(&changed.detail, 64) {
+            return Err("invalid generated text proof".into());
+        }
+        before(changed, ready)?;
+        before(ready, close_hook)?;
+        before(close_hook, close)?;
+        let close_hook = [close_hook];
+        super::assertions::validate("replacement", "synchronous-close-veto", &close_hook)?;
     }
-    if !wire::hex(&changed.detail, 64) {
-        return Err("invalid generated text proof".into());
-    }
-    before(changed, ready)?;
-    before(ready, close_hook)?;
-    before(close_hook, close)?;
     before(close, one(trace, "visible-decision")?)?;
     before(one(trace, "visible-decision")?, accepted)?;
     before(accepted, one(trace, "hidden")?)?;
@@ -157,8 +681,7 @@ fn workspace_cleanup(trace: &[Trace], binding: &CloseBinding) -> Result<(), Stri
     }
     let decision = [one(trace, "visible-decision")?];
     super::assertions::validate("replacement", "visible-decision", &decision)?;
-    let close_hook = [one(trace, "close-veto")?];
-    super::assertions::validate("replacement", "synchronous-close-veto", &close_hook)?;
+
     for entry in trace {
         if ordinal(entry)? > ordinal(one(trace, "hidden")?)?
             && matches!(entry.kind.as_str(), "visible" | "replacement-visible")
@@ -269,7 +792,7 @@ pub(super) fn reject_additions(trace: &[Trace]) -> Result<(), String> {
                     | "replacement-gate-released"
             )
     }) {
-        return Err("replacement evidence outside six-case slice".into());
+        return Err("replacement evidence outside approved replacement slice".into());
     }
     Ok(())
 }
@@ -277,8 +800,10 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
     if !replacement::selected(variant) {
         return reject_additions(trace);
     }
+    let race = replacement::quit_race(variant);
     let negative = replacement::incomplete(variant);
     let quit = variant == "l09-before-create";
+    let abort = race && !variant.starts_with("l09-show-");
     for (index, entry) in trace.iter().enumerate() {
         if ordinal(entry)? != (index + 1) as u64
             || !wire::hex(&entry.document, 32)
@@ -300,16 +825,27 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
             .iter()
             .find(|(kind, _, _)| entry.kind == *kind)
         {
-            let extra = entry.kind == "fixture-reopen-injected"
-                && variant == "l07-completion-loss"
-                && entry.detail == replacement::EXTRA_REOPEN;
+            let extra = (entry.kind == "fixture-reopen-injected"
+                && ((variant == "l07-completion-loss"
+                    && entry.detail == replacement::EXTRA_REOPEN)
+                    || (variant == "l09-show-uncertain"
+                        && entry.detail == replacement::EXTRA_SHOW_REOPEN)))
+                || (race
+                    && entry.kind == "fixture-quit-injected"
+                    && entry.detail
+                        == format!(
+                            "fixed native Quit at {}; not an OS route",
+                            replacement::quit_gate(variant).unwrap()
+                        ));
             if entry.origin != *origin || (!extra && entry.detail != *detail) {
                 return Err(format!("invalid {} origin/detail", entry.kind));
             }
         } else if entry.kind.starts_with("replacement-")
             && !matches!(
                 entry.kind.as_str(),
-                "replacement-gate-held" | "replacement-gate-released"
+                "replacement-gate-held"
+                    | "replacement-gate-released"
+                    | "replacement-consent-observed"
             )
         {
             return Err("unknown replacement record".into());
@@ -367,7 +903,7 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
         }
         before(registration, entry)?;
     }
-    if bindings.len() != if negative || quit { 1 } else { 2 } {
+    if bindings.len() != if negative || quit || abort { 1 } else { 2 } {
         return Err("wrong per-lifetime close binding count".into());
     }
     let predecessor = bindings
@@ -456,7 +992,10 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
     before(predecessor_delivered, readonly)?;
     let initial_reopens: Vec<_> = records(trace, "fixture-reopen-injected")
         .into_iter()
-        .filter(|entry| entry.detail != replacement::EXTRA_REOPEN)
+        .filter(|entry| {
+            entry.detail != replacement::EXTRA_REOPEN
+                && entry.detail != replacement::EXTRA_SHOW_REOPEN
+        })
         .collect();
     if initial_reopens.len() != 3 {
         return Err("initial Reopen script requires exactly three stimuli".into());
@@ -469,8 +1008,8 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
     };
     let held = records(trace, "replacement-gate-held");
     let released = records(trace, "replacement-gate-released");
-    if held.len() != if negative || quit { 2 } else { 1 }
-        || released.len() != if quit { 2 } else { 1 }
+    if held.len() != if negative || quit || race { 2 } else { 1 }
+        || released.len() != if quit || race { 2 } else { 1 }
     {
         return Err("wrong replacement gate count".into());
     }
@@ -501,7 +1040,7 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
             }
         }
     }
-    if active_gate.is_some() != negative {
+    if active_gate.is_some() != (negative && !race) {
         return Err("unexpected terminal held gate".into());
     }
     if held[0].detail != gate_name || released[0].detail != gate_name {
@@ -568,9 +1107,17 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
     {
         return Err("immediate status exceeded native bound".into());
     }
-    count(trace, "fixture-quit-injected", usize::from(quit))?;
-    count(trace, "model-exit-permit-issued", usize::from(quit))?;
-    count(trace, "model-exit-permit-consumed", usize::from(quit))?;
+    count(trace, "fixture-quit-injected", usize::from(quit || race))?;
+    count(
+        trace,
+        "model-exit-permit-issued",
+        usize::from(quit || (race && !negative)),
+    )?;
+    count(
+        trace,
+        "model-exit-permit-consumed",
+        usize::from(quit || (race && !negative)),
+    )?;
     count(
         trace,
         "old-destruction-replayed",
@@ -581,21 +1128,29 @@ pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String
         "old-destruction-rejected",
         usize::from(variant == "l06-old-incarnation-replay"),
     )?;
-    count(trace, "creation-delivery-withheld", usize::from(negative))?;
+    count(
+        trace,
+        "creation-delivery-withheld",
+        usize::from(negative && !race),
+    )?;
     count(
         trace,
         "replacement-ownership-retained",
-        usize::from(negative),
+        usize::from(negative && !race),
     )?;
     count(
         trace,
         "fixture-reopen-injected",
-        if variant == "l07-completion-loss" {
+        if matches!(variant, "l07-completion-loss" | "l09-show-uncertain") {
             4
         } else {
             3
         },
     )?;
+    validate_quit_cardinalities(variant, trace)?;
+    if race {
+        return validate_quit_case(variant, trace, predecessor, &bindings, &statuses);
+    }
     if quit {
         if statuses.len() != 1 || held[1].detail != "before-replacement-registration" {
             return Err("pre-create Quit built another lifetime".into());

@@ -33,6 +33,11 @@ pub const IMPLEMENTED: &[&str] = &[
     "l08-reopen-frontend",
     "l08-reopen-native",
     "l09-before-create",
+    "l09-during-create",
+    "l09-before-admit",
+    "l09-before-show",
+    "l09-show-success",
+    "l09-show-uncertain",
 ];
 pub struct Arguments {
     pub owned: OwnedParent,

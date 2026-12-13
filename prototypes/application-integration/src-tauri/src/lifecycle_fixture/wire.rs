@@ -17,6 +17,7 @@ pub enum Operation {
     Attach {},
     Ready {},
     ReplacementReady {},
+    ReplacementConsentObserved { hash: String, sentinel: String },
     Changed { hash: String, sentinel: String },
     Close {},
     Accept { fenced: bool },
@@ -147,6 +148,12 @@ pub fn parse(raw: &str) -> Result<Request, String> {
     if let Operation::Changed { hash, sentinel } = &request.operation {
         if !hex(hash, 64) || sentinel != "generated-lifecycle-text" {
             return Err("only generated text hash and fixed sentinel allowed".into());
+        }
+    }
+    if let Operation::ReplacementConsentObserved { hash, sentinel } = &request.operation {
+        if hash != super::replacement::EMPTY_HASH || sentinel != super::replacement::EMPTY_SENTINEL
+        {
+            return Err("exact empty replacement hash and sentinel required".into());
         }
     }
     Ok(request)
