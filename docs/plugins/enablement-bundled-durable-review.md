@@ -469,6 +469,43 @@ These are proposed interface responsibilities, not implemented methods or finali
 
 Readiness is a preparation projection. Native `Lifecycle` remains the authority for native accepted/cancelled outcomes, cleanup barriers, status and destruction. The application additionally retains its irreversible local confirmation; native Awaiting, rejection or release authorization cannot silently reopen editing afterward. `EnablementClosePreparation.settled` supplies the session-settlement part of readiness, not native attempt validation or input settlement. Future Save and close requires its own supported input-settlement solution and is not implemented or solved by this boundary.
 
+#### Proposed exact fence contract
+
+**Design checkpoint for approval; no fence code is implemented.** Implement only the editor-side confirmation boundary in this slice. Reuse `EnablementClosePreparation` for reversible plugin-session preparation. The future application closing owner validates the native attempt and explicit discard action before calling the fence. This local interface supplies no native authority, cancellation operation, session disposal or window control.
+
+The proposed declarations belong in a private application editor module. They are not exported through the plugin SDK. `EditorState` is ProseMirror's existing immutable state type. The application constructs one fence for the current workspace lifetime using its existing editor, tab and pagination owners. UI and feature entries do not receive it.
+
+```ts
+type WorkspaceDiscardCapture = {
+	readonly views: readonly {
+		readonly viewId: string;
+		readonly documentId: string;
+		readonly state: EditorState;
+	}[];
+	readonly buffers: readonly {
+		readonly id: string;
+		readonly name: string;
+	}[];
+};
+
+interface WorkspaceDiscardFence {
+	readonly confirmed: boolean;
+	confirmDiscard(): Promise<WorkspaceDiscardCapture>;
+}
+```
+
+`confirmed` becomes true synchronously on the first `confirmDiscard()` call, before any asynchronous wait or callback that could reenter. It remains true on success, refusal or failure. Repeated calls return the same retained promise. There is no resume, reset or unlock method. This is a lifetime-local fence, not a client-supplied attempt ID; the enclosing closing owner must reject stale native attempts before invoking it.
+
+The call immediately closes admission for new root transactions and membership mutations. Already-entered synchronous dispatch, including root/appended state application and view updates, finishes before capture. If confirmation is invoked reentrantly from that stack, record the cutoff immediately and complete capture only after the outermost entered update returns. Do not take a partial snapshot or use a timer as a completion signal. The fence also suspends pagination production and cancels/removes its owned jobs without stopping the shared queue. Provider editability reflects the same gate.
+
+The resolved capture contains frozen records/arrays and persistent state references for every owned view, including distinct views of the same document. Buffer records identify current tab membership; they are not serialized documents or proof that arbitrary tab data is immutable. Pending mounts or unresolved app-owned editor membership must settle or fail closed before capture resolves. Keep tab/component mount identity pinned while cleanup removes presentation metadata. No plugin-owned tab removal may silently replace a retained editor with an error component or destroy it. Capture supplies no new generation format or Rust document payload; the later native adapter binds model capture to the existing checked close generation.
+
+After cutoff, reject all new root transactions before transaction handlers, including selection-only roots. Guard direct state installation as well. Cleanup-only reconfiguration may remove existing behaviors/renderers while preserving document identity, selection, stored marks and history. It may not add plugins, replace the document or admit transactions from plugin-view callbacks. Ordinary reconciliation is suspended explicitly rather than spinning in microtasks. Deferred physical removal remains a host-cleanup obligation. This contract does not authorize a new public `WordProcessingSources` hook; any such source-contract extension needs its own concrete review rather than being introduced implicitly.
+
+If capture or an invariant check fails, reject the retained promise and keep the cutoff held. Do not destroy views, release the session, restore editing, replay discarded input or construct a replacement host. The enclosing owner presents failure and resolves native status under the approved policy. Actual app/native destruction eventually releases the workspace lifetime; this interface cannot initiate it.
+
+Approval is requested for these exact fence signatures and their irreversible/idempotent failure semantics. Full native `WorkspaceClosing` method signatures remain later integration work. After approval, implement dispatch/direct-state guards, membership pinning and pagination suspension with focused unit and real-browser tests. Preconfirmation input and Cancel must stay untouched. Tests must include reentrant confirmation, repeated calls, failed capture, pending mounts, cleanup removal, all-view coverage and late queued pagination/formatting work. No native wiring or desktop launch is part of that implementation slice.
+
 ## Next contract checkpoint: coherent acquisition and catalog agreement
 
 **Status: owner-approved T1–T2; implemented internally on this branch.** These contracts address startup inputs. They add no management IPC, document registration, shutdown or production startup. W1–W8 separately approve message, retention and lifetime contracts; production drivers remain subsequent work. No schema change or migration is needed for T1–T2.
