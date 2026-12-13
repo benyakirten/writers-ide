@@ -1,5 +1,9 @@
 import { untrack } from 'svelte';
-import { behaviorErrorMessage, createBehaviorManager } from './behaviors.svelte';
+import {
+	behaviorErrorMessage,
+	createBehaviorManager,
+	type ReconciliationFence,
+} from './behaviors.svelte';
 import { createRenderingManager } from './rendering-manager.svelte';
 import { Transaction } from 'prosemirror-state';
 import type { Command } from 'prosemirror-state';
@@ -43,6 +47,18 @@ function synchronous<T>(value: T): T {
 }
 
 export function createWordProcessingService(sources: WordProcessingSources): WordProcessingService {
+	return createService(sources).service;
+}
+
+/** Repository-private app integration. Not re-exported by any package or SDK entry point. */
+export function createFencedWordProcessingService(
+	sources: WordProcessingSources,
+	fence: ReconciliationFence,
+) {
+	return createService(sources, fence);
+}
+
+function createService(sources: WordProcessingSources, fence?: ReconciliationFence) {
 	let disposed = false;
 	let current = new Map<string, EditorContext>();
 	let activeViewId: string | null = null;
@@ -58,7 +74,7 @@ export function createWordProcessingService(sources: WordProcessingSources): Wor
 		EditorCommandRegistration & { ownerId: string; connection?: PluginApiConnection }
 	>();
 	const resources = new Set<Dispose>();
-	const behaviors = createBehaviorManager(sources, () => operationDepth > 0 || notifying);
+	const behaviors = createBehaviorManager(sources, () => operationDepth > 0 || notifying, fence);
 	const renderers = createRenderingManager(behaviors);
 
 	function read(): WordProcessingSnapshot {
@@ -636,7 +652,7 @@ export function createWordProcessingService(sources: WordProcessingSources): Wor
 		},
 	};
 	connections.set(service, createApi);
-	return service;
+	return { service, whenCleanupSettled: behaviors.whenCleanupSettled };
 }
 
 /** A plain method-only provider facade, scoped to both connection endpoints. */

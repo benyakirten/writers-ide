@@ -257,6 +257,15 @@ pnpm test:smoke --workers=2
 
 The browser suite uses the actual workspace in Chromium and WebKit. It checks reviewed choices, dependency consent, editor and undo preservation, docking/floating retention, reload defaults and dialog focus. Unit tests cover stale reviews, setup failure, exact Retry, source atomicity and failed cleanup ownership. Continue to run the shared planner, host, native-parity and dedicated browser fixtures after changing the shared core. Packaged-app smoke verification remains separate from browser tests.
 
+The separate private [workspace discard fence](docs/plugins/enablement-bundled-durable-review.md#approved-and-implemented-exact-fence-contract) has focused unit and browser coverage. Run from the repository root:
+
+```sh
+pnpm exec vitest run src/lib/editor/prosemirror/view/guarded-editor-view.test.ts src/lib/editor/state/workspace-discard-fence.svelte.test.ts src/lib/editor/state/discard-membership.svelte.test.ts src/lib/components/pagination/queue-fence.svelte.test.ts src/lib/testing/word-processing-fence.svelte.test.ts
+pnpm test:word-processing e2e/word-processing-discard-fence.test.ts
+```
+
+The browser command uses the dedicated word-processing fixture, with four cases in each engine. Synthetic composition is not OS IME qualification. These checks do not establish native close wiring or that session shutdown awaits deferred physical plugin removal. The normal route does not invoke confirmation. Read the [fixture scope](e2e/fixtures/word-processing/README.md#workspace-discard-fence) before interpreting its results.
+
 ### Bundled native planner checks
 
 The internal management owner is tested by the `plugin_management` command below. It joins the planner and bookkeeping models to a real disposable registry. Native callers supply an already-ready configured registry session, a running Tokio runtime and native identity/clock inputs. Read [owner setup and limitations](docs/plugins/enablement-bundled-protocol-review.md#internal-management-owner) before using it. Its attachment replies include the initial renewal challenge. Full status/result reads share one protected reply slot. The owner adds no production startup or window hooks.

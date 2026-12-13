@@ -11,6 +11,8 @@ import {
 	wordProcessingApi,
 	type WordProcessingSources,
 } from '@writers-ide/word-processing';
+import { createFencedWordProcessingService } from '../../../../packages-js/word-processing/src/service.svelte';
+import { editorMutationGate } from '../state/editor-mutation-gate';
 import Editors from './prose-mirror-editor.svelte';
 import { PageObserver } from '../state/page-observer.svelte';
 import { normalizePageIndexes } from './view/page-indexes';
@@ -41,11 +43,15 @@ function activateWordProcessing(
 	context: SvelteFrontendContext | SveltePluginContext,
 	sources: WordProcessingSources,
 ): void {
-	const service = createWordProcessingService({
+	const editorSources: WordProcessingSources = {
 		...sources,
 		prepareTransaction: (transaction) =>
 			normalizePageIndexes(sources.prepareTransaction?.(transaction) ?? transaction),
-	});
+	};
+	const service =
+		sources === defaultWordProcessingSources
+			? createFencedWordProcessingService(editorSources, editorMutationGate).service
+			: createWordProcessingService(editorSources);
 	context.own(() => service.dispose());
 	context.apis.provide(wordProcessingApi, (connection) =>
 		createWordProcessingConnection(service, connection),

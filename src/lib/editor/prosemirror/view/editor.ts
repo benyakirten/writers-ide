@@ -16,6 +16,8 @@ import { schema } from './schema';
 import Editors from '../prose-mirror-editor.svelte';
 import { normalizePageIndexes } from './page-indexes';
 import { backspaceKeymap } from './backspace';
+import { GuardedEditorView } from './guarded-editor-view';
+import { editorMutationGate } from '../../state/editor-mutation-gate';
 
 function createProseMirrorState(id: string, initialState: ProseMirrorNode) {
 	const plugins = ProseMirrorPlugins.pluginRegistryFunctions.map((fn) => fn(id));
@@ -43,42 +45,63 @@ export function createView(
 	el: HTMLElement,
 	viewport: HTMLElement = el,
 ): () => void {
+	if (editorMutationGate.confirmed) {
+		throw new Error('Editor view creation rejected after discard confirmation');
+	}
 	let state = createProseMirrorState(id, initialState);
 	const indexed = normalizePageIndexes(state.tr);
-	if (indexed.docChanged) state = state.apply(indexed);
-	const view = new EditorView(el, {
+	if (indexed.docChanged) {
+		state = state.apply(indexed);
+	}
+	const view = new GuardedEditorView(el, {
 		state,
 		dispatchTransaction: (transaction) => handleTransaction(id, view, transaction),
 	});
 
-	const obsId = crypto.randomUUID();
-	const deregister = Editors.register(id, fileName, view, obsId, viewport);
-	return () => deregister();
+	try {
+		const obsId = crypto.randomUUID();
+		const deregister = Editors.register(id, fileName, view, obsId, viewport);
+		return () => deregister();
+	} catch (error) {
+		view.destroy();
+		throw error;
+	}
 }
 
 export const TransactionHandlerRegistry = new Registry<
 	(view: EditorView, tr: Transaction) => Transaction
 >();
 
-function handleTransaction(id: string, view: EditorView, transaction: Transaction) {
-	for (const handler of TransactionHandlerRegistry.values()) {
-		transaction = handler(view, transaction);
-	}
-
-	if (transaction.docChanged) {
-		normalizePageIndexes(transaction);
-	}
-	const applied = view.state.applyTransaction(transaction);
-	if (applied.transactions.length === 0) {
+function handleTransaction(id: string, view: GuardedEditorView, transaction: Transaction) {
+	const exit = view.mutationGate.admit();
+	if (!exit) {
 		return;
 	}
-	// Appended transactions have their own before/doc coordinates. Notify for each
-	// accepted transaction while the old DOM is still available to invalidation.
-	for (const accepted of applied.transactions) {
-		proseMirrorEventBus.update({
-			id,
-			event: { type: ProseMirrorEventBusEventType.PreUpdate, view, tr: accepted },
-		});
+	try {
+		for (const handler of TransactionHandlerRegistry.values()) {
+			transaction = handler(view, transaction);
+		}
+
+		if (transaction.docChanged) {
+			normalizePageIndexes(transaction);
+		}
+		const applied = view.state.applyTransaction(transaction);
+		if (applied.transactions.length === 0) {
+			return;
+		}
+		// Appended transactions have their own before/doc coordinates. Notify for each
+		// accepted transaction while the old DOM is still available to invalidation.
+		for (const accepted of applied.transactions) {
+			proseMirrorEventBus.update({
+				id,
+				event: { type: ProseMirrorEventBusEventType.PreUpdate, view, tr: accepted },
+			});
+		}
+		view.installDispatchedState(applied.state);
+	} catch (error) {
+		view.mutationGate.fail(error);
+		throw error;
+	} finally {
+		exit();
 	}
-	view.updateState(applied.state);
 }

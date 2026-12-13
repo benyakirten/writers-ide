@@ -92,8 +92,19 @@ function validateResult(phase: string, result: unknown) {
 	}
 }
 
+/** Private application coordination. This is not part of WordProcessingSources or the SDK. */
+export interface ReconciliationFence {
+	readonly confirmed: boolean;
+	subscribe(listener: () => void): Dispose;
+	whenIdle(): Promise<void>;
+}
+
 /** Owns behaviors, never EditorViews. No application singletons or document traversal. */
-export function createBehaviorManager(sources: WordProcessingSources, busy: () => boolean) {
+export function createBehaviorManager(
+	sources: WordProcessingSources,
+	busy: () => boolean,
+	fence?: ReconciliationFence,
+) {
 	const entries = new Map<string, Entry>();
 	const managed = new WeakSet<Plugin>();
 	const rendererPlugins = new WeakSet<Plugin>();
@@ -113,6 +124,72 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 	let queued = false;
 	let mutation = 0;
 	let stop: Dispose | undefined;
+	let suspended = fence?.confirmed ?? false;
+	let stopFence: Dispose | undefined;
+	let cleanupTask: Promise<void> | undefined;
+	let cleanupFailed = false;
+	let cleanupFailure: unknown;
+	const cleanupWaiters = new Set<{ resolve: () => void; reject: (error: unknown) => void }>();
+
+	function isSuspended(): boolean {
+		return suspended || fence?.confirmed === true;
+	}
+
+	function settleCleanupWaiters(): void {
+		if (!cleanupFailed && (retired.size > 0 || cleanupTask || syncing)) {
+			return;
+		}
+		const waiters = [...cleanupWaiters];
+		cleanupWaiters.clear();
+		for (const waiter of waiters) {
+			if (cleanupFailed) {
+				waiter.reject(cleanupFailure);
+			} else {
+				waiter.resolve();
+			}
+		}
+	}
+
+	function retainCleanupFailure(error: unknown): void {
+		if (!cleanupFailed) {
+			cleanupFailed = true;
+			cleanupFailure = error;
+		}
+		settleCleanupWaiters();
+	}
+
+	function whenCleanupSettled(): Promise<void> {
+		if (cleanupFailed) {
+			return Promise.reject(cleanupFailure);
+		}
+		if (!retired.size && !cleanupTask && !syncing) {
+			return Promise.resolve();
+		}
+		return new Promise((resolve, reject) => {
+			cleanupWaiters.add({ resolve, reject });
+		});
+	}
+
+	async function runCleanup(): Promise<void> {
+		await fence!.whenIdle();
+		cleanupRetired();
+	}
+
+	function scheduleCleanup(): void {
+		if (!retired.size || cleanupTask || cleanupFailed) {
+			return;
+		}
+		// One wait per cleanup batch. Confirmation is not a transient busy predicate.
+		cleanupTask = runCleanup()
+			.catch(retainCleanupFailure)
+			.finally(() => {
+				cleanupTask = undefined;
+				settleCleanupWaiters();
+				if (retired.size && !cleanupFailed) {
+					scheduleCleanup();
+				}
+			});
+	}
 
 	function sourceIsLive(source: Source) {
 		return (
@@ -211,13 +288,19 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			notifying = false;
 		}
 	}
+	function runScheduledSync(): void {
+		queued = false;
+		sync();
+	}
+
 	function schedule() {
+		if (isSuspended()) {
+			scheduleCleanup();
+			return;
+		}
 		if (!queued) {
 			queued = true;
-			queueMicrotask(() => {
-				queued = false;
-				sync();
-			});
+			queueMicrotask(runScheduledSync);
 		}
 	}
 	function retire(instance: Instance) {
@@ -515,7 +598,64 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			depth--;
 		}
 	}
+	function installState(source: Source, state: EditorState): void {
+		const previousRenderers = source.view.state.plugins.filter((plugin) =>
+			rendererPlugins.has(plugin),
+		);
+		source.view.updateState(state);
+		const installedRenderers = source.view.state.plugins.filter((plugin) =>
+			rendererPlugins.has(plugin),
+		);
+		if (
+			(previousRenderers.length !== installedRenderers.length ||
+				previousRenderers.some((plugin) => !installedRenderers.includes(plugin))) &&
+			sourceIsLive(source) &&
+			sources.invalidateLayout
+		) {
+			pendingLayoutChanges.set(source.viewId, source);
+			layoutFor(source)?.invalidate();
+		}
+	}
+
+	function cleanupRetired(): void {
+		const pending = [...retired];
+		const targets = new Map<Source['view'], { source: Source; plugins: Set<Plugin> }>();
+		for (const instance of pending) {
+			let target = targets.get(instance.source.view);
+			if (!target) {
+				target = { source: instance.source, plugins: new Set() };
+				targets.set(instance.source.view, target);
+			}
+			for (const plugin of instance.plugins) {
+				target.plugins.add(plugin);
+			}
+		}
+		syncing = true;
+		try {
+			for (const { source, plugins: removed } of targets.values()) {
+				if (source.view.isDestroyed) {
+					continue;
+				}
+				const current = source.view.state;
+				const plugins = current.plugins.filter((plugin) => !removed.has(plugin));
+				if (plugins.length !== current.plugins.length) {
+					const state = current.reconfigure({ plugins });
+					installState(source, state);
+				}
+			}
+			for (const instance of pending) {
+				retired.delete(instance);
+			}
+		} finally {
+			syncing = false;
+			flushFinalLayoutChanges();
+		}
+	}
+
 	function reconcile() {
+		if (isSuspended()) {
+			return true;
+		}
 		const started = mutation;
 		const pendingRetired = [...retired];
 		const liveSources = () =>
@@ -555,10 +695,14 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 						source.viewId === views[index].viewId &&
 						source.documentId === views[index].documentId,
 				) &&
-				[...states].every(([view, state]) => !view.isDestroyed && view.state === state)
+				[...states].every(([view, state]) => !view.isDestroyed && view.state === state) &&
+				!isSuspended()
 			);
 		};
 		for (const entry of entries.values()) {
+			if (isSuspended()) {
+				return true;
+			}
 			for (const [id, instance] of entry.instances) {
 				const source = views.find((item) => item.viewId === id);
 				if (
@@ -575,6 +719,9 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 				continue;
 			}
 			for (const source of views) {
+				if (isSuspended()) {
+					return true;
+				}
 				if (!entry.active || entry.removed || disposed) {
 					break;
 				}
@@ -584,6 +731,9 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 				) {
 					try {
 						create(entry, source);
+						if (isSuspended()) {
+							return true;
+						}
 						if (!fresh()) {
 							return false;
 						}
@@ -613,6 +763,9 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 		}
 		const staged: { source: Source; state: EditorState }[] = [];
 		for (const source of targets.values()) {
+			if (isSuspended()) {
+				return true;
+			}
 			if (source.view.isDestroyed) {
 				continue;
 			}
@@ -686,6 +839,9 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			}
 			try {
 				staged.push({ source, state: source.view.state.reconfigure({ plugins }) });
+				if (isSuspended()) {
+					return true;
+				}
 				if (!fresh()) {
 					return false;
 				}
@@ -701,33 +857,13 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			return false;
 		}
 		for (const { source, state } of staged) {
+			if (isSuspended()) {
+				return true;
+			}
 			if (!fresh()) {
 				return false;
 			}
-			const previousRenderers = source.view.state.plugins.filter((plugin) =>
-				rendererPlugins.has(plugin),
-			);
-			source.view.updateState(state);
-			const installedRenderers = source.view.state.plugins.filter((plugin) =>
-				rendererPlugins.has(plugin),
-			);
-			if (
-				(previousRenderers.length !== installedRenderers.length ||
-					previousRenderers.some((plugin) => !installedRenderers.includes(plugin))) &&
-				sources
-					.listViews()
-					.some(
-						(current) =>
-							current.viewId === source.viewId &&
-							current.view === source.view &&
-							current.documentId === source.documentId,
-					)
-			) {
-				if (sources.invalidateLayout) {
-					pendingLayoutChanges.set(source.viewId, source);
-					layoutFor(source)?.invalidate();
-				}
-			}
+			installState(source, state);
 			// Plugin-view initialization may dispatch. Retain that newer state, but
 			// never install another view's stage if a callback changed its input.
 			if (states.has(source.view)) {
@@ -745,6 +881,14 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 		return fresh() && retired.size === 0;
 	}
 	function sync() {
+		if (isSuspended()) {
+			scheduleCleanup();
+			if (!retired.size && !cleanupTask) {
+				flushFinalLayoutChanges();
+			}
+			settleCleanupWaiters();
+			return;
+		}
 		if (!entries.size && !retired.size && !layouts.size) {
 			flushFinalLayoutChanges();
 			return;
@@ -764,6 +908,11 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			for (let pass = 0; pass < 16 && !settled; pass++) {
 				resync = false;
 				const reconciled = reconcile();
+				if (isSuspended()) {
+					scheduleCleanup();
+					settled = true;
+					break;
+				}
 				settled = reconciled && !resync;
 			}
 			if (!settled) {
@@ -778,6 +927,9 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 				}
 			}
 		} catch (error) {
+			if (retired.size) {
+				retainCleanupFailure(error);
+			}
 			for (const entry of entries.values()) {
 				if (entry.active) {
 					fail(entry, 'reconfigure', error);
@@ -786,6 +938,7 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 		} finally {
 			syncing = false;
 			flushFinalLayoutChanges();
+			settleCleanupWaiters();
 		}
 	}
 	function assertLifecycle() {
@@ -846,7 +999,15 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 			throw error;
 		}
 	}
+	if (fence) {
+		stopFence = fence.subscribe(() => {
+			suspended = true;
+			scheduleCleanup();
+		});
+	}
+
 	return {
+		whenCleanupSettled,
 		sync,
 		isBusy: () => depth > 0 || notifying || syncing,
 		assertDisposal() {
@@ -982,6 +1143,8 @@ export function createBehaviorManager(sources: WordProcessingSources, busy: () =
 		},
 		dispose() {
 			disposed = true;
+			stopFence?.();
+			stopFence = undefined;
 			for (const layout of layouts.values()) {
 				layout.observer.dispose();
 			}

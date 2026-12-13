@@ -91,6 +91,10 @@ The separately approved [close-safety contract](enablement-bundled-durable-revie
 
 Preparation retires unconfirmed review and blocks new managed actions and automatic starts. Already-confirmed work may finish, and stop-only safety continues. Preparation does not dispose the host, change choices or release the singleton lease. The manager facade has no access to it. The normal route does not call it yet. It is not editor freezing, native document-loss consent or a safe window-close implementation. Later native integration must authenticate cancellation and fence release before resuming.
 
+The separate [owner-approved discard fence](enablement-bundled-durable-review.md#approved-and-implemented-exact-fence-contract) is now implemented internally. Input, composition and pagination remain live before confirmation. Cancel resumes session admission only. Confirmation irreversibly blocks later roots, pins membership/mounts and cancels pagination jobs. The normal route does not invoke it, and native close wiring remains absent.
+
+Physical editor cleanup is still an integration gap. The private fenced word-processing service returns `whenCleanupSettled()`, but the app adapter retains only `.service`. The session shutdown promise therefore does not yet prove that deferred behavior/renderer removal finished. Do not use it alone as native host-completion evidence.
+
 ### C. Manager, results and placement
 
 `BundledPluginManager` uses the private reviewed `BundledPluginManagement` contract, not raw host activation. The session owner supplies immutable status, review, confirm, cancel-review and subscription operations. The manager never receives source mutation or host registration methods. Feature wrappers use the SDK's existing frontend context and shared lifecycle helpers. The public SDK is unchanged.
