@@ -29,7 +29,12 @@ pub(super) enum Input {
     Destroyed(Binding, String),
     NativeDone(CloseTag),
     HiddenIpcDue(CloseTag),
-    Quit,
+    Quit(platform_driver::QuitSource),
+    IdleObserved {
+        tag: CloseTag,
+        probe: platform_driver::IdleProbe,
+        empty: bool,
+    },
     ExitVeto(Option<i32>),
     Fatal(String),
     Stop,
@@ -228,6 +233,8 @@ pub(super) struct Driver {
     keep_waiting_ordinal: Option<String>,
     keep_waiting_ack: Option<String>,
     replacement: replacement_driver::State,
+    platform: platform_driver::State,
+    platform_clock: Instant,
     finished: bool,
 }
 impl Driver {
@@ -292,6 +299,8 @@ impl Driver {
             keep_waiting_ordinal: None,
             keep_waiting_ack: None,
             replacement: replacement_driver::State::default(),
+            platform: platform_driver::State::default(),
+            platform_clock: Instant::now(),
             finished: false,
         }
     }
@@ -345,13 +354,31 @@ impl Driver {
                 events,
                 reply,
             } => {
+                let is_ready = binding.role == Role::Workspace
+                    && matches!(request.operation, Operation::Ready {});
                 let result = self
                     .recheck_request(&binding, &request)
                     .and_then(|()| self.request(binding.role, request, events));
+                let queue_quit = self.variant == "l10-fixture-quit" && is_ready && result.is_ok();
+                if platform_driver::selected(&self.variant) {
+                    if let Err(error) = &result {
+                        self.bridge.send(Input::Fatal(error.clone()));
+                    }
+                }
                 // Send the acceptance/result before processing the next native input.
-                let _ = reply.send(result);
+                let delivered = reply.send(result).is_ok();
+                if queue_quit {
+                    if !delivered {
+                        return Err("Ready reply receiver unavailable".into());
+                    }
+                    self.bridge
+                        .send(Input::Quit(platform_driver::QuitSource::FixtureScript));
+                }
             }
             Input::Close(binding, ordinal) => {
+                if self.variant == "l10-fixture-quit" {
+                    return Err("unexpected native close callback in fixed Quit case".into());
+                }
                 if binding.role == Role::Workspace
                     && binding.owner == self.owner
                     && (self.ready || !super::replacement::selected(&self.variant))
@@ -394,14 +421,8 @@ impl Driver {
                 }
             }
             Input::HiddenIpcDue(tag) => self.hidden_ipc_due(tag)?,
-            Input::Quit => {
-                let ordinal = self.note(
-                    "operator-action",
-                    "fixture-native-quit-menu",
-                    "explicit menu intent, not inferred from ExitRequested",
-                )?;
-                self.close(ordinal, true)?;
-            }
+            Input::Quit(source) => self.dispatch_quit(source)?,
+            Input::IdleObserved { tag, probe, empty } => self.idle_observed(tag, probe, empty)?,
             Input::ExitVeto(code) => {
                 self.note(
                     "native-observation",
@@ -439,7 +460,8 @@ impl Driver {
         if !super::required_assertions(&self.variant).contains(&name)
             && (self.variant == "l02-lost-reply"
                 || hidden_variant(&self.variant)
-                || super::replacement::selected(&self.variant))
+                || super::replacement::selected(&self.variant)
+                || platform_driver::selected(&self.variant))
             && matches!(
                 name,
                 "synchronous-close-veto" | "visible-decision" | "separate-graceful-barriers"
@@ -664,6 +686,11 @@ impl Driver {
                 self.observe_replacement_consent(request, hash, sentinel)
             }
             Operation::Ready {} => {
+                if platform_driver::selected(&self.variant)
+                    && (generation != 1 || request.attempt.is_some())
+                {
+                    return Err("L10 Ready requires initial generation one".into());
+                }
                 if self.ready || self.hash.is_none() {
                     return Err("readiness requires generated text and is one-shot".into());
                 }
@@ -676,9 +703,17 @@ impl Driver {
                     "workspace-ready",
                     "generated textarea ready; case armed",
                 )?;
+                if self.variant == "l10-fixture-quit" {
+                    self.platform.quit_queued = true;
+                }
                 Ok("ready")
             }
             Operation::Changed { hash, .. } => {
+                if platform_driver::selected(&self.variant)
+                    && (self.generation != 0 || generation != 1 || self.ready)
+                {
+                    return Err("L10 permits only initial generated text change".into());
+                }
                 let effects = protocol(
                     self.model
                         .document_changed(&self.owner, counter(generation)?),
@@ -725,6 +760,9 @@ impl Driver {
                 Ok("changed")
             }
             Operation::Close {} => {
+                if self.variant == "l10-fixture-quit" {
+                    return Err("frontend Close forbidden in fixture Quit case".into());
+                }
                 if !self.ready {
                     return Err("close requires readiness".into());
                 }
@@ -845,6 +883,11 @@ impl Driver {
                     "visible decision cancelled",
                 )?);
                 self.effects(effects)?;
+                if platform_driver::selected(&self.variant) {
+                    self.bridge.send(Input::Fatal(
+                        "automatic L10 decision cancelled; document preserved".into(),
+                    ));
+                }
                 Ok("cancelled")
             }
             Operation::ConsumerComplete {} => {
@@ -1166,6 +1209,9 @@ impl Driver {
                 if super::replacement::selected(&self.variant) {
                     self.resume_replacement_graceful()?;
                 }
+                if platform_driver::selected(&self.variant) && (self.platform_released()) {
+                    self.platform_finalize()?;
+                }
                 Ok("ready")
             }
             Operation::OperatorSwitchedApplication {} => {
@@ -1427,8 +1473,18 @@ impl Driver {
                 | Effect::RequestCloseForShownReplacement { .. }) => {
                     self.replacement_effect(effect)?
                 }
-                Effect::EnterIdle { .. } => self.graceful(None)?,
+                Effect::EnterIdle { tag } => {
+                    if platform_driver::selected(&self.variant) {
+                        self.platform_idle(tag)?;
+                    } else {
+                        self.graceful(None)?;
+                    }
+                }
                 Effect::Exit { permit } => {
+                    if platform_driver::selected(&self.variant) {
+                        self.platform_exit(permit)?;
+                        continue;
+                    }
                     if self.variant == "l09-before-create"
                         || super::replacement::quit_race(&self.variant)
                     {
@@ -1497,6 +1553,10 @@ impl Driver {
         if self.app.is_none() {
             return Ok(());
         }
+        self.platform_tick()?;
+        if self.finished {
+            return Ok(());
+        }
         self.replacement_tick()?;
         let effects = self.model.tick();
         self.effects(effects)?;
@@ -1560,6 +1620,9 @@ impl Driver {
         self.finish("expected-incomplete", 2)
     }
     fn graceful(&mut self, _permit: Option<ExitPermit>) -> Result<(), String> {
+        if platform_driver::selected(&self.variant) {
+            return self.platform_finalize();
+        }
         if super::replacement::selected(&self.variant) {
             return self.replacement_graceful();
         }
@@ -1653,15 +1716,16 @@ impl Driver {
     fn finish(&mut self, disposition: &'static str, code: i32) -> Result<(), String> {
         let attempt = self.tag.as_ref().map(|tag| id(&tag.attempt));
         let generation = self.generation;
-        self.bridge.evidence.lock().unwrap().finish_terminal(
-            &self.bridge.owned,
-            disposition,
-            &id(&self.owner.document),
-            attempt,
-            generation,
-        )?;
+        native::commit_and_arm_exit(&self.bridge.exit, code, || {
+            self.bridge.evidence.lock().unwrap().finish_terminal(
+                &self.bridge.owned,
+                disposition,
+                &id(&self.owner.document),
+                attempt,
+                generation,
+            )
+        })?;
         self.finished = true;
-        *self.bridge.exit.lock().unwrap() = Some(code);
         self.app.as_ref().ok_or("app missing")?.exit(code);
         Ok(())
     }
@@ -1690,5 +1754,7 @@ impl Driver {
     }
 }
 
+#[path = "platform_driver.rs"]
+pub(super) mod platform_driver;
 #[path = "replacement_driver.rs"]
 mod replacement_driver;

@@ -1,6 +1,8 @@
 //! Assertion provenance checks. A failpoint or application report cannot stand
 //! in for an actual native callback, even when its detail text claims otherwise.
 use super::report::Trace;
+#[path = "platform_assertions.rs"]
+mod platform;
 pub(super) const DESTROY_REQUEST_SUCCEEDED: &str = "success is request result only";
 pub(super) const REPLY_WITHHELD: &str =
     "fixture-only acceptance reply withheld after native acceptance";
@@ -26,6 +28,9 @@ pub(super) const PROBES_READY: &str =
     "both hidden probe reports validated; registered status notified once";
 pub(super) const HIDDEN_RELEASED: &str = "both hidden continuations and required operator report received; native workspace still hidden";
 pub(super) fn validate(variant: &str, name: &str, entries: &[&Trace]) -> Result<(), String> {
+    if platform::selected(variant) && super::required_assertions(variant).contains(&name) {
+        return platform::validate_assertion(variant, name, entries);
+    }
     let expected: &[(&str, &str)] = match name {
         "retained-acceptance-status" => &[
             ("fixture-failpoint", "accept-reply-withheld"),
@@ -428,6 +433,9 @@ fn proof_kinds(name: &str) -> &'static [&'static str] {
 }
 type CaseProof = (&'static str, Vec<String>);
 pub(super) fn case_proofs(variant: &str, trace: &[Trace]) -> Result<Vec<CaseProof>, String> {
+    if platform::selected(variant) {
+        return platform::case_proofs(variant, trace);
+    }
     if !new_case(variant) {
         return Ok(Vec::new());
     }
@@ -440,8 +448,16 @@ pub(super) fn case_proofs(variant: &str, trace: &[Trace]) -> Result<Vec<CaseProo
     }
     Ok(result)
 }
+/// Rejects L10-only records before a non-L10 report is finalized.
+pub(super) fn reject_platform_additions(trace: &[Trace]) -> Result<(), String> {
+    platform::reject_additions(trace)
+}
 /// Rechecks raw observations independently of the published assertion flags.
 pub(super) fn validate_case(variant: &str, trace: &[Trace]) -> Result<(), String> {
+    if platform::selected(variant) {
+        return platform::validate_case(variant, trace, true);
+    }
+    reject_platform_additions(trace)?;
     super::replacement_assertions::reject_additions(trace)?;
     if !new_case(variant) {
         return Ok(());

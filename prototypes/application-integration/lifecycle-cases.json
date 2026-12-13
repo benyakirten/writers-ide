@@ -348,7 +348,7 @@
 			"family": "L10",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
 				"last-workspace-cleanup-complete",
@@ -361,10 +361,10 @@
 			"family": "L10",
 			"platforms": ["darwin", "win32", "linux"],
 			"manual": false,
-			"implemented": false,
+			"implemented": true,
 			"expectedDisposition": "graceful",
 			"assertions": [
-				"fixture-native-menu-quit",
+				"fixture-native-quit-intent",
 				"explicit-quit-exits",
 				"exact-one-shot-exit-permit"
 			]

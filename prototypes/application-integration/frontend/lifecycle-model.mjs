@@ -85,6 +85,9 @@ export class LifecycleModel {
 		this.decision = null;
 		this.ready = false;
 		this.readyRequested = false;
+		this.fixtureQuitReadyStage = null;
+		this.fixtureQuitDecision = null;
+		this.automaticStopped = false;
 		this.hiddenProbesReady = false;
 		this.accepted = false;
 		this.cancelledOnce = false;
@@ -202,10 +205,23 @@ export class LifecycleModel {
 	}
 	async finishStart() {
 		this.readyRequested = true;
-		await this.call('ready');
+		if (this.config.variant === 'l10-fixture-quit' && this.config.role === 'workspace') {
+			this.fixtureQuitReadyStage = 'pending';
+			try {
+				await this.call('ready');
+				this.fixtureQuitReadyStage = 'succeeded';
+			} catch (error) {
+				this.fixtureQuitReadyStage = 'failed';
+				throw error;
+			}
+		} else {
+			await this.call('ready');
+		}
 		this.ready = true;
 		this.update();
-		if (this.config.role === 'workspace' && this.config.variant !== 'l01-window-control') {
+		if (this.config.role === 'workspace' && this.config.variant === 'l10-fixture-quit') {
+			this.presentFixtureQuitDecision();
+		} else if (this.config.role === 'workspace' && this.config.variant !== 'l01-window-control') {
 			await this.close();
 		} else if (
 			this.config.role === 'status' &&
@@ -214,6 +230,21 @@ export class LifecycleModel {
 		) {
 			await this.keepWaiting();
 		}
+	}
+	presentFixtureQuitDecision() {
+		if (
+			this.fixtureQuitReadyStage !== 'succeeded' ||
+			!this.fixtureQuitDecision ||
+			this.error ||
+			this.automaticStopped
+		) {
+			return;
+		}
+		this.attempt = this.fixtureQuitDecision.attempt;
+		this.decision = this.fixtureQuitDecision;
+		this.update();
+		this.automaticTask = this.automaticTask.then(() => this.automaticDecision());
+		this.automaticTask.catch((error) => this.fail(error));
 	}
 	async edit(text) {
 		requireThat(
@@ -240,6 +271,7 @@ export class LifecycleModel {
 		}
 	}
 	async close() {
+		requireThat(this.config.variant !== 'l10-fixture-quit', 'Fixture Quit forbids frontend Close');
 		requireThat(this.ready && !this.fenced && !this.busy && !this.accepted, 'Close unavailable');
 		requireThat(
 			this.config.variant !== 'l01-window-control',
@@ -249,6 +281,12 @@ export class LifecycleModel {
 	}
 	accept() {
 		const decision = this.decision;
+		if (this.config.variant === 'l10-fixture-quit') {
+			requireThat(
+				this.fixtureQuitReadyStage === 'succeeded' && this.ready,
+				'Matching Ready reply required before Accept',
+			);
+		}
 		requireThat(
 			!this.error && (!this.consentDecision || this.consentStage === 'observed'),
 			'Consent acknowledgement required before Accept',
@@ -342,6 +380,9 @@ export class LifecycleModel {
 		);
 		this.fenced = true;
 		this.busy = true;
+		if (['l10-last-window', 'l10-fixture-quit'].includes(this.config.variant)) {
+			this.automaticStopped = true;
+		}
 		if (this.consentDecision) {
 			this.consentStage = 'cancelling';
 		}
@@ -372,6 +413,29 @@ export class LifecycleModel {
 		return ['l04-hidden', 'l04-other-application'].includes(this.config.variant);
 	}
 	event(event) {
+		if (event.kind === 'decision' && this.config.variant === 'l10-fixture-quit') {
+			requireThat(
+				!this.error &&
+					this.config.role === 'workspace' &&
+					['pending', 'succeeded'].includes(this.fixtureQuitReadyStage) &&
+					!this.fixtureQuitDecision &&
+					!this.automaticStopped &&
+					!this.busy &&
+					!this.fenced &&
+					!this.accepted &&
+					!this.cleanupTask &&
+					this.generation === '1' &&
+					this.attempt === null &&
+					event.document === this.config.document &&
+					event.generation === '1' &&
+					typeof event.attempt === 'string' &&
+					/^[0-9a-f]{32}$/.test(event.attempt),
+				'Unexpected fixture Quit decision binding or order',
+			);
+			this.fixtureQuitDecision = event;
+			this.presentFixtureQuitDecision();
+			return;
+		}
 		if (event.kind === 'replacement-consent') {
 			requireThat(
 				!this.error &&
@@ -537,6 +601,9 @@ export class LifecycleModel {
 		// Channel cancellation alone never unlocks a mutation fence.
 	}
 	async automaticDecision() {
+		if (this.automaticStopped) {
+			return;
+		}
 		if (this.config.variant === 'l01-cancel' && !this.cancelledOnce) {
 			await this.cancel();
 			await this.close();

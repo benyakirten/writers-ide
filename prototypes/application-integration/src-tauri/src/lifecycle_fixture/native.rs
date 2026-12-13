@@ -77,6 +77,32 @@ pub(super) struct Registration {
     pub revoked: bool,
     pub destroyed: bool,
 }
+pub(super) fn commit_and_arm_exit(
+    slot: &Mutex<Option<i32>>,
+    code: i32,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if slot.lock().unwrap().is_some() {
+        return Err("bridge exit slot already armed".into());
+    }
+    commit()?;
+    arm_exit(&mut slot.lock().unwrap(), code)
+}
+pub(super) fn arm_exit(slot: &mut Option<i32>, code: i32) -> Result<(), String> {
+    if slot.is_some() {
+        return Err("bridge exit slot already armed".into());
+    }
+    *slot = Some(code);
+    Ok(())
+}
+pub(super) fn take_exit(slot: &mut Option<i32>, code: Option<i32>) -> bool {
+    if slot.is_some() && *slot == code {
+        slot.take();
+        true
+    } else {
+        false
+    }
+}
 pub(super) struct Bridge {
     pub sender: SyncSender<Input>,
     pub evidence: Evidence,
@@ -448,7 +474,9 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
         .on_window_event(window_event)
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "lifecycle-explicit-quit" {
-                app.state::<Arc<Bridge>>().send(Input::Quit);
+                app.state::<Arc<Bridge>>().send(Input::Quit(
+                    super::driver::platform_driver::QuitSource::MenuCallback,
+                ));
             }
         })
         .setup(move |app| {
@@ -481,12 +509,7 @@ pub(super) fn run(arguments: Arguments) -> Result<(), String> {
         if let RunEvent::ExitRequested { api, code, .. } = event {
             let permitted = {
                 let mut permit = event_bridge.exit.lock().unwrap();
-                if permit.is_some() && *permit == code {
-                    permit.take();
-                    true
-                } else {
-                    false
-                }
+                take_exit(&mut permit, code)
             };
             if !permitted {
                 api.prevent_exit();

@@ -14,6 +14,8 @@ export const VARIANTS = Object.freeze([
 	'l06-front',
 	'l06-native',
 	'l06-destroy',
+	'l10-last-window',
+	'l10-fixture-quit',
 ]);
 export const EMPTY_REPLACEMENT_HASH =
 	'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
@@ -288,6 +290,10 @@ export function createTransport({ config, invoke, Channel, onEvent, onError }) {
 		try {
 			const event = parseEvent(raw);
 			if (event.document !== config.document) {
+				requireThat(
+					config.variant !== 'l10-fixture-quit' || event.kind !== 'decision',
+					'Fixture Quit decision document mismatch',
+				);
 				requireThat(
 					![
 						'replacement-consent',

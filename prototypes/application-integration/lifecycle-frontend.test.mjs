@@ -69,7 +69,7 @@ function harness(variant = 'l03-fast', role = 'workspace', options = {}) {
 		}
 	}
 	function emit(kind, binding = { generation: nativeGeneration, attempt: nativeAttempt }) {
-		if (kind === 'replacement-consent') {
+		if (kind === 'replacement-consent' || (kind === 'decision' && variant === 'l10-fixture-quit')) {
 			nativeGeneration = binding.generation;
 			nativeAttempt = binding.attempt;
 		}
@@ -690,7 +690,336 @@ test('both raw envelope and UTF-8 text limits count actual encoded bytes and esc
 	assert.throws(() => parseStrict(JSON.stringify({ a: '\u0000'.repeat(800) })));
 });
 
-test('exact thirteen implemented variants and frozen initial policy', async () => {
+test('L10 configurations use exactly four ordinary fields for both roles', () => {
+	for (const variant of ['l10-last-window', 'l10-fixture-quit']) {
+		assert(VARIANTS.includes(variant));
+		assert(!REPLACEMENT_VARIANTS.includes(variant));
+		for (const role of ['workspace', 'status']) {
+			const value = config(variant, role);
+			assert.equal(fixtureConfig(value, role), value);
+			assert.equal(value.automatic, true);
+			assert.deepEqual(Object.keys(value), ['document', 'variant', 'role', 'automatic']);
+			assert.throws(() =>
+				fixtureConfig(Object.freeze({ ...value, bootstrap: 'initial-workspace' }), role),
+			);
+			assert.throws(() => fixtureConfig(Object.freeze({ ...value, automatic: false }), role));
+		}
+	}
+	assert.throws(() => encodeRequest(request({ kind: 'quit' })));
+});
+
+test('L10 last-window preserves ordinary generation-one Close and awaited cleanup', async () => {
+	const h = harness('l10-last-window');
+	await h.model.start(text);
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'changed',
+		'ready',
+		'close',
+		'accept',
+		'consumer-complete',
+		'provider-complete',
+	]);
+	assert.deepEqual(h.calls[0], request());
+	for (const row of h.calls.slice(1)) {
+		assert.equal(row.generation, '1');
+	}
+	assert.equal(h.model.text, text);
+	assert.deepEqual(h.errors, []);
+});
+
+test('L10 fixture Quit waits for native decision without frontend Close or replacement wire', async () => {
+	const h = harness('l10-fixture-quit');
+	await h.model.start(text);
+	assert.deepEqual(kinds(h), ['attach', 'changed', 'ready']);
+	assert.equal(h.model.ready, true);
+	assert.equal(h.model.generation, '1');
+	assert.equal(h.model.text, text);
+	await assert.rejects(h.model.close(), /forbids frontend Close/);
+	h.emit('decision', { generation: '1', attempt });
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'changed',
+		'ready',
+		'accept',
+		'consumer-complete',
+		'provider-complete',
+	]);
+	assert.deepEqual(h.calls[3], {
+		document,
+		generation: '1',
+		attempt,
+		operation: { kind: 'accept', fenced: true },
+	});
+	assert.deepEqual(h.errors, []);
+});
+
+test('L10 fixture Quit retains a decision during Ready without granting early acceptance', async () => {
+	const ready = deferred();
+	const h = harness('l10-fixture-quit', 'workspace', {
+		invoke(row, context) {
+			if (row.operation.kind === 'ready') {
+				context.emit('decision', { generation: '1', attempt });
+				return ready.promise;
+			}
+		},
+	});
+	const startup = h.model.start(text);
+	await flush();
+	assert.deepEqual(h.model.fixtureQuitDecision, frame('decision'));
+	assert.equal(h.model.decision, null);
+	assert.equal(h.model.attempt, null);
+	assert.equal(h.model.ready, false);
+	assert.equal(h.model.fenced, false);
+	assert.throws(() => h.model.accept(), /Ready reply/);
+	assert.deepEqual(kinds(h), ['attach', 'changed', 'ready']);
+	ready.resolve(JSON.stringify(frame('ready', { generation: '1', attempt: null })));
+	await startup;
+	await h.model.automaticTask;
+	await h.model.cleanupTask;
+	assert.equal(h.model.accepted, true);
+	assert.equal(kinds(h).filter((kind) => kind === 'accept').length, 1);
+	assert.deepEqual(h.errors, []);
+});
+
+test('L10 missing, rejected, malformed and mismatched Ready never release retained decisions', async () => {
+	for (const failure of [
+		'missing',
+		'rejected',
+		'malformed',
+		'kind',
+		'generation',
+		'attempt',
+		'document',
+	]) {
+		const ready = deferred();
+		const h = harness('l10-fixture-quit', 'workspace', {
+			invoke(row, context) {
+				if (row.operation.kind === 'ready') {
+					context.emit('decision', { generation: '1', attempt });
+					return ready.promise;
+				}
+			},
+		});
+		const startup = h.model.start(text);
+		const rejection = assert.rejects(startup);
+		await flush();
+		assert.deepEqual(kinds(h), ['attach', 'changed', 'ready']);
+		if (failure === 'missing') {
+			assert.equal(h.model.fixtureQuitReadyStage, 'pending');
+			continue;
+		}
+		if (failure === 'rejected') {
+			ready.reject(new Error('lost Ready reply'));
+		} else if (failure === 'malformed') {
+			ready.resolve('{}');
+		} else {
+			const reply = frame('ready', { generation: '1', attempt: null });
+			reply[failure] = { kind: 'accepted', generation: '2', attempt, document: 'e'.repeat(32) }[
+				failure
+			];
+			ready.resolve(JSON.stringify(reply));
+		}
+		await rejection;
+		assert.equal(h.model.fixtureQuitReadyStage, 'failed');
+		assert.equal(h.model.ready, false);
+		assert.equal(h.model.decision, null);
+		assert.throws(() => h.model.event(frame('decision')), /fixture Quit decision/);
+		assert.deepEqual(kinds(h), ['attach', 'changed', 'ready']);
+	}
+});
+
+test('L10 premature, foreign and duplicate retained decisions fail closed', async () => {
+	const early = harness('l10-fixture-quit');
+	assert.throws(() => early.model.event(frame('decision')), /fixture Quit decision/);
+	for (const invalid of [
+		frame('decision'),
+		frame('decision', { generation: '1', attempt: otherAttempt }),
+		frame('decision', { generation: '2', attempt }),
+		frame('decision', { generation: '1', attempt: null }),
+		frame('decision', { generation: '1', attempt, document: 'e'.repeat(32) }),
+	]) {
+		const ready = deferred();
+		const h = harness('l10-fixture-quit', 'workspace', {
+			invoke(row, context) {
+				if (row.operation.kind === 'ready') {
+					context.emit('decision', { generation: '1', attempt });
+					return ready.promise;
+				}
+			},
+		});
+		const startup = h.model.start(text);
+		await flush();
+		h.channels[0].onmessage(JSON.stringify(invalid));
+		assert.equal(h.errors.length, 1);
+		ready.resolve(JSON.stringify(frame('ready', { generation: '1', attempt: null })));
+		await startup;
+		await h.model.automaticTask;
+		assert.deepEqual(kinds(h), ['attach', 'changed', 'ready']);
+		assert.equal(h.model.decision, null);
+	}
+});
+
+test('L10 cancellation preserves text and fresh capture but stops queued automatic success', async () => {
+	for (const variant of ['l10-last-window', 'l10-fixture-quit']) {
+		const queued = deferred();
+		const h = harness(variant);
+		h.model.automaticTask = queued.promise;
+		await h.model.start(text);
+		if (variant === 'l10-fixture-quit') {
+			h.emit('decision', { generation: '1', attempt });
+		}
+		await h.model.cancel();
+		queued.resolve();
+		await h.model.automaticTask;
+		assert.equal(h.model.text, text);
+		assert.equal(h.model.generation, '2');
+		assert.equal(h.model.fenced, false);
+		assert.equal(h.model.cancelledOnce, true);
+		const changes = h.calls.filter((row) => row.operation.kind === 'changed');
+		assert.equal(changes.length, 2);
+		assert.equal(changes[0].operation.hash, changes[1].operation.hash);
+		assert.equal(
+			kinds(h).filter((kind) => kind === 'close').length,
+			variant === 'l10-last-window' ? 1 : 0,
+		);
+		assert(!kinds(h).includes('accept'));
+		assert.equal(h.model.cleanupTask, null);
+		await h.model.edit(`${text}\nAn ordinary edit after cancellation.`);
+		assert.equal(h.model.generation, '3');
+		assert.deepEqual(h.errors, []);
+	}
+});
+
+test('L10 lost and rejected Accept replies keep the fence closed without retries', async () => {
+	for (const variant of ['l10-last-window', 'l10-fixture-quit']) {
+		for (const failure of ['lost', 'rejected', 'mismatch']) {
+			const accept = deferred();
+			const h = harness(variant, 'workspace', {
+				cleanup: false,
+				invoke: (row) => (row.operation.kind === 'accept' ? accept.promise : undefined),
+			});
+			await h.model.start(text);
+			if (variant === 'l10-fixture-quit') {
+				h.emit('decision', { generation: '1', attempt });
+			}
+			await flush();
+			assert.equal(h.model.fenced, true);
+			await assert.rejects(h.model.edit(text), /Mutation gate/);
+			await assert.rejects(h.model.cancel(), /Cancel unavailable/);
+			assert.equal(kinds(h).filter((kind) => kind === 'accept').length, 1);
+			if (failure === 'lost') {
+				continue;
+			}
+			const rejected = assert.rejects(h.model.automaticTask);
+			if (failure === 'rejected') {
+				accept.reject(new Error('accept rejected'));
+			} else {
+				accept.resolve(
+					JSON.stringify(frame('accepted', { generation: '1', attempt: otherAttempt })),
+				);
+			}
+			await rejected;
+			assert.equal(h.model.fenced, true);
+			assert.equal(h.model.cleanupTask, null);
+			assert.equal(kinds(h).filter((kind) => kind === 'accept').length, 1);
+		}
+	}
+});
+
+test('L10 channel Ready never substitutes for a missing matching invocation reply', async () => {
+	const ready = deferred();
+	const h = harness('l10-fixture-quit', 'workspace', {
+		invoke: (row) => (row.operation.kind === 'ready' ? ready.promise : undefined),
+	});
+	void h.model.start(text);
+	await flush();
+	h.emit('ready', { generation: '1', attempt: null });
+	h.emit('decision', { generation: '1', attempt });
+	h.emit('ready', { generation: '1', attempt: null });
+	await flush();
+	assert.equal(h.model.ready, false);
+	assert.equal(h.model.decision, null);
+	assert.equal(h.model.fixtureQuitDecision.attempt, attempt);
+	assert.deepEqual(kinds(h), ['attach', 'changed', 'ready']);
+	assert.deepEqual(h.errors, []);
+});
+
+test('L10 lost or rejected Cancel replies stop the automatic script and never unlock', async () => {
+	for (const variant of ['l10-last-window', 'l10-fixture-quit']) {
+		for (const failure of ['lost', 'rejected', 'mismatch']) {
+			const queued = deferred();
+			const cancel = deferred();
+			const h = harness(variant, 'workspace', {
+				invoke: (row) => (row.operation.kind === 'cancel' ? cancel.promise : undefined),
+			});
+			h.model.automaticTask = queued.promise;
+			await h.model.start(text);
+			if (variant === 'l10-fixture-quit') {
+				h.emit('decision', { generation: '1', attempt });
+			}
+			const cancellation = h.model.cancel();
+			const rejected = assert.rejects(cancellation);
+			h.emit('cancelled', { generation: '1', attempt });
+			queued.resolve();
+			await h.model.automaticTask;
+			if (failure === 'rejected') {
+				cancel.reject(new Error('cancel rejected'));
+				await rejected;
+			} else if (failure === 'mismatch') {
+				cancel.resolve(
+					JSON.stringify(frame('cancelled', { generation: '1', attempt: otherAttempt })),
+				);
+				await rejected;
+			}
+			assert.equal(h.model.fenced, true);
+			assert.equal(h.model.automaticStopped, true);
+			assert.equal(h.model.text, text);
+			assert.equal(h.model.generation, '1');
+			assert.equal(kinds(h).filter((kind) => kind === 'changed').length, 1);
+			assert(!kinds(h).includes('accept'));
+			assert(!kinds(h).includes('consumer-complete'));
+			await assert.rejects(h.model.edit(text), /Mutation gate/);
+		}
+	}
+});
+
+test('L10 exact cleanup can finish while the Accept reply is missing; foreign cleanup cannot', async () => {
+	const accept = deferred();
+	const h = harness('l10-fixture-quit', 'workspace', {
+		invoke: (row) => (row.operation.kind === 'accept' ? accept.promise : undefined),
+	});
+	await h.model.start(text);
+	h.emit('decision', { generation: '1', attempt });
+	await flush();
+	for (const binding of [
+		{ generation: '2', attempt },
+		{ generation: '1', attempt: otherAttempt },
+		{ generation: '1', attempt, document: 'e'.repeat(32) },
+	]) {
+		h.emit('cleanup', binding);
+		assert.equal(h.model.cleanupTask, null);
+	}
+	h.emit('cleanup', { generation: '1', attempt });
+	await h.model.cleanupTask;
+	h.emit('cleanup', { generation: '1', attempt });
+	assert.deepEqual(kinds(h), [
+		'attach',
+		'changed',
+		'ready',
+		'accept',
+		'consumer-complete',
+		'provider-complete',
+	]);
+	assert.equal(h.model.fenced, true);
+	assert.deepEqual(h.errors, []);
+});
+
+test('exact fifteen ordinary implemented variants and frozen initial policy', async () => {
 	const source = await readFile(
 		new URL('./src-tauri/src/lifecycle_fixture/mod.rs', import.meta.url),
 		'utf8',
@@ -715,6 +1044,8 @@ test('exact thirteen implemented variants and frozen initial policy', async () =
 		'l06-front',
 		'l06-native',
 		'l06-destroy',
+		'l10-last-window',
+		'l10-fixture-quit',
 	]);
 	assert.throws(() =>
 		fixtureConfig(
@@ -1264,7 +1595,7 @@ const zeroBinding = { generation: '0', attempt: null };
 
 test('eleven replacement configs require exactly five fields and role-matched bootstrap', () => {
 	assert.equal(REPLACEMENT_VARIANTS.length, 11);
-	assert.equal(VARIANTS.length + REPLACEMENT_VARIANTS.length, 24);
+	assert.equal(VARIANTS.length + REPLACEMENT_VARIANTS.length, 26);
 	for (const variant of REPLACEMENT_VARIANTS) {
 		for (const bootstrap of ['initial-workspace', 'replacement-workspace', 'status']) {
 			const value = replacementConfig(variant, bootstrap);

@@ -38,6 +38,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "l09-before-show",
     "l09-show-success",
     "l09-show-uncertain",
+    "l10-last-window",
+    "l10-fixture-quit",
 ];
 pub struct Arguments {
     pub owned: OwnedParent,

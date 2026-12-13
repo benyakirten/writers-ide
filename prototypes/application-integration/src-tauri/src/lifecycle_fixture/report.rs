@@ -56,6 +56,16 @@ pub fn required_assertions(variant: &str) -> &'static [&'static str] {
         return super::replacement::required(variant);
     }
     match variant {
+        "l10-last-window" => &[
+            "last-workspace-cleanup-complete",
+            "platform-idle-or-exit",
+            "exact-one-shot-exit-permit",
+        ],
+        "l10-fixture-quit" => &[
+            "fixture-native-quit-intent",
+            "explicit-quit-exits",
+            "exact-one-shot-exit-permit",
+        ],
         "l01-cancel" | "l01-window-control" => &[
             "synchronous-close-veto",
             "visible-decision",
@@ -285,6 +295,8 @@ impl Recorder {
             generation,
             if disposition == "expected-incomplete" {
                 "fixed expected-incomplete lab termination; not production Force"
+            } else if super::driver::platform_driver::selected(&self.report.variant) {
+                "fixture requests code 0 only after exact graceful model permit consumption"
             } else {
                 "fixture ends after graceful workspace release; not last-window platform qualification"
             },
@@ -311,7 +323,13 @@ impl Recorder {
                 return Err("termination disposition not predefined for variant".into());
             }
         }
-        if error.is_none() && !super::replacement::selected(&self.report.variant) {
+        if error.is_none() && !super::driver::platform_driver::selected(&self.report.variant) {
+            super::assertions::reject_platform_additions(&self.report.trace)?;
+        }
+        if error.is_none()
+            && !super::replacement::selected(&self.report.variant)
+            && !super::driver::platform_driver::selected(&self.report.variant)
+        {
             super::replacement_assertions::reject_additions(&self.report.trace)?;
         }
         if error.is_none() && super::replacement::selected(&self.report.variant) {

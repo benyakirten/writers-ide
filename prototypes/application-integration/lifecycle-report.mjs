@@ -452,7 +452,10 @@ function validateProof(assertion, trace, variant) {
 	}
 }
 
-export function validateLifecycleReport(raw, { variant, runId, expectedHashes, supervisor }) {
+export function validateLifecycleReport(
+	raw,
+	{ variant, runId, expectedHashes, supervisor, platform },
+) {
 	const report = parseStrictJson(raw);
 	fields(report, [
 		'schema',
@@ -582,19 +585,31 @@ export function validateLifecycleReport(raw, { variant, runId, expectedHashes, s
 			'Unknown or duplicate assertion',
 		);
 		names.add(assertion.name);
-		if (!replacementCase(report.variant)) {
+		if (!replacementCase(report.variant) && !platformCase(report.variant)) {
 			validateProof(assertion, report.trace, report.variant);
 		}
+	}
+	if (!platformCase(report.variant)) {
+		check(
+			!report.trace.some((entry) => Object.hasOwn(PLATFORM_DETAILS, entry.kind)),
+			'Platform evidence in unrelated case',
+		);
 	}
 	if (replacementCase(report.variant)) {
 		validateReplacementSemantics(report, graceful);
 	} else {
 		check(
 			!report.trace.some(
-				(entry) => REPLACEMENT_KINDS.has(entry.kind) || entry.kind.startsWith('replacement-'),
+				(entry) =>
+					(REPLACEMENT_KINDS.has(entry.kind) &&
+						!(platformCase(report.variant) && entry.kind === 'workspace-close-bound')) ||
+					entry.kind.startsWith('replacement-'),
 			),
 			'Replacement evidence in original variant',
 		);
+		if (platformCase(report.variant)) {
+			validatePlatformSemantics(report, platform);
+		}
 		validateLifecycleSemantics(report, graceful);
 	}
 	return report;
@@ -642,10 +657,12 @@ function validateLifecycleSemantics(report, graceful) {
 		'Visible decision did not precede acceptance',
 	);
 	const veto = trace.find((entry) => entry.kind === 'close-veto' && entry.origin === 'native-hook');
-	check(
-		veto && BigInt(veto.sequence) < BigInt(visibleDecision.sequence),
-		'Native veto did not precede visible decision',
-	);
+	if (report.variant !== 'l10-fixture-quit') {
+		check(
+			veto && BigInt(veto.sequence) < BigInt(visibleDecision.sequence),
+			'Native veto did not precede visible decision',
+		);
+	}
 	if (report.variant === 'l01-window-control') {
 		check(
 			!trace.some(
@@ -774,6 +791,253 @@ function validateLifecycleSemantics(report, graceful) {
 					'Assertion belongs to foreign workspace',
 				);
 			}
+		}
+	}
+}
+
+const platformCase = (id) => id === 'l10-last-window' || id === 'l10-fixture-quit';
+export const PLATFORM_DETAILS = Object.freeze({
+	'fixture-quit-scripted': 'fixed native Quit through shared dispatcher; no menu callback claimed',
+	'fixture-quit-dispatched': 'shared native Quit dispatcher accepted fixed fixture source',
+	'platform-idle-entered': 'shared model entered Idle after final workspace cleanup',
+	'platform-idle-observation-start':
+		'native UI acknowledgement: no live windows; released owner remains Idle',
+	'platform-idle-observation-complete':
+		'native UI acknowledgement: no live windows; Idle retained for at least 5000 ms',
+	'platform-exit-permit-issued': 'exact graceful model exit permit retained for finalization',
+	'platform-exit-permit-consumed':
+		'exact graceful model exit permit consumed once after all native destruction',
+});
+const PLATFORM_TERMINAL =
+	'fixture requests code 0 only after exact graceful model permit consumption';
+function validatePlatformSemantics(report, platform) {
+	check(['darwin', 'win32', 'linux'].includes(platform), 'Unknown platform for L10 proof');
+	const trace = report.trace;
+	const required =
+		report.variant === 'l10-last-window'
+			? ['last-workspace-cleanup-complete', 'platform-idle-or-exit', 'exact-one-shot-exit-permit']
+			: ['fixture-native-quit-intent', 'explicit-quit-exits', 'exact-one-shot-exit-permit'];
+	check(
+		required.every((name) => report.assertions.some((assertion) => assertion.name === name)),
+		'Unapproved platform assertion contract',
+	);
+	const idle = report.variant === 'l10-last-window' && platform === 'darwin';
+	const scripted = idle || report.variant === 'l10-fixture-quit';
+	const records = (kind) => trace.filter((entry) => entry.kind === kind);
+	function one(kind, origin) {
+		const entries = records(kind);
+		check(
+			entries.length === 1 && (!origin || entries[0].origin === origin),
+			`Missing, duplicate or wrong-source ${kind}`,
+		);
+		return entries[0];
+	}
+	function before(left, right) {
+		check(BigInt(left.sequence) < BigInt(right.sequence), 'Platform evidence reordered');
+	}
+	const accepted = one('accepted-fenced-generation', 'application-report');
+	check(
+		accepted.generation === '1' && accepted.attempt !== null,
+		'L10 requires generation-one acceptance',
+	);
+	const bound = one('workspace-close-bound', 'native-observation');
+	sameBinding([accepted, bound]);
+	const binding = parseStrictJson(bound.detail);
+	const keys = ['service', 'document', 'request', 'attempt', 'fence', 'generation'];
+	fields(binding, keys);
+	const canonical = Object.fromEntries(keys.map((key) => [key, binding[key]]));
+	const identities = keys.slice(0, 5).map((key) => binding[key]);
+	const distinct = new Set(identities);
+	check(
+		bound.detail === JSON.stringify(canonical) &&
+			distinct.size === 5 &&
+			identities.every((value) => typeof value === 'string' && hex32.test(value)),
+		'Noncanonical close binding',
+	);
+	check(
+		binding.document === accepted.document &&
+			binding.attempt === accepted.attempt &&
+			binding.generation === '1',
+		'Foreign canonical close tuple',
+	);
+	const ready = one('workspace-ready', 'application-report');
+	const hash = one('generated-text-hash', 'application-report');
+	check(
+		hex64.test(hash.detail) && hash.attempt === null && ready.attempt === null,
+		'Invalid initial generation or readiness',
+	);
+	const decision = one('visible-decision', 'native-observation');
+	sameBinding([accepted, decision]);
+	before(hash, ready);
+	before(ready, bound);
+	before(bound, decision);
+	before(decision, accepted);
+	const allowed = new Set([
+		'creation-reserved',
+		'creation-returned',
+		'visible',
+		'generated-text-hash',
+		'workspace-ready',
+		'workspace-close-bound',
+		'visible-decision',
+		'accepted-fenced-generation',
+		'hidden',
+		'consumer-complete',
+		'provider-complete',
+		'native-sentinel-started',
+		'native-sentinel-joined',
+		'native-sentinel-complete',
+		'destroy-requested',
+		'destroy-request-returned',
+		'destroyed',
+		'destroyed-delivered',
+		'focus-changed',
+		'status-requested',
+		'status-ready',
+		'status-destroy-requested',
+		'status-destroy-request-returned',
+		'test-termination-permit',
+		...Object.keys(PLATFORM_DETAILS),
+	]);
+	if (report.variant === 'l10-last-window') {
+		allowed.add('programmatic-close-request');
+		allowed.add('close-veto');
+		const request = one('programmatic-close-request', 'application-report');
+		const veto = one('close-veto', 'native-hook');
+		before(ready, request);
+		before(request, veto);
+		before(veto, bound);
+	}
+	for (const [kind, detail] of Object.entries(PLATFORM_DETAILS)) {
+		const expected = kind.startsWith('platform-idle-')
+			? Number(idle)
+			: kind.startsWith('fixture-quit-')
+				? Number(scripted)
+				: 1;
+		const entries = records(kind);
+		check(entries.length === expected, `Wrong platform cardinality for ${kind}`);
+		for (const entry of entries) {
+			check(entry.document === accepted.document, `Foreign workspace document for ${kind}`);
+			check(
+				entry.detail === detail &&
+					entry.origin ===
+						(kind === 'fixture-quit-scripted' ? 'fixture-failpoint' : 'native-observation'),
+				`Wrong closed platform detail for ${kind}`,
+			);
+		}
+	}
+	const issued = one('platform-exit-permit-issued');
+	const consumed = one('platform-exit-permit-consumed');
+	const delivered = one('destroyed-delivered');
+	const returned = one('destroy-request-returned');
+	const destroyed = trace.filter(
+		(entry) => entry.kind === 'destroyed' && entry.document === accepted.document,
+	);
+	check(destroyed.length === 1, 'Missing actual workspace destruction');
+	before(returned, delivered);
+	before(destroyed[0], delivered);
+	before(delivered, issued);
+	before(issued, consumed);
+	const hidden = one('hidden');
+	const consumer = one('consumer-complete');
+	const provider = one('provider-complete');
+	const started = one('native-sentinel-started');
+	const joined = one('native-sentinel-joined');
+	const complete = one('native-sentinel-complete');
+	before(hidden, consumer);
+	before(consumer, provider);
+	before(started, joined);
+	before(joined, complete);
+	const reservations = records('creation-reserved');
+	const workspace = reservations.filter((entry) => entry.detail === 'workspace');
+	const statuses = reservations.filter((entry) => entry.detail === 'status');
+	check(
+		workspace.length === 1 &&
+			statuses.length <= 1 &&
+			reservations.length === workspace.length + statuses.length,
+		'Extra workspace or reservation',
+	);
+	const status = statuses[0];
+	if (status) {
+		const statusReady = one('status-ready', 'application-report');
+		const statusRequest = one('status-destroy-requested', 'native-observation');
+		const statusReturn = one('status-destroy-request-returned', 'native-observation');
+		const actual = records('destroyed').filter((entry) => entry.document === status.document);
+		check(
+			actual.length === 1 && actual[0].origin === 'native-hook',
+			'Missing actual status destruction',
+		);
+		sameBinding([status, statusReady, statusRequest, statusReturn, actual[0]]);
+		before(statusReady, statusRequest);
+		before(delivered, statusRequest);
+		before(statusReturn, consumed);
+		before(actual[0], consumed);
+		if (idle) {
+			before(statusReturn, one('platform-idle-observation-start'));
+			before(actual[0], one('platform-idle-observation-start'));
+		}
+	} else {
+		check(!trace.some((entry) => entry.kind.startsWith('status-')), 'Unreserved status evidence');
+	}
+	if (idle) {
+		const entered = one('platform-idle-entered');
+		const start = one('platform-idle-observation-start');
+		const end = one('platform-idle-observation-complete');
+		before(delivered, entered);
+		before(entered, start);
+		before(start, end);
+		before(end, one('fixture-quit-scripted'));
+		check(
+			BigInt(end.elapsedMs) - BigInt(start.elapsedMs) >= 5000n,
+			'Idle shorter than five acknowledged native seconds',
+		);
+	}
+	if (scripted) {
+		const script = one('fixture-quit-scripted');
+		const dispatch = one('fixture-quit-dispatched');
+		before(script, dispatch);
+		if (idle) {
+			before(dispatch, issued);
+		} else {
+			before(ready, script);
+			before(dispatch, bound);
+		}
+	}
+	const terminal = one('test-termination-permit', 'fixture-failpoint');
+	check(terminal.detail === PLATFORM_TERMINAL, 'Wrong model-authorized terminal boundary');
+	before(consumed, terminal);
+	const evidence = trace.slice(0, -1).map((entry) => entry.sequence);
+	for (const assertion of report.assertions) {
+		fields(assertion, ['name', 'passed', 'evidence']);
+		check(
+			assertion.passed === true && JSON.stringify(assertion.evidence) === JSON.stringify(evidence),
+			'Platform assertion does not reference complete direct proof',
+		);
+	}
+	for (const entry of trace) {
+		check(allowed.has(entry.kind), `Unexpected platform record ${entry.kind}`);
+		if (entry.document === accepted.document) {
+			const initial = BigInt(entry.sequence) < BigInt(hash.sequence);
+			const beforeBinding = BigInt(entry.sequence) < BigInt(bound.sequence);
+			check(
+				entry.attempt === (beforeBinding ? null : accepted.attempt) &&
+					(entry.generation === '1' || (initial && entry.generation === '0')),
+				'Changed platform workspace tuple',
+			);
+		} else {
+			check(
+				status &&
+					entry.document === status.document &&
+					entry.attempt === accepted.attempt &&
+					entry.generation === '1',
+				'Extra or foreign lifetime',
+			);
+		}
+		if (entry.kind === 'focus-changed') {
+			check(
+				entry.origin === 'native-hook' && ['focused', 'unfocused'].includes(entry.detail),
+				'Forged focus callback',
+			);
 		}
 	}
 }

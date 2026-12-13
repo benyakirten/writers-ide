@@ -537,6 +537,7 @@ export async function runLifecycle({
 			);
 			const report = validateLifecycleReport(stdoutRaw, {
 				variant,
+				platform,
 				runId,
 				expectedHashes: prepared.expectedHashes,
 				supervisor: row.supervisor,

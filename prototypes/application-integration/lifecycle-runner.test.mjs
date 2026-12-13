@@ -18,6 +18,7 @@ import {
 	CATALOG,
 	SMOKE_IDS,
 	SLICE_DETAILS,
+	PLATFORM_DETAILS,
 	REPLACEMENT_IDS,
 	QUIT_RACE_IDS,
 	QUIT_GATES,
@@ -95,6 +96,9 @@ const QUIT_ASSERTIONS = {
 
 // Synthetic records test the portable verifier only. They are never desktop evidence.
 function fixture(id = 'l03-fast', runId = RUN) {
+	if (id === 'l10-last-window' || id === 'l10-fixture-quit') {
+		return platformFixture(id, process.platform, false, runId);
+	}
 	if (REPLACEMENT_IDS.includes(id) || QUIT_RACE_IDS.includes(id)) {
 		return replacementFixture(id, runId);
 	}
@@ -584,16 +588,382 @@ function replacementFixture(id, runId = RUN) {
 	return report;
 }
 
+function platformFixture(id, platform = 'darwin', status = false, runId = RUN) {
+	const report = fixture('l03-fast', runId);
+	report.variant = id;
+	const trace = report.trace;
+	const accepted = trace.find((entry) => entry.kind === 'accepted-fenced-generation');
+	function record(
+		kind,
+		{
+			attempt = accepted.attempt,
+			document = WORKSPACE,
+			origin = 'native-observation',
+			detail = PLATFORM_DETAILS[kind],
+		} = {},
+	) {
+		return { ...accepted, kind, origin, attempt, document, detail };
+	}
+	const veto = trace.find((entry) => entry.kind === 'close-veto');
+	const vetoIndex = trace.indexOf(veto);
+	const binding = record('workspace-close-bound', {
+		detail: JSON.stringify({
+			service: '2'.repeat(32),
+			document: WORKSPACE,
+			request: '3'.repeat(32),
+			attempt: accepted.attempt,
+			fence: '4'.repeat(32),
+			generation: '1',
+		}),
+	});
+	if (id === 'l10-fixture-quit') {
+		trace.splice(
+			vetoIndex,
+			1,
+			record('fixture-quit-scripted', { attempt: null, origin: 'fixture-failpoint' }),
+			record('fixture-quit-dispatched', { attempt: null }),
+			binding,
+		);
+	} else {
+		trace.splice(
+			vetoIndex,
+			0,
+			record('programmatic-close-request', {
+				attempt: null,
+				origin: 'application-report',
+				detail: 'request only; not a native close hook',
+			}),
+		);
+		trace.splice(trace.indexOf(veto) + 1, 0, binding);
+	}
+	trace.splice(
+		trace.findIndex((entry) => entry.kind === 'fast-complete-without-status'),
+		1,
+	);
+	const terminal = trace.pop();
+	if (status) {
+		const statusEntries = [
+			record('status-requested', { detail: 'five-second native cleanup threshold' }),
+		];
+		for (const kind of ['creation-reserved', 'creation-returned', 'visible']) {
+			statusEntries.push(record(kind, { document: STATUS, detail: 'status' }));
+		}
+		statusEntries.push(
+			record('status-ready', {
+				document: STATUS,
+				origin: 'application-report',
+				detail: 'independent document ready',
+			}),
+		);
+		trace.splice(
+			trace.findIndex((entry) => entry.kind === 'consumer-complete'),
+			0,
+			...statusEntries,
+		);
+	}
+	const idle = id === 'l10-last-window' && platform === 'darwin';
+	if (idle) {
+		trace.push(record('platform-idle-entered'));
+	}
+	if (!idle) {
+		trace.push(record('platform-exit-permit-issued'));
+	}
+	if (status) {
+		trace.push(
+			record('status-destroy-requested', {
+				document: STATUS,
+				detail: 'workspace released; await separate status Destroyed callback',
+			}),
+			record('destroyed', {
+				document: STATUS,
+				origin: 'native-hook',
+				detail: 'exact pre-registered native label',
+			}),
+			record('status-destroy-request-returned', {
+				document: STATUS,
+				detail: 'request result only; not actual status destruction',
+			}),
+		);
+	}
+	if (idle) {
+		for (const kind of [
+			'platform-idle-observation-start',
+			'platform-idle-observation-complete',
+			'fixture-quit-scripted',
+			'fixture-quit-dispatched',
+			'platform-exit-permit-issued',
+		]) {
+			trace.push(
+				record(kind, {
+					origin: kind === 'fixture-quit-scripted' ? 'fixture-failpoint' : 'native-observation',
+				}),
+			);
+		}
+	}
+	trace.push(record('platform-exit-permit-consumed'));
+	trace.push({
+		...terminal,
+		detail: 'fixture requests code 0 only after exact graceful model permit consumption',
+	});
+	const names =
+		id === 'l10-last-window'
+			? ['last-workspace-cleanup-complete', 'platform-idle-or-exit', 'exact-one-shot-exit-permit']
+			: ['fixture-native-quit-intent', 'explicit-quit-exits', 'exact-one-shot-exit-permit'];
+	report.assertions = names.map((name) => ({
+		name,
+		passed: true,
+		evidence: [],
+	}));
+	rewritePlatformTrace(report);
+	return report;
+}
+function rewritePlatformTrace(report) {
+	let elapsed = 0;
+	for (const [index, entry] of report.trace.entries()) {
+		elapsed += ['status-requested', 'platform-idle-observation-complete'].includes(entry.kind)
+			? 5000
+			: 1;
+		entry.sequence = String(index + 1);
+		entry.elapsedMs = String(elapsed);
+	}
+	for (const assertion of report.assertions) {
+		assertion.evidence = report.trace.slice(0, -1).map((entry) => entry.sequence);
+	}
+}
 function validate(report, extra = {}) {
-	const variant = variantFor(report.variant);
+	let variant = variantFor(report.variant);
+	if (report.variant === 'l10-last-window' || report.variant === 'l10-fixture-quit') {
+		variant = {
+			...variant,
+			implemented: true,
+			assertions: report.assertions.map((assertion) => assertion.name),
+		};
+	}
 	return validateLifecycleReport(JSON.stringify(report), {
 		variant,
 		runId: RUN,
+		platform: process.platform,
 		expectedHashes: HASHES,
 		supervisor: { ...SUPERVISOR, expectedCode: variant.expectedDisposition === 'graceful' ? 0 : 2 },
 		...extra,
 	});
 }
+for (const platform of ['darwin', 'win32', 'linux']) {
+	for (const id of ['l10-last-window', 'l10-fixture-quit']) {
+		for (const status of [false, true]) {
+			test(`${id}/${platform} accepts exact platform proof with status=${status}`, () => {
+				const report = platformFixture(id, platform, status);
+				validate(report, { platform });
+				for (const kind of ['destroy-request-returned', 'status-destroy-request-returned']) {
+					const index = report.trace.findIndex((entry) => entry.kind === kind);
+					if (index >= 0) {
+						[report.trace[index - 1], report.trace[index]] = [
+							report.trace[index],
+							report.trace[index - 1],
+						];
+					}
+				}
+				rewritePlatformTrace(report);
+				validate(report, { platform });
+			});
+		}
+		for (const status of [false, true]) {
+			const baseline = platformFixture(id, platform, status);
+			for (const original of baseline.trace) {
+				if (!Object.hasOwn(PLATFORM_DETAILS, original.kind)) {
+					continue;
+				}
+				test(`${id}/${platform} rejects status-document substitution for ${original.kind} with status=${status}`, () => {
+					const report = platformFixture(id, platform, status);
+					validate(report, { platform });
+					// Preserve the attempt so this tests document binding alone.
+					entry(report, original.kind).document = STATUS;
+					assert.throws(() => validate(report, { platform }), /Foreign workspace document/);
+				});
+			}
+		}
+		const baseline = platformFixture(id, platform, true);
+		for (const [index, original] of baseline.trace.entries()) {
+			for (const mutation of [
+				'missing',
+				'duplicate',
+				'origin',
+				'document',
+				'attempt',
+				'generation',
+			]) {
+				test(`${id}/${platform} rejects ${mutation} ${original.kind} at ${index}`, () => {
+					const report = platformFixture(id, platform, true);
+					const target = report.trace[index];
+					if (mutation === 'missing') {
+						report.trace.splice(index, 1);
+					} else if (mutation === 'duplicate') {
+						report.trace.splice(index, 0, { ...target });
+					} else if (mutation === 'origin') {
+						target.origin = 'operator-action';
+					} else if (mutation === 'document') {
+						target.document = '9'.repeat(32);
+					} else if (mutation === 'attempt') {
+						target.attempt = '8'.repeat(32);
+					} else {
+						target.generation = '2';
+					}
+					rewritePlatformTrace(report);
+					assert.throws(() => validate(report, { platform }));
+				});
+			}
+			if (
+				Object.hasOwn(PLATFORM_DETAILS, original.kind) ||
+				['workspace-close-bound', 'test-termination-permit'].includes(original.kind)
+			) {
+				test(`${id}/${platform} rejects changed exact ${original.kind} detail`, () => {
+					const report = platformFixture(id, platform, true);
+					report.trace[index].detail += ' ';
+					assert.throws(() => validate(report, { platform }));
+				});
+			}
+		}
+		for (const kind of [
+			'replacement-start-granted',
+			'replacement-consent-observed',
+			'normal-start-granted',
+			'fixture-native-quit-menu',
+			'cancel',
+			'exit-veto',
+			'generated-text-hash',
+		]) {
+			test(`${id}/${platform} rejects extra ${kind}`, () => {
+				const report = platformFixture(id, platform, true);
+				report.trace.splice(-1, 0, { ...report.trace[0], kind });
+				rewritePlatformTrace(report);
+				assert.throws(() => validate(report, { platform }));
+			});
+		}
+		for (const assertionIndex of [0, 1, 2]) {
+			test(`${id}/${platform} independently requires complete assertion ${assertionIndex} provenance`, () => {
+				const report = platformFixture(id, platform);
+				report.assertions[assertionIndex].evidence.pop();
+				assert.throws(() => validate(report, { platform }));
+			});
+		}
+	}
+}
+test('platform proofs reject reordered issuance, consumption, decision and acknowledged Idle edges', () => {
+	for (const platform of ['darwin', 'linux', 'win32']) {
+		for (const id of ['l10-last-window', 'l10-fixture-quit']) {
+			const edges = [
+				['generated-text-hash', 'workspace-ready'],
+				['workspace-close-bound', 'visible-decision'],
+				['visible-decision', 'accepted-fenced-generation'],
+				['accepted-fenced-generation', 'hidden'],
+				['hidden', 'consumer-complete'],
+				['consumer-complete', 'provider-complete'],
+				['provider-complete', 'native-sentinel-started'],
+				['native-sentinel-started', 'native-sentinel-joined'],
+				['native-sentinel-joined', 'native-sentinel-complete'],
+				['native-sentinel-complete', 'destroy-requested'],
+				['destroyed', 'destroyed-delivered'],
+				['destroy-request-returned', 'destroyed-delivered'],
+				['destroyed-delivered', 'platform-exit-permit-issued'],
+				['platform-exit-permit-issued', 'platform-exit-permit-consumed'],
+				['status-ready', 'status-destroy-requested'],
+				['status-destroy-requested', 'status-destroy-request-returned'],
+				['status-destroy-request-returned', 'platform-exit-permit-consumed'],
+				['platform-exit-permit-consumed', 'test-termination-permit'],
+			];
+			if (id === 'l10-fixture-quit' || platform === 'darwin') {
+				edges.push(['fixture-quit-scripted', 'fixture-quit-dispatched']);
+				if (id === 'l10-fixture-quit') {
+					edges.push(
+						['workspace-ready', 'fixture-quit-scripted'],
+						['fixture-quit-dispatched', 'workspace-close-bound'],
+					);
+				} else {
+					edges.push(
+						['platform-idle-entered', 'platform-idle-observation-start'],
+						['platform-idle-observation-start', 'platform-idle-observation-complete'],
+						['platform-idle-observation-complete', 'fixture-quit-scripted'],
+					);
+				}
+			}
+			for (const [left, right] of edges) {
+				const report = platformFixture(id, platform, true);
+				const first = report.trace.findIndex((entry) => entry.kind === left);
+				const second = report.trace.findIndex((entry) => entry.kind === right);
+				[report.trace[first], report.trace[second]] = [report.trace[second], report.trace[first]];
+				rewritePlatformTrace(report);
+				assert.throws(
+					() => validate(report, { platform }),
+					`${id}/${platform}: accepted reversed ${left}/${right}`,
+				);
+			}
+		}
+	}
+});
+test('platform canonical close binding rejects extra fields, reused identities and foreign tuple values', () => {
+	for (const id of ['l10-last-window', 'l10-fixture-quit']) {
+		for (const mutation of ['document', 'attempt', 'generation', 'fence', 'service', 'extra']) {
+			const report = platformFixture(id, 'darwin');
+			const bound = entry(report, 'workspace-close-bound');
+			const binding = JSON.parse(bound.detail);
+			if (mutation === 'document' || mutation === 'attempt') {
+				binding[mutation] = '9'.repeat(32);
+			} else if (mutation === 'generation') {
+				binding.generation = '0';
+			} else if (mutation === 'fence') {
+				binding.fence = binding.request;
+			} else if (mutation === 'service') {
+				binding.service = 12;
+			} else {
+				binding.extra = false;
+			}
+			bound.detail = JSON.stringify(binding);
+			assert.throws(() => validate(report, { platform: 'darwin' }));
+		}
+	}
+});
+test('status Ready can arrive after release, but must precede actual retirement and permit consumption', () => {
+	for (const id of ['l10-last-window', 'l10-fixture-quit']) {
+		const report = platformFixture(id, 'darwin', true);
+		const ready = entry(report, 'status-ready');
+		report.trace.splice(report.trace.indexOf(ready), 1);
+		const retirement = report.trace.findIndex((entry) => entry.kind === 'status-destroy-requested');
+		report.trace.splice(retirement, 0, ready);
+		rewritePlatformTrace(report);
+		validate(report, { platform: 'darwin' });
+	}
+});
+test('last-window platform selection cannot borrow another platform proof', () => {
+	for (const [source, target] of [
+		['darwin', 'linux'],
+		['linux', 'darwin'],
+		['darwin', 'win32'],
+		['win32', 'darwin'],
+	]) {
+		assert.throws(() => validate(platformFixture('l10-last-window', source), { platform: target }));
+	}
+	assert.throws(() => validate(platformFixture('l10-last-window'), { platform: 'unknown' }));
+});
+test('Idle requires two exact UI acknowledgements separated by at least 5000 ms', () => {
+	const report = platformFixture('l10-last-window', 'darwin');
+	const start = entry(report, 'platform-idle-observation-start');
+	const end = entry(report, 'platform-idle-observation-complete');
+	end.elapsedMs = String(BigInt(start.elapsedMs) + 4999n);
+	assert.throws(() => validate(report, { platform: 'darwin' }));
+	end.elapsedMs = String(BigInt(start.elapsedMs) + 5000n);
+	validate(report, { platform: 'darwin' });
+});
+test('all original 24 cases reject L10 evidence without accepting a new trace shape', () => {
+	for (const row of implemented.filter((row) => !row.id.startsWith('l10-'))) {
+		for (const [kind, detail] of Object.entries(PLATFORM_DETAILS)) {
+			const report = fixture(row.id);
+			const trace = [...report.trace];
+			trace.splice(-1, 0, { ...trace[0], kind, detail });
+			rewriteReplacementTrace(report, trace);
+			assert.throws(() => validate(report), `${row.id}: accepted ${kind}`);
+		}
+	}
+});
 function entry(report, kind) {
 	const found = report.trace.find((row) => row.kind === kind);
 	assert.ok(found, `Missing ${kind}`);
@@ -876,7 +1246,7 @@ test('frozen complete 47-variant catalog covers all twelve families and fixed pl
 	assert.equal(CATALOG.variants.length, 47);
 	assert.equal(new Set(CATALOG.variants.map((row) => row.family)).size, 12);
 	assert.equal(smoke.length, 10);
-	assert.equal(implemented.length, 24);
+	assert.equal(implemented.length, 26);
 	assert.equal(variantFor('l04-other-application').manual, true);
 	assert.ok(Object.isFrozen(SMOKE_IDS));
 	assert.deepEqual(SMOKE_IDS, [
@@ -947,7 +1317,7 @@ test('catalog implemented IDs and required assertions agree with exact native so
 			namesById.set(id, names);
 		}
 	}
-	assert.equal(namesById.size, 24);
+	assert.equal(namesById.size, 26);
 	for (const row of implemented) {
 		assert.deepEqual(row.assertions, namesById.get(row.id));
 	}
@@ -2641,7 +3011,10 @@ async function harness(t, overrides = {}) {
 			calls.push({ command, args, options: executionOptions });
 			assert.equal(command, executable);
 			assert.equal(args[0], '--lifecycle-variant');
-			const report = fixture(args[1], args[5]);
+			const report =
+				args[1] === 'l10-last-window' || args[1] === 'l10-fixture-quit'
+					? platformFixture(args[1], options.platform, false, args[5])
+					: fixture(args[1], args[5]);
 			const raw = JSON.stringify(report);
 			await writeFile(path.join(args[3], 'report.json'), raw, { flag: 'wx' });
 			return `${RESULT_PREFIX}${raw}\n`;
@@ -2726,9 +3099,9 @@ test('full matrix never launches unimplemented variants and is nonzero not-run',
 	assert.equal(result.status, 'not-run');
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.runs.length, 47);
-	assert.equal(h.calls.length, 24);
-	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 23);
-	assert.equal(result.unrunRequiredVariants.length, 23);
+	assert.equal(h.calls.length, 26);
+	assert.equal(result.runs.filter((row) => row.status === 'not-run').length, 21);
+	assert.equal(result.unrunRequiredVariants.length, 21);
 	assert.deepEqual(
 		h.calls.map((call) => call.args[1]),
 		implemented.map((row) => row.id),

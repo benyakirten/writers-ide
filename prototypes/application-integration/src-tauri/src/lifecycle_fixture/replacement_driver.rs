@@ -120,7 +120,7 @@ impl Driver {
         }
     }
     pub(super) fn record_close_binding(&self, tag: &CloseTag) -> Result<(), String> {
-        if replacement::selected(&self.variant) {
+        if replacement::selected(&self.variant) || super::platform_driver::selected(&self.variant) {
             self.note(
                 "native-observation",
                 "workspace-close-bound",
@@ -686,7 +686,7 @@ impl Driver {
             .note(origin, "status-readonly", document, detail)?;
         self.emit(Role::Status, "replacement-status")
     }
-    fn retire_status(&mut self) -> Result<(), String> {
+    pub(super) fn retire_status(&mut self) -> Result<(), String> {
         if self.status_destroy_requested {
             return Err("status retirement repeated".into());
         }

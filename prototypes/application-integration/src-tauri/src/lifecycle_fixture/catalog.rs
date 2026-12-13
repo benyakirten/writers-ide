@@ -49,5 +49,22 @@ pub(super) fn load() -> Result<Catalog, String> {
             return Err("Quit-race catalog differs from approved native contract".into());
         }
     }
+    for variant in ["l10-last-window", "l10-fixture-quit"] {
+        let case = catalog
+            .variants
+            .iter()
+            .find(|case| case.id == variant)
+            .ok_or("missing L10 variant")?;
+        let assertions: Vec<_> = case.assertions.iter().map(String::as_str).collect();
+        if !case.implemented
+            || case.manual
+            || case.family != "L10"
+            || case.platforms != ["darwin", "win32", "linux"]
+            || case.expected_disposition != "graceful"
+            || assertions != super::required_assertions(variant)
+        {
+            return Err("L10 catalog differs from approved native contract".into());
+        }
+    }
     Ok(catalog)
 }
