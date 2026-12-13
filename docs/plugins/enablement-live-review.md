@@ -6,7 +6,7 @@
 
 The pure planner describes choice and runtime impact. The live coordinator applies reviewed changes through long-lived real component hosts. Its explicit fake source saves choices **to memory only**. Rust durable storage remains a separate implementation with separate tests. This in-process fixture has no enablement bridge between them; the separate 3B fixture supplies the native integration.
 
-Stage **3B**, native and real multi-WebView integration, has [approved contracts and an implemented bounded fixture](enablement-native-review.md#implementation-status-and-caller-setup). Registry-backed startup, external loading, native authorization and package-wide controls are excluded from these fixtures. The separate [bundled application slice](enablement-application-review.md) now reuses the generic coordinator with a real session source; its validation is pending. Two logical windows in one JavaScript process are not two native windows. Browser controls and workspace-preservation coverage have a separate fixture; their validation must be recorded separately from unit results in the [cumulative changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
+Stage **3B**, native and real multi-WebView integration, has [approved contracts and an implemented bounded fixture](enablement-native-review.md#implementation-status-and-caller-setup). Registry-backed startup, external loading, native authorization and package-wide controls are excluded from these fixtures. The separate [bundled application slice](enablement-application-review.md) now reuses the generic coordinator with a real session source; its validation and remaining limits are recorded in the linked application review. Two logical windows in one JavaScript process are not two native windows. Browser controls and workspace-preservation coverage have a separate fixture; their validation must be recorded separately from unit results in the [cumulative changelog](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning).
 
 ## Internal caller setup and inputs
 
@@ -44,6 +44,12 @@ The coordinator currently supplies a no-op `diagnostics` callback. Its snapshot 
 | `shutdown(): Promise<void>`                                         | Closes admission immediately, retires reviews and the panel listener, awaits admitted source work, tears down hosts and releases the source subscription. Repeated calls return the same promise.                            |
 
 Opening a window or project schedules reconciliation. It does not guarantee that every enabled component is active when the opening method returns. Use status observations for that distinction. New openings/windows reject while an explicit action is pending; closes remain possible. Reopening always creates fresh references and slots.
+
+### Reversible application-owned preparation
+
+The shared coordinator now implements the separately authorized [first close-safety slice](enablement-bundled-durable-review.md#implemented-first-slice-reversible-session-preparation). `prepareClose()` is an internal owner operation, not part of the manager or plugin SDK. It returns one frozen handle with a `settled` promise and `resume()` method. Duplicate requests reuse the handle. Preparation closes new action and automatic-start admission without disposal. Admitted work may finish its authorized execution. Observation, rechecks and stop-only safety remain live; recovery starts wait until resume.
+
+The caller must handle settlement failure. Settlement waits for pending admitted work and refreshes validated observations. Resume also refreshes observation and safety, releases only its current gate and schedules fresh reconciliation even if no earlier event marked work dirty. Resuming before settlement completes invalidates that settlement but does not cancel the admitted action. Stale handles reject. Shutdown, capture failure and unavailable owners cannot be reversed by resume. No native consent, editor mutation fence or window-close protection is supplied by this operation.
 
 ### Snapshot freshness and observation faults
 

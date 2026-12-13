@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHost } from '../../../packages-js/plugins/command-component-fixture';
 import type { FrontendContext } from '@writers-ide/plugins';
 import {
@@ -12,6 +12,7 @@ import {
 	type EnablementSource,
 	type LiveSourceEvent,
 	type LiveWriteAdmission,
+	type LiveWriteResult,
 } from './enablement-core';
 import type { EnablementChoiceChange, EnablementInstanceTarget } from './enablement-planner-model';
 
@@ -96,7 +97,12 @@ class TestSource implements EnablementSource<BundledPlanningSnapshot> {
 	value = initial();
 	listener: ((event: LiveSourceEvent) => void) | null = null;
 	writes = 0;
+	completion: Promise<LiveWriteResult> | null = null;
+	readFailure = false;
 	read(): BundledPlanningSnapshot {
+		if (this.readFailure) {
+			throw new Error('Injected source capture failure');
+		}
 		return this.value;
 	}
 	subscribe(listener: (event: LiveSourceEvent) => void): () => void {
@@ -134,7 +140,10 @@ class TestSource implements EnablementSource<BundledPlanningSnapshot> {
 			}),
 		});
 		this.listener?.({ owner, replaced: false });
-		return { accepted: true, completion: Promise.resolve({ status: 'saved-to-memory' }) };
+		return {
+			accepted: true,
+			completion: this.completion ?? Promise.resolve({ status: 'saved-to-memory' }),
+		};
 	}
 }
 async function tick(): Promise<void> {
@@ -142,11 +151,12 @@ async function tick(): Promise<void> {
 		await Promise.resolve();
 	}
 }
-function fixture(failProvider = false) {
+function fixture(failProvider = false, onActivate?: (componentId: string) => void) {
 	const source = new TestSource();
 	const calls: string[] = [];
 	let fail = failProvider;
 	let disposeFailure = false;
+	let host!: ReturnType<typeof createHost>;
 	const coordinator = new EnablementCoreCoordinator({
 		source,
 		entries: [provider, consumer].map((identity) => ({
@@ -155,6 +165,7 @@ function fixture(failProvider = false) {
 			implementation: {
 				activate(context: FrontendContext<unknown>) {
 					calls.push(identity.componentId);
+					onActivate?.(identity.componentId);
 					if (identity === provider) {
 						if (fail) {
 							throw new Error('Setup failed');
@@ -165,7 +176,7 @@ function fixture(failProvider = false) {
 			},
 		})),
 		createAssembly({ recordSetup }) {
-			const host = createHost({ recordSetup });
+			host = createHost({ recordSetup });
 			return {
 				host,
 				dispose() {
@@ -181,6 +192,9 @@ function fixture(failProvider = false) {
 		source,
 		calls,
 		coordinator,
+		get host() {
+			return host;
+		},
 		recover() {
 			fail = false;
 		},
@@ -189,6 +203,34 @@ function fixture(failProvider = false) {
 		},
 	};
 }
+function deferWrites(source: TestSource) {
+	let finish!: (result: LiveWriteResult) => void;
+	source.completion = new Promise<LiveWriteResult>((resolve) => {
+		finish = resolve;
+	});
+	return finish;
+}
+
+function setPrerequisite(
+	source: TestSource,
+	component: typeof provider | typeof consumer,
+	blocked: boolean,
+	notify = true,
+): void {
+	source.value = captureBundledPlanningSnapshot({
+		...source.value,
+		source: { ...source.value.source, revision: source.value.source.revision + 1 },
+		prerequisites: source.value.prerequisites.map((row) =>
+			row.componentId === component.componentId
+				? { ...row, blockers: blocked ? ['entry-unavailable'] : [] }
+				: row,
+		),
+	});
+	if (notify) {
+		source.listener?.({ owner: null, replaced: false });
+	}
+}
+
 function target(
 	component: { packageId: string; componentId: string } = consumer,
 ): EnablementInstanceTarget {
@@ -262,6 +304,507 @@ describe('bundled source-neutral boundaries', () => {
 		const comparison = planner.compare(preview, new BundledEnablementPlanner(initial()));
 		expect(comparison.reason).toBe('association-changed');
 	});
+});
+
+describe('reversible bundled close preparation', () => {
+	it('holds admission immediately, reuses one frozen handle and retires the unconfirmed review', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const review = f.coordinator.review({ kind: 'recheck' });
+		const before = f.coordinator.status().planning;
+		const preparation = f.coordinator.prepareClose();
+		expect(Object.isFrozen(preparation)).toBe(true);
+		expect(f.coordinator.prepareClose()).toBe(preparation);
+		expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+		expect(() => f.coordinator.confirm(review, { consent: true })).toThrow();
+		expect(() => f.coordinator.setPolicy('automatic')).toThrow();
+		expect(() => f.coordinator.openWindow('second', 'Second')).toThrow();
+		expect(() => f.coordinator.openProject('workspace', 'project')).toThrow();
+		await preparation.settled;
+		expect(f.coordinator.prepareClose()).toBe(preparation);
+		expect(f.coordinator.status()).toMatchObject({ closed: false, unavailable: false });
+		expect(f.coordinator.status().planning.instances).toEqual(before.instances);
+		expect(f.source.writes).toBe(0);
+		preparation.resume();
+		expect(() => f.coordinator.confirm(review, { consent: true })).toThrow();
+		const fresh = f.coordinator.review({ kind: 'recheck' });
+		await f.coordinator.confirm(fresh, { consent: true });
+		await f.coordinator.shutdown();
+	});
+
+	it('suppresses already queued startup and explicit rechecks until resume', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		const preparation = f.coordinator.prepareClose();
+		f.coordinator.recheck();
+		await preparation.settled;
+		await tick();
+		expect(f.calls).toEqual([]);
+		expect(f.coordinator.status().unavailable).toBe(false);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		expect(f.source.writes).toBe(0);
+		await f.coordinator.shutdown();
+	});
+
+	it('finishes a delayed admitted start but holds newly eligible dependent recovery until resume', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const disable = f.coordinator.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.coordinator.confirm(disable, { consent: true });
+		setPrerequisite(f.source, consumer, true);
+		await tick();
+		const enable = f.coordinator.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'enabled',
+		});
+		expect(enable.starts.map((row) => row.componentId)).toEqual(['editor']);
+		const finish = deferWrites(f.source);
+		const action = f.coordinator.confirm(enable, { consent: true });
+		// Change physical eligibility without an external-choice notification cancelling the action.
+		setPrerequisite(f.source, consumer, false, false);
+		const preparation = f.coordinator.prepareClose();
+		const settled = vi.fn();
+		void preparation.settled.then(settled);
+		await tick();
+		expect(settled).not.toHaveBeenCalled();
+		expect(f.coordinator.status().pending).toBe(true);
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		finish({ status: 'saved-to-memory' });
+		const result = await action;
+		expect(result.write).toBe('saved-to-memory');
+		expect(result.instances).toContainEqual(
+			expect.objectContaining({
+				componentId: 'editor',
+				outcome: 'started',
+			}),
+		);
+		await preparation.settled;
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar', 'editor']);
+		const instances = f.coordinator.status().planning.instances;
+		expect(instances).toHaveLength(2);
+		expect(instances).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ ...provider, status: 'active' }),
+				expect.objectContaining({ ...consumer, status: 'inactive' }),
+			]),
+		);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar', 'editor', 'toolbar']);
+		expect(f.source.writes).toBe(2);
+		await f.coordinator.shutdown();
+	});
+
+	it('finishes the authorized cascade stops of a delayed admitted action before settling', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const finish = deferWrites(f.source);
+		const review = f.coordinator.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		const action = f.coordinator.confirm(review, { consent: true });
+		const preparation = f.coordinator.prepareClose();
+		await tick();
+		expect(f.coordinator.status().pending).toBe(true);
+		expect(f.host.list().every((row) => row.status === 'active')).toBe(true);
+		finish({ status: 'saved-to-memory' });
+		const result = await action;
+		expect(result.instances.map((row) => row.outcome)).toEqual(['stopped', 'stopped']);
+		await preparation.settled;
+		expect(f.host.list().every((row) => row.status !== 'active')).toBe(true);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		await f.coordinator.shutdown();
+	});
+
+	it('settles after the synchronous host stack and refuses reentrant resume from setup', async () => {
+		let preparation!: ReturnType<EnablementCoreCoordinator['prepareClose']>;
+		let inSetup = false;
+		const settled = vi.fn();
+		function prepareDuringSetup(componentId: string): void {
+			if (componentId !== 'editor') {
+				return;
+			}
+			inSetup = true;
+			preparation = f.coordinator.prepareClose();
+			void preparation.settled.then(() => settled(inSetup));
+			expect(settled).not.toHaveBeenCalled();
+			expect(() => preparation.resume()).toThrow();
+			inSetup = false;
+		}
+		const f = fixture(false, prepareDuringSetup);
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		await preparation.settled;
+		expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+		expect(f.coordinator.status().unavailable).toBe(false);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		await f.coordinator.shutdown();
+	});
+
+	it('reconciles silent prerequisite recovery on resume after blocked startup has become idle', async () => {
+		const f = fixture();
+		setPrerequisite(f.source, provider, true, false);
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		expect(f.calls).toEqual([]);
+		expect(f.coordinator.status().pending).toBe(false);
+		expect(f.host.list()).toHaveLength(2);
+		expect(f.host.list().every((row) => row.status !== 'active')).toBe(true);
+		const preparation = f.coordinator.prepareClose();
+		await preparation.settled;
+		await tick();
+		setPrerequisite(f.source, provider, false, false);
+		await tick();
+		expect(f.calls).toEqual([]);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		expect(f.host.list().every((row) => row.status === 'active')).toBe(true);
+		expect(f.source.writes).toBe(0);
+		await f.coordinator.shutdown();
+	});
+
+	it('runs cascade safety during delayed action settlement and holds recovery until resume', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const finish = deferWrites(f.source);
+		const review = f.coordinator.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const action = f.coordinator.confirm(review, { consent: true });
+		const preparation = f.coordinator.prepareClose();
+		const settled = vi.fn();
+		void preparation.settled.then(settled);
+		setPrerequisite(f.source, provider, true);
+		await tick();
+		expect(f.host.list()).toHaveLength(2);
+		expect(f.host.list().every((row) => row.status !== 'active')).toBe(true);
+		expect(f.coordinator.status().pending).toBe(true);
+		expect(settled).not.toHaveBeenCalled();
+		setPrerequisite(f.source, provider, false);
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		expect(f.host.list().every((row) => row.status !== 'active')).toBe(true);
+		expect(f.coordinator.status().pending).toBe(true);
+		expect(settled).not.toHaveBeenCalled();
+		finish({ status: 'saved-to-memory' });
+		const result = await action;
+		expect(result.write).toBe('saved-to-memory');
+		expect(result.instances).toContainEqual(
+			expect.objectContaining({ ...consumer, outcome: 'stopped' }),
+		);
+		await preparation.settled;
+		await tick();
+		expect(f.coordinator.status().pending).toBe(false);
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		expect(f.host.list().every((row) => row.status !== 'active')).toBe(true);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar', 'editor']);
+		const instances = f.coordinator.status().planning.instances;
+		expect(instances).toHaveLength(2);
+		expect(instances).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ ...provider, status: 'active' }),
+				expect.objectContaining({ ...consumer, status: 'inactive' }),
+			]),
+		);
+		expect(f.source.writes).toBe(1);
+		await f.coordinator.shutdown();
+	});
+
+	it('keeps stop-only safety live and retains automatic prerequisite recovery for resume', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const preparation = f.coordinator.prepareClose();
+		await preparation.settled;
+		setPrerequisite(f.source, provider, true);
+		await tick();
+		expect(
+			f.coordinator.status().planning.instances.every((row) => row.status === 'inactive'),
+		).toBe(true);
+		setPrerequisite(f.source, provider, false);
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar']);
+		expect(f.source.listener).not.toBeNull();
+		expect(f.coordinator.status().unavailable).toBe(false);
+		preparation.resume();
+		await tick();
+		expect(f.calls).toEqual(['editor', 'toolbar', 'editor', 'toolbar']);
+		expect(f.source.writes).toBe(0);
+		await f.coordinator.shutdown();
+	});
+
+	it.each(['settlement', 'resume'] as const)(
+		'refreshes silent prerequisite changes during %s before releasing safety',
+		async (checkpoint) => {
+			const f = fixture();
+			f.coordinator.openWindow('workspace', 'Workspace');
+			await tick();
+			const preparation = f.coordinator.prepareClose();
+			if (checkpoint === 'resume') {
+				await preparation.settled;
+			}
+			setPrerequisite(f.source, provider, true, false);
+			if (checkpoint === 'settlement') {
+				await preparation.settled;
+			} else {
+				preparation.resume();
+			}
+			expect(f.host.list().every((row) => row.status !== 'active')).toBe(true);
+			expect(f.calls).toEqual(['editor', 'toolbar']);
+			if (checkpoint === 'settlement') {
+				preparation.resume();
+			}
+			await f.coordinator.shutdown();
+		},
+	);
+
+	it('cancels settlement without cancelling the delayed action and cannot release a newer preparation', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const finish = deferWrites(f.source);
+		const review = f.coordinator.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const action = f.coordinator.confirm(review, { consent: true });
+		const first = f.coordinator.prepareClose();
+		const rejected = expect(first.settled).rejects.toThrow();
+		first.resume();
+		expect(f.coordinator.status().pending).toBe(true);
+		const second = f.coordinator.prepareClose();
+		expect(second).not.toBe(first);
+		expect(() => first.resume()).toThrow(/stale/i);
+		expect(f.coordinator.prepareClose()).toBe(second);
+		expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+		finish({ status: 'saved-to-memory' });
+		expect((await action).write).toBe('saved-to-memory');
+		await rejected;
+		await second.settled;
+		const instances = f.coordinator.status().planning.instances;
+		expect(instances).toHaveLength(2);
+		expect(instances).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ ...provider, status: 'active' }),
+				expect.objectContaining({ ...consumer, status: 'inactive' }),
+			]),
+		);
+		second.resume();
+		expect(() => second.resume()).toThrow(/stale/i);
+		await f.coordinator.shutdown();
+	});
+
+	it('lets cancellation reopen admission while the original delayed action remains owned', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const finish = deferWrites(f.source);
+		const review = f.coordinator.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const action = f.coordinator.confirm(review, { consent: true });
+		const preparation = f.coordinator.prepareClose();
+		const rejected = expect(preparation.settled).rejects.toThrow();
+		preparation.resume();
+		expect(f.coordinator.status().pending).toBe(true);
+		finish({ status: 'saved-to-memory' });
+		expect((await action).instances).toContainEqual(
+			expect.objectContaining({
+				componentId: 'toolbar',
+				outcome: 'stopped',
+			}),
+		);
+		await rejected;
+		const fresh = f.coordinator.review({ kind: 'recheck' });
+		await f.coordinator.confirm(fresh, { consent: true });
+		await f.coordinator.shutdown();
+	});
+
+	it('makes shutdown stronger than an unsettled preparation and drains the owned action', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const finish = deferWrites(f.source);
+		const review = f.coordinator.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const action = f.coordinator.confirm(review, { consent: true });
+		const preparation = f.coordinator.prepareClose();
+		const rejected = expect(preparation.settled).rejects.toThrow();
+		const shutdown = f.coordinator.shutdown();
+		expect(() => preparation.resume()).toThrow();
+		expect(f.source.listener).not.toBeNull();
+		finish({ status: 'saved-to-memory' });
+		await action;
+		await rejected;
+		await shutdown;
+		expect(() => preparation.resume()).toThrow();
+		expect(f.coordinator.status().closed).toBe(true);
+		expect(f.source.listener).toBeNull();
+	});
+
+	it('retains failed cleanup ownership instead of allowing preparation to reverse shutdown', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const preparation = f.coordinator.prepareClose();
+		await preparation.settled;
+		f.failDispose();
+		const shutdown = f.coordinator.shutdown();
+		await expect(shutdown).rejects.toThrow('Cleanup failed');
+		expect(() => preparation.resume()).toThrow();
+		expect(f.coordinator.shutdown()).toBe(shutdown);
+		expect(f.coordinator.status()).toMatchObject({ closed: true, unavailable: true });
+		expect(f.coordinator.status().planning.windows).toHaveLength(1);
+		expect(f.source.listener).not.toBeNull();
+	});
+
+	it('rejects settlement after an uncertain admitted write and retains closed admission', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const finish = deferWrites(f.source);
+		const review = f.coordinator.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const action = f.coordinator.confirm(review, { consent: true });
+		const preparation = f.coordinator.prepareClose();
+		const rejected = expect(preparation.settled).rejects.toThrow();
+		finish({ status: 'unknown' });
+		expect((await action).write).toBe('unknown');
+		await rejected;
+		expect(() => preparation.resume()).toThrow();
+		expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+		expect(f.coordinator.status()).toMatchObject({ closed: false, unavailable: true });
+		expect(f.source.listener).not.toBeNull();
+		await f.coordinator.shutdown();
+	});
+
+	it('latches a failed preparation capture even without a status read before source recovery', async () => {
+		const f = fixture();
+		f.coordinator.openWindow('workspace', 'Workspace');
+		await tick();
+		const preparation = f.coordinator.prepareClose();
+		await preparation.settled;
+		f.source.readFailure = true;
+		expect(() => preparation.resume()).toThrow();
+		f.source.readFailure = false;
+		expect(() => preparation.resume()).toThrow();
+		expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+		expect(f.coordinator.status().unavailable).toBe(true);
+		await f.coordinator.shutdown();
+	});
+
+	it.each(['settlement', 'resume'] as const)(
+		'retains a capture failure discovered during %s',
+		async (checkpoint) => {
+			const f = fixture();
+			f.coordinator.openWindow('workspace', 'Workspace');
+			await tick();
+			const before = f.coordinator.status().planning;
+			const preparation = f.coordinator.prepareClose();
+			if (checkpoint === 'resume') {
+				await preparation.settled;
+			}
+			f.source.readFailure = true;
+			if (checkpoint === 'settlement') {
+				await expect(preparation.settled).rejects.toThrow();
+			} else {
+				expect(() => preparation.resume()).toThrow();
+			}
+			expect(f.coordinator.status()).toMatchObject({
+				planningCurrent: false,
+				unavailable: true,
+				closed: false,
+			});
+			expect(f.coordinator.status().planning).toEqual(before);
+			f.source.readFailure = false;
+			expect(() => preparation.resume()).toThrow();
+			expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+			expect(f.source.listener).not.toBeNull();
+			await f.coordinator.shutdown();
+		},
+	);
+
+	it.each(['settlement', 'resume'] as const)(
+		'does not release admission when the source becomes unavailable during %s',
+		async (checkpoint) => {
+			const f = fixture();
+			f.coordinator.openWindow('workspace', 'Workspace');
+			await tick();
+			const preparation = f.coordinator.prepareClose();
+			if (checkpoint === 'resume') {
+				await preparation.settled;
+			}
+			f.source.available = false;
+			if (checkpoint === 'settlement') {
+				await expect(preparation.settled).rejects.toThrow();
+			}
+			expect(() => preparation.resume()).toThrow();
+			f.source.available = true;
+			expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+			expect(f.coordinator.prepareClose()).toBe(preparation);
+			await f.coordinator.shutdown();
+		},
+	);
+});
+
+describe('bundled close preparation owner health', () => {
+	it.each(['settlement', 'resume'] as const)(
+		'retains admission when host observation becomes unhealthy during %s',
+		async (checkpoint) => {
+			const f = fixture();
+			f.coordinator.openWindow('workspace', 'Workspace');
+			await tick();
+			const preparation = f.coordinator.prepareClose();
+			if (checkpoint === 'resume') {
+				await preparation.settled;
+			}
+			const health = vi.spyOn(f.host, 'setupObservationHealthy', 'get').mockReturnValue(false);
+			try {
+				if (checkpoint === 'settlement') {
+					await expect(preparation.settled).rejects.toThrow();
+				}
+				expect(() => preparation.resume()).toThrow();
+				expect(() => f.coordinator.review({ kind: 'recheck' })).toThrow();
+				expect(f.coordinator.status().unavailable).toBe(true);
+				expect(f.source.listener).not.toBeNull();
+			} finally {
+				health.mockRestore();
+				await f.coordinator.shutdown();
+			}
+		},
+	);
 });
 
 describe('shared bundled execution', () => {

@@ -62,6 +62,12 @@ export type EnablementLiveSnapshot<Snapshot extends PlanningSnapshot = Enablemen
 	readonly closed: boolean;
 	readonly result: EnablementLiveResult | null;
 };
+// Application-owned preparation only. Native consent and editor fencing are separate.
+export interface EnablementClosePreparation {
+	readonly settled: Promise<void>;
+	resume(): void;
+}
+
 type Review<Snapshot extends PlanningSnapshot> = {
 	planner: EnablementPlanner<Snapshot>;
 	owners: readonly { id: string; generation: number }[];
@@ -118,6 +124,7 @@ export class EnablementLiveCoordinator<
 	#result: EnablementLiveResult | null = null;
 	#listener: ((snapshot: EnablementLiveSnapshot<Snapshot>) => void) | null = null;
 	#shutdown: Promise<void> | null = null;
+	#closePreparation: EnablementClosePreparation | null = null;
 	#deferred = new Map<string, () => void>();
 	constructor(options: EnablementLiveOptions<Presentation, Snapshot>) {
 		this.#captureInput =
@@ -173,18 +180,75 @@ export class EnablementLiveCoordinator<
 		this.#generation++;
 		this.#notify();
 	}
-	#assertIdle(): void {
+	#assertAvailable(): void {
 		if (this.#closed || this.#unavailable || !this.#options.source.available) {
 			throw new Error('Unavailable');
-		}
-		if (this.#action || this.#operation) {
-			throw new Error('Busy');
 		}
 		for (const owner of this.#windows.values()) {
 			if (!owner.ready || !owner.bridge.host.setupObservationHealthy) {
 				throw new Error('Unavailable owner');
 			}
 		}
+	}
+	#assertIdle(): void {
+		this.#assertAvailable();
+		if (this.#action || this.#operation || this.#closePreparation) {
+			throw new Error('Busy');
+		}
+	}
+	prepareClose(): EnablementClosePreparation {
+		if (this.#closed) {
+			throw new Error('Unavailable');
+		}
+		if (this.#closePreparation) {
+			return this.#closePreparation;
+		}
+		// Settlement starts in a microtask, after the handle and any reentrant action are retained.
+		const preparation: EnablementClosePreparation = Object.freeze({
+			settled: Promise.resolve().then(() => this.#settleClose(preparation)),
+			resume: () => this.#resumeClose(preparation),
+		});
+		this.#closePreparation = preparation;
+		this.#review = null;
+		this.#notify();
+		return preparation;
+	}
+	#checkClosePreparation(preparation: EnablementClosePreparation): void {
+		if (this.#closePreparation !== preparation) {
+			throw new Error('Stale close preparation');
+		}
+		this.#assertAvailable();
+		if (this.#operation) {
+			throw new Error('Busy');
+		}
+	}
+	#refreshClosePreparation(preparation: EnablementClosePreparation): void {
+		this.#checkClosePreparation(preparation);
+		const current = this.#validatedCapture();
+		if (current === null) {
+			throw new Error('Planning capture unavailable');
+		}
+		if (!this.#action) {
+			this.#confirmed = current;
+		}
+		this.#latch();
+		this.#safety();
+		const planning = this.#validatedCapture();
+		if (planning === null) {
+			throw new Error('Planning capture unavailable');
+		}
+		this.#checkClosePreparation(preparation);
+	}
+	async #settleClose(preparation: EnablementClosePreparation): Promise<void> {
+		await this.#pending;
+		this.#refreshClosePreparation(preparation);
+	}
+	#resumeClose(preparation: EnablementClosePreparation): void {
+		this.#refreshClosePreparation(preparation);
+		this.#closePreparation = null;
+		this.#dirty = true;
+		this.#notify();
+		this.#schedule();
 	}
 	#capture(safety = false): Snapshot {
 		const source = this.#options.source.read();
@@ -334,7 +398,7 @@ export class EnablementLiveCoordinator<
 				return;
 			}
 			this.#safety();
-			if (!this.#action && this.#dirty && !this.#unavailable) {
+			if (!this.#closePreparation && !this.#action && this.#dirty && !this.#unavailable) {
 				this.#dirty = false;
 				this.#runAutomatic();
 			}
@@ -651,6 +715,10 @@ export class EnablementLiveCoordinator<
 		});
 	}
 	#runAutomatic(): void {
+		if (this.#closePreparation) {
+			this.#dirty = true;
+			return;
+		}
 		const incomplete = [...this.#windows.values()].some((owner) => !owner.ready);
 		if (incomplete) {
 			this.#dirty = true;

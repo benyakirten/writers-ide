@@ -3,7 +3,11 @@ import { createApplicationComponentHost } from './application-component-host.sve
 import { createBundledCatalog } from './bundled-catalog';
 import { BundledSessionSource } from './bundled-session-source';
 import { EnablementCoreCoordinator, type EnablementCoreOptions } from './enablement-core';
-import type { EnablementPreview, EnablementRequest } from './enablement-core';
+import type {
+	EnablementClosePreparation,
+	EnablementPreview,
+	EnablementRequest,
+} from './enablement-core';
 import type { BundledManagementSnapshot, BundledPluginManagement } from './bundled-management';
 
 function message(error: unknown): string {
@@ -83,6 +87,11 @@ export class BundledApplicationSession {
 			unavailable: snapshot.unavailable || this.#startupError !== null,
 			adapterErrors: Object.freeze(adapterErrors.map((error) => Object.freeze(error))),
 		});
+	}
+
+	prepareClose(): EnablementClosePreparation {
+		this.#assertAvailable();
+		return this.#coordinator.prepareClose();
 	}
 
 	shutdown(): Promise<void> {

@@ -127,9 +127,135 @@ describe('bundled application session', () => {
 			'admit',
 			'setPolicy',
 			'shutdown',
+			'prepareClose',
+			'resume',
 		]) {
 			expect(f.management).not.toHaveProperty(name);
 		}
+	});
+
+	it('prepares the real bundled host without disposing features or releasing session ownership', async () => {
+		const f = fixture();
+		const create = vi.fn(() => f.session);
+		const acquire = createBundledSessionOwner(create);
+		const lease = await acquire();
+		await settle();
+		const before = f.management.snapshot();
+		const presentations = f.bars.items[placement];
+		const review = f.management.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const preparation = f.session.prepareClose();
+		expect(Object.isFrozen(preparation)).toBe(true);
+		expect(f.session.prepareClose()).toBe(preparation);
+		expect(() => f.management.review({ kind: 'recheck' })).toThrow();
+		expect(() => f.management.confirm(review, { consent: true })).toThrow();
+		await preparation.settled;
+		await settle();
+		expect(f.session.prepareClose()).toBe(preparation);
+		expect(f.management.snapshot()).toMatchObject({
+			closed: false,
+			unavailable: false,
+			pending: false,
+		});
+		expect(f.management.snapshot().planning.instances).toEqual(before.planning.instances);
+		expect(f.management.snapshot().planning.applications).toEqual(before.planning.applications);
+		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
+		expect(f.bars.items[placement]).toBe(presentations);
+		expect(f.dispose).not.toHaveBeenCalled();
+		await expect(acquire()).rejects.toThrow('already owns');
+		preparation.resume();
+		expect(() => f.management.confirm(review, { consent: true })).toThrow();
+		const fresh = f.management.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		expect((await f.management.confirm(fresh, { consent: true })).write).toBe('saved-to-memory');
+		expect(choice(f.management.snapshot(), consumer.packageId)).toBe('disabled');
+		expect(f.bars.items[placement]).toBeUndefined();
+		expect(f.createAssembly).toHaveBeenCalledOnce();
+		expect(create).toHaveBeenCalledOnce();
+		expect(f.dispose).not.toHaveBeenCalled();
+		await lease.release();
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('holds actual bundled startup until preparation resumes without replacing the assembly', async () => {
+		const f = fixture();
+		const preparation = f.session.prepareClose();
+		await preparation.settled;
+		await settle();
+		expect(f.assembly.host.list().every((row) => row.status !== 'active')).toBe(true);
+		expect(Object.keys(f.bars.items)).toEqual([]);
+		expect(f.dispose).not.toHaveBeenCalled();
+		preparation.resume();
+		await settle();
+		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
+		expect(Object.keys(f.bars.items)).toEqual([placement]);
+		expect(f.createAssembly).toHaveBeenCalledOnce();
+		expect(f.management.snapshot().unavailable).toBe(false);
+	});
+
+	it('keeps stale session preparations from releasing a later close attempt', async () => {
+		const f = fixture();
+		await settle();
+		const first = f.session.prepareClose();
+		await first.settled;
+		first.resume();
+		const second = f.session.prepareClose();
+		expect(second).not.toBe(first);
+		expect(() => first.resume()).toThrow(/stale/i);
+		expect(f.session.prepareClose()).toBe(second);
+		expect(() => f.management.review({ kind: 'recheck' })).toThrow();
+		await second.settled;
+		second.resume();
+		expect(() => second.resume()).toThrow(/stale/i);
+		const fresh = f.management.review({ kind: 'recheck' });
+		await f.management.confirm(fresh, { consent: true });
+		expect(f.dispose).not.toHaveBeenCalled();
+	});
+
+	it('cannot resume a session once shutdown starts, even before preparation settles', async () => {
+		const f = fixture();
+		await settle();
+		const preparation = f.session.prepareClose();
+		const rejected = expect(preparation.settled).rejects.toThrow();
+		const shutdown = f.session.shutdown();
+		expect(() => preparation.resume()).toThrow();
+		await rejected;
+		await shutdown;
+		expect(() => preparation.resume()).toThrow();
+		await expect(Promise.resolve().then(() => f.session.prepareClose().settled)).rejects.toThrow();
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(f.management.snapshot().closed).toBe(true);
+	});
+
+	it('retains failed session teardown and never treats resume as cleanup recovery', async () => {
+		const f = fixture({ failDispose: true });
+		await settle();
+		const preparation = f.session.prepareClose();
+		await preparation.settled;
+		const shutdown = f.session.shutdown();
+		await expect(shutdown).rejects.toThrow('Injected assembly cleanup failure');
+		expect(() => preparation.resume()).toThrow();
+		expect(f.session.shutdown()).toBe(shutdown);
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+		expect(f.management.snapshot().planning.windows).toHaveLength(1);
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('refuses preparation after failed structural initialization without claiming successful disposal', async () => {
+		const f = fixture({ failRegistration: true });
+		await settle();
+		expect(f.management.snapshot().unavailable).toBe(true);
+		await expect(Promise.resolve().then(() => f.session.prepareClose().settled)).rejects.toThrow();
+		expect(f.management.snapshot().unavailable).toBe(true);
+		expect(f.createAssembly).toHaveBeenCalledOnce();
+		await f.session.shutdown();
+		expect(f.dispose).toHaveBeenCalledOnce();
 	});
 
 	it('reviews cascade stops without mutation, preserves menu intent and restores both features', async () => {
@@ -274,6 +400,7 @@ describe('bundled application session', () => {
 				{ placementId: 'workspace', message: 'Injected assembly construction failure' },
 			],
 		});
+		await expect(Promise.resolve().then(() => session.prepareClose().settled)).rejects.toThrow();
 		await session.shutdown();
 	});
 });

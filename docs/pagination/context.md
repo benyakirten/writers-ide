@@ -88,6 +88,12 @@ The [renderer author guide](../../packages-js/word-processing/README.md#part-3c-
 
 View identity and document identity are different. Teardown cancels view-scoped work, disconnects observation and destroys the `EditorView`. Events keyed by document ID can invalidate several views. They do not synchronize those views' contents. Shared editing is not implemented.
 
+## Discard-only close fence
+
+The owner authorized an all-view editor/pagination fence under the [session-only close-safety contract](../plugins/enablement-bundled-durable-review.md#bounded-close-safety-implementation-contract). It is not implemented. The [approved ordering](../plugins/enablement-bundled-durable-review.md#discard-confirmation-cutoff-and-model-capture) keeps editor input, composition and pagination live until the user confirms whole-workspace discard. Cancel before confirmation does not reject pending editor input or restart pagination.
+
+Confirm Discard establishes an irreversible cutoff after already-entered synchronous dispatch finishes. The fence then rejects later roots, freezes view/buffer membership, suspends pagination production and removes cancelled pagination job records. It does not stop the shared work queue or await browser input that will be discarded. Native synchronization and acceptance follow under that fence; a refused or lost reply does not silently resume editing. This is accepted model-state capture, not an input-settlement guarantee. A future Save and close needs supported input settlement before saving. These requirements preserve the current model-mutating pagination architecture.
+
 ## Current pagination invariants
 
 ### Geometry and content movement
