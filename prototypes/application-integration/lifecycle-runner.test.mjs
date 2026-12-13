@@ -748,6 +748,126 @@ function validate(report, extra = {}) {
 		...extra,
 	});
 }
+function platformExitObservation(report) {
+	const accepted = entry(report, 'accepted-fenced-generation');
+	return {
+		...accepted,
+		kind: 'exit-source-gate-retained',
+		origin: 'native-observation',
+		detail: 'source unclassified; code=None is not explicit Quit',
+	};
+}
+function addPlatformExitObservation(report) {
+	const idle = report.trace.findIndex((record) => record.kind === 'platform-idle-entered');
+	const after =
+		idle >= 0 ? idle : report.trace.findIndex((record) => record.kind === 'destroyed-delivered');
+	report.trace.splice(after + 1, 0, platformExitObservation(report));
+	rewritePlatformTrace(report);
+}
+
+test('copied failed macOS Idle trace needs synthetic terminal completion before it can form passing test evidence', async () => {
+	// This fixture is only the original failed trace, not a reclassified desktop result.
+	const raw = await readFile(new URL('./lifecycle-exit-veto-trace.json', import.meta.url), 'utf8');
+	const trace = JSON.parse(raw);
+	assert.equal(trace.length, 28);
+	const report = platformFixture('l10-last-window', 'darwin');
+	report.trace = trace;
+	report.gates.push('unclassified-native-exit-source');
+	for (const assertion of report.assertions) {
+		assertion.evidence = trace.map((record) => record.sequence);
+	}
+	assert.throws(() => validate(report, { platform: 'darwin' }));
+	const started = entry(report, 'platform-idle-observation-start');
+	const complete = entry(report, 'platform-idle-observation-complete');
+	assert.equal(BigInt(complete.elapsedMs) - BigInt(started.elapsedMs), 5005n);
+	const consumed = entry(report, 'platform-exit-permit-consumed');
+	const syntheticTerminal = {
+		...consumed,
+		sequence: '29',
+		elapsedMs: String(BigInt(consumed.elapsedMs) + 1n),
+		kind: 'test-termination-permit',
+		origin: 'fixture-failpoint',
+		detail: 'fixture requests code 0 only after exact graceful model permit consumption',
+	};
+	report.trace.push(syntheticTerminal);
+	validate(report, { platform: 'darwin' });
+});
+
+for (const platform of ['darwin', 'win32', 'linux']) {
+	for (const id of ['l10-last-window', 'l10-fixture-quit']) {
+		for (const status of [false, true]) {
+			test(`${id}/${platform} permits only optional exact unclassified exit observations with status=${status}`, () => {
+				const report = platformFixture(id, platform, status);
+				addPlatformExitObservation(report);
+				validate(report, { platform });
+				report.trace.splice(-1, 0, platformExitObservation(report));
+				rewritePlatformTrace(report);
+				validate(report, { platform });
+				report.trace = report.trace.filter((record) => record.kind !== 'exit-source-gate-retained');
+				rewritePlatformTrace(report);
+				validate(report, { platform });
+			});
+		}
+		test(`${id}/${platform} rejects forged unclassified exit details, tuples and boundaries`, () => {
+			for (const mutation of [
+				'programmatic',
+				'detail',
+				'hook',
+				'failpoint',
+				'status',
+				'foreign',
+				'null-attempt',
+				'attempt',
+				'zero',
+				'generation',
+				'early',
+				'post-terminal',
+			]) {
+				const report = platformFixture(id, platform, true);
+				addPlatformExitObservation(report);
+				const observation = entry(report, 'exit-source-gate-retained');
+				if (mutation === 'programmatic') {
+					observation.detail = 'unpermitted programmatic exit; not explicit Quit';
+				} else if (mutation === 'detail') {
+					observation.detail += ' ';
+				} else if (mutation === 'hook' || mutation === 'failpoint') {
+					observation.origin = mutation === 'hook' ? 'native-hook' : 'fixture-failpoint';
+				} else if (mutation === 'status' || mutation === 'foreign') {
+					observation.document = mutation === 'status' ? STATUS : '9'.repeat(32);
+				} else if (mutation === 'null-attempt' || mutation === 'attempt') {
+					observation.attempt = mutation === 'null-attempt' ? null : '8'.repeat(32);
+				} else if (mutation === 'zero' || mutation === 'generation') {
+					observation.generation = mutation === 'zero' ? '0' : '2';
+				} else {
+					report.trace.splice(report.trace.indexOf(observation), 1);
+					if (mutation === 'early') {
+						const accepted = entry(report, 'accepted-fenced-generation');
+						report.trace.splice(report.trace.indexOf(accepted), 0, observation);
+					} else {
+						report.trace.push(observation);
+					}
+				}
+				rewritePlatformTrace(report);
+				assert.throws(() => validate(report, { platform }), mutation);
+			}
+		});
+		test(`${id}/${platform} cannot replace required platform proof with an optional exit observation`, () => {
+			const baseline = platformFixture(id, platform, true);
+			for (const original of baseline.trace) {
+				const report = platformFixture(id, platform, true);
+				addPlatformExitObservation(report);
+				const index = report.trace.findIndex(
+					(record) => record.kind === original.kind && record.document === original.document,
+				);
+				assert.ok(index >= 0);
+				report.trace.splice(index, 1);
+				rewritePlatformTrace(report);
+				assert.throws(() => validate(report, { platform }), original.kind);
+			}
+		});
+	}
+}
+
 for (const platform of ['darwin', 'win32', 'linux']) {
 	for (const id of ['l10-last-window', 'l10-fixture-quit']) {
 		for (const status of [false, true]) {

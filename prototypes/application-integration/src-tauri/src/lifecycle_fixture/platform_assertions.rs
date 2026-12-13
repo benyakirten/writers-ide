@@ -394,6 +394,14 @@ pub(super) fn validate_case(
             {
                 return Err("foreign focus observation".into());
             }
+        } else if entry.kind == "exit-source-gate-retained" {
+            if entry.origin != "native-observation"
+                || entry.detail != "source unclassified; code=None is not explicit Quit"
+            {
+                return Err("invalid unclassified exit veto observation".into());
+            }
+            check_binding(&[accepted, entry])?;
+            before(accepted, entry)?;
         } else if !allowed.contains(entry.sequence.as_str()) {
             return Err(format!("unexpected platform record: {}", entry.kind));
         }

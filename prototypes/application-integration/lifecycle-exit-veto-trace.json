@@ -1,0 +1,282 @@
+[
+	{
+		"sequence": "1",
+		"elapsedMs": "98",
+		"origin": "native-observation",
+		"kind": "creation-reserved",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "0",
+		"detail": "workspace"
+	},
+	{
+		"sequence": "2",
+		"elapsedMs": "212",
+		"origin": "native-observation",
+		"kind": "creation-returned",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "0",
+		"detail": "workspace"
+	},
+	{
+		"sequence": "3",
+		"elapsedMs": "223",
+		"origin": "native-observation",
+		"kind": "visible",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "0",
+		"detail": "workspace"
+	},
+	{
+		"sequence": "4",
+		"elapsedMs": "344",
+		"origin": "application-report",
+		"kind": "generated-text-hash",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "1",
+		"detail": "5ef3497136b83f5c235bcf9576a3d134331292514a39e6f9bf9592645675f793"
+	},
+	{
+		"sequence": "5",
+		"elapsedMs": "346",
+		"origin": "application-report",
+		"kind": "workspace-ready",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "1",
+		"detail": "generated textarea ready; case armed"
+	},
+	{
+		"sequence": "6",
+		"elapsedMs": "347",
+		"origin": "application-report",
+		"kind": "programmatic-close-request",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "1",
+		"detail": "request only; not a native close hook"
+	},
+	{
+		"sequence": "7",
+		"elapsedMs": "347",
+		"origin": "native-hook",
+		"kind": "close-veto",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": null,
+		"generation": "1",
+		"detail": "prevent_close called synchronously"
+	},
+	{
+		"sequence": "8",
+		"elapsedMs": "347",
+		"origin": "native-observation",
+		"kind": "workspace-close-bound",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "{\"service\":\"af0c160a6f33d32463d243745bb3a3e4\",\"document\":\"8686439063b9e4ef5d3a072ad6e47325\",\"request\":\"7249b31ba62c79ff14fd113f35dd8b0c\",\"attempt\":\"62d1782a40c78889a89165bc2f570f0b\",\"fence\":\"3af240a1ce78edf42724c0b015ca9390\",\"generation\":\"1\"}"
+	},
+	{
+		"sequence": "9",
+		"elapsedMs": "347",
+		"origin": "native-observation",
+		"kind": "visible-decision",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "same registered workspace visible; no cleanup or destruction requested"
+	},
+	{
+		"sequence": "10",
+		"elapsedMs": "348",
+		"origin": "application-report",
+		"kind": "accepted-fenced-generation",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "application reports closed textarea mutation gate; exact tuple accepted by shared model"
+	},
+	{
+		"sequence": "11",
+		"elapsedMs": "360",
+		"origin": "native-observation",
+		"kind": "hidden",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "native is_visible false after hide"
+	},
+	{
+		"sequence": "12",
+		"elapsedMs": "366",
+		"origin": "application-report",
+		"kind": "consumer-complete",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "awaited synthetic consumer callback"
+	},
+	{
+		"sequence": "13",
+		"elapsedMs": "371",
+		"origin": "application-report",
+		"kind": "provider-complete",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "awaited synthetic provider callback"
+	},
+	{
+		"sequence": "14",
+		"elapsedMs": "371",
+		"origin": "native-observation",
+		"kind": "native-sentinel-started",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "separate owned asynchronous task; no registry involved"
+	},
+	{
+		"sequence": "15",
+		"elapsedMs": "372",
+		"origin": "native-observation",
+		"kind": "native-sentinel-joined",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "owned asynchronous sentinel task joined; completion delivery may still be held"
+	},
+	{
+		"sequence": "16",
+		"elapsedMs": "372",
+		"origin": "native-observation",
+		"kind": "native-sentinel-complete",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "owned asynchronous task joined; not registry drain"
+	},
+	{
+		"sequence": "17",
+		"elapsedMs": "372",
+		"origin": "native-observation",
+		"kind": "destroy-requested",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "request only; completion is not destruction"
+	},
+	{
+		"sequence": "18",
+		"elapsedMs": "373",
+		"origin": "native-observation",
+		"kind": "destroy-request-returned",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "success is request result only"
+	},
+	{
+		"sequence": "19",
+		"elapsedMs": "376",
+		"origin": "native-hook",
+		"kind": "destroyed",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "exact pre-registered native label"
+	},
+	{
+		"sequence": "20",
+		"elapsedMs": "377",
+		"origin": "native-observation",
+		"kind": "destroyed-delivered",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "exact native Destroyed observation delivered to shared model"
+	},
+	{
+		"sequence": "21",
+		"elapsedMs": "377",
+		"origin": "native-observation",
+		"kind": "platform-idle-entered",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "shared model entered Idle after final workspace cleanup"
+	},
+	{
+		"sequence": "22",
+		"elapsedMs": "377",
+		"origin": "native-observation",
+		"kind": "exit-source-gate-retained",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "source unclassified; code=None is not explicit Quit"
+	},
+	{
+		"sequence": "23",
+		"elapsedMs": "380",
+		"origin": "native-observation",
+		"kind": "platform-idle-observation-start",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "native UI acknowledgement: no live windows; released owner remains Idle"
+	},
+	{
+		"sequence": "24",
+		"elapsedMs": "5385",
+		"origin": "native-observation",
+		"kind": "platform-idle-observation-complete",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "native UI acknowledgement: no live windows; Idle retained for at least 5000 ms"
+	},
+	{
+		"sequence": "25",
+		"elapsedMs": "5385",
+		"origin": "fixture-failpoint",
+		"kind": "fixture-quit-scripted",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "fixed native Quit through shared dispatcher; no menu callback claimed"
+	},
+	{
+		"sequence": "26",
+		"elapsedMs": "5386",
+		"origin": "native-observation",
+		"kind": "fixture-quit-dispatched",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "shared native Quit dispatcher accepted fixed fixture source"
+	},
+	{
+		"sequence": "27",
+		"elapsedMs": "5387",
+		"origin": "native-observation",
+		"kind": "platform-exit-permit-issued",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "exact graceful model exit permit retained for finalization"
+	},
+	{
+		"sequence": "28",
+		"elapsedMs": "5388",
+		"origin": "native-observation",
+		"kind": "platform-exit-permit-consumed",
+		"document": "8686439063b9e4ef5d3a072ad6e47325",
+		"attempt": "62d1782a40c78889a89165bc2f570f0b",
+		"generation": "1",
+		"detail": "exact graceful model exit permit consumed once after all native destruction"
+	}
+]

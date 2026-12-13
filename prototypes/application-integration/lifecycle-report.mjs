@@ -892,6 +892,7 @@ function validatePlatformSemantics(report, platform) {
 		'destroyed',
 		'destroyed-delivered',
 		'focus-changed',
+		'exit-source-gate-retained',
 		'status-requested',
 		'status-ready',
 		'status-destroy-requested',
@@ -1016,6 +1017,15 @@ function validatePlatformSemantics(report, platform) {
 	}
 	for (const entry of trace) {
 		check(allowed.has(entry.kind), `Unexpected platform record ${entry.kind}`);
+		if (entry.kind === 'exit-source-gate-retained') {
+			check(
+				entry.origin === 'native-observation' &&
+					entry.detail === 'source unclassified; code=None is not explicit Quit',
+				'Invalid unclassified exit observation',
+			);
+			sameBinding([accepted, entry]);
+			before(accepted, entry);
+		}
 		if (entry.document === accepted.document) {
 			const initial = BigInt(entry.sequence) < BigInt(hash.sequence);
 			const beforeBinding = BigInt(entry.sequence) < BigInt(bound.sequence);

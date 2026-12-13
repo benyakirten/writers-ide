@@ -812,6 +812,163 @@ mod platform_validators {
         normalize(&mut trace);
         trace
     }
+    fn with_unclassified_exit_veto(variant: &str, status: bool) -> Vec<Trace> {
+        let mut trace = synthetic(variant, status);
+        let anchor = if variant == "l10-last-window" && cfg!(target_os = "macos") {
+            "platform-idle-entered"
+        } else {
+            "hidden"
+        };
+        let index = trace.iter().position(|entry| entry.kind == anchor).unwrap();
+        let veto = record(
+            1,
+            "native-observation",
+            "exit-source-gate-retained",
+            "source unclassified; code=None is not explicit Quit",
+        );
+        trace.insert(index + 1, veto);
+        normalize(&mut trace);
+        trace
+    }
+    fn validate_platform_proofs(variant: &str, trace: &[Trace]) {
+        validate_case(variant, trace).unwrap();
+        let proofs = case_proofs(variant, &trace[..trace.len() - 1]).unwrap();
+        assert_eq!(proofs.len(), 3);
+        for (name, evidence) in proofs {
+            let entries: Vec<_> = evidence
+                .iter()
+                .map(|sequence| &trace[sequence.parse::<usize>().unwrap() - 1])
+                .collect();
+            validate(variant, name, &entries).unwrap();
+        }
+    }
+    #[test]
+    fn observed_idle_exit_veto_schedule_accepts_proofs_before_terminal() {
+        let variant = "l10-last-window";
+        let mut trace = with_unclassified_exit_veto(variant, false);
+        if cfg!(target_os = "macos") {
+            // Reconstitute the retained 28-record failure, then add only a synthetic terminal.
+            let returned = trace
+                .iter()
+                .position(|entry| entry.kind == "destroy-request-returned")
+                .unwrap();
+            trace.swap(returned - 1, returned);
+            let times = [
+                98, 212, 223, 344, 346, 347, 347, 347, 347, 348, 360, 366, 371, 371, 372, 372, 372,
+                373, 376, 377, 377, 377, 380, 5385, 5385, 5386, 5387, 5388, 5389,
+            ];
+            assert_eq!(trace.len(), times.len());
+            for (index, (entry, time)) in trace.iter_mut().zip(times).enumerate() {
+                entry.sequence = (index + 1).to_string();
+                entry.elapsed_ms = time.to_string();
+                if index < 3 {
+                    entry.generation = "0".into();
+                }
+            }
+            assert_eq!(trace[21].kind, "exit-source-gate-retained");
+        }
+        validate_platform_proofs(variant, &trace);
+        trace.pop();
+        case_proofs(variant, &trace).unwrap();
+        assert!(validate_case(variant, &trace).is_err());
+    }
+    #[test]
+    fn unclassified_exit_veto_is_optional_and_allows_distinct_repeated_observations() {
+        for variant in ["l10-last-window", "l10-fixture-quit"] {
+            for status in [false, true] {
+                let mut trace = with_unclassified_exit_veto(variant, status);
+                validate_platform_proofs(variant, &trace);
+                let index = trace
+                    .iter()
+                    .position(|entry| entry.kind == "exit-source-gate-retained")
+                    .unwrap();
+                let observation = trace[index].clone();
+                trace.insert(index + 2, observation.clone());
+                trace.insert(trace.len() - 1, observation);
+                normalize(&mut trace);
+                validate_platform_proofs(variant, &trace);
+                trace.retain(|entry| entry.kind != "exit-source-gate-retained");
+                normalize(&mut trace);
+                validate_platform_proofs(variant, &trace);
+            }
+        }
+    }
+    #[test]
+    fn unclassified_exit_veto_rejects_foreign_details_tuples_and_boundaries() {
+        for variant in ["l10-last-window", "l10-fixture-quit"] {
+            let baseline = with_unclassified_exit_veto(variant, true);
+            let index = baseline
+                .iter()
+                .position(|entry| entry.kind == "exit-source-gate-retained")
+                .unwrap();
+            for mutation in 0..12 {
+                let mut trace = baseline.clone();
+                match mutation {
+                    0 => {
+                        trace[index].detail =
+                            "unpermitted programmatic exit; not explicit Quit".into()
+                    }
+                    1 => trace[index].detail.push(' '),
+                    2 => trace[index].origin = "native-hook",
+                    3 => trace[index].origin = "fixture-failpoint",
+                    4 => trace[index].document = "c".repeat(32),
+                    5 => trace[index].document = "9".repeat(32),
+                    6 => trace[index].attempt = None,
+                    7 => trace[index].attempt = Some("8".repeat(32)),
+                    8 => trace[index].generation = "0".into(),
+                    9 => trace[index].generation = "2".into(),
+                    10 => {
+                        let observation = trace.remove(index);
+                        let accepted = trace
+                            .iter()
+                            .position(|entry| entry.kind == "accepted-fenced-generation")
+                            .unwrap();
+                        trace.insert(accepted, observation);
+                    }
+                    _ => {
+                        let observation = trace.remove(index);
+                        trace.push(observation);
+                    }
+                }
+                normalize(&mut trace);
+                assert!(
+                    validate_case(variant, &trace).is_err(),
+                    "{variant} mutation {mutation}"
+                );
+                assert!(
+                    case_proofs(variant, &trace).is_err(),
+                    "{variant} mutation {mutation}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn optional_exit_veto_never_substitutes_for_required_platform_proof() {
+        for variant in ["l10-last-window", "l10-fixture-quit"] {
+            let baseline = with_unclassified_exit_veto(variant, true);
+            for (index, entry) in baseline.iter().enumerate() {
+                if entry.kind == "exit-source-gate-retained" {
+                    continue;
+                }
+                let mut trace = baseline.clone();
+                trace.remove(index);
+                normalize(&mut trace);
+                assert!(
+                    validate_case(variant, &trace).is_err(),
+                    "{variant} missing {}",
+                    entry.kind
+                );
+                if entry.kind != "test-termination-permit" {
+                    trace.pop();
+                    assert!(
+                        case_proofs(variant, &trace).is_err(),
+                        "{variant} missing {}",
+                        entry.kind
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn platform_proofs_accept_optional_status_and_both_callback_orders() {
         for variant in ["l10-last-window", "l10-fixture-quit"] {
