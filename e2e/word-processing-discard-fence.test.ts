@@ -24,6 +24,7 @@ type Snapshot = {
 	confirmed: boolean;
 	prepared: boolean;
 	closed: boolean;
+	cleanupAtShutdown: boolean;
 	samePromise: boolean;
 	sameCapture: boolean;
 	synchronousCutoff: boolean;
@@ -275,6 +276,7 @@ test('metadata removal pins MainView mounts; actual session shutdown removes for
 	await click(page, 'Shutdown real session');
 	await expect.poll(async () => (await inspect(page)).closed).toBe(true);
 	const cleaned = await inspect(page);
+	expect(cleaned.cleanupAtShutdown).toBe(true);
 	for (const [index, view] of cleaned.views.entries()) {
 		expect(view.plugins).toBe(view.baselinePlugins);
 		expect(view.plugins).toBeLessThan(captured.views[index].plugins);

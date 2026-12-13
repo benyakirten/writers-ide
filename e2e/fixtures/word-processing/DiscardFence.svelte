@@ -26,6 +26,7 @@
 	let ready = $state(false);
 	let prepared = $state(false);
 	let closed = false;
+	let cleanupAtShutdown = false;
 	let summary = $state('');
 	let failure = $state('');
 	let session: BundledApplicationSession;
@@ -82,6 +83,7 @@
 			confirmed: workspaceDiscardFence.confirmed,
 			prepared,
 			closed,
+			cleanupAtShutdown,
 			samePromise,
 			sameCapture,
 			synchronousCutoff,
@@ -178,6 +180,13 @@
 	}
 	async function shutdown() {
 		await session.shutdown();
+		cleanupAtShutdown = entries().every(({ viewId, view }) => {
+			const baseline = baselinePlugins.get(viewId) ?? [];
+			return (
+				view.state.plugins.length === baseline.length &&
+				view.state.plugins.every((plugin, index) => plugin === baseline[index])
+			);
+		});
 		closed = true;
 		await tick();
 		inspect();

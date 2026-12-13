@@ -28,10 +28,16 @@ export class BundledApplicationSession {
 	#assembly: Assembly | null = null;
 	#startupError: string | null = null;
 	#shutdown: Promise<void> | null = null;
+	readonly #cleanups = new Set<Promise<void>>();
+	readonly #preparations = new WeakMap<EnablementClosePreparation, EnablementClosePreparation>();
+	#cleanupFailed = false;
+	#cleanupFailure: unknown;
+	#shutdownError: string | null = null;
+	#managementSubscription: { notify: () => void; release: () => void } | null = null;
 	readonly management: BundledPluginManagement;
 
 	constructor(options: SessionOptions = {}) {
-		const { catalog, entries } = createBundledCatalog();
+		const { catalog, entries } = createBundledCatalog((cleanup) => this.#ownCleanup(cleanup));
 		this.#source = new BundledSessionSource(catalog);
 		this.#coordinator = new EnablementCoreCoordinator({
 			source: this.#source,
@@ -47,7 +53,7 @@ export class BundledApplicationSession {
 		this.management = Object.freeze({
 			snapshot: () => this.#snapshot(),
 			subscribe: (listener: (snapshot: BundledManagementSnapshot) => void) =>
-				this.#coordinator.subscribe(() => listener(this.#snapshot())),
+				this.#subscribe(listener),
 			review: (request: EnablementRequest) => {
 				this.#assertAvailable();
 				return this.#coordinator.review(request);
@@ -67,7 +73,7 @@ export class BundledApplicationSession {
 	}
 
 	#assertAvailable(): void {
-		if (this.#startupError) {
+		if (this.#startupError || this.#cleanupFailed || this.#shutdownError !== null) {
 			throw new Error('Plugin session unavailable');
 		}
 	}
@@ -82,21 +88,117 @@ export class BundledApplicationSession {
 		if (this.#startupError) {
 			adapterErrors.push({ placementId: 'workspace', message: this.#startupError });
 		}
+		if (this.#shutdownError !== null) {
+			adapterErrors.push({ placementId: 'workspace', message: this.#shutdownError });
+		} else if (this.#cleanupFailed) {
+			adapterErrors.push({ placementId: 'workspace', message: message(this.#cleanupFailure) });
+		}
 		return Object.freeze({
 			...snapshot,
-			unavailable: snapshot.unavailable || this.#startupError !== null,
+			unavailable:
+				snapshot.unavailable ||
+				this.#startupError !== null ||
+				this.#cleanupFailed ||
+				this.#shutdownError !== null,
 			adapterErrors: Object.freeze(adapterErrors.map((error) => Object.freeze(error))),
 		});
 	}
 
 	prepareClose(): EnablementClosePreparation {
 		this.#assertAvailable();
-		return this.#coordinator.prepareClose();
+		const preparation = this.#coordinator.prepareClose();
+		const retained = this.#preparations.get(preparation);
+		if (retained) {
+			return retained;
+		}
+		const guarded = Object.freeze({
+			settled: preparation.settled,
+			resume: () => {
+				this.#assertAvailable();
+				preparation.resume();
+			},
+		});
+		this.#preparations.set(preparation, guarded);
+		return guarded;
+	}
+
+	#subscribe(listener: (snapshot: BundledManagementSnapshot) => void): () => void {
+		let stop = () => {};
+		const release = () => {
+			stop();
+			if (this.#managementSubscription?.notify === notify) {
+				this.#managementSubscription = null;
+			}
+		};
+		const notify = () => {
+			try {
+				listener(this.#snapshot());
+			} catch (error) {
+				release();
+				throw error;
+			}
+		};
+		stop = this.#coordinator.subscribe(notify);
+		if (!this.#shutdown) {
+			this.#managementSubscription = { notify, release };
+		}
+		return release;
+	}
+
+	#ownCleanup(cleanup: Promise<void>): void {
+		// Observe rejection immediately, including provider retirement before session shutdown.
+		const settled = cleanup.catch((error: unknown) => {
+			if (!this.#cleanupFailed) {
+				this.#cleanupFailed = true;
+				this.#cleanupFailure = error;
+				try {
+					this.#managementSubscription?.notify();
+				} catch {
+					// A throwing listener has released its subscription; cleanup stays owned.
+				}
+			}
+		});
+		this.#cleanups.add(settled);
+		void settled.then(() => this.#cleanups.delete(settled));
+	}
+
+	async #finishShutdown(hostShutdown: Promise<void>): Promise<void> {
+		let hostFailed = false;
+		let hostFailure: unknown;
+		try {
+			await hostShutdown;
+		} catch (error) {
+			hostFailed = true;
+			hostFailure = error;
+		}
+		// Host callbacks retire services synchronously. Keep earlier retirements owned as well.
+		while (this.#cleanups.size > 0) {
+			await Promise.all(this.#cleanups);
+		}
+		if (hostFailed && this.#cleanupFailed) {
+			throw new AggregateError(
+				[hostFailure, this.#cleanupFailure],
+				'Bundled session cleanup failed',
+			);
+		}
+		if (hostFailed) {
+			throw hostFailure;
+		}
+		if (this.#cleanupFailed) {
+			throw this.#cleanupFailure;
+		}
 	}
 
 	shutdown(): Promise<void> {
 		if (!this.#shutdown) {
-			this.#shutdown = this.#coordinator.shutdown().finally(() => this.#source.close());
+			this.#managementSubscription?.release();
+			const hostShutdown = this.#coordinator.shutdown();
+			this.#shutdown = this.#finishShutdown(hostShutdown)
+				.catch((error: unknown) => {
+					this.#shutdownError = message(error);
+					throw error;
+				})
+				.finally(() => this.#source.close());
 		}
 		return this.#shutdown;
 	}

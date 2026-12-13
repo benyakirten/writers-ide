@@ -21,7 +21,9 @@ type BundledRegistration = {
 	entry: string;
 	displayName: string;
 	description: string;
-	create: () => TrustedManifestEntry<SveltePresentation>['implementation'];
+	create: (
+		ownCleanup?: (cleanup: Promise<void>) => void,
+	) => TrustedManifestEntry<SveltePresentation>['implementation'];
 };
 
 // Entry keys select these trusted imports, never a URL or caller-supplied callback.
@@ -32,7 +34,7 @@ const registrations: readonly BundledRegistration[] = [
 		displayName: 'Editor integration',
 		description:
 			'Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.',
-		create: createWordProcessingFrontendEntry,
+		create: (ownCleanup) => createWordProcessingFrontendEntry(undefined, ownCleanup),
 	},
 	{
 		...consumer,
@@ -175,11 +177,10 @@ export function captureBundledCatalogStructure(input: unknown): PlanningCatalog 
 	return catalog;
 }
 
-function createStaticEntry({
-	packageId,
-	componentId,
-	entry,
-}: PlanningCatalog['components'][number]): TrustedManifestEntry<SveltePresentation> {
+function createStaticEntry(
+	{ packageId, componentId, entry }: PlanningCatalog['components'][number],
+	ownCleanup?: (cleanup: Promise<void>) => void,
+): TrustedManifestEntry<SveltePresentation> {
 	const registration = registrations.find(
 		(item) =>
 			item.packageId === packageId && item.componentId === componentId && item.entry === entry,
@@ -191,13 +192,15 @@ function createStaticEntry({
 		packageId,
 		componentId,
 		entry,
-		implementation: Object.freeze(registration.create()),
+		implementation: Object.freeze(registration.create(ownCleanup)),
 	});
 }
 
 /** Each owner retains this one capture for its entire session. */
-export function createBundledCatalog(): BundledCatalog {
+export function createBundledCatalog(
+	ownCleanup?: (cleanup: Promise<void>) => void,
+): BundledCatalog {
 	const catalog = captureBundledCatalogStructure(descriptor);
-	const entries = catalog.components.map(createStaticEntry);
+	const entries = catalog.components.map((component) => createStaticEntry(component, ownCleanup));
 	return Object.freeze({ catalog, entries: Object.freeze(entries) });
 }
