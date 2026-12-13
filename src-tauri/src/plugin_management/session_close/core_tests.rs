@@ -1,0 +1,732 @@
+use std::{cell::Cell, rc::Rc};
+
+use super::*;
+use crate::plugin_management::{CleanupAttemptId, CloseRequestId, FenceId, ServiceId};
+
+#[derive(Clone, Default)]
+struct TestClock(Rc<Cell<u64>>);
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> u64 {
+        self.0.get()
+    }
+}
+
+struct Driver {
+    core: Core<TestClock>,
+    workspace: NativeBinding,
+    owner: Owner,
+    clock: TestClock,
+}
+
+fn id(value: u64) -> String {
+    format!("{value:032x}")
+}
+
+fn generation(value: u64) -> Counter {
+    Counter::new(value).unwrap()
+}
+
+impl Driver {
+    fn new(platform: Platform) -> Self {
+        let owner = Owner {
+            service: ServiceId::parse(&id(1)).unwrap(),
+            document: DocumentId::parse(&id(2)).unwrap(),
+        };
+        let clock = TestClock::default();
+        let (core, workspace) = Core::new(clock.clone(), platform, owner.clone(), Counter::ZERO);
+        Self {
+            core,
+            workspace,
+            owner,
+            clock,
+        }
+    }
+
+    fn tag(&self, value: u64) -> CloseTag {
+        CloseTag {
+            owner: self.owner.clone(),
+            request: CloseRequestId::parse(&id(value)).unwrap(),
+            attempt: CleanupAttemptId::parse(&id(value)).unwrap(),
+            fence: FenceId::parse(&id(value)).unwrap(),
+            generation: self.core.state().generation,
+        }
+    }
+
+    fn workspace(&mut self, operation: WorkspaceOperation) -> Result<(Reply, Vec<Effect>)> {
+        let owner = (!matches!(operation, WorkspaceOperation::Attach)).then(|| self.owner.clone());
+        self.core.workspace(
+            &self.workspace,
+            &self.owner.document,
+            WorkspaceRequest { owner, operation },
+        )
+    }
+
+    fn start(&mut self) -> CloseTag {
+        let tag = self.tag(10);
+        assert_eq!(
+            self.core
+                .native_close(&self.workspace, tag.clone())
+                .unwrap()
+                .len(),
+            2
+        );
+        tag
+    }
+
+    fn accept(&mut self) -> CloseTag {
+        let tag = self.start();
+        let capture = WorkspaceOperation::Fenced {
+            tag: tag.clone(),
+            generation: tag.generation,
+        };
+        assert!(self.workspace(capture).unwrap().1.is_empty());
+        let (_, effects) = self
+            .workspace(WorkspaceOperation::Accept { tag: tag.clone() })
+            .unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [
+                Effect {
+                    action: NativeAction::Lifecycle(ModelEffect::Hide { .. }),
+                    ..
+                },
+                Effect {
+                    action: NativeAction::Lifecycle(ModelEffect::CleanupHost { .. }),
+                    ..
+                }
+            ]
+        ));
+        tag
+    }
+
+    fn present(&mut self) -> (NativeBinding, Presentation) {
+        self.clock.0.set(5000);
+        let mut effects = self.core.tick();
+        assert_eq!(effects.len(), 1);
+        let action = self.core.dispatch(effects.pop().unwrap()).unwrap();
+        let NativeAction::ShowStatus {
+            presentation,
+            binding: None,
+            ..
+        } = action
+        else {
+            panic!("expected first status presentation: {action:?}");
+        };
+        let document = DocumentId::parse(&id(3)).unwrap();
+        let binding = self.core.register_status(&presentation, document).unwrap();
+        (binding, presentation)
+    }
+
+    fn status(
+        &mut self,
+        binding: &NativeBinding,
+        operation: StatusOperation,
+        token: Option<ForceToken>,
+    ) -> Result<(Reply, Vec<Effect>)> {
+        let document =
+            (!matches!(operation, StatusOperation::Connect)).then(|| binding.document().clone());
+        self.core.status(
+            binding,
+            binding.document(),
+            StatusRequest {
+                document,
+                operation,
+            },
+            token,
+        )
+    }
+
+    fn destroyed(&mut self) -> Result<Vec<Effect>> {
+        self.core.native_evidence(
+            &self.workspace,
+            NativeEvidence::Destroyed {
+                owner: self.owner.clone(),
+            },
+        )
+    }
+}
+
+#[test]
+fn registration_checks_role_and_actual_lifetime_even_with_identical_document() {
+    let mut driver = Driver::new(Platform::MacOs);
+    let foreign = Driver::new(Platform::MacOs);
+    assert_eq!(foreign.workspace.document(), driver.workspace.document());
+    let request = WorkspaceRequest {
+        owner: None,
+        operation: WorkspaceOperation::Attach,
+    };
+    assert!(matches!(
+        driver
+            .core
+            .workspace(&foreign.workspace, &driver.owner.document, request.clone()),
+        Err(ProtocolError::Unavailable)
+    ));
+    let first = driver.workspace(WorkspaceOperation::Attach).unwrap().0;
+    assert_eq!(
+        first,
+        driver.workspace(WorkspaceOperation::Attach).unwrap().0
+    );
+    driver.accept();
+    let (status, _) = driver.present();
+    assert!(matches!(
+        driver
+            .core
+            .workspace(&status, &driver.owner.document, request),
+        Err(ProtocolError::Unavailable)
+    ));
+    let connect = StatusRequest {
+        document: None,
+        operation: StatusOperation::Connect,
+    };
+    assert!(matches!(
+        driver
+            .core
+            .status(&driver.workspace, status.document(), connect, None),
+        Err(ProtocolError::Unavailable)
+    ));
+    assert!(matches!(
+        driver
+            .status(&status, StatusOperation::Connect, None)
+            .unwrap()
+            .0,
+        Reply::Connected { .. }
+    ));
+    driver.core.revoke_status(&status).unwrap();
+    assert!(matches!(
+        driver.status(&status, StatusOperation::Connect, None),
+        Err(ProtocolError::Unavailable)
+    ));
+}
+
+#[test]
+fn fenced_sync_is_exact_and_read_recovers_lost_acceptance_without_replaying_effects() {
+    let mut driver = Driver::new(Platform::MacOs);
+    let tag = driver.start();
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::Accept { tag: tag.clone() }),
+        Err(ProtocolError::Unavailable)
+    ));
+    let capture = WorkspaceOperation::Fenced {
+        tag: tag.clone(),
+        generation: generation(4),
+    };
+    let (first, effects) = driver.workspace(capture.clone()).unwrap();
+    assert!(effects.is_empty());
+    assert_eq!(first, driver.workspace(capture).unwrap().0);
+    let state = driver.core.state();
+    assert!(state.fenced);
+    let current = state.close.unwrap().tag;
+    assert_eq!(current.generation, generation(4));
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::Fenced {
+            tag: current.clone(),
+            generation: generation(5)
+        }),
+        Err(ProtocolError::Stale)
+    ));
+    assert_eq!(driver.core.state().generation, generation(4));
+    assert_eq!(driver.core.state().close.unwrap().tag, current);
+
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::Fenced {
+            tag: current.clone(),
+            generation: generation(3)
+        }),
+        Err(ProtocolError::Stale)
+    ));
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::Cancel {
+            tag: current.clone()
+        }),
+        Err(ProtocolError::Busy)
+    ));
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::Accept { tag }),
+        Err(ProtocolError::Stale)
+    ));
+    let accept = WorkspaceOperation::Accept { tag: current };
+    assert_eq!(driver.workspace(accept.clone()).unwrap().1.len(), 2);
+    assert!(driver.workspace(accept).unwrap().1.is_empty());
+    let (reply, effects) = driver.workspace(WorkspaceOperation::Read).unwrap();
+    assert!(effects.is_empty());
+    assert_eq!(reply, Reply::State(driver.core.state()));
+    assert_eq!(
+        driver.core.state().close.unwrap().outcome,
+        CloseOutcome::Accepted
+    );
+}
+
+#[test]
+fn resume_requires_exact_cancel_release_and_current_observation() {
+    let mut driver = Driver::new(Platform::MacOs);
+    let tag = driver.start();
+    driver
+        .workspace(WorkspaceOperation::Cancel { tag: tag.clone() })
+        .unwrap();
+    assert_eq!(driver.core.state().release, Some(tag.clone()));
+    assert!(!driver.core.state().managed_starts_allowed);
+    let mut wrong = tag.clone();
+    wrong.generation = generation(1);
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::ResumeReady {
+            tag: wrong,
+            generation: generation(10)
+        }),
+        Err(ProtocolError::Stale)
+    ));
+    assert_eq!(driver.core.state().generation, Counter::ZERO);
+    for value in [2, 2, 3] {
+        driver
+            .workspace(WorkspaceOperation::ResumeReady {
+                tag: tag.clone(),
+                generation: generation(value),
+            })
+            .unwrap();
+    }
+    assert_eq!(driver.core.state().generation, generation(3));
+    assert!(driver.core.state().managed_starts_allowed);
+    let newer = driver.tag(11);
+    driver
+        .core
+        .native_close(&driver.workspace, newer.clone())
+        .unwrap();
+    assert!(driver.core.state().release.is_none());
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::ResumeReady {
+            tag,
+            generation: generation(4)
+        }),
+        Err(ProtocolError::Stale)
+    ));
+    driver
+        .workspace(WorkspaceOperation::Cancel { tag: newer.clone() })
+        .unwrap();
+    driver
+        .core
+        .native_evidence(
+            &driver.workspace,
+            NativeEvidence::RegistryInvalidated {
+                owner: driver.owner.clone(),
+                generation: generation(3),
+            },
+        )
+        .unwrap();
+    assert!(driver.core.state().release.is_none());
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::ResumeReady {
+            tag: newer,
+            generation: generation(4)
+        }),
+        Err(ProtocolError::Stale)
+    ));
+    assert_eq!(driver.core.state().generation, generation(3));
+    assert!(!driver.core.state().managed_starts_allowed);
+}
+
+#[test]
+fn host_completion_failure_is_monotonic_and_does_not_reissue_status() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let failed = WorkspaceOperation::HostComplete {
+        tag: tag.clone(),
+        success: false,
+    };
+    assert!(matches!(
+        driver.workspace(failed.clone()).unwrap().1.as_slice(),
+        [Effect {
+            action: NativeAction::ShowStatus { .. },
+            ..
+        }]
+    ));
+    assert!(driver.workspace(failed).unwrap().1.is_empty());
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::HostComplete { tag, success: true }),
+        Err(ProtocolError::Stale)
+    ));
+    let close = driver.core.state().close.unwrap();
+    assert_eq!(close.host, Barrier::Failed);
+    assert_eq!(close.drain, Barrier::NotRequested);
+    assert_eq!(close.phase, Phase::CleanupFailed);
+}
+
+#[test]
+fn graceful_terminal_effect_waits_for_exact_status_destruction_even_after_failed_request() {
+    for platform in [Platform::MacOs, Platform::Linux] {
+        let mut driver = Driver::new(platform);
+        let tag = driver.accept();
+        let (status, presentation) = driver.present();
+        driver
+            .core
+            .status_presented(&presentation, &status, true)
+            .unwrap();
+        let effects = driver
+            .core
+            .native_close(&driver.workspace, tag.clone())
+            .unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect {
+                action: NativeAction::ShowStatus {
+                    binding: Some(_),
+                    ..
+                },
+                ..
+            }]
+        ));
+        assert!(matches!(
+            driver.core.status_presented(&presentation, &status, false),
+            Err(ProtocolError::Stale)
+        ));
+        assert!(driver.core.tick().is_empty());
+        let complete = WorkspaceOperation::HostComplete {
+            tag: tag.clone(),
+            success: true,
+        };
+        assert!(matches!(
+            driver.workspace(complete.clone()).unwrap().1.as_slice(),
+            [Effect {
+                action: NativeAction::Lifecycle(ModelEffect::DrainNative { .. }),
+                ..
+            }]
+        ));
+        assert!(driver.workspace(complete).unwrap().1.is_empty());
+        assert!(matches!(
+            driver
+                .core
+                .complete(ModelCompletion::NativeDrain {
+                    tag: tag.clone(),
+                    success: true
+                })
+                .unwrap()
+                .as_slice(),
+            [Effect {
+                action: NativeAction::Lifecycle(ModelEffect::Destroy { .. }),
+                ..
+            }]
+        ));
+        driver
+            .core
+            .complete(ModelCompletion::DestroyRequested {
+                tag: tag.clone(),
+                success: true,
+            })
+            .unwrap();
+        assert!(!driver.core.state().close.unwrap().destroyed);
+        assert!(matches!(
+            driver.destroyed().unwrap().as_slice(),
+            [Effect {
+                action: NativeAction::DestroyStatus { .. },
+                ..
+            }]
+        ));
+        assert!(driver.core.state().native_finalization_pending);
+        assert_eq!(driver.core.state().close.unwrap().phase, Phase::Finalizing);
+        let permit = ExitPermit {
+            tag,
+            unfinished_cleanup: false,
+        };
+        assert!(!driver.core.consume_exit_permit(&permit));
+        let imposter = NativeBinding::issue(status.document().clone());
+        assert!(matches!(
+            driver.core.status_destroyed(&imposter),
+            Err(ProtocolError::Stale)
+        ));
+        assert!(matches!(
+            driver.status(&status, StatusOperation::Connect, None),
+            Err(ProtocolError::Unavailable)
+        ));
+        driver
+            .core
+            .status_destroy_requested(&status, false)
+            .unwrap();
+        assert!(driver.core.state().native_finalization_pending);
+        let mut effects = driver.core.status_destroyed(&status).unwrap();
+        assert!(!driver.core.consume_exit_permit(&permit));
+        assert_eq!(effects.len(), 1);
+        match driver.core.dispatch(effects.pop().unwrap()).unwrap() {
+            NativeAction::Lifecycle(ModelEffect::EnterIdle { .. }) => {
+                assert_eq!(platform, Platform::MacOs)
+            }
+            NativeAction::Lifecycle(ModelEffect::Exit { permit: issued }) => {
+                assert_eq!(platform, Platform::Linux);
+                assert_eq!(issued, permit);
+                assert!(driver.core.consume_exit_permit(&issued));
+                assert!(!driver.core.consume_exit_permit(&issued));
+            }
+            _ => panic!("unexpected terminal action"),
+        }
+        assert!(!driver.core.state().native_finalization_pending);
+        assert!(driver.core.status_destroyed(&status).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn force_expiry_and_confirmation_use_native_warning_and_leave_workspace_unfinished() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let (status, _) = driver.present();
+    let prepare = StatusOperation::PrepareForce { tag: tag.clone() };
+    let token = ForceToken::parse(&id(4)).unwrap();
+    let (Reply::ForceWarning(first), _) = driver
+        .status(&status, prepare.clone(), Some(token.clone()))
+        .unwrap()
+    else {
+        panic!("missing warning");
+    };
+    let confirm_first = StatusOperation::ConfirmForce {
+        tag: tag.clone(),
+        token: token.clone(),
+        warning_version: first.version,
+    };
+    driver.clock.0.set(first.expires_at_ms);
+    assert!(matches!(
+        driver.status(&status, confirm_first.clone(), None),
+        Err(ProtocolError::Expired)
+    ));
+    let (Reply::ForceWarning(second), _) = driver
+        .status(&status, prepare, Some(token.clone()))
+        .unwrap()
+    else {
+        panic!("missing warning");
+    };
+    assert!(matches!(
+        driver.status(&status, confirm_first, None),
+        Err(ProtocolError::Stale)
+    ));
+    let confirm = StatusOperation::ConfirmForce {
+        tag: tag.clone(),
+        token,
+        warning_version: second.version,
+    };
+    let (_, effects) = driver.status(&status, confirm, None).unwrap();
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect {
+            action: NativeAction::DestroyStatus { .. },
+            ..
+        }]
+    ));
+    let close = driver.core.state().close.unwrap();
+    assert!(close.unfinished_termination);
+    assert!(!close.destroyed);
+    assert_eq!(close.host, Barrier::Pending);
+    let permit = ExitPermit {
+        tag,
+        unfinished_cleanup: true,
+    };
+    assert!(!driver.core.consume_exit_permit(&permit));
+    let mut effects = driver.core.status_destroyed(&status).unwrap();
+    assert!(!driver.core.consume_exit_permit(&permit));
+    assert_eq!(effects.len(), 1);
+    let action = driver.core.dispatch(effects.pop().unwrap()).unwrap();
+    assert!(
+        matches!(action, NativeAction::Lifecycle(ModelEffect::Exit { permit: issued }) if issued == permit)
+    );
+    assert!(driver.core.consume_exit_permit(&permit));
+}
+
+#[test]
+fn uncertain_status_creation_falls_back_without_erasing_retirement_obligation() {
+    let mut driver = Driver::new(Platform::MacOs);
+    let tag = driver.accept();
+    let (status, presentation) = driver.present();
+    assert!(
+        matches!(driver.core.status_presented(&presentation, &status, false).unwrap().as_slice(), [Effect { action: NativeAction::ShowReadOnlyFallback { tag: captured }, .. }] if captured == &tag)
+    );
+    assert!(matches!(
+        driver.status(&status, StatusOperation::Connect, None),
+        Err(ProtocolError::Unavailable)
+    ));
+    assert!(driver
+        .core
+        .native_close(&driver.workspace, tag.clone())
+        .unwrap()
+        .is_empty());
+    driver
+        .workspace(WorkspaceOperation::HostComplete {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap();
+    driver
+        .core
+        .complete(ModelCompletion::NativeDrain { tag, success: true })
+        .unwrap();
+    assert!(matches!(
+        driver.destroyed().unwrap().as_slice(),
+        [Effect {
+            action: NativeAction::DestroyStatus { .. },
+            ..
+        }]
+    ));
+    assert!(driver.core.state().native_finalization_pending);
+}
+
+#[test]
+fn queued_effects_lose_authority_as_evidence_arrives() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let (status, shown) = driver.present();
+    driver.core.status_presented(&shown, &status, true).unwrap();
+    let show = driver
+        .core
+        .native_close(&driver.workspace, tag.clone())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(driver.core.effect_is_current(&show));
+    let operation = WorkspaceOperation::HostComplete {
+        tag: tag.clone(),
+        success: true,
+    };
+    let drain = driver.workspace(operation).unwrap().1.pop().unwrap();
+    assert!(driver.core.effect_is_current(&drain));
+    let completion = ModelCompletion::NativeDrain { tag, success: true };
+    let destroy = driver
+        .core
+        .complete(completion.clone())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(driver.core.effect_is_current(&destroy));
+    assert!(!driver.core.effect_is_current(&drain));
+    assert!(driver.core.complete(completion).unwrap().is_empty());
+    let retire = driver.destroyed().unwrap().pop().unwrap();
+    assert!(driver.core.effect_is_current(&retire));
+    assert!(!driver.core.effect_is_current(&destroy));
+    assert!(!driver.core.effect_is_current(&show));
+    let terminal = driver
+        .core
+        .status_destroyed(&status)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(matches!(
+        driver.core.dispatch(retire),
+        Err(ProtocolError::Stale)
+    ));
+    assert!(matches!(
+        driver.core.dispatch(destroy),
+        Err(ProtocolError::Stale)
+    ));
+    assert!(matches!(
+        driver.core.dispatch(show),
+        Err(ProtocolError::Stale)
+    ));
+    let action = driver.core.dispatch(terminal).unwrap();
+    let NativeAction::Lifecycle(ModelEffect::Exit { permit }) = &action else {
+        panic!("expected exact exit permit");
+    };
+    assert!(driver.core.consume_exit_permit(permit));
+    assert!(!driver.core.consume_exit_permit(permit));
+}
+
+#[test]
+fn native_evidence_checks_current_observation_not_cancelled_tag_generation() {
+    let mut driver = Driver::new(Platform::MacOs);
+    let tag = driver.start();
+    driver
+        .workspace(WorkspaceOperation::Cancel { tag: tag.clone() })
+        .unwrap();
+    driver
+        .workspace(WorkspaceOperation::ResumeReady {
+            tag: tag.clone(),
+            generation: generation(2),
+        })
+        .unwrap();
+    for value in [0, 3] {
+        let evidence = NativeEvidence::DocumentUncertain {
+            owner: driver.owner.clone(),
+            generation: generation(value),
+        };
+        assert!(matches!(
+            driver.core.native_evidence(&driver.workspace, evidence),
+            Err(ProtocolError::Stale)
+        ));
+        assert!(driver.core.state().managed_starts_allowed);
+        assert_eq!(driver.core.state().release.as_ref(), Some(&tag));
+    }
+    let evidence = NativeEvidence::DocumentUncertain {
+        owner: driver.owner.clone(),
+        generation: generation(2),
+    };
+    driver
+        .core
+        .native_evidence(&driver.workspace, evidence)
+        .unwrap();
+    assert!(!driver.core.state().managed_starts_allowed);
+    assert!(driver.core.state().release.is_none());
+    assert!(matches!(
+        driver.workspace(WorkspaceOperation::ResumeReady {
+            tag,
+            generation: generation(2)
+        }),
+        Err(ProtocolError::Unavailable)
+    ));
+}
+
+#[test]
+fn status_preflight_failure_falls_back_without_inventing_a_destruction_obligation() {
+    let mut driver = Driver::new(Platform::MacOs);
+    let tag = driver.accept();
+    driver.clock.0.set(5000);
+    let effect = driver.core.tick().pop().unwrap();
+    let NativeAction::ShowStatus {
+        presentation,
+        binding: None,
+        ..
+    } = driver.core.dispatch(effect).unwrap()
+    else {
+        panic!("expected unregistered status presentation");
+    };
+    let effect = driver
+        .core
+        .status_not_created(&presentation)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(matches!(
+        driver.core.dispatch(effect),
+        Ok(NativeAction::ShowReadOnlyFallback { .. })
+    ));
+    assert!(matches!(
+        driver.core.status_not_created(&presentation),
+        Err(ProtocolError::Stale)
+    ));
+    assert!(driver.core.tick().is_empty());
+    driver
+        .workspace(WorkspaceOperation::HostComplete {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap();
+    driver
+        .core
+        .complete(ModelCompletion::NativeDrain { tag, success: true })
+        .unwrap();
+    let effect = driver.destroyed().unwrap().pop().unwrap();
+    assert!(matches!(
+        driver.core.dispatch(effect),
+        Ok(NativeAction::Lifecycle(ModelEffect::EnterIdle { .. }))
+    ));
+    assert!(!driver.core.state().native_finalization_pending);
+}
+
+#[test]
+fn dispatch_refuses_effect_from_another_core_with_identical_wire_ids() {
+    let mut source = Driver::new(Platform::MacOs);
+    let mut destination = Driver::new(Platform::MacOs);
+    let tag = source.tag(10);
+    let effect = source
+        .core
+        .native_close(&source.workspace, tag.clone())
+        .unwrap()
+        .pop()
+        .unwrap();
+    destination.start();
+    assert!(matches!(
+        destination.core.dispatch(effect),
+        Err(ProtocolError::Stale)
+    ));
+}
