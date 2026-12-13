@@ -440,7 +440,211 @@ This contract adds `replacement-attached`, `replacement-ready` and `replacement-
 
 The owner approved the exact six-case bootstrap, effect, status-retirement and evidence contract and its portable implementation. All six separately approved local macOS exact-selector runs passed. These approvals do not authorize production integration, new OS privileges, real plugin cleanup, further execution or a full-matrix claim.
 
+## Proposed remaining Quit-race slice
+
+**Five-case scope and both recommended design directions approved. The exact contract below is proposed; implementation and desktop execution are not approved.** The recommendation is to cover the five remaining L09 variants using the replacement foundation. The catalog remains unchanged at 19 implemented and 28 unimplemented cases. These tests would use existing exact IDs and preserve the original ten-case smoke selection.
+
+Quit can arrive before a replacement is created, while creation or admission is pending, or while Show has started but its completion has not reached the model. The required response depends on whether the replacement could have become visible. A never-shown inert candidate can be destroyed through native ownership rules. A shown document needs its own visible loss decision. An unresolved Show cannot be treated as either outcome by assumption.
+
+### Recommended five cases
+
+| Variant              | Native test boundary and expected result                                                                                                                                                                                                         | Existing disposition |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
+| `l09-during-create`  | Hold delivery of actual hidden-build completion, then inject Quit while the model is Creating. Deliver the real success. Quit must prevent admission, showing and starts; retain the candidate until requested destruction is actually observed. | Graceful             |
+| `l09-before-admit`   | Hold the pending admission effect before it runs. Quit must abort the hidden candidate without granting admission or starts. Actual candidate and status destruction must precede exit.                                                          | Graceful             |
+| `l09-before-show`    | Hold an admitted candidate before Show dispatch. Quit must abort without calling native Show or granting frontend starts. This needs the model distinction discussed below.                                                                      | Graceful             |
+| `l09-show-success`   | Perform real Show, hold its completion delivery and inject Quit. Deliver the observed success. The now-visible replacement needs a fresh native close tag, fence and visible loss decision; predecessor consent cannot dispose it.               | Graceful             |
+| `l09-show-uncertain` | Perform real Show and inject Quit while its completion is pending, then withhold completion delivery. Retain the unresolved replacement and block starts, destruction under old consent and another replacement.                                 | Expected-incomplete  |
+
+The gates exercise controlled delivery boundaries. The during-create case does not claim that an OS Quit callback ran inside Tauri's builder. The Show cases do not claim a callback ran inside the native Show API. A successful Show with withheld completion is uncertainty at the model boundary, not proof that the native API returned an uncertain error. All stimuli remain native-owned fixture injections, not actual application-menu or Dock Quit evidence.
+
+### Decision 1: distinguish pending Show from started Show
+
+The current shared model moves a replacement to `Showing` and sets `may_have_writing:true` when admission succeeds. It then returns `Effect::ShowReplacement`. The driver calls the native Show API afterward. `native_quit()` deliberately waits for an outcome in `Showing` because a real Show may already have exposed a document.
+
+This protects in-flight Show, but it cannot distinguish a queued, undispatched Show effect. Merely discarding that effect leaves the model waiting. Reporting Show failure would retain uncertainty rather than produce the catalog's required graceful result. Destroying the candidate behind the model would be unexpected destruction, not an approved abort. Moving the gate before admission completion would duplicate a different boundary rather than cover the requested case.
+
+**Approved direction:** add an explicit native-only Show-dispatch transition to the shared internal model. Successful admission would leave a replacement ready to show. The driver would enter the started-Show state only immediately before dispatching the native call, after rechecking the exact tag and current intent. Quit before that transition could issue ordinary replacement destruction. Quit after that transition would keep today's conservative wait-for-outcome behavior. No frontend message could report that native Show started.
+
+This is an approved direction for an internal, production-compiled model change, not merely a new fixture script. It changes no public plugin SDK, production startup wiring or native permissions. Existing driver call sites and lifecycle tests would need updates. The original 19 fixture cases must preserve their observable behavior and proof requirements.
+
+The planned `l09-before-show` assertion `unshown-replacement-not-admitted` is inconsistent with this boundary: admission has already succeeded. The recommendation includes renaming it to `unshown-replacement-not-started`. The case must prove no Show dispatch and no frontend start grant, not pretend that admission never happened.
+
+The owner chose the explicit native model transition so all five boundaries can be tested honestly. Do not silently move the gate, change the expected result to incomplete or add an adapter bypass to claim coverage.
+
+### Decision 2: fresh consent without granting initialization
+
+In the Show-success race, the model makes the replacement current but keeps starts disabled because Quit won. It emits `RequestCloseForShownReplacement`. The current fixture's bootstrap contract has a normal initialization grant, but no explicit consent-only phase for a shown replacement that cannot receive that grant. Sending its normal `replacement-start` would grant the wrong phase just to display a decision.
+
+**Approved direction:** add a distinct consent-only visible phase for this automatic fixture case. The replacement stays empty and editing-disabled at its initial generation. Native code obtains a fresh close request, attempt and fence for that exact visible document. The page can present and acknowledge this decision without receiving permission to initialize generated content, edit or start plugins. The old status window must be retired before any status for the new decision can be created. Only the new document's exact accepted fence can permit its disposal.
+
+The automatic test may accept disposal of the empty fixture document. It must still prove actual visibility, a fresh decision and independent cleanup/destruction. It does not test manuscript saving or preservation of new writing. A cancellation or missing acknowledgement cannot be treated as successful Quit or permission to reuse predecessor acceptance. The exact messages and cancellation handling require contract review before implementation.
+
+For the uncertain-Show case, withhold the model completion and grant neither normal initialization nor a consent-only decision by assumption. The native window may be visible, but ownership and the missing Show result remain retained. Its existing expected-incomplete test disposition ends the laboratory case without certifying graceful cleanup or production Force.
+
+### Unchanged limits and next contract checkpoint
+
+Keep generated-only data, no registry or real plugin host, no Force controls, at most one live or reserved workspace and one status window, and one replacement per case. Preserve the existing report/output budgets and the single 120-second armed case deadline. Do not reset that deadline for another stage or new decision. All five catalog variants are automatic; no new desktop interaction or privilege is requested by this plan.
+
+The proposed contract below specifies the native transition, replacement-stage states, consent-only messages, gate positions, permitted status operations and independently checked proof records for approval before implementation. Require portable tests for stale effects, Quit before/after Show dispatch, native visibility versus missing model completion, fresh zero-generation consent, missing/cancelled consent and both callback orderings around destruction. Original-case regressions remain required. Desktop execution is a separate checkpoint after those checks.
+
+The owner approved the five-case scope and both recommended design directions. Exact message and transition contracts still need approval. Implementation, production integration, desktop execution and expansion beyond those five cases are not authorized by that direction approval.
+
+### Proposed exact Quit-race contract
+
+**Proposed for owner approval, not implemented.** The shared internal model gains one native-only transition. The fixture gains a consent-only event and acknowledgement for `l09-show-success`. The existing two Tauri command entry points, request envelope, report root and trace field sets remain unchanged. Original-case proofs stay strict. The five selected catalog rows remain unimplemented until contract approval and implementation.
+
+#### Native Show-dispatch method and states
+
+Add `ReplacementStage::ReadyToShow`. A successful `Completion::Admitted` enters that stage with `may_have_writing:false`, and still returns the existing `Effect::ShowReplacement`. That effect is a pending instruction, not evidence that the native API ran.
+
+The proposed method belongs to the private `Lifecycle` model. The trusted native driver obtains the exact `ReplacementTag` from the effect and calls this method immediately before the real window API:
+
+```rust
+pub(crate) fn begin_show(&mut self, tag: &ReplacementTag) -> Result<()>;
+```
+
+`Result` uses the existing internal `ProtocolError` type. The method requires the exact current tag in `ReadyToShow`, a retained Reopen intent and no accepted Quit. It changes the stage to `Showing`, sets `may_have_writing:true`, clears any retained Force warning before exposure and returns success without effects. The existing warning invalidation on admission remains; a warning created during the intervening ready-to-show phase cannot survive dispatch. A wrong, stale, invalidated or repeated tag returns `Stale`; an otherwise inconsistent intent returns `Unavailable`. Refusal changes no state and grants no fallback permission. The method is not serialized and has no frontend operation.
+
+| Model event                                 | Required result                                                                                                                         |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Quit while `ReadyToShow`                    | Clear Reopen, enter the normal replacement-destruction path, and issue `DestroyReplacement`. Do not wait for a Show that never started. |
+| `begin_show` succeeds                       | Enter conservative `Showing`. Do not grant starts or change the current workspace yet.                                                  |
+| Quit while `Showing`                        | Retain the replacement and wait for its actual completion, as today.                                                                    |
+| `Completion::Shown` before `begin_show`     | Reject as stale, including a fabricated failure result.                                                                                 |
+| Successful Shown after Quit                 | Make that exact document current with starts disabled and issue `RequestCloseForShownReplacement`.                                      |
+| Failed Shown or invalidation after dispatch | Retain uncertainty and ownership. No old acceptance may destroy a potentially visible document.                                         |
+
+The driver first verifies that the candidate is still registered, hidden and at the exact ready-to-show stage. It then calls `begin_show` and dispatches native Show in the same serialized turn, without a frontend wait or asynchronous yield between them. A Quit processed before the method aborts normally. An intent arriving after that boundary is conservatively handled as a started Show. This is an ordering rule, not a claim that CPU execution and operating-system callbacks are simultaneous.
+
+All actual Show callers and model tests must use this method, including the six implemented replacement cases. Their existing trace shapes and observable behavior stay unchanged. The new five cases additionally record the dispatch boundary below. No adapter may call `Completion::Shown` instead of the method, change the model stage directly or claim a native API call it did not make.
+
+#### Closed consent-only event and acknowledgement
+
+The five new variants use the existing replacement five-key native configuration and its bootstrap enum. No new configuration field or frontend-selected mode is added. The other 19 variants keep their current configuration and wire shapes.
+
+Only `l09-show-success` can receive the following native event. It uses the ordinary exact four-field event envelope:
+
+```ts
+type ReplacementConsentEvent = {
+	kind: 'replacement-consent';
+	document: string;
+	attempt: string;
+	generation: '0';
+};
+```
+
+The document is the now-current visible replacement. Attempt is its fresh non-null native-issued close attempt, not the predecessor's or the bootstrap's null attempt. The native request/fence identities remain in the native close tag; JSON does not choose them.
+
+The replacement is still empty, editing-disabled and without normal initialization permission. On this event it retains the exact decision tuple. If its earlier `replacement-ready` reply is pending, it waits for that successful reply before presenting or acknowledging the decision. Missing, duplicate, premature, foreign, stale or nonzero-generation events fail. A `replacement-start` grant is forbidden in this case.
+
+After verifying that the document is empty, the frontend acknowledges through the existing workspace command. The request envelope remains exactly `{document, generation, attempt, operation}`. Generation is `"0"` and attempt is the new decision attempt. Its closed operation is:
+
+```ts
+type ReplacementConsentObserved = {
+	kind: 'replacement-consent-observed';
+	hash: string;
+	sentinel: 'empty-replacement-document';
+};
+```
+
+Hash is the lowercase SHA-256 of the empty document. Native code independently requires `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. No text, path or initialization request is sent. Unknown or duplicate fields reject. Native code validates the actual current caller, exact close tag, visible window, consent-only phase and zero generation before accepting this one-shot report. It returns the ordinary `replacement-consent-observed` reply with that tuple. The acknowledgement neither mutates the document nor calls `document_changed` or `FreshCapture`.
+
+Only after the acknowledgement succeeds may the automatic fixture send the existing `{kind:"accept", fenced:true}` operation. Existing accepted/cancelled replies retain their shapes. In the unaccepted consent-only phase, native code permits only the new acknowledgement and exact Accept/Cancel controls. Changed, normal Ready, Close, another replacement-ready, normal initialization and cleanup-completion reports are refused. No ordinary provider or editor work is granted.
+
+#### Successful-Show decision and cleanup sequence
+
+1. Complete and release the predecessor as in the replacement foundation. Reserve/build the candidate hidden, deliver Created, receive inert readiness, admit it and enter `ReadyToShow`.
+2. Enter Show through `begin_show`, call real Show and observe visibility. Hold `Completion::Shown` delivery. Inject one native-only fixture Quit while the model remains `Showing`; it must retain ownership without issuing destruction.
+3. For `l09-show-success`, deliver the observed Shown success. Require the model's current owner to become the replacement, starts to remain false and the exact `RequestCloseForShownReplacement` effect to be returned.
+4. Retire the predecessor's read-only status and await its actual destruction. Split native adoption of the current child from the existing normal initialization grant. Adopt its native handle/channel and preserve all predecessor evidence, but send no `replacement-start` and initialize no text.
+5. Native code creates a fresh child `CloseTag` at generation zero and calls `native_quit(Some(tag))`. Check native visibility again. Record its full `workspace-close-bound` and visible decision, then deliver `replacement-consent` for the resulting decision effect. This is a new native-issued decision, not replay of the predecessor's acceptance.
+6. Receive and validate the empty-document acknowledgement, then exact fenced acceptance. Hide the new document only after that acceptance. Dispatch the existing consumer/provider cleanup callbacks for its new tuple, then separately await the native sentinel and exact native destruction.
+7. Retire any new child status using the current late-Ready-safe path. Consume the exact child-bound model exit permit once, then use the existing atomic terminal report and programmatic exit path. The original case deadline covers every step.
+
+The child close in this case originates from `RequestCloseForShownReplacement`, not a new observed native close-control callback. Do not manufacture a child `close-veto` record. Native validators instead require the exact model effect, fresh close binding, checked visibility and consent sequence. The predecessor still needs its existing real close-veto proof.
+
+This is the only new graceful branch allowed to omit the child's normal generation-one Changed/Ready initialization records. It must substitute the complete zero-generation consent proof, not skip frontend evidence because the page is empty. The child's consumer/provider, native-sentinel and actual-destruction barriers remain mandatory.
+
+#### Cancellation, refusal and missing evidence
+
+The consent phase does not grant editing. The local close-decision fence and the bootstrap editing restriction remain separate. Acceptance closes the decision fence before invoking native code and never unlocks it merely because a reply is lost or rejected.
+
+Cancel uses the existing operation with the new tuple. Native code calls the ordinary shared-model cancellation path and returns `cancelled` without hiding or destroying the child. The page clears the local decision but remains visible, empty and bootstrap-disabled. Do not fabricate `FreshCapture`, grant `replacement-start`, retry Quit or use predecessor acceptance to finish. The native owner and starts-paused condition remain retained.
+
+Cancellation stops the automatic expected-success script. It cannot PASS `l09-show-success` or be relabelled as the expected-incomplete Show variant. The existing laboratory watchdog may later classify the run failed and contain its process tree. That containment is not production Force or consent-based document disposal. Portable cancellation regressions check the preserved document, held owner and absence of starts/destruction before containment. This defines the disposable fixture's unexpected-cancellation outcome, not the future production resume UI.
+
+A missing acknowledgement, rejected Ready reply, unknown visibility or wrong binding also blocks acceptance, cleanup and a passing result. A lost acceptance reply retains the fence and native processing ownership; it never enables an automatic retry or editing. Ordinary cleanup events can proceed only for the exact accepted child tuple. No new native Force operation or recovery shortcut is introduced.
+
+#### Fixed gates and abort behavior
+
+Reuse the foundation's predecessor frontend-completion gate, fixed three Reopen injections and status-readiness check. Each new case adds one target gate, so the bound remains two gates per case and one held at a time. All five remain automatic.
+
+| Gate name            | Exact held boundary and response to injected Quit                                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `quit-during-create` | Real hidden build has returned; Created completion has not reached the model. After Quit, deliver actual creation success and process its `DestroyReplacement`, never admission.   |
+| `quit-before-admit`  | Created was delivered and the inert page is ready, but the admission effect has not executed. Quit aborts that candidate.                                                          |
+| `quit-before-show`   | Admission succeeded and the model is `ReadyToShow`, but `begin_show` has not run. Quit aborts. Rechecking the queued Show must refuse it without native dispatch.                  |
+| `quit-show-result`   | `begin_show` and real Show ran, visibility was observed, but Shown completion is pending. Inject Quit, then deliver success or withhold completion according to the exact variant. |
+
+While a destruction abort is pending, retain the candidate registration and handle. Call real native destruction only for the model's exact `DestroyReplacement` effect and a candidate still verified hidden and never dispatched to Show. Record the request and return separately. Deliver actual native destruction to the model even if the callback occurs inside the API before its return. Status retirement and exact model exit-permit consumption follow only after the candidate reservation is released. A successful request result alone cannot clear it.
+
+The first three cases require no child close decision or synthetic frontend cleanup because no Show/start or host-cleanup obligation was granted. Their graceful proof instead requires the predecessor's complete cleanup plus the candidate's authorized abort and actual destruction. A visible or initialized candidate cannot use that exception.
+
+For `l09-show-uncertain`, leave Shown completion undelivered after real visibility and Quit. The model remains `Showing` with the reservation retained. A further native fixture Reopen must issue no effects or second candidate. Do not grant starts, issue consent by assumption, destroy under predecessor consent or consume a graceful exit permit. Record retained ownership and use only the catalog's expected-incomplete exit code 2 with scratch retention. The failpoint tests withheld completion, not an actual native API error. Unexpected candidate destruction fails this scoped case rather than satisfying its missing-outcome proof.
+
+#### New evidence records and independent proof requirements
+
+Keep existing native/application/failpoint origins, exact trace tuples and canonical binding records. Add these fixed details only in the five new variants:
+
+| Kind                                | Origin               | Detail and binding                                                                                                      |
+| ----------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `replacement-show-ready`            | `native-observation` | `admission complete; native Show not dispatched`; child zero/null tuple                                                 |
+| `replacement-show-dispatch-started` | `native-observation` | `native-only begin_show succeeded; Show may expose document`; child zero/null tuple                                     |
+| `replacement-show-dispatch-refused` | `native-observation` | `pending Show refused after native Quit; no Show dispatched`; child zero/null tuple, before-show case only              |
+| `show-completion-held`              | `fixture-failpoint`  | `actual native Show observed; model completion held`; child zero/null tuple                                             |
+| `show-completion-withheld`          | `fixture-failpoint`  | `actual Show completion not delivered; model outcome unresolved`; child zero/null tuple, uncertain case only            |
+| `quit-race-retained`                | `native-observation` | `Quit retained unresolved Show; no starts, disposal or new replacement`; child zero/null tuple                          |
+| `replacement-abort-requested`       | `native-observation` | `shared model requested destruction of never-shown candidate`; child zero/null tuple                                    |
+| `replacement-abort-delivered`       | `native-observation` | `exact native candidate destruction delivered; reservation released`; child zero/null tuple                             |
+| `replacement-consent-issued`        | `native-observation` | `fresh visible decision issued without initialization permission`; new child close tuple at generation zero             |
+| `replacement-consent-observed`      | `application-report` | Canonical `{hash,sentinel}` JSON in that key order, with the exact empty hash and fixed sentinel; new child close tuple |
+| `replacement-consent-cancelled`     | `application-report` | `consent-only decision cancelled; visible bootstrap retained`; new child close tuple, failed cancellation path only     |
+
+Two additional fixed observations use the child zero/null tuple:
+
+- `shown-quit-close-requested`, origin `native-observation`, detail `shared model requested a fresh close for shown replacement`. Emit it when the exact `RequestCloseForShownReplacement` effect is received, before predecessor status retirement, fresh close binding or consent. It proves the decision source without inventing a native close callback.
+- `quit-race-reopen-refused`, origin `native-observation`, detail `Reopen refused while Quit retains unresolved Show`. Emit it only in Show-uncertain, after its extra Reopen produces no effects or new candidate.
+
+Record cardinalities are exact for a passing case:
+
+- `replacement-show-ready`: one in before-show and both Show cases; zero in during-create and before-admit.
+- `replacement-show-dispatch-started` and `show-completion-held`: one each in both Show cases; zero otherwise.
+- `replacement-show-dispatch-refused`: one in before-show; zero otherwise.
+- `replacement-abort-requested` and `replacement-abort-delivered`: one each in the first three cases; zero in both Show cases.
+- `quit-race-retained`: one immediately after the initial Quit in both Show cases; zero otherwise. The uncertain case's extra Reopen does not duplicate it.
+- `shown-quit-close-requested`, `replacement-consent-issued` and `replacement-consent-observed`: one each in Show-success; zero otherwise.
+- `replacement-consent-cancelled`: zero for any PASS. It belongs only to the failed cancellation path.
+- `show-completion-withheld` and `quit-race-reopen-refused`: one each in Show-uncertain; zero otherwise.
+
+Reuse `replacement-gate-held` and `replacement-gate-released` with the four new fixed gate names. Reuse `fixture-quit-injected` with exactly `fixed native Quit at <gate>; not an OS route`, replacing `<gate>` with the selected fixed gate name. This is not a caller-supplied string. Use exactly one Quit stimulus. The uncertain case adds one `fixture-reopen-injected` with fixed detail `fixed Reopen after withheld Show; no new candidate allowed`. Keep it distinct from the initial three Reopen records.
+
+Reuse actual `replacement-show-requested`, `replacement-visible` and `replacement-shown-delivered` where their real actions occur. The new Show-ready/dispatch records are not added to the original 19 traces; those callers still must use `begin_show`. Existing record details remain unchanged. Reuse native `model-exit-permit-issued` and `model-exit-permit-consumed` with the exact accepted tag owning final exit: predecessor for the first three abort cases, child for Show-success. Both include actual status retirement before consumption. The uncertain case has no model exit-permit record.
+
+Both native and Node validators must independently enforce:
+
+- Original per-label binding, fresh owner lineage, unique status lifetimes, budgets and destruction ordering. A callback from an aborted or retired candidate cannot release a different owner.
+- The exact target gate, one native Quit stimulus and the required state/effect order. Before-show proof includes successful admission but no Show dispatch; rename the planned assertion to `unshown-replacement-not-started` when implementing.
+- No `replacement-start`, normal child Changed/Ready, generated-text initialization or managed starts in any of these five cases. No candidate Show at all in the first three cases. Their abort exception requires exact authorized candidate destruction and complete predecessor proof.
+- Show-success requires actual Show dispatch and visibility, a model-requested fresh child decision, predecessor status destruction, the empty-document acknowledgement, new fenced acceptance and every child cleanup/destruction barrier. The child decision may not be attributed to a fabricated close callback.
+- Show-uncertain requires actual observed Show, withheld model completion and retained ownership without candidate destruction, fresh consent, starts, another candidate or graceful permit. Its code 2 result and retained scratch cannot satisfy a graceful case.
+- A cancellation record, missing consent acknowledgement, stale generation or borrowed predecessor acceptance prevents a successful Show-success proof. Original 19 proofs remain strict; consent-only exceptions apply solely to this exact new case.
+
+After contract approval, implementation includes all direct native/model call-site updates and focused regressions for the shared management models, fixture, frontend and validators. The static frontend is built before native compilation. The 120-second armed deadline, report schemas, capacities, no-automatic-Force rule and original smoke selection remain unchanged. A later desktop decision should cover the five new cases and determine which existing replacement regressions to rerun against the changed model; no run is authorized by this proposed contract.
+
 ## Approval boundary and remaining decisions
+
+The owner approved the five remaining L09 cases and the native-only Show-dispatch and consent-only directions. Their [exact contract](#proposed-exact-quit-race-contract), portable implementation and desktop execution remain separate approval checkpoints.
 
 The owner approved the plugin-free assembly, full matrix, evidence rules, laboratory capacities and supervision design, and fixture implementation. Native, frontend and runner infrastructure and the ten-variant smoke subset are implemented. The exact three-case extension and its manual readiness notification are implemented. The owner also approved the exact six-case replacement contract and portable implementation, now complete. The catalog marks 19 of 47 variants implemented. The other 28 remain planned and explicitly not-run.
 
