@@ -7,20 +7,26 @@ import {
 	windowsEnvironmentProbe,
 } from '../application-integration/platform.mjs';
 
-const selector = '--case=same-url-reload';
-const resultPrefix = 'case=same-url-reload ';
-function passRecord(finishes, afterVeto) {
+const defaultCase = 'same-url-reload';
+const allowedCases = [defaultCase, 'same-url-replace'];
+
+function passRecord(selectedCase, finishes, afterVeto) {
 	return (
-		`${resultPrefix}same_url_veto_observed=true original_ephemeral_memory_survived=true ` +
+		`case=${selectedCase} same_url_veto_observed=true original_ephemeral_memory_survived=true ` +
 		`load_starts=1 load_finishes=${finishes} order=[Navigation, LoadStarted, LoadFinished, Armed, SameUrlVeto, ${afterVeto}] verdict=Ok(())`
 	);
 }
 
-const expectedResult = passRecord(1, 'Survived');
-const windowsAlternatives = [
-	passRecord(2, 'PostVetoLoadFinished, Survived'),
-	passRecord(2, 'Survived, PostVetoLoadFinished'),
-];
+function matchesPassRecord(record, selectedCase, platform) {
+	if (record === passRecord(selectedCase, 1, 'Survived')) {
+		return true;
+	}
+	return (
+		platform === 'win32' &&
+		(record === passRecord(selectedCase, 2, 'PostVetoLoadFinished, Survived') ||
+			record === passRecord(selectedCase, 2, 'Survived, PostVetoLoadFinished'))
+	);
+}
 
 function capture(command, args, { directory, label, env, timeout }) {
 	// Use files rather than pipes so engine children cannot keep the capture open.
@@ -77,9 +83,19 @@ function processRecord({ status, signal, error }) {
 	return { exitCode: status, signal, error };
 }
 
-export function runProbe({ directory, executable, platform, env, invoke = capture }) {
-	const result = { platform, case: 'same-url-reload', status: 'runner-error', exitCode: 4 };
+export function runProbe({
+	directory,
+	executable,
+	platform,
+	env,
+	selectedCase = defaultCase,
+	invoke = capture,
+}) {
+	const result = { platform, case: selectedCase, status: 'runner-error', exitCode: 4 };
 	try {
+		if (!allowedCases.includes(selectedCase)) {
+			throw new Error(`Expected a probe case from: ${allowedCases.join(', ')}`);
+		}
 		const preflightOptions = { directory, env, label: 'preflight', timeout: 30_000 };
 		let preflight;
 		if (platform === 'win32') {
@@ -102,7 +118,7 @@ export function runProbe({ directory, executable, platform, env, invoke = captur
 			return { ...result, status: 'environment-unavailable', exitCode: 3, reason: unavailable };
 		}
 
-		const child = invoke(executable, [selector], {
+		const child = invoke(executable, [`--case=${selectedCase}`], {
 			directory,
 			env,
 			label: 'probe',
@@ -113,11 +129,9 @@ export function runProbe({ directory, executable, platform, env, invoke = captur
 		if (child.status !== 0) {
 			return { ...result, status: 'probe-failed', exitCode: child.status };
 		}
-		const records = child.stdout.split(/\r?\n/).filter((line) => line.startsWith(resultPrefix));
-		const expected =
-			records[0] === expectedResult ||
-			(platform === 'win32' && windowsAlternatives.includes(records[0]));
-		if (records.length !== 1 || !expected) {
+		const lines = child.stdout.split(/\r?\n/);
+		const records = lines.filter((line) => line.startsWith('case='));
+		if (records.length !== 1 || !matchesPassRecord(records[0], selectedCase, platform)) {
 			return {
 				...result,
 				status: 'invalid-evidence',
@@ -131,11 +145,16 @@ export function runProbe({ directory, executable, platform, env, invoke = captur
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-	const [directory, executable] = process.argv.slice(2);
+	const [directory, executable, selectedCase, ...extra] = process.argv.slice(2);
+	if (!directory || !executable || extra.length > 0) {
+		console.error(`Usage: node run.mjs <reports> <executable> [${allowedCases.join('|')}]`);
+		process.exit(4);
+	}
 	mkdirSync(directory, { recursive: true });
 	const result = runProbe({
 		directory,
 		executable: path.resolve(executable),
+		selectedCase,
 		platform: process.platform,
 		env: process.env,
 	});

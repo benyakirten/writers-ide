@@ -21,7 +21,7 @@ cargo test --offline --locked --manifest-path prototypes/document-navigation/src
 cargo build --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml
 ```
 
-The JavaScript tests check both triggers in simulated documents and exercise the reload-only CI runner without launching it. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto.
+The JavaScript tests check both triggers in simulated documents and exercise the CI runner for both cases without launching a desktop probe. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto.
 
 ## Intended desktop run (separate approval)
 
@@ -40,11 +40,21 @@ A candidate pass remains under observation for one more second. Windows may repo
 
 ## Manual Ubuntu and Windows workflow
 
-Run **Document Navigation Probe** from the repository’s Actions tab once the workflow is available on the default branch. Select the ref you want to test. It has no push or pull-request trigger. It builds the embedded-assets probe on Ubuntu 24.04 and Windows and runs only `same-url-reload`, once per job. It does not start Writer’s IDE or the application-integration campaign.
+The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe on Ubuntu 24.04 and Windows and runs one selected case per job. It does not start Writer’s IDE or the application-integration campaign.
 
-Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires the exact native verdict before declaring a pass.
+The workflow file must already exist on the default branch. To test a branch with the updated workflow while the default branch still has the reload-only version, push the updated workflow to the branch first. Then dispatch the existing workflow by filename with the branch ref and explicit input. With the GitHub CLI, run this from the repository and replace `YOUR_BRANCH` with the remote branch name:
 
-Download the `document-navigation-*` artifact for each job. It includes the build and invocation logs and, if the runner reached its reporting step, `result.json` with the verdict and available exit codes. A missing result is not a pass. For the first run and the Windows follow-up, see the results below.
+```sh
+gh workflow run document_navigation.yml --ref YOUR_BRANCH -f case=same-url-replace
+```
+
+Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default) or `same-url-replace`.
+
+Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict, veto and survival flags, counts, and event order. Only Windows may include the optional post-veto finish described above.
+
+The workflow calls the runner as `node prototypes/document-navigation/run.mjs <reports> <executable> [case]`. The optional third argument is a bare case name, not a `--case` flag. Omitting it selects `same-url-reload`. The runner rejects unknown names before preflight or probe launch.
+
+Download the `document-navigation-<case>-<os>-<run-id>-<attempt>` artifact for each job. It includes the build and invocation logs and, if the runner reached its reporting step, `result.json` with the selected case, verdict and available exit codes. A missing result is not a pass. For the first run and the Windows follow-up, see the results below.
 
 ## Limits
 

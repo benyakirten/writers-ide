@@ -16,11 +16,16 @@ function processResult(overrides) {
 }
 
 function run(platform, ...children) {
+	return runCase(platform, undefined, ...children);
+}
+
+function runCase(platform, selectedCase, ...children) {
 	const calls = [];
 	const result = runProbe({
 		directory: 'mock-reports',
 		executable: 'mock-probe',
 		platform,
+		selectedCase,
 		env: { DISPLAY: ':99', DBUS_SESSION_BUS_ADDRESS: 'mock' },
 		invoke(command, args, options) {
 			calls.push({ command, args, ...options });
@@ -50,6 +55,41 @@ test('runs only the exact case after bounded platform preflight', () => {
 		assert.deepEqual(calls[1].args, ['--case=same-url-reload']);
 		assert.equal(calls[0].timeout, 30_000);
 		assert.equal(calls[1].timeout, 20_000);
+	}
+});
+
+const replaceCase = 'same-url-replace';
+const replacePass = pass.replace('case=same-url-reload', 'case=same-url-replace');
+
+test('explicit replacement binds the native argument and requires its own sole result', () => {
+	const linux = processResult({ stdout: 'name of display:    :99\n' });
+	const { result, calls } = runCase(
+		'linux',
+		replaceCase,
+		linux,
+		processResult({ stdout: replacePass }),
+	);
+	assert.equal(result.status, 'passed');
+	assert.equal(result.case, replaceCase);
+	assert.deepEqual(calls[1].args, ['--case=same-url-replace']);
+
+	for (const stdout of [pass, `${replacePass}\n${pass}`, `${replacePass}\n${replacePass}`]) {
+		const { result } = runCase('linux', replaceCase, linux, processResult({ stdout }));
+		assert.equal(result.status, 'invalid-evidence');
+		assert.equal(result.exitCode, 4);
+	}
+	assert.equal(
+		run('linux', linux, processResult({ stdout: replacePass })).result.status,
+		'invalid-evidence',
+	);
+});
+
+test('unknown or malformed case names fail before preflight', () => {
+	for (const selectedCase of ['', 'unknown', '--case=same-url-replace', 'same-url-replace ']) {
+		const { result, calls } = runCase('win32', selectedCase);
+		assert.equal(result.status, 'runner-error');
+		assert.equal(result.exitCode, 4);
+		assert.equal(calls.length, 0);
 	}
 });
 
@@ -117,33 +157,44 @@ test('zero native exit requires one exact result with veto, survival, counts and
 	}
 });
 
-test('accepts either exact post-veto finish order only on Windows', () => {
-	const early = pass
-		.replace('load_finishes=1', 'load_finishes=2')
-		.replace('SameUrlVeto, Survived', 'SameUrlVeto, PostVetoLoadFinished, Survived');
-	const late = early.replace('PostVetoLoadFinished, Survived', 'Survived, PostVetoLoadFinished');
-	const desktop = processResult({ stdout: windowsAvailable });
-	for (const stdout of [early, late]) {
-		assert.equal(run('win32', desktop, processResult({ stdout })).result.status, 'passed');
-		const linux = processResult({ stdout: 'name of display:    :99\n' });
-		assert.equal(run('linux', linux, processResult({ stdout })).result.status, 'invalid-evidence');
-	}
-	for (const stdout of [
-		`${early}\n${late}\n`,
-		late.replace('load_starts=1', 'load_starts=2'),
-		late.replace('load_finishes=2', 'load_finishes=1'),
-		late.replace('load_finishes=2', 'load_finishes=3'),
-		late.replace('PostVetoLoadFinished', 'LoadFinished'),
-		early.replace('SameUrlVeto, PostVetoLoadFinished', 'PostVetoLoadFinished, SameUrlVeto'),
-		early.replace('PostVetoLoadFinished, Survived', 'PostVetoLoadFinished'),
-		late.replace('Ok(())', 'Err("original document reported pagehide")'),
-	]) {
-		assert.equal(
-			run('win32', desktop, processResult({ stdout })).result.status,
-			'invalid-evidence',
-		);
-	}
-});
+for (const [selectedCase, record] of [
+	['same-url-reload', pass],
+	[replaceCase, replacePass],
+]) {
+	test(`${selectedCase}: accepts either exact post-veto finish order only on Windows`, () => {
+		const early = record
+			.replace('load_finishes=1', 'load_finishes=2')
+			.replace('SameUrlVeto, Survived', 'SameUrlVeto, PostVetoLoadFinished, Survived');
+		const late = early.replace('PostVetoLoadFinished, Survived', 'Survived, PostVetoLoadFinished');
+		const desktop = processResult({ stdout: windowsAvailable });
+		for (const stdout of [early, late]) {
+			assert.equal(
+				runCase('win32', selectedCase, desktop, processResult({ stdout })).result.status,
+				'passed',
+			);
+			const linux = processResult({ stdout: 'name of display:    :99\n' });
+			assert.equal(
+				runCase('linux', selectedCase, linux, processResult({ stdout })).result.status,
+				'invalid-evidence',
+			);
+		}
+		for (const stdout of [
+			`${early}\n${late}\n`,
+			late.replace('load_starts=1', 'load_starts=2'),
+			late.replace('load_finishes=2', 'load_finishes=1'),
+			late.replace('load_finishes=2', 'load_finishes=3'),
+			late.replace('PostVetoLoadFinished', 'LoadFinished'),
+			early.replace('SameUrlVeto, PostVetoLoadFinished', 'PostVetoLoadFinished, SameUrlVeto'),
+			early.replace('PostVetoLoadFinished, Survived', 'PostVetoLoadFinished'),
+			late.replace('Ok(())', 'Err("original document reported pagehide")'),
+		]) {
+			assert.equal(
+				runCase('win32', selectedCase, desktop, processResult({ stdout })).result.status,
+				'invalid-evidence',
+			);
+		}
+	});
+}
 
 test('the Windows failure from run 49187439301 still cannot pass', () => {
 	const stdout =

@@ -2,13 +2,22 @@ name: Document Navigation Probe
 
 on:
   workflow_dispatch:
+    inputs:
+      case:
+        description: Same-URL navigation case to run
+        type: choice
+        required: true
+        default: same-url-reload
+        options:
+          - same-url-reload
+          - same-url-replace
 
 permissions:
   contents: read
 
 jobs:
   same-url-reload:
-    name: Same-URL reload on ${{ matrix.os }}
+    name: ${{ inputs.case }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -50,10 +59,11 @@ jobs:
           printf '%s\n' "$status" > "$reports/build.exit-code.log"
           cat "$reports/build.stdout.log" "$reports/build.stderr.log"
           exit "$status"
-      - name: Run only same-url-reload and retain invocation logs
+      - name: Run the selected case and retain invocation logs
         timeout-minutes: 3
         shell: bash
         env:
+          PROBE_CASE: ${{ inputs.case }}
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
@@ -63,9 +73,9 @@ jobs:
           mkdir -p "$reports"
           status=0
           if [[ "$RUNNER_OS" == Linux ]]; then
-            timeout --kill-after=5s 75s xvfb-run -a -e "$reports/xvfb.log" dbus-run-session -- node "$probe/run.mjs" "$reports" "$executable" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
+            timeout --kill-after=5s 75s xvfb-run -a -e "$reports/xvfb.log" dbus-run-session -- node "$probe/run.mjs" "$reports" "$executable" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
           else
-            node "$probe/run.mjs" "$reports" "$executable.exe" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
+            node "$probe/run.mjs" "$reports" "$executable.exe" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
           fi
           printf '%s\n' "$status" > "$reports/invocation.exit-code.log"
           cat "$reports/invocation.stdout.log" "$reports/invocation.stderr.log"
@@ -78,7 +88,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: document-navigation-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: document-navigation-${{ inputs.case }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: prototypes/document-navigation/src-tauri/target/navigation-evidence/
           retention-days: 7
           if-no-files-found: warn
