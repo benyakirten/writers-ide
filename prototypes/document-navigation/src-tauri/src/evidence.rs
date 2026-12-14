@@ -8,6 +8,7 @@ pub enum Event {
     RedirectVeto,
     ChildFrameVeto,
     FrameSrcEnforced,
+    PopupDenied,
     PostVetoLoadFinished,
     Survived,
 }
@@ -19,6 +20,7 @@ enum Mode {
     InitialRedirect,
     ChildFrame,
     ChildFrameCsp,
+    PopupDenial,
 }
 
 #[derive(Default)]
@@ -62,6 +64,21 @@ impl Evidence {
         }
     }
 
+    pub fn popup_denial() -> Self {
+        Self {
+            mode: Mode::PopupDenial,
+            ..Self::default()
+        }
+    }
+
+    pub fn popup_requested(&mut self, exact_candidate: bool) {
+        if self.mode != Mode::PopupDenial || !exact_candidate {
+            self.fail("unexpected popup");
+            return;
+        }
+        self.advance(Some(Event::Armed), Event::PopupDenied);
+    }
+
     pub fn frame_src_enforced(&mut self, exact_candidate: bool) -> bool {
         if self.mode != Mode::ChildFrameCsp || !exact_candidate {
             return self.fail("unexpected frame-src enforcement report");
@@ -83,6 +100,10 @@ impl Evidence {
                 Event::RedirectVeto => "unexpected redirect navigation",
                 Event::ChildFrameVeto => "unexpected child-frame navigation",
                 Event::FrameSrcEnforced => "unexpected frame-src enforcement report",
+                Event::PopupDenied => "unexpected popup order or duplicate popup",
+                Event::Survived if self.mode == Mode::PopupDenial => {
+                    "survival report without exactly one preceding native popup denial"
+                }
                 Event::Survived if self.mode == Mode::ChildFrameCsp => {
                     "survival report without exactly one preceding frame-src enforcement report"
                 }
@@ -185,6 +206,8 @@ impl Evidence {
             Event::ChildFrameVeto
         } else if self.mode == Mode::ChildFrameCsp {
             Event::FrameSrcEnforced
+        } else if self.mode == Mode::PopupDenial {
+            Event::PopupDenied
         } else if self.trace.last() == Some(&Event::PostVetoLoadFinished)
             && !self.trace.contains(&Event::Survived)
         {

@@ -3,6 +3,85 @@ use super::{Event, Evidence};
 const ORIGINAL: &str = "0123456789abcdef0123456789abcdef";
 const REPLACEMENT: &str = "fedcba9876543210fedcba9876543210";
 
+fn popup_armed() -> Evidence {
+    let mut state = load_initial(Evidence::popup_denial());
+    assert!(state.arm(ORIGINAL.into()));
+    state
+}
+
+#[test]
+fn popup_requires_native_denial_then_original_marker() {
+    let mut state = popup_armed();
+    state.popup_requested(true);
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.survive(ORIGINAL));
+    assert_eq!(state.verdict(), Ok(()));
+    assert_eq!(state.load_counts(), (1, 1));
+    assert_eq!(&state.trace()[4..], &[Event::PopupDenied, Event::Survived]);
+
+    let mut replacement = popup_armed();
+    replacement.popup_requested(true);
+    assert!(!replacement.survive(REPLACEMENT));
+    assert!(replacement.verdict().is_err());
+}
+
+#[test]
+fn blocked_popup_without_callback_fails_even_if_original_survives() {
+    let mut state = popup_armed();
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(!state.survive(ORIGINAL));
+    assert_eq!(
+        state.verdict(),
+        Err("survival report without exactly one preceding native popup denial")
+    );
+    state.popup_requested(true);
+    assert!(!state.trace().contains(&Event::PopupDenied));
+}
+
+#[test]
+fn popup_callback_rejects_other_cases_wrong_urls_early_and_duplicate_requests() {
+    for (mut state, exact) in [
+        (armed(), true),
+        (popup_armed(), false),
+        (load_initial(Evidence::popup_denial()), true),
+    ] {
+        state.popup_requested(exact);
+        assert!(!state.trace().contains(&Event::PopupDenied));
+        assert!(!state.survive(ORIGINAL));
+    }
+    for survived in [false, true] {
+        let mut state = popup_armed();
+        state.popup_requested(true);
+        if survived {
+            assert!(state.survive(ORIGINAL));
+        }
+        state.popup_requested(true);
+        assert_eq!(
+            state.verdict(),
+            Err("unexpected popup order or duplicate popup")
+        );
+    }
+}
+
+#[test]
+fn popup_pass_candidate_is_invalidated_by_destination_activity_or_source_loss() {
+    let invalidations: [fn(&mut Evidence) -> bool; 6] = [
+        |state: &mut Evidence| state.load(false, true),
+        |state: &mut Evidence| state.load(false, false),
+        |state: &mut Evidence| state.load(true, false),
+        |state: &mut Evidence| state.fail("unexpected popup destination asset response"),
+        |state: &mut Evidence| state.fail("unexpected destination readiness report"),
+        |state: &mut Evidence| state.fail("original document reported pagehide"),
+    ];
+    for invalidate in invalidations {
+        let mut state = popup_armed();
+        state.popup_requested(true);
+        assert!(state.survive(ORIGINAL));
+        assert!(!invalidate(&mut state));
+        assert!(state.verdict().is_err());
+    }
+}
+
 fn loaded() -> Evidence {
     load_initial(Evidence::new(false))
 }

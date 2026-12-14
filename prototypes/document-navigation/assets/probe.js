@@ -5,7 +5,17 @@
 	const cspDestination = '/probe-child-frame-csp-destination.html';
 	const childReady = 'probe-child-destination-ready';
 	const cspReady = 'probe-child-csp-destination-ready';
+	const popupEntry = '/probe-popup-denial.html';
+	const popupDestination = '/probe-popup-destination.html';
+	const popupReady = 'probe-popup-destination-ready';
 	const path = location.pathname;
+	if (path === popupDestination) {
+		window.opener?.postMessage(popupReady, '*');
+		if (window.__TAURI_INTERNALS__) {
+			void observe('destination-ready', '').catch(console.error);
+		}
+		return;
+	}
 	if (path === childDestination || path === cspDestination) {
 		if (window !== window.top) {
 			// Custom-scheme origins need not serialize consistently across engines.
@@ -31,6 +41,7 @@
 		'/probe-redirect.html',
 		childEntry,
 		cspEntry,
+		popupEntry,
 	];
 	if (!entries.includes(path)) {
 		return;
@@ -98,6 +109,19 @@
 		document.body.append(frame);
 	}
 
+	function attemptPopup() {
+		let popup;
+		function reportPopupReady(event) {
+			if (popup && event.source === popup && event.data === popupReady) {
+				void observe('destination-ready', '').catch(console.error);
+			}
+		}
+		window.addEventListener('message', reportPopupReady);
+		const destination = new URL(popupDestination, entry).href;
+		// The returned handle is only used to identify negative readiness evidence.
+		popup = window.open(destination, '_blank');
+	}
+
 	async function attemptNavigation() {
 		try {
 			await observe('arm', marker);
@@ -113,6 +137,8 @@
 			} else if (path === cspEntry) {
 				attemptChildNavigation(true);
 				return;
+			} else if (path === popupEntry) {
+				attemptPopup();
 			}
 			setTimeout(reportSurvival, 250);
 		} catch (error) {

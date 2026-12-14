@@ -58,6 +58,36 @@ test('runs only the exact case after bounded platform preflight', () => {
 	}
 });
 
+test('popup denial requires its sole exact native record on both runner platforms', () => {
+	const selectedCase = 'popup-denial';
+	const record =
+		'case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=true ' +
+		'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, PopupDenied, Survived] verdict=Ok(())';
+	for (const [platform, stdout] of [
+		['linux', 'name of display:    :99\n'],
+		['win32', windowsAvailable],
+	]) {
+		const preflight = processResult({ stdout });
+		const invoke = (outcome) => runCase(platform, selectedCase, preflight, processResult(outcome));
+		const { result, calls } = invoke({ stdout: record });
+		assert.equal(result.status, 'passed');
+		assert.deepEqual(calls[1].args, ['--case=popup-denial']);
+		for (const invalid of [
+			'',
+			pass,
+			`${record}\n${record}`,
+			`${record}\n${pass}`,
+			record.replace('Armed, PopupDenied', 'PopupDenied, Armed'),
+			record.replace('PopupDenied, ', ''),
+			record.replace('popup_denial_observed=true', 'popup_denial_observed=false'),
+			record.replace('load_finishes=1', 'load_finishes=2'),
+		]) {
+			assert.equal(invoke({ stdout: invalid }).result.status, 'invalid-evidence');
+		}
+		assert.equal(invoke({ status: 1, stdout: record }).result.status, 'probe-failed');
+	}
+});
+
 const replaceCase = 'same-url-replace';
 const replacePass = pass.replace('case=same-url-reload', 'case=same-url-replace');
 

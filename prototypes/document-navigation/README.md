@@ -11,6 +11,7 @@ Rust accepts exactly one selector. It opens a fixed embedded page for that case.
 | `--case=initial-redirect` | `probe-redirect.html`        | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                 |
 | `--case=child-frame`      | `probe-child-frame.html`     | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL     |
 | `--case=child-frame-csp`  | `probe-child-frame-csp.html` | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL |
+| `--case=popup-denial`     | `probe-popup-denial.html`    | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                      |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -24,7 +25,7 @@ cargo test --offline --locked --manifest-path prototypes/document-navigation/src
 cargo build --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml
 ```
 
-The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The CI runner tests check the selector and exact native result for all five workflow cases. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
+The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The runner tests check the selectors and exact native results for all six cases. The workflow still exposes only its original five choices. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
 
 ## Intended desktop run (separate approval)
 
@@ -36,6 +37,7 @@ After the build, run this only when a desktop run is authorized. Use a real desk
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=initial-redirect
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=child-frame
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=child-frame-csp
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=popup-denial
 ```
 
 On Windows the executable has an `.exe` suffix. If you set a custom Cargo target directory, use that directory instead. Do not interact with the app during the run. Use an external process timeout as a backstop when collecting evidence. The probe has a ten-second native watchdog that can terminate the process without the WebView or event loop responding. The probe exits directly; it does not test graceful teardown.
@@ -78,6 +80,20 @@ The runner accepts only this record with native exit `0`:
 case=child-frame-csp frame_src_enforcement_observed=true original_ephemeral_memory_survived=true load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, FrameSrcEnforced, Survived] verdict=Ok(())
 ```
 
+### Standalone popup denial evidence
+
+After Rust acknowledges arming, the original hidden WebView calls `window.open()` once with the exact embedded destination URL. Only its native `on_new_window` callback can record `PopupDenied`. The callback always returns `Deny`. Rust credits the event only for the selected popup case, the exact target URL and the position immediately after `Armed`. An early, duplicate or wrong-target callback fails. The original closure must report its matching marker, and observation continues for one second afterward. Exactly one source load start and finish are required on every platform.
+
+A destination asset response, navigation, load callback or readiness report fails the case. The destination script can send marker-free readiness to its opener. If the opener receives it from the returned popup handle, it forwards it as negative evidence. The script also reports readiness directly if the evidence bridge is available. Source `pagehide` or an unexpected event also fails.
+
+The trigger has no user gesture. An engine may block it before the native callback. A null return value, no visible popup or a surviving source does not prove native denial. If the source reports survival without the callback, the probe exits `1`. If required evidence never arrives, the watchdog fails the run. Do not change browser settings or permissions to force delivery. Portable tests cover the missing-callback failure. One authorized macOS run exited `0` with the exact success trace above. Windows and Ubuntu have not run this case.
+
+The manual workflow runner requires native exit `0` and exactly one result record. For `popup-denial`, that record must match the line below on both Ubuntu and Windows. An extra load finish fails on either platform.
+
+```text
+case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=true load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, PopupDenied, Survived] verdict=Ok(())
+```
+
 ## Manual Ubuntu and Windows workflow
 
 The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe on Ubuntu 24.04 and Windows and runs one selected case per job. It does not start Writer’s IDE or the application-integration campaign.
@@ -88,7 +104,7 @@ The workflow file must already exist on the default branch. To run an authorized
 gh workflow run document_navigation.yml --ref YOUR_BRANCH -f case=child-frame
 ```
 
-Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect`, `child-frame` or `child-frame-csp`.
+Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect`, `child-frame`, `child-frame-csp` or `popup-denial`.
 
 Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict, the case-specific blocking and survival flags, the load counts and the event order. The ordinary `initial-redirect` record has one load start and one finish, with `RedirectVeto` before `Armed`. On Windows only, the runner also accepts the exact two-finish record with `PostVetoLoadFinished` between those events. Reload and replacement keep their separate Windows rules described above. For `child-frame`, the runner accepts only this line on either platform. An extra finish fails, even on Windows.
 
@@ -102,6 +118,6 @@ Download the `document-navigation-<case>-<os>-<run-id>-<attempt>` artifact for e
 
 ## Limits
 
-The portable navigation callback supplies a URL. It does not identify the frame, caller, document or navigation instance. The evidence command checks the probe WebView and its current URL, not the calling frame or document incarnation. The probe associates each veto with its trigger only in these controlled cases. Callback order and delivery can vary by engine. A missing or reordered required callback fails rather than being treated as platform support. The observation period is finite. It does not cover HTTP redirects, popups, other frame navigation patterns or other ways to replace a document. Nothing here changes production permissions, lifecycle behavior or platform qualification.
+The portable navigation callback supplies a URL. It does not identify the frame, caller, document or navigation instance. The evidence command checks the probe WebView and its current URL, not the calling frame or document incarnation. The probe associates each veto with its trigger only in these controlled cases. Callback order and delivery can vary by engine. A missing or reordered required callback fails rather than being treated as platform support. The observation period is finite. It does not cover HTTP redirects, other popup or frame navigation patterns, or other ways to replace a document. Nothing here changes production permissions, lifecycle behavior or platform qualification.
 
 The crate pins the Tauri versions used in the [locked source review](../../docs/plugins/enablement-bundled-durable-review.md#locked-native-navigation-and-caller-review). Source tests and the build were run on macOS arm64. One authorized macOS desktop run of `same-url-reload` exited `0`. It recorded the native veto, the original marker report, and exactly one load start and finish. The recorded order was `Navigation`, `LoadStarted`, `LoadFinished`, `Armed`, `SameUrlVeto`, `Survived`. This result covers only the stated case on the tested macOS installation. In [run 49187439301](https://github.com/benyakirten/writers-ide/actions/runs/49187439301), the owner reported Ubuntu passed. The Windows artifact showed one start, two finishes and a veto, followed by `unexpected load finish` without an accepted survival report. The locked Windows Wry backend forwards `NavigationCompleted` without checking its success status, so the extra finish alone cannot identify a replacement. The owner reported that a later workflow run passed on both Ubuntu and Windows with the updated rule. That report has not been independently checked against the artifacts. One authorized macOS run of `same-url-replace` exited `0`. It recorded a native veto, the original marker report, and exactly one load start and finish. The order matched the macOS reload result. The owner reported that `same-url-replace` also passed on Ubuntu and Windows. Those artifacts have not been independently reviewed. One authorized macOS `initial-redirect` run exited `0`. It observed `Navigation`, `LoadStarted`, `LoadFinished`, `RedirectVeto`, `Armed`, `Survived`. For [run 49207239157](https://github.com/benyakirten/writers-ide/actions/runs/49207239157), the owner reported an Ubuntu pass. The Windows artifact showed exit `1`, an observed redirect veto, one start and two finishes. The accepted trace ended at `RedirectVeto`. The verdict was `unexpected load finish`, with no accepted survival report. That result remains a failure. The owner reported that the updated case passed on Windows and Ubuntu. The passing run artifacts have not been independently reviewed.

@@ -11,7 +11,13 @@ const cspEntry = '/probe-child-frame-csp.html';
 const cspDestination = '/probe-child-frame-csp-destination.html';
 const cspReady = 'probe-child-csp-destination-ready';
 
-function createDocument(invoke, storedMarker, pathname = '/probe.html', child = false) {
+function createDocument(
+	invoke,
+	storedMarker,
+	pathname = '/probe.html',
+	child = false,
+	popup = null,
+) {
 	const frameEntry = pathname === childEntry || pathname === cspEntry;
 	const events = new Map();
 	const timers = [];
@@ -20,6 +26,11 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html', child = 
 	const storageReads = [];
 	const window = {
 		addEventListener: (event, handler) => events.set(event, handler),
+		open(url, target) {
+			calls.push(['open', url, target]);
+			return popup;
+		},
+		opener: { postMessage: (...args) => calls.push(['openerMessage', ...args]) },
 		__TAURI_INTERNALS__: {
 			invoke(command, payload) {
 				assert.equal(command, 'observe_document');
@@ -94,6 +105,59 @@ async function start(document) {
 	document.events.get('load')();
 	await document.timers.shift()();
 }
+
+const popupEntry = '/probe-popup-denial.html';
+const popupDestination = '/probe-popup-destination.html';
+const popupReady = 'probe-popup-destination-ready';
+
+test('popup attempt uses the fixed destination after arm and null is not denial evidence', async () => {
+	const arm = Promise.withResolvers();
+	const document = createDocument(() => arm.promise, undefined, popupEntry);
+	const attempt = start(document);
+	const marker = document.calls[0][1];
+	assert.match(marker, /^[a-f0-9]{32}$/);
+	assert.deepEqual(document.calls, [['arm', marker]]);
+	arm.resolve();
+	await attempt;
+	assert.deepEqual(document.calls, [
+		['arm', marker],
+		['open', `tauri://localhost${popupDestination}`, '_blank'],
+	]);
+	document.timers.shift()();
+	assert.deepEqual(document.calls.at(-1), ['survived', marker]);
+	assert.deepEqual(document.storageReads, []);
+});
+
+test('popup readiness from the opened window is negative evidence and pagehide prevents survival', async () => {
+	const popup = {};
+	const document = createDocument(async () => undefined, undefined, popupEntry, false, popup);
+	await start(document);
+	const receive = document.events.get('message');
+	receive({ source: {}, data: popupReady });
+	receive({ source: popup, data: 'other' });
+	assert.equal(document.calls.length, 2);
+	receive({ source: popup, data: popupReady });
+	document.events.get('pagehide')();
+	document.timers.shift()();
+	assert.deepEqual(document.calls.slice(2), [
+		['destination-ready', ''],
+		['pagehide', ''],
+	]);
+});
+
+test('embedded popup destination reports only negative readiness', () => {
+	for (const pathname of [popupEntry, popupDestination]) {
+		const html = readFileSync(new URL(`./assets${pathname}`, import.meta.url), 'utf8');
+		assert.match(html, /<script defer src="probe\.js"><\/script>/);
+	}
+	const document = createDocument(async () => undefined, undefined, popupDestination);
+	assert.deepEqual(document.calls, [
+		['openerMessage', popupReady, '*'],
+		['destination-ready', ''],
+	]);
+	assert.equal(document.events.size, 0);
+	assert.deepEqual(document.timers, []);
+});
 
 test('only the original closure reports its marker after requesting reload', async () => {
 	const document = createDocument(async () => undefined);

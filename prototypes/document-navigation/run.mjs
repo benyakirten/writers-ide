@@ -11,13 +11,18 @@ const defaultCase = 'same-url-reload';
 const redirectCase = 'initial-redirect';
 const childFrameCase = 'child-frame';
 const childFrameCspCase = 'child-frame-csp';
+const popupDenialCase = 'popup-denial';
 const allowedCases = [
 	defaultCase,
 	'same-url-replace',
 	redirectCase,
 	childFrameCase,
 	childFrameCspCase,
+	popupDenialCase,
 ];
+const popupDenialPassRecord =
+	'case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, PopupDenied, Survived] verdict=Ok(())';
 const childFrameCspPassRecord =
 	'case=child-frame-csp frame_src_enforcement_observed=true original_ephemeral_memory_survived=true ' +
 	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, FrameSrcEnforced, Survived] verdict=Ok(())';
@@ -40,6 +45,9 @@ function passRecord(selectedCase, finishes, afterVeto) {
 }
 
 function matchesPassRecord(record, selectedCase, platform) {
+	if (selectedCase === popupDenialCase) {
+		return record === popupDenialPassRecord;
+	}
 	if (selectedCase === childFrameCspCase) {
 		return record === childFrameCspPassRecord;
 	}

@@ -17,6 +17,9 @@ const CHILD_DESTINATION: &str = "probe-child-frame-destination.html";
 const CHILD_FRAME_CSP: &str = "child-frame-csp";
 const CSP_ENTRY: &str = "probe-child-frame-csp.html";
 const CSP_DESTINATION: &str = "probe-child-frame-csp-destination.html";
+const POPUP_DENIAL: &str = "popup-denial";
+const POPUP_ENTRY: &str = "probe-popup-denial.html";
+const POPUP_DESTINATION: &str = "probe-popup-destination.html";
 const LABEL: &str = "document-navigation-probe";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const OBSERVATION: Duration = Duration::from_secs(1);
@@ -65,6 +68,11 @@ impl Case {
                 entry: CSP_ENTRY,
                 destination: Some(CSP_DESTINATION),
             }),
+            "--case=popup-denial" => Some(Self {
+                name: POPUP_DENIAL,
+                entry: POPUP_ENTRY,
+                destination: Some(POPUP_DESTINATION),
+            }),
             _ => None,
         }
     }
@@ -90,7 +98,12 @@ struct Probe {
 fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
     let trace = evidence.trace();
     let (load_starts, load_finishes) = evidence.load_counts();
-    let blocker = if case == CHILD_FRAME_CSP {
+    let blocker = if case == POPUP_DENIAL {
+        format!(
+            "popup_denial_observed={}",
+            trace.contains(&Event::PopupDenied)
+        )
+    } else if case == CHILD_FRAME_CSP {
         format!(
             "frame_src_enforcement_observed={}",
             trace.contains(&Event::FrameSrcEnforced)
@@ -227,6 +240,18 @@ fn inspect_child_asset(
     Ok(())
 }
 
+fn inspect_popup_asset(case: Case, uri: &tauri::http::Uri) -> Result<(), &'static str> {
+    // The asset hook sees the custom protocol URI on Windows as well.
+    if case.name == POPUP_DENIAL
+        && uri.scheme_str() == Some("tauri")
+        && uri.authority().map(|authority| authority.as_str()) == Some("localhost")
+        && uri.path() == format!("/{POPUP_DESTINATION}")
+    {
+        return Err("unexpected popup destination asset response");
+    }
+    Ok(())
+}
+
 fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tauri::Result<()> {
     let navigation = Arc::clone(&evidence);
     let load = Arc::clone(&evidence);
@@ -234,12 +259,19 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
     let load_url = case.url();
     let navigation_url = load_url.clone();
     let destination_url = case.destination_url();
+    let popup_url = if case.name == POPUP_DENIAL {
+        destination_url.clone()
+    } else {
+        None
+    };
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(case.entry.into()))
         .visible(false)
         .devtools(false)
         .incognito(true)
         .on_web_resource_request(move |request, response| {
-            if let Err(reason) = inspect_child_asset(case, request.uri(), response.headers_mut()) {
+            let inspected = inspect_popup_asset(case, request.uri())
+                .and_then(|()| inspect_child_asset(case, request.uri(), response.headers_mut()));
+            if let Err(reason) = inspected {
                 asset.lock().expect("evidence lock").fail(reason);
             }
         })
@@ -248,6 +280,7 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
             if Some(url.as_str()) == destination_url.as_deref() {
                 return match case.name {
                     CHILD_FRAME | CHILD_FRAME_CSP => state.child_destination(),
+                    POPUP_DENIAL => state.fail("unexpected popup destination navigation"),
                     _ => state.redirect_destination(),
                 };
             }
@@ -258,11 +291,12 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
             let started = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
             state.load(payload.url().as_str() == load_url, started);
         })
-        .on_new_window(move |_, _| {
+        .on_new_window(move |url, _| {
+            let exact_candidate = Some(url.as_str()) == popup_url.as_deref();
             evidence
                 .lock()
                 .expect("evidence lock")
-                .fail("unexpected popup");
+                .popup_requested(exact_candidate);
             NewWindowResponse::Deny
         })
         .build()?;
@@ -272,7 +306,7 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
 fn main() {
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial"
         );
         process::exit(2);
     };
@@ -281,6 +315,7 @@ fn main() {
     let state = match name {
         CHILD_FRAME => Evidence::child_frame(),
         CHILD_FRAME_CSP => Evidence::child_frame_csp(),
+        POPUP_DENIAL => Evidence::popup_denial(),
         "initial-redirect" => Evidence::initial_redirect(cfg!(target_os = "windows")),
         _ => Evidence::new(cfg!(target_os = "windows")),
     };
@@ -342,6 +377,43 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_selector_binds_fixed_source_and_destination() {
+        let case = Case::select(["--case=popup-denial"].into_iter()).unwrap();
+        assert_eq!(case.name, "popup-denial");
+        assert_eq!(case.url(), format!("{ORIGIN}/probe-popup-denial.html"));
+        assert_eq!(
+            case.destination_url(),
+            Some(format!("{ORIGIN}/probe-popup-destination.html"))
+        );
+        assert!(Case::select(["--case=popup-denial?other"].into_iter()).is_none());
+        assert!(Case::select(["--case=popup-denial", "extra"].into_iter()).is_none());
+    }
+
+    #[test]
+    fn popup_destination_asset_is_negative_only_in_popup_case() {
+        let popup = Case::select(["--case=popup-denial"].into_iter()).unwrap();
+        let child = Case::select(["--case=child-frame"].into_iter()).unwrap();
+        for target in [
+            "tauri://localhost/probe-popup-destination.html",
+            "tauri://localhost/probe-popup-destination.html?other",
+        ] {
+            let uri = target.parse().unwrap();
+            assert_eq!(
+                inspect_popup_asset(popup, &uri),
+                Err("unexpected popup destination asset response")
+            );
+            assert_eq!(inspect_popup_asset(child, &uri), Ok(()));
+        }
+        for target in [
+            "tauri://localhost/probe-popup-denial.html",
+            "tauri://other/probe-popup-destination.html",
+        ] {
+            let uri = target.parse().unwrap();
+            assert_eq!(inspect_popup_asset(popup, &uri), Ok(()));
+        }
+    }
 
     #[test]
     fn selectors_bind_distinct_fixed_entries() {

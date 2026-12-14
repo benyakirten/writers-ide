@@ -14,6 +14,7 @@ on:
           - initial-redirect
           - child-frame
           - child-frame-csp
+          - popup-denial
 
 permissions:
   contents: read
