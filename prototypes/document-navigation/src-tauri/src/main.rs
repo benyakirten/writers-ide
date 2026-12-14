@@ -72,7 +72,8 @@ fn observe_document(
         let deadline = probe.deadline;
         thread::spawn(move || {
             thread::sleep(OBSERVATION);
-            // Require the event loop to be responsive to deliver a success verdict.
+            // Keep collecting evidence until the event loop delivers the verdict,
+            // no sooner than OBSERVATION after the matching marker report.
             let _ = app.run_on_main_thread(move || {
                 let state = evidence.lock().expect("evidence lock");
                 let expired = (Instant::now() >= deadline).then_some("native deadline exceeded");
@@ -116,7 +117,7 @@ fn main() {
         process::exit(2);
     }
 
-    let evidence = Observations::default();
+    let evidence = Arc::new(Mutex::new(Evidence::new(cfg!(target_os = "windows"))));
     let deadline = Instant::now() + TIMEOUT;
     let watchdog = Arc::clone(&evidence);
     thread::spawn(move || {

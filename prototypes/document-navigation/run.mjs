@@ -9,9 +9,18 @@ import {
 
 const selector = '--case=same-url-reload';
 const resultPrefix = 'case=same-url-reload ';
-const expectedResult =
-	`${resultPrefix}same_url_veto_observed=true original_ephemeral_memory_survived=true ` +
-	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, SameUrlVeto, Survived] verdict=Ok(())';
+function passRecord(finishes, afterVeto) {
+	return (
+		`${resultPrefix}same_url_veto_observed=true original_ephemeral_memory_survived=true ` +
+		`load_starts=1 load_finishes=${finishes} order=[Navigation, LoadStarted, LoadFinished, Armed, SameUrlVeto, ${afterVeto}] verdict=Ok(())`
+	);
+}
+
+const expectedResult = passRecord(1, 'Survived');
+const windowsAlternatives = [
+	passRecord(2, 'PostVetoLoadFinished, Survived'),
+	passRecord(2, 'Survived, PostVetoLoadFinished'),
+];
 
 function capture(command, args, { directory, label, env, timeout }) {
 	// Use files rather than pipes so engine children cannot keep the capture open.
@@ -105,7 +114,10 @@ export function runProbe({ directory, executable, platform, env, invoke = captur
 			return { ...result, status: 'probe-failed', exitCode: child.status };
 		}
 		const records = child.stdout.split(/\r?\n/).filter((line) => line.startsWith(resultPrefix));
-		if (records.length !== 1 || records[0] !== expectedResult) {
+		const expected =
+			records[0] === expectedResult ||
+			(platform === 'win32' && windowsAlternatives.includes(records[0]));
+		if (records.length !== 1 || !expected) {
 			return {
 				...result,
 				status: 'invalid-evidence',

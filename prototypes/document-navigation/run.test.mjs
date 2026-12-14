@@ -117,6 +117,45 @@ test('zero native exit requires one exact result with veto, survival, counts and
 	}
 });
 
+test('accepts either exact post-veto finish order only on Windows', () => {
+	const early = pass
+		.replace('load_finishes=1', 'load_finishes=2')
+		.replace('SameUrlVeto, Survived', 'SameUrlVeto, PostVetoLoadFinished, Survived');
+	const late = early.replace('PostVetoLoadFinished, Survived', 'Survived, PostVetoLoadFinished');
+	const desktop = processResult({ stdout: windowsAvailable });
+	for (const stdout of [early, late]) {
+		assert.equal(run('win32', desktop, processResult({ stdout })).result.status, 'passed');
+		const linux = processResult({ stdout: 'name of display:    :99\n' });
+		assert.equal(run('linux', linux, processResult({ stdout })).result.status, 'invalid-evidence');
+	}
+	for (const stdout of [
+		`${early}\n${late}\n`,
+		late.replace('load_starts=1', 'load_starts=2'),
+		late.replace('load_finishes=2', 'load_finishes=1'),
+		late.replace('load_finishes=2', 'load_finishes=3'),
+		late.replace('PostVetoLoadFinished', 'LoadFinished'),
+		early.replace('SameUrlVeto, PostVetoLoadFinished', 'PostVetoLoadFinished, SameUrlVeto'),
+		early.replace('PostVetoLoadFinished, Survived', 'PostVetoLoadFinished'),
+		late.replace('Ok(())', 'Err("original document reported pagehide")'),
+	]) {
+		assert.equal(
+			run('win32', desktop, processResult({ stdout })).result.status,
+			'invalid-evidence',
+		);
+	}
+});
+
+test('the Windows failure from run 49187439301 still cannot pass', () => {
+	const stdout =
+		'case=same-url-reload same_url_veto_observed=true original_ephemeral_memory_survived=false ' +
+		'load_starts=1 load_finishes=2 order=[Navigation, LoadStarted, LoadFinished, Armed, SameUrlVeto] verdict=Err("unexpected load finish")';
+	const desktop = processResult({ stdout: windowsAvailable });
+	const failed = run('win32', desktop, processResult({ status: 1, stdout }));
+	assert.equal(failed.result.status, 'probe-failed');
+	const zeroExit = run('win32', desktop, processResult({ stdout }));
+	assert.equal(zeroExit.result.status, 'invalid-evidence');
+});
+
 test('retains the native status or termination error even with apparent PASS output', () => {
 	const { result: failed } = run(
 		'win32',

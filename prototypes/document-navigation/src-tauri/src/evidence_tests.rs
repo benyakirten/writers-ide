@@ -4,7 +4,10 @@ const ORIGINAL: &str = "0123456789abcdef0123456789abcdef";
 const REPLACEMENT: &str = "fedcba9876543210fedcba9876543210";
 
 fn loaded() -> Evidence {
-    let mut state = Evidence::default();
+    load_initial(Evidence::new(false))
+}
+
+fn load_initial(mut state: Evidence) -> Evidence {
     assert!(state.navigation(true));
     assert!(state.load(true, true));
     assert!(state.load(true, false));
@@ -21,6 +24,123 @@ fn vetoed() -> Evidence {
     let mut state = armed();
     assert!(!state.navigation(true));
     state
+}
+
+fn windows_armed() -> Evidence {
+    let mut state = load_initial(Evidence::new(true));
+    assert!(state.arm(ORIGINAL.into()));
+    state
+}
+
+fn windows_vetoed() -> Evidence {
+    let mut state = windows_armed();
+    assert!(!state.navigation(true));
+    state
+}
+
+#[test]
+fn windows_accepts_original_trace_or_one_finish_on_either_side_of_survival() {
+    for extra_before_survival in [None, Some(true), Some(false)] {
+        let mut state = windows_vetoed();
+        if extra_before_survival == Some(true) {
+            assert!(state.load(true, false));
+        }
+        assert_eq!(state.verdict(), Err("incomplete evidence"));
+        assert!(state.survive(ORIGINAL));
+        if extra_before_survival == Some(false) {
+            assert!(state.load(true, false));
+        }
+        let (finishes, tail): (_, &[Event]) = match extra_before_survival {
+            None => (1, &[Event::Survived]),
+            Some(true) => (2, &[Event::PostVetoLoadFinished, Event::Survived]),
+            Some(false) => (2, &[Event::Survived, Event::PostVetoLoadFinished]),
+        };
+        assert_eq!(state.verdict(), Ok(()));
+        assert_eq!(state.load_counts(), (1, finishes));
+        assert_eq!(&state.trace()[5..], tail);
+    }
+}
+
+#[test]
+fn rejects_extra_finish_before_veto_or_off_windows() {
+    for mut state in [load_initial(Evidence::new(true)), windows_armed(), vetoed()] {
+        assert!(!state.load(true, false));
+        assert!(!state.survive(ORIGINAL));
+        assert_eq!(state.verdict(), Err("unexpected load finish"));
+    }
+    let mut state = windows_armed();
+    assert!(!state.navigation(false));
+    assert!(!state.load(true, false));
+    assert!(!state.trace().contains(&Event::PostVetoLoadFinished));
+    assert_eq!(state.verdict(), Err("unexpected navigation URL"));
+}
+
+#[test]
+fn windows_rejects_wrong_url_or_second_start_before_or_after_survival() {
+    for survived in [false, true] {
+        for (exact_url, started, reason) in [
+            (false, false, "unexpected load URL"),
+            (true, true, "unexpected load start"),
+        ] {
+            let mut state = windows_vetoed();
+            if survived {
+                assert!(state.survive(ORIGINAL));
+            }
+            assert!(!state.load(exact_url, started));
+            assert!(!state.load(true, false));
+            assert_eq!(state.verdict(), Err(reason));
+        }
+    }
+}
+
+#[test]
+fn windows_rejects_additional_finishes_and_reports() {
+    let mut state = windows_vetoed();
+    assert!(state.load(true, false));
+    assert!(!state.load(true, false));
+    assert_eq!(state.verdict(), Err("unexpected load finish"));
+
+    for extra_before_survival in [true, false] {
+        let mut state = windows_vetoed();
+        if extra_before_survival {
+            assert!(state.load(true, false));
+        }
+        assert!(state.survive(ORIGINAL));
+        if !extra_before_survival {
+            assert!(state.load(true, false));
+        }
+        assert!(!state.load(true, false));
+        assert_eq!(state.verdict(), Err("unexpected load finish"));
+    }
+
+    let mut state = windows_vetoed();
+    assert!(state.survive(ORIGINAL));
+    assert!(state.load(true, false));
+    assert!(!state.survive(ORIGINAL));
+    assert!(state.verdict().is_err());
+}
+
+#[test]
+fn windows_finish_cannot_rescue_a_wrong_marker_or_pagehide() {
+    let mut state = windows_vetoed();
+    assert!(state.load(true, false));
+    assert!(!state.survive(REPLACEMENT));
+    assert!(!state.survive(ORIGINAL));
+    assert_eq!(
+        state.verdict(),
+        Err("survival marker did not match original")
+    );
+
+    for survived in [false, true] {
+        let mut state = windows_vetoed();
+        if survived {
+            assert!(state.survive(ORIGINAL));
+        }
+        assert!(state.load(true, false));
+        state.fail("original document reported pagehide");
+        assert!(!state.survive(ORIGINAL));
+        assert_eq!(state.verdict(), Err("original document reported pagehide"));
+    }
 }
 
 #[test]

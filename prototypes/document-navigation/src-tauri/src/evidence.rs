@@ -5,11 +5,13 @@ pub enum Event {
     LoadFinished,
     Armed,
     SameUrlVeto,
+    PostVetoLoadFinished,
     Survived,
 }
 
 #[derive(Default)]
 pub struct Evidence {
+    allow_post_veto_finish: bool,
     trace: Vec<Event>,
     marker: Option<String>,
     load_starts: u32,
@@ -18,6 +20,13 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    pub fn new(allow_post_veto_finish: bool) -> Self {
+        Self {
+            allow_post_veto_finish,
+            ..Self::default()
+        }
+    }
+
     fn advance(&mut self, previous: Option<Event>, next: Event) -> bool {
         if self.failure.is_some() {
             return false;
@@ -26,7 +35,7 @@ impl Evidence {
             return self.fail(match next {
                 Event::Navigation => "unexpected navigation",
                 Event::LoadStarted => "unexpected load start",
-                Event::LoadFinished => "unexpected load finish",
+                Event::LoadFinished | Event::PostVetoLoadFinished => "unexpected load finish",
                 Event::Armed => "unexpected arm report",
                 Event::SameUrlVeto => "unexpected repeat navigation",
                 Event::Survived => "survival report without exactly one preceding veto",
@@ -65,6 +74,15 @@ impl Evidence {
         if started {
             return self.advance(Some(Event::Navigation), Event::LoadStarted);
         }
+        let previous = self.trace.last().copied();
+        // Wry forwards Windows NavigationCompleted regardless of status. A finish
+        // can follow the marker report while the native verdict is still pending.
+        if self.allow_post_veto_finish
+            && self.load_counts() == (1, 2)
+            && matches!(previous, Some(Event::SameUrlVeto | Event::Survived))
+        {
+            return self.advance(previous, Event::PostVetoLoadFinished);
+        }
         self.advance(Some(Event::LoadStarted), Event::LoadFinished)
     }
 
@@ -83,14 +101,21 @@ impl Evidence {
         if self.marker.as_deref() != Some(marker) {
             return self.fail("survival marker did not match original");
         }
-        self.advance(Some(Event::SameUrlVeto), Event::Survived)
+        let previous = if self.trace.last() == Some(&Event::PostVetoLoadFinished)
+            && !self.trace.contains(&Event::Survived)
+        {
+            Event::PostVetoLoadFinished
+        } else {
+            Event::SameUrlVeto
+        };
+        self.advance(Some(previous), Event::Survived)
     }
 
     pub fn verdict(&self) -> Result<(), &'static str> {
         if let Some(reason) = self.failure {
             return Err(reason);
         }
-        if self.trace.last() != Some(&Event::Survived) {
+        if !self.trace.contains(&Event::Survived) {
             return Err("incomplete evidence");
         }
         Ok(())
