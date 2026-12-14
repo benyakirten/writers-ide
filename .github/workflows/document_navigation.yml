@@ -25,9 +25,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Ubuntu Tauri and X11 session dependencies
         if: runner.os == 'Linux'
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev xvfb xauth x11-utils dbus-x11 fonts-dejavu-core libgl1-mesa-dri libegl-mesa0
+          # The probe needs only Ubuntu packages. Do not query runner vendor feeds.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$ubuntu_sources" ]]; then
+            echo "::error::Expected Ubuntu APT sources at $ubuntu_sources"
+            exit 1
+          fi
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev xvfb xauth x11-utils dbus-x11 fonts-dejavu-core libgl1-mesa-dri libegl-mesa0
       - name: Check probe and runner JavaScript without a desktop
         run: node --test prototypes/document-navigation/frontend.test.mjs prototypes/document-navigation/run.test.mjs
       # The probe enables tauri/custom-protocol in Cargo.toml. No frontend build or bundling.
