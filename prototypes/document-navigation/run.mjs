@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	parseEnvironmentProbe,
 	windowsEnvironmentProbe,
@@ -11,6 +11,8 @@ const defaultCase = 'same-url-reload';
 const redirectCase = 'initial-redirect';
 const childFrameCase = 'child-frame';
 const childFrameCspCase = 'child-frame-csp';
+const popupClickCase = 'popup-denial-click';
+const popupClickDriver = new URL('./popup-click-x11.sh', import.meta.url);
 const popupDenialCase = 'popup-denial';
 const allowedCases = [
 	defaultCase,
@@ -19,6 +21,7 @@ const allowedCases = [
 	childFrameCase,
 	childFrameCspCase,
 	popupDenialCase,
+	popupClickCase,
 ];
 const popupDenialPassRecord =
 	'case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=true ' +
@@ -44,7 +47,20 @@ function passRecord(selectedCase, finishes, afterVeto) {
 	);
 }
 
+function popupClickPassRecord(clickAndDenial) {
+	return (
+		'case=popup-denial-click popup_denial_observed=true trusted_click_reported=true original_ephemeral_memory_survived=true ' +
+		`load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, ClickReady, ${clickAndDenial}, Survived] verdict=Ok(())`
+	);
+}
+
 function matchesPassRecord(record, selectedCase, platform) {
+	if (selectedCase === popupClickCase) {
+		return (
+			record === popupClickPassRecord('PopupDenied, TrustedClickReported') ||
+			record === popupClickPassRecord('TrustedClickReported, PopupDenied')
+		);
+	}
 	if (selectedCase === popupDenialCase) {
 		return record === popupDenialPassRecord;
 	}
@@ -138,6 +154,10 @@ export function runProbe({
 		if (!allowedCases.includes(selectedCase)) {
 			throw new Error(`Expected a probe case from: ${allowedCases.join(', ')}`);
 		}
+		const useClick = selectedCase === popupClickCase;
+		if (useClick && (platform !== 'linux' || env.NAVIGATION_PROBE_OWNED_XVFB !== '1')) {
+			throw new Error('popup-denial-click requires the owned Ubuntu Xvfb session');
+		}
 		const preflightOptions = { directory, env, label: 'preflight', timeout: 30_000 };
 		let preflight;
 		if (platform === 'win32') {
@@ -160,7 +180,11 @@ export function runProbe({
 			return { ...result, status: 'environment-unavailable', exitCode: 3, reason: unavailable };
 		}
 
-		const child = invoke(executable, [`--case=${selectedCase}`], {
+		const command = useClick ? 'bash' : executable;
+		const args = useClick
+			? [fileURLToPath(popupClickDriver), directory, executable]
+			: [`--case=${selectedCase}`];
+		const child = invoke(command, args, {
 			directory,
 			env,
 			label: 'probe',

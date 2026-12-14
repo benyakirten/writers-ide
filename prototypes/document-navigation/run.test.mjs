@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { runProbe } from './run.mjs';
 
 const pass =
@@ -26,7 +31,7 @@ function runCase(platform, selectedCase, ...children) {
 		executable: 'mock-probe',
 		platform,
 		selectedCase,
-		env: { DISPLAY: ':99', DBUS_SESSION_BUS_ADDRESS: 'mock' },
+		env: { DISPLAY: ':99', DBUS_SESSION_BUS_ADDRESS: 'mock', NAVIGATION_PROBE_OWNED_XVFB: '1' },
 		invoke(command, args, options) {
 			calls.push({ command, args, ...options });
 			return children.shift();
@@ -57,6 +62,135 @@ test('runs only the exact case after bounded platform preflight', () => {
 		assert.equal(calls[1].timeout, 20_000);
 	}
 });
+
+test('trusted click requires Ubuntu and exactly one native record with both observations', () => {
+	const selectedCase = 'popup-denial-click';
+	assert.equal(runCase('win32', selectedCase).result.status, 'runner-error');
+	const preflight = processResult({ stdout: 'name of display:    :99\n' });
+	const runClick = (stdout, status = 0) =>
+		runCase('linux', selectedCase, preflight, processResult({ stdout, status }));
+	const record =
+		'case=popup-denial-click popup_denial_observed=true trusted_click_reported=true original_ephemeral_memory_survived=true ' +
+		'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, ClickReady, PopupDenied, TrustedClickReported, Survived] verdict=Ok(())';
+	const readiness = 'popup-denial-click: ready for X11 click';
+	const { result, calls } = runClick(`${readiness}\n${record}`);
+	assert.equal(result.status, 'passed');
+	assert.equal(calls[1].command, 'bash');
+	assert.match(calls[1].args[0], /\/popup-click-x11\.sh$/);
+	assert.deepEqual(calls[1].args.slice(1), ['mock-reports', 'mock-probe']);
+	assert.equal(calls[1].timeout, 20_000);
+	const reversed = record.replace(
+		'PopupDenied, TrustedClickReported',
+		'TrustedClickReported, PopupDenied',
+	);
+	assert.equal(runClick(reversed).result.status, 'passed');
+	for (const invalid of [
+		readiness,
+		`${record}\n${reversed}`,
+		record.replace('PopupDenied, ', ''),
+		record.replace('TrustedClickReported, ', ''),
+		record.replace('ClickReady, ', ''),
+		record.replace('trusted_click_reported=true', 'trusted_click_reported=false'),
+		record.replace('load_finishes=1', 'load_finishes=2'),
+	]) {
+		assert.equal(runClick(invalid).result.status, 'invalid-evidence');
+	}
+	assert.equal(runClick(record, 1).result.status, 'probe-failed');
+});
+
+function mockClickDriver(scenario) {
+	const directory = mkdtempSync(path.join(tmpdir(), 'popup-click-test-'));
+	const driver = fileURLToPath(new URL('./popup-click-x11.sh', import.meta.url));
+	function writeMock(name, body) {
+		writeFileSync(path.join(directory, name), `#!/usr/bin/env bash\nset -eu\n${body}\n`, {
+			mode: 0o700,
+		});
+	}
+	try {
+		writeFileSync(path.join(directory, 'commands'), '');
+		writeFileSync(path.join(directory, 'authority'), 'mock');
+		writeMock(
+			'timeout',
+			`[[ "$*" == '--kill-after=1s 1s xdotool '* ]]
+shift 2
+exec "$@"`,
+		);
+		writeMock(
+			'mock-probe',
+			`[[ "$*" == '--case=popup-denial-click' ]]
+if [[ "$MOCK_SCENARIO" == early ]]; then
+  echo 'early native failure'
+  exit 1
+fi
+printf '%s\n' "$$" > "$MOCK_DIR/pid"
+echo 'popup-denial-click: ready for X11 click'
+while [[ ! -f "$MOCK_DIR/clicked" ]]; do sleep 0.03; done
+echo 'mock native output'`,
+		);
+		writeMock(
+			'xdotool',
+			`printf '%s\n' "$1" >> "$MOCK_DIR/commands"
+case "$1" in
+  search)
+    pid=$(cat "$MOCK_DIR/pid")
+    [[ "$*" == "search --onlyvisible --all --pid $pid --name ^Document Navigation Trusted Popup Probe$" ]] || exit 2
+    echo 123
+    if [[ "$MOCK_SCENARIO" == ambiguous ]]; then echo 456; fi
+    ;;
+  mousemove)
+    [[ "$*" == 'mousemove --window 123 24 18 getmouselocation --shell' ]]
+    if [[ "$MOCK_SCENARIO" == wrong-pointer ]]; then echo 'WINDOW=456'; else echo 'WINDOW=123'; fi
+    ;;
+  click)
+    [[ "$*" == 'click 1' ]]
+    touch "$MOCK_DIR/clicked"
+    ;;
+  *) exit 2 ;;
+esac`,
+		);
+		const result = spawnSync('bash', [driver, directory, path.join(directory, 'mock-probe')], {
+			encoding: 'utf8',
+			timeout: 10_000,
+			env: {
+				...process.env,
+				PATH: `${directory}:${process.env.PATH}`,
+				DISPLAY: ':99',
+				XAUTHORITY: path.join(directory, 'authority'),
+				NAVIGATION_PROBE_OWNED_XVFB: scenario === 'unowned' ? '' : '1',
+				MOCK_SCENARIO: scenario,
+				MOCK_DIR: directory,
+			},
+		});
+		assert.equal(result.error, undefined);
+		return { ...result, commands: readFileSync(path.join(directory, 'commands'), 'utf8') };
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+test(
+	'X11 driver waits for readiness and clicks once only on the exact target',
+	{ skip: process.platform === 'win32' },
+	() => {
+		const passing = mockClickDriver('exact');
+		assert.equal(passing.status, 0, passing.stderr);
+		assert.match(passing.stdout, /mock native output/);
+		assert.equal(passing.commands, 'search\nmousemove\nclick\n');
+		for (const [scenario, status, commands] of [
+			['unowned', 4, ''],
+			['early', 1, ''],
+			['ambiguous', 4, 'search\n'],
+			['wrong-pointer', 4, 'search\nmousemove\n'],
+		]) {
+			const result = mockClickDriver(scenario);
+			assert.equal(result.status, status, result.stderr);
+			assert.equal(result.commands, commands);
+			if (scenario === 'early') {
+				assert.match(result.stdout, /early native failure/);
+			}
+		}
+	},
+);
 
 test('popup denial requires its sole exact native record on both runner platforms', () => {
 	const selectedCase = 'popup-denial';

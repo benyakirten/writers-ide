@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./assets/probe.js', import.meta.url), 'utf8');
+const popupClickEntry = '/probe-popup-denial-click.html';
 const childEntry = '/probe-child-frame.html';
 const cspEntry = '/probe-child-frame-csp.html';
 const cspDestination = '/probe-child-frame-csp-destination.html';
@@ -18,6 +19,7 @@ function createDocument(
 	child = false,
 	popup = null,
 ) {
+	const clickEntry = pathname === popupClickEntry;
 	const frameEntry = pathname === childEntry || pathname === cspEntry;
 	const events = new Map();
 	const timers = [];
@@ -68,7 +70,7 @@ function createDocument(
 			'name',
 			'indexedDB',
 			'caches',
-			...(frameEntry ? [] : ['document']),
+			...(frameEntry || clickEntry ? [] : ['document']),
 			'history',
 		]) {
 			Object.defineProperty(target, key, {
@@ -97,6 +99,23 @@ function createDocument(
 			},
 		};
 	}
+	if (clickEntry) {
+		const button = {
+			disabled: false,
+			addEventListener: (event, handler) => events.set(event, handler),
+			removeEventListener: (event) => events.delete(event),
+		};
+		sandbox.document = {
+			elementFromPoint(x, y) {
+				assert.deepEqual([x, y], [24, 18]);
+				return button;
+			},
+			getElementById(id) {
+				assert.equal(id, 'popup-probe');
+				return button;
+			},
+		};
+	}
 	runInNewContext(script, sandbox, { timeout: 1000 });
 	return { calls, errors, events, storageReads, timers, frame, frameEvents };
 }
@@ -109,6 +128,51 @@ async function start(document) {
 const popupEntry = '/probe-popup-denial.html';
 const popupDestination = '/probe-popup-destination.html';
 const popupReady = 'probe-popup-destination-ready';
+
+test('click probe waits for arm and opens synchronously only on a trusted primary click', async () => {
+	const arm = Promise.withResolvers();
+	const trusted = Promise.withResolvers();
+	const document = createDocument(
+		(stage) => {
+			if (stage === 'arm') {
+				return arm.promise;
+			}
+			if (stage === 'trusted-click') {
+				return trusted.promise;
+			}
+			return Promise.resolve();
+		},
+		undefined,
+		popupClickEntry,
+	);
+	const attempt = start(document);
+	const marker = document.calls[0][1];
+	assert.equal(document.events.has('click'), false);
+	arm.resolve();
+	await attempt;
+	assert.deepEqual(document.calls, [
+		['arm', marker],
+		['click-ready', marker],
+	]);
+	const click = document.events.get('click');
+	click({ isTrusted: false, button: 0, detail: 1 });
+	click({ isTrusted: true, button: 0, detail: 0 });
+	click({ isTrusted: true, button: 1, detail: 1 });
+	assert.equal(document.calls.length, 2);
+	assert.deepEqual(document.timers, []);
+	click({ isTrusted: true, button: 0, detail: 1 });
+	assert.deepEqual(document.calls.slice(2), [
+		['open', `tauri://localhost${popupDestination}`, '_blank'],
+		['trusted-click', marker],
+	]);
+	assert.equal(document.events.has('click'), false);
+	assert.deepEqual(document.timers, []);
+	trusted.resolve();
+	await setImmediate();
+	document.timers.shift()();
+	assert.deepEqual(document.calls.at(-1), ['survived', marker]);
+	assert.deepEqual(document.storageReads, []);
+});
 
 test('popup attempt uses the fixed destination after arm and null is not denial evidence', async () => {
 	const arm = Promise.withResolvers();

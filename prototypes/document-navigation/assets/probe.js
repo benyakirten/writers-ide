@@ -5,6 +5,7 @@
 	const cspDestination = '/probe-child-frame-csp-destination.html';
 	const childReady = 'probe-child-destination-ready';
 	const cspReady = 'probe-child-csp-destination-ready';
+	const popupClickEntry = '/probe-popup-denial-click.html';
 	const popupEntry = '/probe-popup-denial.html';
 	const popupDestination = '/probe-popup-destination.html';
 	const popupReady = 'probe-popup-destination-ready';
@@ -42,6 +43,7 @@
 		childEntry,
 		cspEntry,
 		popupEntry,
+		popupClickEntry,
 	];
 	if (!entries.includes(path)) {
 		return;
@@ -122,6 +124,34 @@
 		popup = window.open(destination, '_blank');
 	}
 
+	async function preparePopupClick() {
+		const button = document.getElementById('popup-probe');
+		// Match the client-area point used by the fixed X11 driver.
+		if (!button || document.elementFromPoint(24, 18) !== button) {
+			throw new Error('Popup probe button is not at the X11 click point');
+		}
+		function openOnTrustedClick(event) {
+			if (
+				!event.isTrusted ||
+				event.button !== 0 ||
+				event.detail !== 1 ||
+				hidden ||
+				location.href !== entry
+			) {
+				return;
+			}
+			button.disabled = true;
+			button.removeEventListener('click', openOnTrustedClick);
+			// Do not cross an IPC or timer boundary before using gesture activation.
+			attemptPopup();
+			void observe('trusted-click', marker)
+				.then(() => setTimeout(reportSurvival, 250))
+				.catch(console.error);
+		}
+		button.addEventListener('click', openOnTrustedClick);
+		await observe('click-ready', marker);
+	}
+
 	async function attemptNavigation() {
 		try {
 			await observe('arm', marker);
@@ -136,6 +166,9 @@
 				attemptChildNavigation(false);
 			} else if (path === cspEntry) {
 				attemptChildNavigation(true);
+				return;
+			} else if (path === popupClickEntry) {
+				await preparePopupClick();
 				return;
 			} else if (path === popupEntry) {
 				attemptPopup();

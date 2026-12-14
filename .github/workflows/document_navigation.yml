@@ -15,6 +15,7 @@ on:
           - child-frame
           - child-frame-csp
           - popup-denial
+          - popup-denial-click
 
 permissions:
   contents: read
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: ${{ fromJSON(inputs.case == 'popup-denial-click' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +50,10 @@ jobs:
           apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev xvfb xauth x11-utils dbus-x11 fonts-dejavu-core libgl1-mesa-dri libegl-mesa0
+      - name: Install trusted-click stimulus
+        if: runner.os == 'Linux' && inputs.case == 'popup-denial-click'
+        shell: bash
+        run: sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y xdotool
       - name: Check probe and runner JavaScript without a desktop
         run: node --test prototypes/document-navigation/frontend.test.mjs prototypes/document-navigation/run.test.mjs
       # The probe enables tauri/custom-protocol in Cargo.toml. No frontend build or bundling.
@@ -77,7 +82,7 @@ jobs:
           mkdir -p "$reports"
           status=0
           if [[ "$RUNNER_OS" == Linux ]]; then
-            timeout --kill-after=5s 75s xvfb-run -a -e "$reports/xvfb.log" dbus-run-session -- node "$probe/run.mjs" "$reports" "$executable" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
+            timeout --kill-after=5s 75s xvfb-run -a -e "$reports/xvfb.log" dbus-run-session -- env NAVIGATION_PROBE_OWNED_XVFB=1 node "$probe/run.mjs" "$reports" "$executable" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
           else
             node "$probe/run.mjs" "$reports" "$executable.exe" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
           fi

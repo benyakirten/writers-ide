@@ -1,17 +1,18 @@
 # Document navigation probe
 
-This standalone Tauri probe checks whether blocking a document navigation attempt leaves the original JavaScript document alive. The selected case tests either a native veto or Content Security Policy (CSP) enforcement. It uses one hidden WebView and embedded static assets. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
+This standalone Tauri probe checks whether blocking a document navigation attempt leaves the original JavaScript document alive. The selected case tests either a native veto or Content Security Policy (CSP) enforcement. It uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
 
 Rust accepts exactly one selector. It opens a fixed embedded page for that case. The shared script uses the page’s path to pick its role. Evidence reports cannot select the native case.
 
-| Selector                  | Embedded page                | Trigger                                                                                          |
-| ------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `--case=same-url-reload`  | `probe.html`                 | `location.reload()`                                                                              |
-| `--case=same-url-replace` | `probe-replace.html`         | `location.replace(location.href)`                                                                |
-| `--case=initial-redirect` | `probe-redirect.html`        | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                 |
-| `--case=child-frame`      | `probe-child-frame.html`     | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL     |
-| `--case=child-frame-csp`  | `probe-child-frame-csp.html` | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL |
-| `--case=popup-denial`     | `probe-popup-denial.html`    | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                      |
+| Selector                    | Embedded page                   | Trigger                                                                                          |
+| --------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--case=same-url-reload`    | `probe.html`                    | `location.reload()`                                                                              |
+| `--case=same-url-replace`   | `probe-replace.html`            | `location.replace(location.href)`                                                                |
+| `--case=initial-redirect`   | `probe-redirect.html`           | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                 |
+| `--case=child-frame`        | `probe-child-frame.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL     |
+| `--case=child-frame-csp`    | `probe-child-frame-csp.html`    | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL |
+| `--case=popup-denial`       | `probe-popup-denial.html`       | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                      |
+| `--case=popup-denial-click` | `probe-popup-denial-click.html` | A trusted primary click opens the same exact popup destination                                   |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -25,7 +26,7 @@ cargo test --offline --locked --manifest-path prototypes/document-navigation/src
 cargo build --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml
 ```
 
-The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The runner tests check the selectors and exact native results for all six cases. The workflow still exposes only its original five choices. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
+The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The runner tests check the selectors and exact native results for all seven cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
 
 ## Intended desktop run (separate approval)
 
@@ -86,13 +87,19 @@ After Rust acknowledges arming, the original hidden WebView calls `window.open()
 
 A destination asset response, navigation, load callback or readiness report fails the case. The destination script can send marker-free readiness to its opener. If the opener receives it from the returned popup handle, it forwards it as negative evidence. The script also reports readiness directly if the evidence bridge is available. Source `pagehide` or an unexpected event also fails.
 
-The trigger has no user gesture. An engine may block it before the native callback. A null return value, no visible popup or a surviving source does not prove native denial. If the source reports survival without the callback, the probe exits `1`. If required evidence never arrives, the watchdog fails the run. Do not change browser settings or permissions to force delivery. Portable tests cover the missing-callback failure. One authorized macOS run exited `0` with the exact success trace above. Windows and Ubuntu have not run this case.
+The trigger has no user gesture. An engine may block it before the native callback. A null return value, no visible popup or a surviving source does not prove native denial. If the source reports survival without the callback, the probe exits `1`. If required evidence never arrives, the watchdog fails the run. Do not change browser settings or permissions to force delivery. Portable tests cover the missing-callback failure. One authorized macOS run exited `0` with the exact success trace above. The owner reports a Windows pass. The Ubuntu artifact did not record `PopupDenied`. It exited `1` when the source reported survival.
 
 The manual workflow runner requires native exit `0` and exactly one result record. For `popup-denial`, that record must match the line below on both Ubuntu and Windows. An extra load finish fails on either platform.
 
 ```text
 case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=true load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, PopupDenied, Survived] verdict=Ok(())
 ```
+
+### Trusted click popup denial evidence
+
+Use `popup-denial-click` only in a separately authorized run of the manual Ubuntu workflow. The runner uses a fresh Xvfb display, which provides an isolated X11 session. It waits for Rust to acknowledge that the visible button is ready. It then matches exactly one visible window by the launched PID and exact title. The driver checks the pointer target before issuing one `xdotool` click. The workflow retains the target and command logs with the native result.
+
+The fixed button handler accepts a trusted primary pointer click. It calls `window.open()` before any asynchronous work so the browser can use the click’s activation. It then reports the trusted click with the original closure marker. Rust requires `ClickReady` after `Armed`, followed by exactly one `PopupDenied` and one `TrustedClickReported`. Those two observations may arrive in either order because the native callback and frontend report use different delivery paths. The frontend report is not native denial evidence. `Survived` comes last and must carry the original marker. The same destination checks, load counts, observation period and native watchdog apply as in `popup-denial`.
 
 ## Manual Ubuntu and Windows workflow
 
@@ -104,7 +111,7 @@ The workflow file must already exist on the default branch. To run an authorized
 gh workflow run document_navigation.yml --ref YOUR_BRANCH -f case=child-frame
 ```
 
-Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect`, `child-frame`, `child-frame-csp` or `popup-denial`.
+Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect`, `child-frame`, `child-frame-csp`, `popup-denial` or `popup-denial-click`. Only Ubuntu runs `popup-denial-click`.
 
 Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict, the case-specific blocking and survival flags, the load counts and the event order. The ordinary `initial-redirect` record has one load start and one finish, with `RedirectVeto` before `Armed`. On Windows only, the runner also accepts the exact two-finish record with `PostVetoLoadFinished` between those events. Reload and replacement keep their separate Windows rules described above. For `child-frame`, the runner accepts only this line on either platform. An extra finish fails, even on Windows.
 

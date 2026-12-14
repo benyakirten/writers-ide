@@ -82,6 +82,93 @@ fn popup_pass_candidate_is_invalidated_by_destination_activity_or_source_loss() 
     }
 }
 
+fn popup_click_armed() -> Evidence {
+    let mut state = load_initial(Evidence::popup_denial_click());
+    assert!(state.arm(ORIGINAL.into()));
+    state
+}
+
+fn popup_click_ready() -> Evidence {
+    let mut state = popup_click_armed();
+    assert!(state.click_ready(ORIGINAL));
+    state
+}
+
+#[test]
+fn popup_click_requires_readiness_and_both_observations_before_survival() {
+    for click_first in [true, false] {
+        let mut state = popup_click_ready();
+        let (first, second) = if click_first {
+            assert!(state.trusted_click(ORIGINAL));
+            state.popup_requested(true);
+            (Event::TrustedClickReported, Event::PopupDenied)
+        } else {
+            state.popup_requested(true);
+            assert!(state.trusted_click(ORIGINAL));
+            (Event::PopupDenied, Event::TrustedClickReported)
+        };
+        assert_eq!(state.verdict(), Err("incomplete evidence"));
+        assert!(state.survive(ORIGINAL));
+        assert_eq!(state.verdict(), Ok(()));
+        assert_eq!(state.load_counts(), (1, 1));
+        assert_eq!(
+            &state.trace()[4..],
+            &[Event::ClickReady, first, second, Event::Survived]
+        );
+    }
+}
+
+#[test]
+fn popup_click_rejects_missing_wrong_early_or_duplicate_evidence() {
+    let mut early = popup_click_armed();
+    early.popup_requested(true);
+    assert!(early.verdict().is_err());
+    assert!(!early.click_ready(ORIGINAL));
+    assert!(!popup_click_armed().trusted_click(ORIGINAL));
+    assert!(!popup_click_armed().click_ready(REPLACEMENT));
+    assert!(!popup_armed().click_ready(ORIGINAL));
+    assert!(!popup_click_ready().click_ready(ORIGINAL));
+    assert!(!popup_click_ready().trusted_click(REPLACEMENT));
+
+    let mut missing_denial = popup_click_ready();
+    assert!(missing_denial.trusted_click(ORIGINAL));
+    assert!(!missing_denial.survive(ORIGINAL));
+    let mut missing_click = popup_click_ready();
+    missing_click.popup_requested(true);
+    assert!(!missing_click.survive(ORIGINAL));
+
+    let mut wrong_url = popup_click_ready();
+    wrong_url.popup_requested(false);
+    assert!(!wrong_url.trusted_click(ORIGINAL));
+
+    let mut duplicate_click = popup_click_ready();
+    assert!(duplicate_click.trusted_click(ORIGINAL));
+    duplicate_click.popup_requested(true);
+    assert!(!duplicate_click.trusted_click(ORIGINAL));
+    assert!(!duplicate_click.survive(ORIGINAL));
+
+    let mut duplicate_denial = popup_click_ready();
+    duplicate_denial.popup_requested(true);
+    assert!(duplicate_denial.trusted_click(ORIGINAL));
+    duplicate_denial.popup_requested(true);
+    assert!(!duplicate_denial.survive(ORIGINAL));
+}
+
+#[test]
+fn popup_click_rejects_replacement_and_late_destination_activity() {
+    let mut candidate = popup_click_ready();
+    candidate.popup_requested(true);
+    assert!(candidate.trusted_click(ORIGINAL));
+    assert!(!candidate.survive(REPLACEMENT));
+
+    let mut candidate = popup_click_ready();
+    candidate.popup_requested(true);
+    assert!(candidate.trusted_click(ORIGINAL));
+    assert!(candidate.survive(ORIGINAL));
+    assert!(!candidate.fail("unexpected popup destination asset response"));
+    assert!(candidate.verdict().is_err());
+}
+
 fn loaded() -> Evidence {
     load_initial(Evidence::new(false))
 }

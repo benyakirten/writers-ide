@@ -9,6 +9,8 @@ pub enum Event {
     ChildFrameVeto,
     FrameSrcEnforced,
     PopupDenied,
+    ClickReady,
+    TrustedClickReported,
     PostVetoLoadFinished,
     Survived,
 }
@@ -21,6 +23,7 @@ enum Mode {
     ChildFrame,
     ChildFrameCsp,
     PopupDenial,
+    PopupDenialClick,
 }
 
 #[derive(Default)]
@@ -71,12 +74,60 @@ impl Evidence {
         }
     }
 
+    pub fn popup_denial_click() -> Self {
+        Self {
+            mode: Mode::PopupDenialClick,
+            ..Self::default()
+        }
+    }
+
+    pub fn click_ready(&mut self, marker: &str) -> bool {
+        if self.mode != Mode::PopupDenialClick || self.marker.as_deref() != Some(marker) {
+            return self.fail("unexpected click readiness report");
+        }
+        self.advance(Some(Event::Armed), Event::ClickReady)
+    }
+
+    pub fn trusted_click(&mut self, marker: &str) -> bool {
+        if self.mode != Mode::PopupDenialClick || self.marker.as_deref() != Some(marker) {
+            return self.fail("unexpected trusted click report");
+        }
+        if self.trace.contains(&Event::TrustedClickReported) {
+            return self.fail("duplicate trusted click report");
+        }
+        self.advance(
+            self.click_predecessor(Event::PopupDenied),
+            Event::TrustedClickReported,
+        )
+    }
+
+    // Native callback delivery and frontend IPC need not arrive in trigger order.
+    fn click_predecessor(&self, other: Event) -> Option<Event> {
+        if self.trace.last() == Some(&other) {
+            Some(other)
+        } else {
+            Some(Event::ClickReady)
+        }
+    }
+
     pub fn popup_requested(&mut self, exact_candidate: bool) {
-        if self.mode != Mode::PopupDenial || !exact_candidate {
+        if !exact_candidate {
             self.fail("unexpected popup");
             return;
         }
-        self.advance(Some(Event::Armed), Event::PopupDenied);
+        let previous = match self.mode {
+            Mode::PopupDenial => Some(Event::Armed),
+            Mode::PopupDenialClick => self.click_predecessor(Event::TrustedClickReported),
+            _ => {
+                self.fail("unexpected popup");
+                return;
+            }
+        };
+        if self.mode == Mode::PopupDenialClick && self.trace.contains(&Event::PopupDenied) {
+            self.fail("duplicate popup denial");
+            return;
+        }
+        self.advance(previous, Event::PopupDenied);
     }
 
     pub fn frame_src_enforced(&mut self, exact_candidate: bool) -> bool {
@@ -100,6 +151,8 @@ impl Evidence {
                 Event::RedirectVeto => "unexpected redirect navigation",
                 Event::ChildFrameVeto => "unexpected child-frame navigation",
                 Event::FrameSrcEnforced => "unexpected frame-src enforcement report",
+                Event::ClickReady => "unexpected click readiness order or duplicate readiness",
+                Event::TrustedClickReported => "unexpected trusted click order or duplicate click",
                 Event::PopupDenied => "unexpected popup order or duplicate popup",
                 Event::Survived if self.mode == Mode::PopupDenial => {
                     "survival report without exactly one preceding native popup denial"
@@ -200,7 +253,19 @@ impl Evidence {
         if self.marker.as_deref() != Some(marker) {
             return self.fail("survival marker did not match original");
         }
-        let previous = if self.mode == Mode::InitialRedirect {
+        let previous = if self.mode == Mode::PopupDenialClick {
+            return match self.trace.as_slice() {
+                [.., Event::ClickReady, Event::PopupDenied, Event::TrustedClickReported] => {
+                    self.advance(Some(Event::TrustedClickReported), Event::Survived)
+                }
+                [.., Event::ClickReady, Event::TrustedClickReported, Event::PopupDenied] => {
+                    self.advance(Some(Event::PopupDenied), Event::Survived)
+                }
+                _ => self.fail(
+                    "survival report requires one trusted click report and one native popup denial",
+                ),
+            };
+        } else if self.mode == Mode::InitialRedirect {
             Event::Armed
         } else if self.mode == Mode::ChildFrame {
             Event::ChildFrameVeto
