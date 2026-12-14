@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./assets/probe.js', import.meta.url), 'utf8');
 
-function createDocument(invoke, storedMarker) {
+function createDocument(invoke, storedMarker, pathname = '/probe.html') {
 	const events = new Map();
 	const timers = [];
 	const errors = [];
@@ -15,8 +15,10 @@ function createDocument(invoke, storedMarker) {
 	const window = {
 		addEventListener: (event, handler) => events.set(event, handler),
 		__TAURI_INTERNALS__: {
-			invoke(command, { stage, marker }) {
+			invoke(command, payload) {
 				assert.equal(command, 'observe_document');
+				assert.deepEqual(Object.keys(payload).sort(), ['marker', 'stage']);
+				const { stage, marker } = payload;
 				calls.push([stage, marker]);
 				return invoke(stage, marker);
 			},
@@ -27,7 +29,9 @@ function createDocument(invoke, storedMarker) {
 		window,
 		crypto: webcrypto,
 		location: {
-			href: 'tauri://localhost/probe.html',
+			href: `tauri://localhost${pathname}`,
+			pathname,
+			replace: (url) => calls.push(['replace', url]),
 			reload: () => calls.push(['reload']),
 		},
 		console: { error: (error) => errors.push(error) },
@@ -72,6 +76,28 @@ test('only the original closure reports its marker after requesting reload', asy
 	assert.deepEqual(document.errors, []);
 });
 
+test('the fixed replace entry requests its exact URL and reports the original marker', async () => {
+	const document = createDocument(async () => undefined, undefined, '/probe-replace.html');
+	await start(document);
+	const marker = document.calls[0][1];
+	assert.match(marker, /^[a-f0-9]{32}$/);
+	assert.deepEqual(document.calls, [
+		['arm', marker],
+		['replace', 'tauri://localhost/probe-replace.html'],
+	]);
+	document.timers.shift()();
+	assert.deepEqual(document.calls.at(-1), ['survived', marker]);
+	assert.deepEqual(document.storageReads, []);
+	assert.deepEqual(document.errors, []);
+});
+
+test('unknown entry does not register any evidence or navigation work', () => {
+	const document = createDocument(async () => undefined, undefined, '/unknown.html');
+	assert.equal(document.events.size, 0);
+	assert.deepEqual(document.calls, []);
+	assert.deepEqual(document.timers, []);
+});
+
 test('a replacement starts with a fresh marker and cannot restore the original from storage', async () => {
 	const original = createDocument(async () => undefined);
 	await start(original);
@@ -90,10 +116,12 @@ test('a replacement starts with a fresh marker and cannot restore the original f
 	assert.deepEqual(replacement.timers, []);
 });
 
-test('pagehide prevents a retained closure from reporting survival', async () => {
-	const document = createDocument(async () => undefined);
-	await start(document);
-	document.events.get('pagehide')();
-	document.timers.shift()();
-	assert.deepEqual(document.calls.slice(1), [['reload'], ['pagehide', '']]);
-});
+for (const pathname of ['/probe.html', '/probe-replace.html']) {
+	test(`pagehide prevents a survival report on ${pathname}`, async () => {
+		const document = createDocument(async () => undefined, undefined, pathname);
+		await start(document);
+		document.events.get('pagehide')();
+		document.timers.shift()();
+		assert.deepEqual(document.calls.slice(2), [['pagehide', '']]);
+	});
+}
