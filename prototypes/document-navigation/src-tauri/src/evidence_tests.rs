@@ -253,6 +253,98 @@ fn invalidation_after_survival_overrides_the_candidate_pass() {
     assert_eq!(state.verdict(), Err("original document reported pagehide"));
 }
 
+fn child_armed() -> Evidence {
+    let mut state = load_initial(Evidence::child_frame());
+    assert!(state.arm(ORIGINAL.into()));
+    state
+}
+
+fn child_vetoed() -> Evidence {
+    let mut state = child_armed();
+    assert!(!state.child_destination());
+    state
+}
+
+#[test]
+fn child_navigation_requires_exact_veto_and_original_marker() {
+    let mut state = child_vetoed();
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.survive(ORIGINAL));
+    assert_eq!(state.verdict(), Ok(()));
+    assert_eq!(state.load_counts(), (1, 1));
+    assert_eq!(
+        state.trace(),
+        [
+            Event::Navigation,
+            Event::LoadStarted,
+            Event::LoadFinished,
+            Event::Armed,
+            Event::ChildFrameVeto,
+            Event::Survived
+        ]
+    );
+
+    let mut no_veto = child_armed();
+    assert!(!no_veto.survive(ORIGINAL));
+    assert!(!no_veto.child_destination());
+    assert!(!no_veto.survive(ORIGINAL));
+    assert!(no_veto.verdict().is_err());
+
+    let mut wrong_marker = child_vetoed();
+    assert!(!wrong_marker.survive(REPLACEMENT));
+    assert!(!wrong_marker.survive(ORIGINAL));
+}
+
+#[test]
+fn child_rejects_early_veto_and_wrong_navigation() {
+    let mut early = load_initial(Evidence::child_frame());
+    assert!(!early.child_destination());
+    assert!(!early.arm(ORIGINAL.into()));
+    for exact_source in [false, true] {
+        let mut state = child_armed();
+        assert!(!state.navigation(exact_source));
+        assert!(!state.child_destination());
+        assert!(!state.survive(ORIGINAL));
+        assert!(!state.trace().contains(&Event::ChildFrameVeto));
+    }
+}
+
+#[test]
+fn child_rejects_any_extra_load_including_windows_style_finish() {
+    for survived in [false, true] {
+        for exact_source in [false, true] {
+            for started in [false, true] {
+                let mut state = child_vetoed();
+                if survived {
+                    assert!(state.survive(ORIGINAL));
+                }
+                assert!(!state.load(exact_source, started));
+                assert!(state.verdict().is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn child_late_negative_evidence_overrides_candidate_pass() {
+    let mut duplicate = child_vetoed();
+    assert!(duplicate.survive(ORIGINAL));
+    assert!(!duplicate.child_destination());
+    assert!(duplicate.verdict().is_err());
+
+    for reason in [
+        "unexpected destination readiness report",
+        "unexpected child destination load report",
+        "unexpected child destination asset response",
+        "original document reported pagehide",
+    ] {
+        let mut state = child_vetoed();
+        assert!(state.survive(ORIGINAL));
+        assert!(!state.fail(reason));
+        assert_eq!(state.verdict(), Err(reason));
+    }
+}
+
 fn redirect_vetoed() -> Evidence {
     redirect_vetoed_with_allowance(false)
 }

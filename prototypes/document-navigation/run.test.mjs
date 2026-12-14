@@ -190,6 +190,65 @@ test('initial redirect rejects wrong evidence even when the native process exits
 	}
 });
 
+const childFrameCase = 'child-frame';
+const childFramePass =
+	'case=child-frame child_frame_veto_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, ChildFrameVeto, Survived] verdict=Ok(())';
+
+test('child-frame passes its exact selector and record on both platforms', () => {
+	for (const [platform, stdout] of [
+		['linux', 'name of display:    :99\n'],
+		['win32', windowsAvailable],
+	]) {
+		const { result, calls } = runCase(
+			platform,
+			childFrameCase,
+			processResult({ stdout }),
+			processResult({ stdout: childFramePass }),
+		);
+		assert.equal(result.status, 'passed');
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.case, childFrameCase);
+		assert.equal(calls.length, 2);
+		assert.deepEqual(calls[1].args, ['--case=child-frame']);
+	}
+});
+
+test('child-frame rejects missing veto, wrong order, case or counts, and duplicate or old records', () => {
+	const desktop = processResult({ stdout: 'name of display:    :99\n' });
+	for (const [label, stdout] of [
+		['missing veto flag', childFramePass.replace('child_frame_veto_observed=true ', '')],
+		['missing veto event', childFramePass.replace('ChildFrameVeto, ', '')],
+		['wrong order', childFramePass.replace('Armed, ChildFrameVeto', 'ChildFrameVeto, Armed')],
+		['wrong case', childFramePass.replace('case=child-frame', 'case=Child-Frame')],
+		['wrong start count', childFramePass.replace('load_starts=1', 'load_starts=2')],
+		['wrong finish count', childFramePass.replace('load_finishes=1', 'load_finishes=0')],
+		['duplicate', `${childFramePass}\n${childFramePass}`],
+		['old record', pass],
+		['old record alongside exact record', `${pass}\n${childFramePass}`],
+	]) {
+		const { result } = runCase('linux', childFrameCase, desktop, processResult({ stdout }));
+		assert.equal(result.status, 'invalid-evidence', label);
+		assert.equal(result.exitCode, 4, label);
+	}
+});
+
+test('child-frame rejects an extra Windows finish before or after survival', () => {
+	const desktop = processResult({ stdout: windowsAvailable });
+	const extraFinish = childFramePass.replace('load_finishes=1', 'load_finishes=2');
+	for (const stdout of [
+		extraFinish.replace(
+			'ChildFrameVeto, Survived',
+			'ChildFrameVeto, PostVetoLoadFinished, Survived',
+		),
+		extraFinish.replace('Survived]', 'Survived, PostVetoLoadFinished]'),
+	]) {
+		const { result } = runCase('win32', childFrameCase, desktop, processResult({ stdout }));
+		assert.equal(result.status, 'invalid-evidence');
+		assert.equal(result.exitCode, 4);
+	}
+});
+
 test('unknown or malformed case names fail before preflight', () => {
 	for (const selectedCase of ['', 'unknown', '--case=same-url-replace', 'same-url-replace ']) {
 		const { result, calls } = runCase('win32', selectedCase);

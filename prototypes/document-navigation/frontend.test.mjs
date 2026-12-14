@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./assets/probe.js', import.meta.url), 'utf8');
 
-function createDocument(invoke, storedMarker, pathname = '/probe.html') {
+function createDocument(invoke, storedMarker, pathname = '/probe.html', child = false) {
 	const events = new Map();
 	const timers = [];
 	const errors = [];
@@ -24,9 +24,16 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html') {
 			},
 		},
 	};
-	window.top = window;
+	const frameEvents = new Map();
+	const frame = {
+		contentWindow: {},
+		addEventListener: (event, handler) => frameEvents.set(event, handler),
+	};
+	window.top = child ? {} : window;
+	window.parent = { postMessage: (...args) => calls.push(['postMessage', ...args]) };
 	const sandbox = {
 		window,
+		URL,
 		crypto: webcrypto,
 		location: {
 			href: `tauri://localhost${pathname}`,
@@ -44,7 +51,7 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html') {
 			'name',
 			'indexedDB',
 			'caches',
-			'document',
+			...(pathname === '/probe-child-frame.html' ? [] : ['document']),
 			'history',
 		]) {
 			Object.defineProperty(target, key, {
@@ -55,8 +62,25 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html') {
 			});
 		}
 	}
+	if (pathname === '/probe-child-frame.html') {
+		sandbox.document = {
+			createElement(tag) {
+				assert.equal(tag, 'iframe');
+				return frame;
+			},
+			body: {
+				append(element) {
+					assert.equal(element, frame);
+					assert.equal(frame.hidden, true);
+					assert.ok(frameEvents.has('load'));
+					assert.ok(events.has('message'));
+					calls.push(['appendFrame', frame.src]);
+				},
+			},
+		};
+	}
 	runInNewContext(script, sandbox, { timeout: 1000 });
-	return { calls, errors, events, storageReads, timers };
+	return { calls, errors, events, storageReads, timers, frame, frameEvents };
 }
 
 async function start(document) {
@@ -116,7 +140,12 @@ test('a replacement starts with a fresh marker and cannot restore the original f
 	assert.deepEqual(replacement.timers, []);
 });
 
-for (const pathname of ['/probe.html', '/probe-replace.html', '/probe-redirect.html']) {
+for (const pathname of [
+	'/probe.html',
+	'/probe-replace.html',
+	'/probe-redirect.html',
+	'/probe-child-frame.html',
+]) {
 	test(`pagehide prevents a survival report on ${pathname}`, async () => {
 		const document = createDocument(async () => undefined, undefined, pathname);
 		await start(document);
@@ -126,6 +155,82 @@ for (const pathname of ['/probe.html', '/probe-replace.html', '/probe-redirect.h
 		assert.ok(!document.calls.some(([stage]) => stage === 'survived'));
 	});
 }
+
+const childEntry = '/probe-child-frame.html';
+const childDestination = '/probe-child-frame-destination.html';
+const childReady = 'probe-child-destination-ready';
+
+test('child navigation appends exactly one fixed iframe only after arm acknowledgement', async () => {
+	const arm = Promise.withResolvers();
+	const document = createDocument(() => arm.promise, undefined, childEntry);
+	const attempt = start(document);
+	const marker = document.calls[0][1];
+	assert.match(marker, /^[a-f0-9]{32}$/);
+	assert.deepEqual(document.calls, [['arm', marker]]);
+	arm.resolve();
+	await attempt;
+	assert.deepEqual(document.calls, [
+		['arm', marker],
+		['appendFrame', `tauri://localhost${childDestination}`],
+	]);
+	document.timers.shift()();
+	assert.deepEqual(document.calls.at(-1), ['survived', marker]);
+	assert.deepEqual(document.storageReads, []);
+});
+
+test('denied child arm never appends a frame or schedules survival', async () => {
+	const denial = new Error('arm denied');
+	const document = createDocument(
+		async () => {
+			throw denial;
+		},
+		undefined,
+		childEntry,
+	);
+	await start(document);
+	assert.deepEqual(
+		document.calls.map(([stage]) => stage),
+		['arm'],
+	);
+	assert.deepEqual(document.errors, [denial]);
+	assert.deepEqual(document.timers, []);
+});
+
+test('child entry forwards destination readiness and actual destination load as negative evidence', async () => {
+	const document = createDocument(async () => undefined, undefined, childEntry);
+	await start(document);
+	const receive = document.events.get('message');
+	const load = document.frameEvents.get('load');
+	receive({ source: {}, data: childReady });
+	receive({ source: document.frame.contentWindow, data: 'other' });
+	document.frame.contentDocument = { URL: 'about:blank' };
+	load();
+	assert.equal(document.calls.length, 2);
+
+	receive({ source: document.frame.contentWindow, data: childReady });
+	document.frame.contentDocument.URL = `tauri://localhost${childDestination}`;
+	load();
+	assert.deepEqual(document.calls.slice(2), [
+		['destination-ready', ''],
+		['destination-loaded', ''],
+	]);
+});
+
+test('child destination script reports only readiness; a child entry cannot arm', () => {
+	for (const pathname of [childEntry, childDestination]) {
+		const html = readFileSync(new URL(`./assets${pathname}`, import.meta.url), 'utf8');
+		assert.match(html, /<script defer src="probe\.js"><\/script>/);
+	}
+	const destination = createDocument(async () => undefined, undefined, childDestination, true);
+	assert.deepEqual(destination.calls, [['postMessage', childReady, '*']]);
+	assert.equal(destination.events.size, 0);
+	assert.deepEqual(destination.timers, []);
+	const child = createDocument(async () => undefined, undefined, childEntry, true);
+	assert.deepEqual(child.calls, []);
+	assert.equal(child.events.size, 0);
+	const topDestination = createDocument(async () => undefined, undefined, childDestination);
+	assert.deepEqual(topDestination.calls, [['destination-ready', '']]);
+});
 
 test('the initial redirect is fixed in HTML after original closure setup', async () => {
 	const html = readFileSync(new URL('./assets/probe-redirect.html', import.meta.url), 'utf8');

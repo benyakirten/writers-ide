@@ -6,14 +6,23 @@ pub enum Event {
     Armed,
     SameUrlVeto,
     RedirectVeto,
+    ChildFrameVeto,
     PostVetoLoadFinished,
     Survived,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    SameUrl,
+    InitialRedirect,
+    ChildFrame,
 }
 
 #[derive(Default)]
 pub struct Evidence {
     allow_post_veto_finish: bool,
-    initial_redirect: bool,
+    mode: Mode,
     trace: Vec<Event>,
     marker: Option<String>,
     load_starts: u32,
@@ -32,7 +41,14 @@ impl Evidence {
     pub fn initial_redirect(allow_post_veto_finish: bool) -> Self {
         Self {
             allow_post_veto_finish,
-            initial_redirect: true,
+            mode: Mode::InitialRedirect,
+            ..Self::default()
+        }
+    }
+
+    pub fn child_frame() -> Self {
+        Self {
+            mode: Mode::ChildFrame,
             ..Self::default()
         }
     }
@@ -49,6 +65,7 @@ impl Evidence {
                 Event::Armed => "unexpected arm report",
                 Event::SameUrlVeto => "unexpected repeat navigation",
                 Event::RedirectVeto => "unexpected redirect navigation",
+                Event::ChildFrameVeto => "unexpected child-frame navigation",
                 Event::Survived => "survival report without exactly one preceding veto",
             });
         }
@@ -68,7 +85,7 @@ impl Evidence {
         if self.trace.is_empty() {
             return self.advance(None, Event::Navigation);
         }
-        if self.initial_redirect {
+        if self.mode != Mode::SameUrl {
             return self.fail("unexpected repeat navigation");
         }
         self.advance(Some(Event::Armed), Event::SameUrlVeto);
@@ -76,10 +93,18 @@ impl Evidence {
     }
 
     pub fn redirect_destination(&mut self) -> bool {
-        if !self.initial_redirect {
+        if self.mode != Mode::InitialRedirect {
             return self.fail("unexpected redirect navigation");
         }
         self.advance(Some(Event::LoadFinished), Event::RedirectVeto);
+        false
+    }
+
+    pub fn child_destination(&mut self) -> bool {
+        if self.mode != Mode::ChildFrame {
+            return self.fail("unexpected child-frame navigation");
+        }
+        self.advance(Some(Event::Armed), Event::ChildFrameVeto);
         false
     }
 
@@ -100,8 +125,9 @@ impl Evidence {
         // Wry forwards Windows NavigationCompleted regardless of status. For
         // initial redirects, accept it only between the veto and the arm report.
         let after_veto = matches!(
-            (self.initial_redirect, previous),
-            (true, Some(Event::RedirectVeto)) | (false, Some(Event::SameUrlVeto | Event::Survived))
+            (&self.mode, previous),
+            (Mode::InitialRedirect, Some(Event::RedirectVeto))
+                | (Mode::SameUrl, Some(Event::SameUrlVeto | Event::Survived))
         );
         if self.allow_post_veto_finish && self.load_counts() == (1, 2) && after_veto {
             return self.advance(previous, Event::PostVetoLoadFinished);
@@ -113,7 +139,7 @@ impl Evidence {
         if marker.len() != 32 || !marker.bytes().all(|b| b.is_ascii_hexdigit()) {
             return self.fail("invalid marker format");
         }
-        let previous = if self.initial_redirect {
+        let previous = if self.mode == Mode::InitialRedirect {
             if self.trace.last() == Some(&Event::PostVetoLoadFinished) {
                 Event::PostVetoLoadFinished
             } else {
@@ -133,8 +159,10 @@ impl Evidence {
         if self.marker.as_deref() != Some(marker) {
             return self.fail("survival marker did not match original");
         }
-        let previous = if self.initial_redirect {
+        let previous = if self.mode == Mode::InitialRedirect {
             Event::Armed
+        } else if self.mode == Mode::ChildFrame {
+            Event::ChildFrameVeto
         } else if self.trace.last() == Some(&Event::PostVetoLoadFinished)
             && !self.trace.contains(&Event::Survived)
         {

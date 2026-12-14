@@ -12,6 +12,7 @@ on:
           - same-url-reload
           - same-url-replace
           - initial-redirect
+          - child-frame
 
 permissions:
   contents: read

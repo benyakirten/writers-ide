@@ -9,7 +9,11 @@ import {
 
 const defaultCase = 'same-url-reload';
 const redirectCase = 'initial-redirect';
-const allowedCases = [defaultCase, 'same-url-replace', redirectCase];
+const childFrameCase = 'child-frame';
+const allowedCases = [defaultCase, 'same-url-replace', redirectCase, childFrameCase];
+const childFramePassRecord =
+	'case=child-frame child_frame_veto_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, ChildFrameVeto, Survived] verdict=Ok(())';
 const redirectPassRecord =
 	'case=initial-redirect redirect_veto_observed=true original_ephemeral_memory_survived=true ' +
 	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, RedirectVeto, Armed, Survived] verdict=Ok(())';
@@ -26,6 +30,9 @@ function passRecord(selectedCase, finishes, afterVeto) {
 }
 
 function matchesPassRecord(record, selectedCase, platform) {
+	if (selectedCase === childFrameCase) {
+		return record === childFramePassRecord;
+	}
 	if (selectedCase === redirectCase) {
 		return (
 			record === redirectPassRecord ||
