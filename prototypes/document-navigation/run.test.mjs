@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runProbe } from './run.mjs';
+
+const pass =
+	'case=same-url-reload same_url_veto_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, SameUrlVeto, Survived] verdict=Ok(())';
+const windowsAvailable = JSON.stringify({
+	available: true,
+	reason: null,
+	details: { desktop: 'available', webview2Versions: ['123.0.0.1'] },
+});
+
+function processResult(overrides) {
+	return { status: 0, signal: null, error: null, stdout: '', stderr: '', ...overrides };
+}
+
+function run(platform, ...children) {
+	const calls = [];
+	const result = runProbe({
+		directory: 'mock-reports',
+		executable: 'mock-probe',
+		platform,
+		env: { DISPLAY: ':99', DBUS_SESSION_BUS_ADDRESS: 'mock' },
+		invoke(command, args, options) {
+			calls.push({ command, args, ...options });
+			return children.shift();
+		},
+	});
+	assert.equal(children.length, 0);
+	return { result, calls };
+}
+
+test('runs only the exact case after bounded platform preflight', () => {
+	for (const [platform, command, stdout] of [
+		['win32', 'powershell.exe', windowsAvailable],
+		['linux', 'xdpyinfo', 'name of display:    :99\n'],
+	]) {
+		const { result, calls } = run(
+			platform,
+			processResult({ stdout }),
+			processResult({ stdout: `${pass}\r\n` }),
+		);
+		assert.equal(result.status, 'passed');
+		assert.equal(result.exitCode, 0);
+		assert.deepEqual(
+			calls.map((call) => call.command),
+			[command, 'mock-probe'],
+		);
+		assert.deepEqual(calls[1].args, ['--case=same-url-reload']);
+		assert.equal(calls[0].timeout, 30_000);
+		assert.equal(calls[1].timeout, 20_000);
+	}
+});
+
+test('confirmed preflight unavailability is nonzero and does not launch', () => {
+	const cases = [
+		[
+			'win32',
+			{ stdout: '{"available":false,"reason":"desktop-unavailable","details":{"win32Error":5}}' },
+		],
+		[
+			'win32',
+			{
+				stdout:
+					'{"available":false,"reason":"webview2-unavailable","details":{"desktop":"available"}}',
+			},
+		],
+		['linux', { status: 1, stderr: 'xdpyinfo:  unable to open display ":99".\n' }],
+	];
+	for (const [platform, preflight] of cases) {
+		const { result, calls } = run(platform, processResult(preflight));
+		assert.equal(result.status, 'environment-unavailable');
+		assert.equal(result.exitCode, 3);
+		assert.equal(calls.length, 1);
+	}
+});
+
+test('malformed preflight, tool errors and timeouts are not unavailability', () => {
+	for (const [platform, preflight] of [
+		['win32', { stdout: '{not json' }],
+		['win32', { stdout: windowsAvailable, stderr: 'PowerShell error', status: 1 }],
+		['linux', { status: 1, stderr: 'xdpyinfo: invalid arguments' }],
+		['linux', { status: 0, stdout: 'wrong output' }],
+		['linux', { status: null, error: 'spawnSync xdpyinfo ENOENT' }],
+		['linux', { status: null, signal: 'SIGKILL', error: 'spawnSync xdpyinfo ETIMEDOUT' }],
+	]) {
+		const { result, calls } = run(platform, processResult(preflight));
+		assert.equal(result.status, 'runner-error');
+		assert.equal(result.exitCode, 4);
+		assert.equal(calls.length, 1);
+	}
+});
+
+test('zero native exit requires one exact result with veto, survival, counts and order', () => {
+	for (const stdout of [
+		'',
+		`${pass}\n${pass}\n`,
+		pass.replace('same_url_veto_observed=true', 'same_url_veto_observed=false'),
+		pass.replace(
+			'original_ephemeral_memory_survived=true',
+			'original_ephemeral_memory_survived=false',
+		),
+		pass.replace('load_starts=1', 'load_starts=2'),
+		pass.replace('load_finishes=1', 'load_finishes=0'),
+		pass.replace('Armed, SameUrlVeto', 'SameUrlVeto, Armed'),
+		pass.replace('Ok(())', 'Err("unexpected exit")'),
+	]) {
+		const { result } = run(
+			'win32',
+			processResult({ stdout: windowsAvailable }),
+			processResult({ stdout }),
+		);
+		assert.equal(result.status, 'invalid-evidence');
+		assert.equal(result.probe.exitCode, 0);
+		assert.equal(result.exitCode, 4);
+	}
+});
+
+test('retains the native status or termination error even with apparent PASS output', () => {
+	const { result: failed } = run(
+		'win32',
+		processResult({ stdout: windowsAvailable }),
+		processResult({ status: 2, stdout: pass }),
+	);
+	assert.equal(failed.status, 'probe-failed');
+	assert.equal(failed.probe.exitCode, 2);
+	assert.equal(failed.exitCode, 2);
+	const { result: timedOut } = run(
+		'win32',
+		processResult({ stdout: windowsAvailable }),
+		processResult({ status: null, error: 'ETIMEDOUT', signal: 'SIGKILL', stdout: pass }),
+	);
+	assert.equal(timedOut.status, 'runner-error');
+	assert.deepEqual(timedOut.probe, { exitCode: null, error: 'ETIMEDOUT', signal: 'SIGKILL' });
+	assert.equal(timedOut.exitCode, 4);
+});
