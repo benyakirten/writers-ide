@@ -28,6 +28,14 @@ Exit `0` requires exactly this order: one allowed navigation to the fixed entry,
 
 A candidate pass remains under observation for one more second. A second load, duplicate or out-of-order event, wrong URL, wrong marker, or unexpected exit cannot produce a pass. The native result line records the veto flag, the accepted memory-survival flag, load-start and load-finish counts, the accepted event order and the verdict. It does not print the marker. Exit `1` means failed or incomplete evidence; exit `2` means the exact selector was missing or wrong. Keep the output and exit code together.
 
+## Manual Ubuntu and Windows workflow
+
+Run **Document Navigation Probe** from the repository’s Actions tab once the workflow is available on the default branch. Select the ref you want to test. It has no push or pull-request trigger. It builds the embedded-assets probe on Ubuntu 24.04 and Windows and runs only `same-url-reload`, once per job. It does not start Writer’s IDE or the application-integration campaign.
+
+Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires the exact native verdict before declaring a pass.
+
+Download the `document-navigation-*` artifact for each job. It includes the build and invocation logs and, if the runner reached its reporting step, `result.json` with the verdict and available exit codes. A missing result is not a pass. The workflow has not been dispatched as part of its implementation.
+
 ## Limits
 
 The portable navigation callback supplies a URL, not a frame, document or navigation ID. This probe associates the veto with the reload only in this controlled case. Initial callback order and delivery can vary by engine. A missing or reordered callback fails rather than being treated as platform support. The observation period is finite and does not cover redirects, popup or frame navigation, or other ways to replace a document. Nothing here changes production permissions, lifecycle behavior or platform qualification.
