@@ -1,13 +1,16 @@
 (() => {
 	const childEntry = '/probe-child-frame.html';
+	const cspEntry = '/probe-child-frame-csp.html';
 	const childDestination = '/probe-child-frame-destination.html';
+	const cspDestination = '/probe-child-frame-csp-destination.html';
 	const childReady = 'probe-child-destination-ready';
+	const cspReady = 'probe-child-csp-destination-ready';
 	const path = location.pathname;
-	if (path === childDestination) {
+	if (path === childDestination || path === cspDestination) {
 		if (window !== window.top) {
 			// Custom-scheme origins need not serialize consistently across engines.
 			// This negative signal contains no marker or other private data.
-			window.parent.postMessage(childReady, '*');
+			window.parent.postMessage(path === cspDestination ? cspReady : childReady, '*');
 		} else {
 			void observe('destination-ready', '').catch(console.error);
 		}
@@ -22,7 +25,13 @@
 		void observe('destination-ready', '').catch(console.error);
 		return;
 	}
-	const entries = ['/probe.html', '/probe-replace.html', '/probe-redirect.html', childEntry];
+	const entries = [
+		'/probe.html',
+		'/probe-replace.html',
+		'/probe-redirect.html',
+		childEntry,
+		cspEntry,
+	];
 	if (!entries.includes(path)) {
 		return;
 	}
@@ -47,12 +56,28 @@
 		}
 	}
 
-	function attemptChildNavigation() {
-		const destination = new URL(childDestination, entry).href;
+	async function reportFrameEnforcement(event, destination) {
+		if (
+			!event.isTrusted ||
+			event.disposition !== 'enforce' ||
+			event.effectiveDirective !== 'frame-src' ||
+			event.documentURI !== entry ||
+			event.blockedURI !== destination
+		) {
+			return;
+		}
+		await observe('frame-src-enforced', event.blockedURI);
+		setTimeout(reportSurvival, 250);
+	}
+
+	function attemptChildNavigation(useCsp) {
+		const candidatePath = useCsp ? cspDestination : childDestination;
+		const destination = new URL(candidatePath, entry).href;
+		const ready = useCsp ? cspReady : childReady;
 		const frame = document.createElement('iframe');
 		frame.hidden = true;
 		function reportChildReady(event) {
-			if (event.source === frame.contentWindow && event.data === childReady) {
+			if (event.source === frame.contentWindow && event.data === ready) {
 				void observe('destination-ready', '').catch(console.error);
 			}
 		}
@@ -64,6 +89,11 @@
 		}
 		window.addEventListener('message', reportChildReady);
 		frame.addEventListener('load', checkChildLoad);
+		if (useCsp) {
+			window.addEventListener('securitypolicyviolation', (event) => {
+				void reportFrameEnforcement(event, destination).catch(console.error);
+			});
+		}
 		frame.src = destination;
 		document.body.append(frame);
 	}
@@ -79,7 +109,10 @@
 			} else if (path === '/probe.html') {
 				location.reload();
 			} else if (path === childEntry) {
-				attemptChildNavigation();
+				attemptChildNavigation(false);
+			} else if (path === cspEntry) {
+				attemptChildNavigation(true);
+				return;
 			}
 			setTimeout(reportSurvival, 250);
 		} catch (error) {

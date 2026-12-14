@@ -14,6 +14,9 @@ use tauri::{
 const CHILD_FRAME: &str = "child-frame";
 const CHILD_ENTRY: &str = "probe-child-frame.html";
 const CHILD_DESTINATION: &str = "probe-child-frame-destination.html";
+const CHILD_FRAME_CSP: &str = "child-frame-csp";
+const CSP_ENTRY: &str = "probe-child-frame-csp.html";
+const CSP_DESTINATION: &str = "probe-child-frame-csp-destination.html";
 const LABEL: &str = "document-navigation-probe";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const OBSERVATION: Duration = Duration::from_secs(1);
@@ -57,6 +60,11 @@ impl Case {
                 entry: CHILD_ENTRY,
                 destination: Some(CHILD_DESTINATION),
             }),
+            "--case=child-frame-csp" => Some(Self {
+                name: CHILD_FRAME_CSP,
+                entry: CSP_ENTRY,
+                destination: Some(CSP_DESTINATION),
+            }),
             _ => None,
         }
     }
@@ -82,7 +90,12 @@ struct Probe {
 fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
     let trace = evidence.trace();
     let (load_starts, load_finishes) = evidence.load_counts();
-    let veto = if case == CHILD_FRAME {
+    let blocker = if case == CHILD_FRAME_CSP {
+        format!(
+            "frame_src_enforcement_observed={}",
+            trace.contains(&Event::FrameSrcEnforced)
+        )
+    } else if case == CHILD_FRAME {
         format!(
             "child_frame_veto_observed={}",
             trace.contains(&Event::ChildFrameVeto)
@@ -101,7 +114,7 @@ fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
     let verdict = failure.map_or_else(|| evidence.verdict(), Err);
     let survived = verdict.is_ok();
     println!(
-        "case={case} {veto} original_ephemeral_memory_survived={survived} load_starts={load_starts} load_finishes={load_finishes} order={trace:?} verdict={verdict:?}"
+        "case={case} {blocker} original_ephemeral_memory_survived={survived} load_starts={load_starts} load_finishes={load_finishes} order={trace:?} verdict={verdict:?}"
     );
     process::exit(if survived { 0 } else { 1 });
 }
@@ -124,6 +137,10 @@ fn observe_document(
         match stage {
             "destination-ready" => evidence.fail("unexpected destination readiness report"),
             "destination-loaded" => evidence.fail("unexpected child destination load report"),
+            "frame-src-enforced" => {
+                let exact_candidate = probe.case.destination_url().as_deref() == Some(&marker);
+                evidence.frame_src_enforced(exact_candidate)
+            }
             "arm" => evidence.arm(marker),
             "survived" => evidence.survive(&marker),
             "pagehide" => evidence.fail("original document reported pagehide"),
@@ -160,18 +177,20 @@ fn inspect_child_asset(
     use tauri::http::header::{HeaderValue, CONTENT_SECURITY_POLICY};
 
     // Wry reverses Windows' HTTP origin mapping before calling the asset handler.
-    if case.name != CHILD_FRAME
+    if !matches!(case.name, CHILD_FRAME | CHILD_FRAME_CSP)
         || uri.scheme_str() != Some("tauri")
         || uri.authority().map(|authority| authority.as_str()) != Some("localhost")
     {
         return Ok(());
     }
-    match uri.path_and_query().map(|path| path.as_str()) {
-        Some("/probe-child-frame-destination.html") => {
-            return Err("unexpected child destination asset response")
-        }
-        Some("/probe-child-frame.html") => {}
-        _ => return Ok(()),
+    let path = uri.path_and_query().map(|path| path.as_str());
+    let destination = case.destination.map(|path| format!("/{path}"));
+    if path == destination.as_deref() {
+        return Err("unexpected child destination asset response");
+    }
+    let entry = format!("/{}", case.entry);
+    if path != Some(entry.as_str()) {
+        return Ok(());
     }
 
     let mut policies = headers.get_all(CONTENT_SECURITY_POLICY).iter();
@@ -188,6 +207,9 @@ fn inspect_child_asset(
         .ok_or("missing child entry frame-src")?;
     if frame_source.trim() != "frame-src 'none'" || frame_sources.next().is_some() {
         return Err("unexpected child entry frame-src");
+    }
+    if case.name == CHILD_FRAME_CSP {
+        return Ok(());
     }
     let directives: Vec<_> = policy
         .split(';')
@@ -224,10 +246,9 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
         .on_navigation(move |url| {
             let mut state = navigation.lock().expect("evidence lock");
             if Some(url.as_str()) == destination_url.as_deref() {
-                return if case.name == CHILD_FRAME {
-                    state.child_destination()
-                } else {
-                    state.redirect_destination()
+                return match case.name {
+                    CHILD_FRAME | CHILD_FRAME_CSP => state.child_destination(),
+                    _ => state.redirect_destination(),
                 };
             }
             state.navigation(url.as_str() == navigation_url)
@@ -251,7 +272,7 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
 fn main() {
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp"
         );
         process::exit(2);
     };
@@ -259,6 +280,7 @@ fn main() {
 
     let state = match name {
         CHILD_FRAME => Evidence::child_frame(),
+        CHILD_FRAME_CSP => Evidence::child_frame_csp(),
         "initial-redirect" => Evidence::initial_redirect(cfg!(target_os = "windows")),
         _ => Evidence::new(cfg!(target_os = "windows")),
     };
@@ -426,6 +448,52 @@ mod tests {
     }
 
     #[test]
+    fn csp_case_checks_its_exact_assets_without_replacing_the_policy() {
+        use tauri::http::header::CONTENT_SECURITY_POLICY;
+        let case = Case::select(["--case=child-frame-csp"].into_iter()).unwrap();
+        assert_eq!(case.name, CHILD_FRAME_CSP);
+        assert_eq!(case.url(), format!("{ORIGIN}/probe-child-frame-csp.html"));
+        assert_eq!(
+            case.destination_url(),
+            Some(format!("{ORIGIN}/probe-child-frame-csp-destination.html"))
+        );
+        let config: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let Some(tauri::utils::config::Csp::Policy(policy)) = &config.config().app.security.csp
+        else {
+            panic!("expected probe CSP");
+        };
+        for (asset, expected) in [
+            (CSP_ENTRY, Ok(())),
+            (CHILD_ENTRY, Ok(())),
+            (
+                CSP_DESTINATION,
+                Err("unexpected child destination asset response"),
+            ),
+        ] {
+            let uri = format!("tauri://localhost/{asset}").parse().unwrap();
+            let mut headers = tauri::http::HeaderMap::new();
+            headers.insert(CONTENT_SECURITY_POLICY, policy.parse().unwrap());
+            let original = headers.clone();
+            assert_eq!(inspect_child_asset(case, &uri, &mut headers), expected);
+            assert_eq!(headers, original);
+        }
+        let uri = "tauri://localhost/probe-child-frame-csp.html"
+            .parse()
+            .unwrap();
+        for policy in [
+            None,
+            Some("frame-src 'self'"),
+            Some("frame-src 'none'; frame-src 'self'"),
+        ] {
+            let mut headers = tauri::http::HeaderMap::new();
+            if let Some(policy) = policy {
+                headers.insert(CONTENT_SECURITY_POLICY, policy.parse().unwrap());
+            }
+            assert!(inspect_child_asset(case, &uri, &mut headers).is_err());
+        }
+    }
+
+    #[test]
     fn malformed_child_csp_is_not_replaced() {
         use tauri::http::header::CONTENT_SECURITY_POLICY;
         let case = Case::select(["--case=child-frame"].into_iter()).unwrap();
@@ -457,6 +525,11 @@ mod tests {
             &["--case=initial-redirect", "probe-redirect-destination.html"],
             &["--case=initial-redirect?target=other"],
             &["--case=child-frame?target=other"],
+            &["--case=child-frame-csp?target=other"],
+            &[
+                "--case=child-frame-csp",
+                "probe-child-frame-csp-destination.html",
+            ],
             &["--case=child-frame", "probe-child-frame-destination.html"],
         ];
         for args in invalid {

@@ -390,3 +390,71 @@ test('retains the native status or termination error even with apparent PASS out
 	assert.deepEqual(timedOut.probe, { exitCode: null, error: 'ETIMEDOUT', signal: 'SIGKILL' });
 	assert.equal(timedOut.exitCode, 4);
 });
+
+const cspCase = 'child-frame-csp';
+const cspPass =
+	'case=child-frame-csp frame_src_enforcement_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, FrameSrcEnforced, Survived] verdict=Ok(())';
+
+test('child-frame-csp accepts only its exact positive record on both platforms', () => {
+	for (const [platform, stdout] of [
+		['linux', 'name of display:    :99\n'],
+		['win32', windowsAvailable],
+	]) {
+		const desktop = processResult({ stdout });
+		const { result, calls } = runCase(
+			platform,
+			cspCase,
+			desktop,
+			processResult({ stdout: cspPass }),
+		);
+		assert.equal(result.status, 'passed');
+		assert.equal(result.case, cspCase);
+		assert.equal(calls.length, 2);
+		assert.deepEqual(calls[1].args, ['--case=child-frame-csp']);
+		for (const record of [
+			childFramePass,
+			`${cspPass}\n${cspPass}`,
+			cspPass.replace(
+				'frame_src_enforcement_observed=true',
+				'frame_src_enforcement_observed=false',
+			),
+			cspPass.replace('FrameSrcEnforced', 'ChildFrameVeto'),
+			cspPass.replace('Armed, FrameSrcEnforced', 'FrameSrcEnforced, Armed'),
+			cspPass.replace('FrameSrcEnforced, ', ''),
+			cspPass.replace('load_starts=1', 'load_starts=2'),
+			cspPass
+				.replace('load_finishes=1', 'load_finishes=2')
+				.replace('Survived]', 'Survived, PostVetoLoadFinished]'),
+			cspPass.replace('Ok(())', 'Err("unexpected child destination asset response")'),
+			cspPass.replace(
+				'original_ephemeral_memory_survived=true',
+				'original_ephemeral_memory_survived=false',
+			),
+		]) {
+			const child = processResult({ stdout: record });
+			assert.equal(
+				runCase(platform, cspCase, desktop, child).result.status,
+				'invalid-evidence',
+				record,
+			);
+		}
+		assert.equal(
+			runCase(platform, childFrameCase, desktop, processResult({ stdout: cspPass })).result.status,
+			'invalid-evidence',
+		);
+	}
+});
+
+test('the Windows child-frame failure from run 49210221748 remains a failure', () => {
+	const stdout =
+		'case=child-frame child_frame_veto_observed=false original_ephemeral_memory_survived=false ' +
+		'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed] verdict=Err("unexpected child destination asset response")';
+	const desktop = processResult({ stdout: windowsAvailable });
+	for (const selectedCase of [childFrameCase, cspCase]) {
+		const failed = runCase('win32', selectedCase, desktop, processResult({ status: 1, stdout }));
+		assert.equal(failed.result.status, 'probe-failed');
+		const zeroExit = runCase('win32', selectedCase, desktop, processResult({ stdout }));
+		assert.equal(zeroExit.result.status, 'invalid-evidence');
+	}
+});

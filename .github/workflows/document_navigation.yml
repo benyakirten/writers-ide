@@ -13,6 +13,7 @@ on:
           - same-url-replace
           - initial-redirect
           - child-frame
+          - child-frame-csp
 
 permissions:
   contents: read

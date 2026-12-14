@@ -463,3 +463,86 @@ fn redirect_rejects_wrong_marker_and_invalidates_candidate_pass_on_late_evidence
     assert!(duplicate.verdict().is_err());
     assert!(ready.verdict().is_err());
 }
+
+fn csp_armed() -> Evidence {
+    let mut state = load_initial(Evidence::child_frame_csp());
+    assert!(state.arm(ORIGINAL.into()));
+    state
+}
+
+#[test]
+fn csp_requires_exact_enforcement_then_the_original_marker() {
+    let mut state = csp_armed();
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.frame_src_enforced(true));
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.survive(ORIGINAL));
+    assert_eq!(state.verdict(), Ok(()));
+    assert_eq!(state.load_counts(), (1, 1));
+    assert_eq!(
+        state.trace(),
+        [
+            Event::Navigation,
+            Event::LoadStarted,
+            Event::LoadFinished,
+            Event::Armed,
+            Event::FrameSrcEnforced,
+            Event::Survived,
+        ]
+    );
+}
+
+#[test]
+fn csp_rejects_wrong_missing_duplicate_or_out_of_order_evidence() {
+    let mut early = load_initial(Evidence::child_frame_csp());
+    assert!(!early.frame_src_enforced(true));
+    assert!(!early.arm(ORIGINAL.into()));
+    let mut wrong_url = csp_armed();
+    assert!(!wrong_url.frame_src_enforced(false));
+    assert!(!wrong_url.frame_src_enforced(true));
+    let mut missing = csp_armed();
+    assert!(!missing.survive(ORIGINAL));
+    let mut duplicate = csp_armed();
+    assert!(duplicate.frame_src_enforced(true));
+    assert!(!duplicate.frame_src_enforced(true));
+    let mut replacement = csp_armed();
+    assert!(replacement.frame_src_enforced(true));
+    assert!(!replacement.survive(REPLACEMENT));
+    for mut state in [early, wrong_url, missing, duplicate, replacement] {
+        assert!(!state.survive(ORIGINAL));
+        assert!(state.verdict().is_err());
+    }
+    for mut state in [armed(), child_armed()] {
+        assert!(!state.frame_src_enforced(true));
+        assert!(state.verdict().is_err());
+    }
+}
+
+#[test]
+fn csp_rejects_destination_activity_and_extra_callbacks_through_observation() {
+    let invalidations: [fn(&mut Evidence) -> bool; 10] = [
+        Evidence::child_destination,
+        |state| state.load(false, true),
+        |state| state.load(false, false),
+        |state| state.load(true, true),
+        |state| state.load(true, false),
+        |state| state.fail("unexpected child destination asset response"),
+        |state| state.fail("unexpected child destination load report"),
+        |state| state.fail("unexpected destination readiness report"),
+        |state| state.fail("original document reported pagehide"),
+        |state| state.frame_src_enforced(true),
+    ];
+    for invalidate in invalidations {
+        for survived in [false, true] {
+            let mut state = csp_armed();
+            assert!(state.frame_src_enforced(true));
+            if survived {
+                assert!(state.survive(ORIGINAL));
+                assert_eq!(state.verdict(), Ok(()));
+            }
+            assert!(!invalidate(&mut state));
+            assert!(state.verdict().is_err());
+            assert!(!state.trace().contains(&Event::ChildFrameVeto));
+        }
+    }
+}

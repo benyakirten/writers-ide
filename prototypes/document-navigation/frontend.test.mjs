@@ -2,11 +2,17 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('./assets/probe.js', import.meta.url), 'utf8');
+const childEntry = '/probe-child-frame.html';
+const cspEntry = '/probe-child-frame-csp.html';
+const cspDestination = '/probe-child-frame-csp-destination.html';
+const cspReady = 'probe-child-csp-destination-ready';
 
 function createDocument(invoke, storedMarker, pathname = '/probe.html', child = false) {
+	const frameEntry = pathname === childEntry || pathname === cspEntry;
 	const events = new Map();
 	const timers = [];
 	const errors = [];
@@ -51,7 +57,7 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html', child = 
 			'name',
 			'indexedDB',
 			'caches',
-			...(pathname === '/probe-child-frame.html' ? [] : ['document']),
+			...(frameEntry ? [] : ['document']),
 			'history',
 		]) {
 			Object.defineProperty(target, key, {
@@ -62,7 +68,7 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html', child = 
 			});
 		}
 	}
-	if (pathname === '/probe-child-frame.html') {
+	if (frameEntry) {
 		sandbox.document = {
 			createElement(tag) {
 				assert.equal(tag, 'iframe');
@@ -74,6 +80,7 @@ function createDocument(invoke, storedMarker, pathname = '/probe.html', child = 
 					assert.equal(frame.hidden, true);
 					assert.ok(frameEvents.has('load'));
 					assert.ok(events.has('message'));
+					assert.equal(events.has('securitypolicyviolation'), pathname === cspEntry);
 					calls.push(['appendFrame', frame.src]);
 				},
 			},
@@ -156,7 +163,6 @@ for (const pathname of [
 	});
 }
 
-const childEntry = '/probe-child-frame.html';
 const childDestination = '/probe-child-frame-destination.html';
 const childReady = 'probe-child-destination-ready';
 
@@ -266,4 +272,89 @@ test('an executed redirect destination reports readiness but cannot arm or repor
 	assert.deepEqual(document.calls, [['destination-ready', '']]);
 	assert.equal(document.events.size, 0);
 	assert.deepEqual(document.timers, []);
+});
+
+const cspCandidate = `tauri://localhost${cspDestination}`;
+const exactViolation = {
+	isTrusted: true,
+	disposition: 'enforce',
+	effectiveDirective: 'frame-src',
+	documentURI: `tauri://localhost${cspEntry}`,
+	blockedURI: cspCandidate,
+};
+
+test('CSP entry requires an attributed enforcement report before reporting original survival', async () => {
+	const arm = Promise.withResolvers();
+	const enforcement = Promise.withResolvers();
+	const document = createDocument(
+		(stage) => (stage === 'arm' ? arm.promise : enforcement.promise),
+		undefined,
+		cspEntry,
+	);
+	const attempt = start(document);
+	const marker = document.calls[0][1];
+	assert.deepEqual(document.calls, [['arm', marker]]);
+	assert.equal(document.events.has('securitypolicyviolation'), false);
+	arm.resolve();
+	await attempt;
+	assert.deepEqual(document.calls.at(-1), ['appendFrame', cspCandidate]);
+	assert.deepEqual(document.timers, []);
+	document.events.get('securitypolicyviolation')(exactViolation);
+	assert.deepEqual(document.calls.at(-1), ['frame-src-enforced', cspCandidate]);
+	assert.deepEqual(document.timers, []);
+	enforcement.resolve();
+	await setImmediate();
+	document.timers.shift()();
+	assert.deepEqual(document.calls.at(-1), ['survived', marker]);
+	assert.deepEqual(document.storageReads, []);
+	assert.deepEqual(document.errors, []);
+});
+
+test('CSP entry does not credit synthetic, report-only, unrelated or redacted violations', async () => {
+	const document = createDocument(async () => undefined, undefined, cspEntry);
+	await start(document);
+	const violation = document.events.get('securitypolicyviolation');
+	for (const fields of [
+		{ isTrusted: false },
+		{ disposition: 'report' },
+		{ effectiveDirective: 'child-src' },
+		{ documentURI: `tauri://localhost${childEntry}` },
+		{ blockedURI: '' },
+		{ blockedURI: 'tauri://localhost' },
+		{ blockedURI: cspDestination },
+		{ blockedURI: `${cspCandidate}?other` },
+		{ blockedURI: `tauri://localhost${childDestination}` },
+	]) {
+		violation({ ...exactViolation, ...fields });
+	}
+	assert.equal(document.calls.length, 2);
+	assert.deepEqual(document.timers, []);
+});
+
+test('CSP destination readiness and exact load remain negative evidence', async () => {
+	for (const pathname of [cspEntry, cspDestination]) {
+		const html = readFileSync(new URL(`./assets${pathname}`, import.meta.url), 'utf8');
+		assert.match(html, /<script defer src="probe\.js"><\/script>/);
+	}
+	const destination = createDocument(async () => undefined, undefined, cspDestination, true);
+	assert.deepEqual(destination.calls, [['postMessage', cspReady, '*']]);
+	const topDestination = createDocument(async () => undefined, undefined, cspDestination);
+	assert.deepEqual(topDestination.calls, [['destination-ready', '']]);
+
+	const document = createDocument(async () => undefined, undefined, cspEntry);
+	await start(document);
+	const receive = document.events.get('message');
+	const load = document.frameEvents.get('load');
+	receive({ source: {}, data: cspReady });
+	receive({ source: document.frame.contentWindow, data: childReady });
+	document.frame.contentDocument = { URL: 'about:blank' };
+	load();
+	assert.equal(document.calls.length, 2);
+	receive({ source: document.frame.contentWindow, data: cspReady });
+	document.frame.contentDocument.URL = cspCandidate;
+	load();
+	assert.deepEqual(document.calls.slice(2), [
+		['destination-ready', ''],
+		['destination-loaded', ''],
+	]);
 });

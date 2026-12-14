@@ -1,15 +1,16 @@
 # Document navigation probe
 
-This standalone Tauri probe checks whether a native veto of a document navigation attempt leaves the original JavaScript document alive. It uses one hidden WebView and embedded static assets. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
+This standalone Tauri probe checks whether blocking a document navigation attempt leaves the original JavaScript document alive. The selected case tests either a native veto or Content Security Policy (CSP) enforcement. It uses one hidden WebView and embedded static assets. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
 
 Rust accepts exactly one selector. It opens a fixed embedded page for that case. The shared script uses the page’s path to pick its role. Evidence reports cannot select the native case.
 
-| Selector                  | Embedded page            | Trigger                                                                                      |
-| ------------------------- | ------------------------ | -------------------------------------------------------------------------------------------- |
-| `--case=same-url-reload`  | `probe.html`             | `location.reload()`                                                                          |
-| `--case=same-url-replace` | `probe-replace.html`     | `location.replace(location.href)`                                                            |
-| `--case=initial-redirect` | `probe-redirect.html`    | Embedded HTML meta refresh to `/probe-redirect-destination.html`                             |
-| `--case=child-frame`      | `probe-child-frame.html` | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL |
+| Selector                  | Embedded page                | Trigger                                                                                          |
+| ------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--case=same-url-reload`  | `probe.html`                 | `location.reload()`                                                                              |
+| `--case=same-url-replace` | `probe-replace.html`         | `location.replace(location.href)`                                                                |
+| `--case=initial-redirect` | `probe-redirect.html`        | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                 |
+| `--case=child-frame`      | `probe-child-frame.html`     | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL     |
+| `--case=child-frame-csp`  | `probe-child-frame-csp.html` | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -23,7 +24,7 @@ cargo test --offline --locked --manifest-path prototypes/document-navigation/src
 cargo build --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml
 ```
 
-The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The CI runner tests check the selector and exact native result for all four workflow cases. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto.
+The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The CI runner tests check the selector and exact native result for all five workflow cases. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
 
 ## Intended desktop run (separate approval)
 
@@ -34,6 +35,7 @@ After the build, run this only when a desktop run is authorized. Use a real desk
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=same-url-replace
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=initial-redirect
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=child-frame
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=child-frame-csp
 ```
 
 On Windows the executable has an `.exe` suffix. If you set a custom Cargo target directory, use that directory instead. Do not interact with the app during the run. Use an external process timeout as a backstop when collecting evidence. The probe has a ten-second native watchdog that can terminate the process without the WebView or event loop responding. The probe exits directly; it does not test graceful teardown.
@@ -60,7 +62,21 @@ A pass requires `child_frame_veto_observed=true` and this order: `Navigation`, `
 
 An exact destination asset response, a destination load callback, or a destination report invalidates the result. If the child fixture script runs, it sends a marker-free readiness message to the parent. The parent forwards it as negative evidence only if it came from the inserted frame. The parent also reports a frame load if it can see the exact destination document. An iframe `load` event alone does not prove the destination loaded. Any new native load start, extra finish, original `pagehide` or other unexpected event also fails.
 
-The locked Windows backend wires WebView2 `NavigationStarting`, not `FrameNavigationStarting`. The child callback may be missing there. A missing callback is a failure, not evidence that CSP or the native hook blocked the navigation. One authorized macOS run exited `0`. It observed `Navigation`, `LoadStarted`, `LoadFinished`, `Armed`, `ChildFrameVeto`, `Survived`. Windows and Ubuntu have not run this case.
+The locked Windows backend wires WebView2 `NavigationStarting`, not `FrameNavigationStarting`. The child callback may be missing there. A missing callback is a failure, not evidence that CSP or the native hook blocked the navigation. One authorized macOS run exited `0`. It observed `Navigation`, `LoadStarted`, `LoadFinished`, `Armed`, `ChildFrameVeto`, `Survived`. In [run 49210221748](https://github.com/benyakirten/writers-ide/actions/runs/49210221748), Windows requested the exact destination asset without recording `ChildFrameVeto`. That result remains a failure. The owner reported an Ubuntu pass for the original case.
+
+### Standalone child-frame CSP evidence
+
+This separate case keeps the embedded entry’s `frame-src 'none'` policy unchanged. After Rust acknowledges arming, the original top document registers a `securitypolicyviolation` listener and appends one hidden iframe. The iframe uses the fixed CSP destination asset, not the original child-frame destination.
+
+The script requires a browser-generated event (`isTrusted`) with `disposition` equal to `enforce` and `effectiveDirective` equal to `frame-src`. The event must name the exact entry in `documentURI` and the exact candidate in `blockedURI`. A missing, redacted or origin-only URL cannot establish a pass. The script reports the exact candidate through the existing evidence command. Rust checks the caller, selected case, candidate URL and event order. After Rust accepts the enforcement report, the same closure reports its original marker.
+
+A destination navigation callback, asset request, load callback or report fails the case. A native veto is neither required nor credited. The probe rejects extra callbacks and duplicate reports, including during the full one-second observation after survival. There is no extra Windows finish allowance. The native watchdog still applies. Portable tests do not establish that a particular WebView emits the required event or exposes both exact URLs. This case has not run on a desktop.
+
+The runner accepts only this record with native exit `0`:
+
+```text
+case=child-frame-csp frame_src_enforcement_observed=true original_ephemeral_memory_survived=true load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, FrameSrcEnforced, Survived] verdict=Ok(())
+```
 
 ## Manual Ubuntu and Windows workflow
 
@@ -72,9 +88,9 @@ The workflow file must already exist on the default branch. To run an authorized
 gh workflow run document_navigation.yml --ref YOUR_BRANCH -f case=child-frame
 ```
 
-Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect` or `child-frame`.
+Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect`, `child-frame` or `child-frame-csp`.
 
-Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict, veto and survival flags, counts, and event order. The ordinary `initial-redirect` record has one load start and one finish, with `RedirectVeto` before `Armed`. On Windows only, the runner also accepts the exact two-finish record with `PostVetoLoadFinished` between those events. Reload and replacement keep their separate Windows rules described above. For `child-frame`, the runner accepts only this line on either platform. An extra finish fails, even on Windows.
+Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict, the case-specific blocking and survival flags, the load counts and the event order. The ordinary `initial-redirect` record has one load start and one finish, with `RedirectVeto` before `Armed`. On Windows only, the runner also accepts the exact two-finish record with `PostVetoLoadFinished` between those events. Reload and replacement keep their separate Windows rules described above. For `child-frame`, the runner accepts only this line on either platform. An extra finish fails, even on Windows.
 
 ```text
 case=child-frame child_frame_veto_observed=true original_ephemeral_memory_survived=true load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, ChildFrameVeto, Survived] verdict=Ok(())

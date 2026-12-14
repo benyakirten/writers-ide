@@ -7,6 +7,7 @@ pub enum Event {
     SameUrlVeto,
     RedirectVeto,
     ChildFrameVeto,
+    FrameSrcEnforced,
     PostVetoLoadFinished,
     Survived,
 }
@@ -17,6 +18,7 @@ enum Mode {
     SameUrl,
     InitialRedirect,
     ChildFrame,
+    ChildFrameCsp,
 }
 
 #[derive(Default)]
@@ -53,6 +55,20 @@ impl Evidence {
         }
     }
 
+    pub fn child_frame_csp() -> Self {
+        Self {
+            mode: Mode::ChildFrameCsp,
+            ..Self::default()
+        }
+    }
+
+    pub fn frame_src_enforced(&mut self, exact_candidate: bool) -> bool {
+        if self.mode != Mode::ChildFrameCsp || !exact_candidate {
+            return self.fail("unexpected frame-src enforcement report");
+        }
+        self.advance(Some(Event::Armed), Event::FrameSrcEnforced)
+    }
+
     fn advance(&mut self, previous: Option<Event>, next: Event) -> bool {
         if self.failure.is_some() {
             return false;
@@ -66,6 +82,10 @@ impl Evidence {
                 Event::SameUrlVeto => "unexpected repeat navigation",
                 Event::RedirectVeto => "unexpected redirect navigation",
                 Event::ChildFrameVeto => "unexpected child-frame navigation",
+                Event::FrameSrcEnforced => "unexpected frame-src enforcement report",
+                Event::Survived if self.mode == Mode::ChildFrameCsp => {
+                    "survival report without exactly one preceding frame-src enforcement report"
+                }
                 Event::Survived => "survival report without exactly one preceding veto",
             });
         }
@@ -163,6 +183,8 @@ impl Evidence {
             Event::Armed
         } else if self.mode == Mode::ChildFrame {
             Event::ChildFrameVeto
+        } else if self.mode == Mode::ChildFrameCsp {
+            Event::FrameSrcEnforced
         } else if self.trace.last() == Some(&Event::PostVetoLoadFinished)
             && !self.trace.contains(&Event::Survived)
         {
