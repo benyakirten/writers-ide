@@ -1,0 +1,134 @@
+use super::{Event, Evidence};
+
+const ORIGINAL: &str = "0123456789abcdef0123456789abcdef";
+const REPLACEMENT: &str = "fedcba9876543210fedcba9876543210";
+
+fn loaded() -> Evidence {
+    let mut state = Evidence::default();
+    assert!(state.navigation(true));
+    assert!(state.load(true, true));
+    assert!(state.load(true, false));
+    state
+}
+
+fn armed() -> Evidence {
+    let mut state = loaded();
+    assert!(state.arm(ORIGINAL.into()));
+    state
+}
+
+fn vetoed() -> Evidence {
+    let mut state = armed();
+    assert!(!state.navigation(true));
+    state
+}
+
+#[test]
+fn accepts_exact_order_with_veto_and_original_marker() {
+    let mut state = vetoed();
+    assert!(state.survive(ORIGINAL));
+    assert_eq!(state.verdict(), Ok(()));
+    assert_eq!(state.load_counts(), (1, 1));
+    assert_eq!(
+        state.trace(),
+        [
+            Event::Navigation,
+            Event::LoadStarted,
+            Event::LoadFinished,
+            Event::Armed,
+            Event::SameUrlVeto,
+            Event::Survived
+        ]
+    );
+}
+
+#[test]
+fn requires_veto_before_survival_and_does_not_recover_from_bad_order() {
+    let mut state = armed();
+    assert!(!state.survive(ORIGINAL));
+    assert!(!state.navigation(true));
+    assert!(!state.survive(ORIGINAL));
+    assert!(!state.trace().contains(&Event::SameUrlVeto));
+    assert!(state.verdict().is_err());
+}
+
+#[test]
+fn veto_without_positive_survival_is_incomplete() {
+    assert_eq!(vetoed().verdict(), Err("incomplete evidence"));
+}
+
+#[test]
+fn rejects_wrong_marker_even_if_original_report_arrives_later() {
+    let mut state = vetoed();
+    assert!(!state.survive(REPLACEMENT));
+    assert!(!state.survive(ORIGINAL));
+    assert!(state.verdict().is_err());
+}
+
+#[test]
+fn rejects_replacement_arm_even_with_a_recovered_original_marker() {
+    let mut state = vetoed();
+    assert!(!state.arm(ORIGINAL.into()));
+    assert!(!state.survive(ORIGINAL));
+    assert!(state.verdict().is_err());
+}
+
+#[test]
+fn rejects_duplicate_navigation_or_survival_report() {
+    let mut duplicate_veto = vetoed();
+    assert!(!duplicate_veto.navigation(true));
+    assert!(!duplicate_veto.survive(ORIGINAL));
+    assert!(duplicate_veto.verdict().is_err());
+
+    let mut duplicate_survival = vetoed();
+    assert!(duplicate_survival.survive(ORIGINAL));
+    assert!(!duplicate_survival.survive(ORIGINAL));
+    assert!(duplicate_survival.verdict().is_err());
+}
+
+#[test]
+fn rejects_second_load_even_after_survival() {
+    for started in [true, false] {
+        let mut state = vetoed();
+        assert!(state.survive(ORIGINAL));
+        assert!(!state.load(true, started));
+        let expected_counts = if started { (2, 1) } else { (1, 2) };
+        assert_eq!(state.load_counts(), expected_counts);
+        assert!(state.verdict().is_err());
+    }
+}
+
+#[test]
+fn rejects_missing_or_out_of_order_initial_callbacks() {
+    let mut missing_navigation = Evidence::default();
+    assert!(!missing_navigation.load(true, true));
+    assert!(!missing_navigation.navigation(true));
+    assert!(missing_navigation.verdict().is_err());
+
+    let mut early_finish = Evidence::default();
+    assert!(early_finish.navigation(true));
+    assert!(!early_finish.load(true, false));
+    assert!(early_finish.verdict().is_err());
+
+    let mut early_arm = Evidence::default();
+    assert!(early_arm.navigation(true));
+    assert!(early_arm.load(true, true));
+    assert!(!early_arm.arm(ORIGINAL.into()));
+    assert!(early_arm.verdict().is_err());
+}
+
+#[test]
+fn alternate_url_does_not_count_as_reload_veto() {
+    let mut state = armed();
+    assert!(!state.navigation(false));
+    assert!(!state.trace().contains(&Event::SameUrlVeto));
+    assert!(state.verdict().is_err());
+}
+
+#[test]
+fn invalidation_after_survival_overrides_the_candidate_pass() {
+    let mut state = vetoed();
+    assert!(state.survive(ORIGINAL));
+    state.fail("original document reported pagehide");
+    assert_eq!(state.verdict(), Err("original document reported pagehide"));
+}
