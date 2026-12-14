@@ -100,7 +100,7 @@ Unexpected native destruction is directly testable without killing an arbitrary 
 
 If no safe trigger or reliable lifetime signal is available, keep that portion of W7 unverified. A simulated transport disconnect or native `DocumentUncertain` input tests fail-closed handling only. It cannot satisfy the actual renderer-crash gate. Record this distinction in the aggregate report and block a claim of complete platform lifecycle qualification.
 
-Navigation callbacks also require source review against the locked Tauri/Wry versions. The existing fixed-URL guard is useful code, not proof that every reload, frame or redirect is visible before document loss. A discovered gap returns to owner review. This campaign cannot approve automatic editor destruction or reload as a recovery shortcut.
+The [locked navigation and caller source review](enablement-bundled-durable-review.md#locked-native-navigation-and-caller-review) identifies the available desktop veto hooks and what their URL-only callback cannot prove. The existing fixed-URL guard is not proof that every reload, frame or redirect is visible before document loss. The [standalone same-URL reload probe](../../prototypes/document-navigation/README.md) passed one authorized macOS desktop run. It does not add a case to this campaign or satisfy L11. A discovered gap returns to owner review. This campaign cannot approve automatic editor destruction or reload as a recovery shortcut.
 
 ## Approved laboratory bounds and supervision
 
