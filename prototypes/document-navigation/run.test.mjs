@@ -111,7 +111,7 @@ function mockClickDriver(scenario) {
 		writeFileSync(path.join(directory, 'authority'), 'mock');
 		writeMock(
 			'timeout',
-			`[[ "$*" == '--kill-after=1s 1s xdotool '* ]]
+			`[[ "$1 $2" == '--kill-after=1s 1s' ]]
 shift 2
 exec "$@"`,
 		);
@@ -138,14 +138,31 @@ case "$1" in
     if [[ "$MOCK_SCENARIO" == ambiguous ]]; then echo 456; fi
     ;;
   mousemove)
-    [[ "$*" == 'mousemove --window 123 24 18 getmouselocation --shell' ]]
-    if [[ "$MOCK_SCENARIO" == wrong-pointer ]]; then echo 'WINDOW=456'; else echo 'WINDOW=123'; fi
+    [[ "$*" == 'mousemove --window 123 24 18' ]]
+    if [[ "$MOCK_SCENARIO" == move-error ]]; then exit 1; fi
+    ;;
+  getmouselocation)
+    printf '%s\\n' X=24 Y=18 SCREEN=0 WINDOW=0
     ;;
   click)
     [[ "$*" == 'click 1' ]]
     touch "$MOCK_DIR/clicked"
     ;;
   *) exit 2 ;;
+esac`,
+		);
+		writeMock(
+			'python3',
+			`printf 'query-pointer\\n' >> "$MOCK_DIR/commands"
+[[ "$*" == '-I - 123' ]]
+cat > /dev/null
+case "$MOCK_SCENARIO" in
+  occluded) echo 'ROOT_CHILD=456 CLIENT_X=24 CLIENT_Y=18' ;;
+  root-only) echo 'ROOT_CHILD=0 CLIENT_X=24 CLIENT_Y=18' ;;
+  wrong-coordinates) echo 'ROOT_CHILD=123 CLIENT_X=25 CLIENT_Y=18' ;;
+  malformed) echo 'ROOT_CHILD=123' ;;
+  query-error) echo 'ROOT_CHILD=123 CLIENT_X=24 CLIENT_Y=18'; exit 1 ;;
+  *) echo 'ROOT_CHILD=123 CLIENT_X=24 CLIENT_Y=18' ;;
 esac`,
 		);
 		const result = spawnSync('bash', [driver, directory, path.join(directory, 'mock-probe')], {
@@ -175,12 +192,17 @@ test(
 		const passing = mockClickDriver('exact');
 		assert.equal(passing.status, 0, passing.stderr);
 		assert.match(passing.stdout, /mock native output/);
-		assert.equal(passing.commands, 'search\nmousemove\nclick\n');
+		assert.equal(passing.commands, 'search\nmousemove\nquery-pointer\nclick\n');
 		for (const [scenario, status, commands] of [
 			['unowned', 4, ''],
 			['early', 1, ''],
 			['ambiguous', 4, 'search\n'],
-			['wrong-pointer', 4, 'search\nmousemove\n'],
+			['move-error', 4, 'search\nmousemove\n'],
+			['occluded', 4, 'search\nmousemove\nquery-pointer\n'],
+			['root-only', 4, 'search\nmousemove\nquery-pointer\n'],
+			['wrong-coordinates', 4, 'search\nmousemove\nquery-pointer\n'],
+			['malformed', 4, 'search\nmousemove\nquery-pointer\n'],
+			['query-error', 4, 'search\nmousemove\nquery-pointer\n'],
 		]) {
 			const result = mockClickDriver(scenario);
 			assert.equal(result.status, status, result.stderr);
