@@ -254,7 +254,11 @@ fn invalidation_after_survival_overrides_the_candidate_pass() {
 }
 
 fn redirect_vetoed() -> Evidence {
-    let mut state = load_initial(Evidence::initial_redirect());
+    redirect_vetoed_with_allowance(false)
+}
+
+fn redirect_vetoed_with_allowance(allow: bool) -> Evidence {
+    let mut state = load_initial(Evidence::initial_redirect(allow));
     assert!(!state.redirect_destination());
     assert_eq!(state.trace().last(), Some(&Event::RedirectVeto));
     state
@@ -272,24 +276,24 @@ fn redirect_requires_exact_veto_before_arm_and_positive_survival() {
 
 #[test]
 fn redirect_rejects_early_or_missing_veto_and_unexpected_navigation() {
-    let mut early = Evidence::initial_redirect();
+    let mut early = Evidence::initial_redirect(false);
     assert!(!early.redirect_destination());
     assert!(!early.navigation(true));
 
-    let mut unfinished = Evidence::initial_redirect();
+    let mut unfinished = Evidence::initial_redirect(false);
     assert!(unfinished.navigation(true));
     assert!(unfinished.load(true, true));
     assert!(!unfinished.redirect_destination());
     assert!(!unfinished.load(true, false));
     assert!(unfinished.verdict().is_err());
 
-    let mut missing = load_initial(Evidence::initial_redirect());
+    let mut missing = load_initial(Evidence::initial_redirect(false));
     assert!(!missing.arm(ORIGINAL.into()));
     assert!(!missing.redirect_destination());
     assert!(!missing.survive(ORIGINAL));
 
     for exact_source in [false, true] {
-        let mut state = load_initial(Evidence::initial_redirect());
+        let mut state = load_initial(Evidence::initial_redirect(false));
         assert!(!state.navigation(exact_source));
         assert!(!state.redirect_destination());
         assert!(!state.arm(ORIGINAL.into()));
@@ -298,11 +302,11 @@ fn redirect_rejects_early_or_missing_veto_and_unexpected_navigation() {
 }
 
 #[test]
-fn redirect_rejects_every_extra_load_including_a_source_finish() {
+fn redirect_rejects_every_extra_load_after_arm_even_with_windows_allowance() {
     for survived in [false, true] {
         for exact_source in [false, true] {
             for started in [false, true] {
-                let mut state = redirect_vetoed();
+                let mut state = redirect_vetoed_with_allowance(true);
                 assert!(state.arm(ORIGINAL.into()));
                 if survived {
                     assert!(state.survive(ORIGINAL));
@@ -315,8 +319,43 @@ fn redirect_rejects_every_extra_load_including_a_source_finish() {
 }
 
 #[test]
+fn windows_redirect_accepts_one_source_finish_before_arm_but_still_requires_survival() {
+    let mut state = redirect_vetoed_with_allowance(true);
+    assert!(state.load(true, false));
+    assert_eq!(state.trace().last(), Some(&Event::PostVetoLoadFinished));
+    assert_eq!(state.load_counts(), (1, 2));
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.arm(ORIGINAL.into()));
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.survive(ORIGINAL));
+    assert_eq!(state.verdict(), Ok(()));
+    assert!(!state.fail("original document reported pagehide"));
+    assert!(state.verdict().is_err());
+}
+
+#[test]
+fn redirect_rejects_disallowed_loads_before_arm() {
+    for (allow, exact_source, started) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let mut state = redirect_vetoed_with_allowance(allow);
+        assert!(!state.load(exact_source, started));
+        assert!(!state.arm(ORIGINAL.into()));
+        assert!(state.verdict().is_err());
+    }
+
+    let mut duplicate = redirect_vetoed_with_allowance(true);
+    assert!(duplicate.load(true, false));
+    assert!(!duplicate.load(true, false));
+    assert!(duplicate.verdict().is_err());
+}
+
+#[test]
 fn redirect_rejects_wrong_marker_and_invalidates_candidate_pass_on_late_evidence() {
-    let mut wrong_marker = redirect_vetoed();
+    let mut wrong_marker = redirect_vetoed_with_allowance(true);
+    assert!(wrong_marker.load(true, false));
     assert!(wrong_marker.arm(ORIGINAL.into()));
     assert!(!wrong_marker.survive(REPLACEMENT));
     assert!(wrong_marker.verdict().is_err());

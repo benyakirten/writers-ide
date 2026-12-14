@@ -29,8 +29,9 @@ impl Evidence {
         }
     }
 
-    pub fn initial_redirect() -> Self {
+    pub fn initial_redirect(allow_post_veto_finish: bool) -> Self {
         Self {
+            allow_post_veto_finish,
             initial_redirect: true,
             ..Self::default()
         }
@@ -96,12 +97,13 @@ impl Evidence {
             return self.advance(Some(Event::Navigation), Event::LoadStarted);
         }
         let previous = self.trace.last().copied();
-        // Wry forwards Windows NavigationCompleted regardless of status. A finish
-        // can follow the marker report while the native verdict is still pending.
-        if self.allow_post_veto_finish
-            && self.load_counts() == (1, 2)
-            && matches!(previous, Some(Event::SameUrlVeto | Event::Survived))
-        {
+        // Wry forwards Windows NavigationCompleted regardless of status. For
+        // initial redirects, accept it only between the veto and the arm report.
+        let after_veto = matches!(
+            (self.initial_redirect, previous),
+            (true, Some(Event::RedirectVeto)) | (false, Some(Event::SameUrlVeto | Event::Survived))
+        );
+        if self.allow_post_veto_finish && self.load_counts() == (1, 2) && after_veto {
             return self.advance(previous, Event::PostVetoLoadFinished);
         }
         self.advance(Some(Event::LoadStarted), Event::LoadFinished)
@@ -112,7 +114,11 @@ impl Evidence {
             return self.fail("invalid marker format");
         }
         let previous = if self.initial_redirect {
-            Event::RedirectVeto
+            if self.trace.last() == Some(&Event::PostVetoLoadFinished) {
+                Event::PostVetoLoadFinished
+            } else {
+                Event::RedirectVeto
+            }
         } else {
             Event::LoadFinished
         };

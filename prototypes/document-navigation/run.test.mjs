@@ -108,6 +108,40 @@ test('initial redirect passes its exact selector and accepts its exact record on
 	}
 });
 
+const windowsRedirectPass = redirectPass
+	.replace('load_finishes=1', 'load_finishes=2')
+	.replace('RedirectVeto, Armed', 'RedirectVeto, PostVetoLoadFinished, Armed');
+
+test('initial redirect accepts the exact optional record only on Windows', () => {
+	for (const [platform, stdout, expected] of [
+		['win32', windowsAvailable, 'passed'],
+		['linux', 'name of display:    :99\n', 'invalid-evidence'],
+	]) {
+		const { result } = runCase(
+			platform,
+			redirectCase,
+			processResult({ stdout }),
+			processResult({ stdout: windowsRedirectPass }),
+		);
+		assert.equal(result.status, expected);
+	}
+});
+
+test('the Windows initial redirect failure from run 49207239157 still cannot pass', () => {
+	const stdout =
+		'case=initial-redirect redirect_veto_observed=true original_ephemeral_memory_survived=false ' +
+		'load_starts=1 load_finishes=2 order=[Navigation, LoadStarted, LoadFinished, RedirectVeto] verdict=Err("unexpected load finish")';
+	const desktop = processResult({ stdout: windowsAvailable });
+	for (const [status, expected] of [
+		[1, 'probe-failed'],
+		[0, 'invalid-evidence'],
+	]) {
+		const { result } = runCase('win32', redirectCase, desktop, processResult({ status, stdout }));
+		assert.equal(result.status, expected);
+		assert.equal(result.probe.exitCode, status);
+	}
+});
+
 test('initial redirect rejects wrong evidence even when the native process exits zero', () => {
 	const desktop = processResult({ stdout: windowsAvailable });
 	const extraFinish = redirectPass.replace('load_finishes=1', 'load_finishes=2');
@@ -128,6 +162,18 @@ test('initial redirect rejects wrong evidence even when the native process exits
 		['wrong order', redirectPass.replace('RedirectVeto, Armed', 'Armed, RedirectVeto')],
 		['wrong start count', redirectPass.replace('load_starts=1', 'load_starts=2')],
 		['wrong finish count', redirectPass.replace('load_finishes=1', 'load_finishes=0')],
+		['unlabeled extra finish', extraFinish],
+		[
+			'ordinary finish event after veto',
+			windowsRedirectPass.replace('PostVetoLoadFinished', 'LoadFinished'),
+		],
+		[
+			'duplicate optional finish',
+			windowsRedirectPass.replace(
+				'PostVetoLoadFinished',
+				'PostVetoLoadFinished, PostVetoLoadFinished',
+			),
+		],
 		[
 			'Windows extra finish before survival',
 			extraFinish.replace('Armed, Survived', 'Armed, PostVetoLoadFinished, Survived'),

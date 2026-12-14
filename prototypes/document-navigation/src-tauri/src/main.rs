@@ -181,7 +181,7 @@ fn main() {
     let name = case.name;
 
     let state = if case.destination.is_some() {
-        Evidence::initial_redirect()
+        Evidence::initial_redirect(cfg!(target_os = "windows"))
     } else {
         Evidence::new(cfg!(target_os = "windows"))
     };

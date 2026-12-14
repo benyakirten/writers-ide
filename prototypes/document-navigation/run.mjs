@@ -14,6 +14,10 @@ const redirectPassRecord =
 	'case=initial-redirect redirect_veto_observed=true original_ephemeral_memory_survived=true ' +
 	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, RedirectVeto, Armed, Survived] verdict=Ok(())';
 
+const windowsRedirectPassRecord =
+	'case=initial-redirect redirect_veto_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=2 order=[Navigation, LoadStarted, LoadFinished, RedirectVeto, PostVetoLoadFinished, Armed, Survived] verdict=Ok(())';
+
 function passRecord(selectedCase, finishes, afterVeto) {
 	return (
 		`case=${selectedCase} same_url_veto_observed=true original_ephemeral_memory_survived=true ` +
@@ -23,7 +27,10 @@ function passRecord(selectedCase, finishes, afterVeto) {
 
 function matchesPassRecord(record, selectedCase, platform) {
 	if (selectedCase === redirectCase) {
-		return record === redirectPassRecord;
+		return (
+			record === redirectPassRecord ||
+			(platform === 'win32' && record === windowsRedirectPassRecord)
+		);
 	}
 	if (record === passRecord(selectedCase, 1, 'Survived')) {
 		return true;
