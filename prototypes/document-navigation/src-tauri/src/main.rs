@@ -24,6 +24,7 @@ const ORIGIN: &str = if cfg!(target_os = "windows") {
 struct Case {
     name: &'static str,
     entry: &'static str,
+    destination: Option<&'static str>,
 }
 
 impl Case {
@@ -36,13 +37,24 @@ impl Case {
             "--case=same-url-reload" => Some(Self {
                 name: "same-url-reload",
                 entry: "probe.html",
+                destination: None,
             }),
             "--case=same-url-replace" => Some(Self {
                 name: "same-url-replace",
                 entry: "probe-replace.html",
+                destination: None,
+            }),
+            "--case=initial-redirect" => Some(Self {
+                name: "initial-redirect",
+                entry: "probe-redirect.html",
+                destination: Some("probe-redirect-destination.html"),
             }),
             _ => None,
         }
+    }
+
+    fn destination_url(self) -> Option<String> {
+        self.destination.map(|path| format!("{ORIGIN}/{path}"))
     }
 
     fn url(self) -> String {
@@ -62,11 +74,21 @@ struct Probe {
 fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
     let trace = evidence.trace();
     let (load_starts, load_finishes) = evidence.load_counts();
-    let veto = trace.contains(&Event::SameUrlVeto);
+    let veto = if case == "initial-redirect" {
+        format!(
+            "redirect_veto_observed={}",
+            trace.contains(&Event::RedirectVeto)
+        )
+    } else {
+        format!(
+            "same_url_veto_observed={}",
+            trace.contains(&Event::SameUrlVeto)
+        )
+    };
     let verdict = failure.map_or_else(|| evidence.verdict(), Err);
     let survived = verdict.is_ok();
     println!(
-        "case={case} same_url_veto_observed={veto} original_ephemeral_memory_survived={survived} load_starts={load_starts} load_finishes={load_finishes} order={trace:?} verdict={verdict:?}"
+        "case={case} {veto} original_ephemeral_memory_survived={survived} load_starts={load_starts} load_finishes={load_finishes} order={trace:?} verdict={verdict:?}"
     );
     process::exit(if survived { 0 } else { 1 });
 }
@@ -87,6 +109,7 @@ fn observe_document(
             return Err("unexpected caller");
         }
         match stage {
+            "destination-ready" => evidence.fail("unexpected destination readiness report"),
             "arm" => evidence.arm(marker),
             "survived" => evidence.survive(&marker),
             "pagehide" => evidence.fail("original document reported pagehide"),
@@ -120,12 +143,16 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
     let load = Arc::clone(&evidence);
     let load_url = case.url();
     let navigation_url = load_url.clone();
+    let destination_url = case.destination_url();
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(case.entry.into()))
         .visible(false)
         .devtools(false)
         .incognito(true)
         .on_navigation(move |url| {
             let mut state = navigation.lock().expect("evidence lock");
+            if Some(url.as_str()) == destination_url.as_deref() {
+                return state.redirect_destination();
+            }
             state.navigation(url.as_str() == navigation_url)
         })
         .on_page_load(move |_, payload| {
@@ -147,13 +174,18 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
 fn main() {
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect"
         );
         process::exit(2);
     };
     let name = case.name;
 
-    let evidence = Arc::new(Mutex::new(Evidence::new(cfg!(target_os = "windows"))));
+    let state = if case.destination.is_some() {
+        Evidence::initial_redirect()
+    } else {
+        Evidence::new(cfg!(target_os = "windows"))
+    };
+    let evidence = Arc::new(Mutex::new(state));
     let deadline = Instant::now() + TIMEOUT;
     let watchdog = Arc::clone(&evidence);
     thread::spawn(move || {
@@ -230,6 +262,17 @@ mod tests {
     }
 
     #[test]
+    fn redirect_selector_binds_fixed_source_and_destination() {
+        let case = Case::select(["--case=initial-redirect"].into_iter()).unwrap();
+        assert_eq!(case.name, "initial-redirect");
+        assert_eq!(case.url(), format!("{ORIGIN}/probe-redirect.html"));
+        assert_eq!(
+            case.destination_url(),
+            Some(format!("{ORIGIN}/probe-redirect-destination.html"))
+        );
+    }
+
+    #[test]
     fn missing_unknown_or_extra_selectors_are_rejected() {
         let invalid: &[&[&str]] = &[
             &[],
@@ -237,6 +280,8 @@ mod tests {
             &["--case", "same-url-replace"],
             &["--case=same-url-replace", "--case=same-url-reload"],
             &["--case=same-url-reload", "extra"],
+            &["--case=initial-redirect", "probe-redirect-destination.html"],
+            &["--case=initial-redirect?target=other"],
         ];
         for args in invalid {
             assert!(Case::select(args.iter().copied()).is_none());

@@ -5,7 +5,11 @@
 
 	// Rust selects one of these fixed embedded pages, not an IPC or query parameter.
 	const path = location.pathname;
-	if (path !== '/probe.html' && path !== '/probe-replace.html') {
+	if (path === '/probe-redirect-destination.html') {
+		void observe('destination-ready', '').catch(console.error);
+		return;
+	}
+	if (path !== '/probe.html' && path !== '/probe-replace.html' && path !== '/probe-redirect.html') {
 		return;
 	}
 
@@ -37,7 +41,7 @@
 			}
 			if (path === '/probe-replace.html') {
 				location.replace(location.href);
-			} else {
+			} else if (path === '/probe.html') {
 				location.reload();
 			}
 			setTimeout(reportSurvival, 250);
@@ -47,5 +51,6 @@
 	}
 
 	window.addEventListener('pagehide', reportPageHide, { once: true });
-	window.addEventListener('load', () => setTimeout(attemptNavigation, 100), { once: true });
+	const armDelay = path === '/probe-redirect.html' ? 1750 : 100;
+	window.addEventListener('load', () => setTimeout(attemptNavigation, armDelay), { once: true });
 })();

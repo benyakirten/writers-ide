@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       case:
-        description: Same-URL navigation case to run
+        description: Document navigation case to run
         type: choice
         required: true
         default: same-url-reload
         options:
           - same-url-reload
           - same-url-replace
+          - initial-redirect
 
 permissions:
   contents: read

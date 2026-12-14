@@ -84,6 +84,66 @@ test('explicit replacement binds the native argument and requires its own sole r
 	);
 });
 
+const redirectCase = 'initial-redirect';
+const redirectPass =
+	'case=initial-redirect redirect_veto_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, RedirectVeto, Armed, Survived] verdict=Ok(())';
+
+test('initial redirect passes its exact selector and accepts its exact record on both platforms', () => {
+	for (const [platform, stdout] of [
+		['linux', 'name of display:    :99\n'],
+		['win32', windowsAvailable],
+	]) {
+		const { result, calls } = runCase(
+			platform,
+			redirectCase,
+			processResult({ stdout }),
+			processResult({ stdout: redirectPass }),
+		);
+		assert.equal(result.status, 'passed');
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.case, redirectCase);
+		assert.equal(calls.length, 2);
+		assert.deepEqual(calls[1].args, ['--case=initial-redirect']);
+	}
+});
+
+test('initial redirect rejects wrong evidence even when the native process exits zero', () => {
+	const desktop = processResult({ stdout: windowsAvailable });
+	const extraFinish = redirectPass.replace('load_finishes=1', 'load_finishes=2');
+	for (const [label, stdout] of [
+		['wrong case', redirectPass.replace('case=initial-redirect', 'case=same-url-reload')],
+		['duplicate', `${redirectPass}\n${redirectPass}`],
+		[
+			'wrong veto flag',
+			redirectPass.replace('redirect_veto_observed=true', 'redirect_veto_observed=false'),
+		],
+		[
+			'wrong marker evidence',
+			redirectPass.replace(
+				'original_ephemeral_memory_survived=true',
+				'original_ephemeral_memory_survived=false',
+			),
+		],
+		['wrong order', redirectPass.replace('RedirectVeto, Armed', 'Armed, RedirectVeto')],
+		['wrong start count', redirectPass.replace('load_starts=1', 'load_starts=2')],
+		['wrong finish count', redirectPass.replace('load_finishes=1', 'load_finishes=0')],
+		[
+			'Windows extra finish before survival',
+			extraFinish.replace('Armed, Survived', 'Armed, PostVetoLoadFinished, Survived'),
+		],
+		[
+			'Windows extra finish after survival',
+			extraFinish.replace('Survived]', 'Survived, PostVetoLoadFinished]'),
+		],
+	]) {
+		const { result } = runCase('win32', redirectCase, desktop, processResult({ stdout }));
+		assert.equal(result.status, 'invalid-evidence', label);
+		assert.equal(result.probe.exitCode, 0, label);
+		assert.equal(result.exitCode, 4, label);
+	}
+});
+
 test('unknown or malformed case names fail before preflight', () => {
 	for (const selectedCase of ['', 'unknown', '--case=same-url-replace', 'same-url-replace ']) {
 		const { result, calls } = runCase('win32', selectedCase);

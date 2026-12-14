@@ -116,12 +116,49 @@ test('a replacement starts with a fresh marker and cannot restore the original f
 	assert.deepEqual(replacement.timers, []);
 });
 
-for (const pathname of ['/probe.html', '/probe-replace.html']) {
+for (const pathname of ['/probe.html', '/probe-replace.html', '/probe-redirect.html']) {
 	test(`pagehide prevents a survival report on ${pathname}`, async () => {
 		const document = createDocument(async () => undefined, undefined, pathname);
 		await start(document);
 		document.events.get('pagehide')();
 		document.timers.shift()();
-		assert.deepEqual(document.calls.slice(2), [['pagehide', '']]);
+		assert.deepEqual(document.calls.at(-1), ['pagehide', '']);
+		assert.ok(!document.calls.some(([stage]) => stage === 'survived'));
 	});
 }
+
+test('the initial redirect is fixed in HTML after original closure setup', async () => {
+	const html = readFileSync(new URL('./assets/probe-redirect.html', import.meta.url), 'utf8');
+	assert.match(
+		html,
+		/<script src="probe\.js"><\/script>\s*<meta http-equiv="refresh" content="1; url=\/probe-redirect-destination\.html"\s*\/?>/,
+	);
+	const document = createDocument(async () => undefined, undefined, '/probe-redirect.html');
+	assert.deepEqual(document.calls, []);
+	await start(document);
+	const marker = document.calls[0][1];
+	assert.match(marker, /^[a-f0-9]{32}$/);
+	assert.deepEqual(document.calls, [['arm', marker]]);
+	document.timers.shift()();
+	assert.deepEqual(document.calls, [
+		['arm', marker],
+		['survived', marker],
+	]);
+	assert.deepEqual(document.storageReads, []);
+});
+
+test('an executed redirect destination reports readiness but cannot arm or report survival', () => {
+	const html = readFileSync(
+		new URL('./assets/probe-redirect-destination.html', import.meta.url),
+		'utf8',
+	);
+	assert.match(html, /<script defer src="probe\.js"><\/script>/);
+	const document = createDocument(
+		async () => undefined,
+		undefined,
+		'/probe-redirect-destination.html',
+	);
+	assert.deepEqual(document.calls, [['destination-ready', '']]);
+	assert.equal(document.events.size, 0);
+	assert.deepEqual(document.timers, []);
+});

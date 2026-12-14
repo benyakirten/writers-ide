@@ -252,3 +252,83 @@ fn invalidation_after_survival_overrides_the_candidate_pass() {
     state.fail("original document reported pagehide");
     assert_eq!(state.verdict(), Err("original document reported pagehide"));
 }
+
+fn redirect_vetoed() -> Evidence {
+    let mut state = load_initial(Evidence::initial_redirect());
+    assert!(!state.redirect_destination());
+    assert_eq!(state.trace().last(), Some(&Event::RedirectVeto));
+    state
+}
+
+#[test]
+fn redirect_requires_exact_veto_before_arm_and_positive_survival() {
+    let mut state = redirect_vetoed();
+    assert!(state.arm(ORIGINAL.into()));
+    assert_eq!(state.verdict(), Err("incomplete evidence"));
+    assert!(state.survive(ORIGINAL));
+    assert_eq!(state.verdict(), Ok(()));
+    assert_eq!(state.load_counts(), (1, 1));
+}
+
+#[test]
+fn redirect_rejects_early_or_missing_veto_and_unexpected_navigation() {
+    let mut early = Evidence::initial_redirect();
+    assert!(!early.redirect_destination());
+    assert!(!early.navigation(true));
+
+    let mut unfinished = Evidence::initial_redirect();
+    assert!(unfinished.navigation(true));
+    assert!(unfinished.load(true, true));
+    assert!(!unfinished.redirect_destination());
+    assert!(!unfinished.load(true, false));
+    assert!(unfinished.verdict().is_err());
+
+    let mut missing = load_initial(Evidence::initial_redirect());
+    assert!(!missing.arm(ORIGINAL.into()));
+    assert!(!missing.redirect_destination());
+    assert!(!missing.survive(ORIGINAL));
+
+    for exact_source in [false, true] {
+        let mut state = load_initial(Evidence::initial_redirect());
+        assert!(!state.navigation(exact_source));
+        assert!(!state.redirect_destination());
+        assert!(!state.arm(ORIGINAL.into()));
+        assert!(state.verdict().is_err());
+    }
+}
+
+#[test]
+fn redirect_rejects_every_extra_load_including_a_source_finish() {
+    for survived in [false, true] {
+        for exact_source in [false, true] {
+            for started in [false, true] {
+                let mut state = redirect_vetoed();
+                assert!(state.arm(ORIGINAL.into()));
+                if survived {
+                    assert!(state.survive(ORIGINAL));
+                }
+                assert!(!state.load(exact_source, started));
+                assert!(state.verdict().is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn redirect_rejects_wrong_marker_and_invalidates_candidate_pass_on_late_evidence() {
+    let mut wrong_marker = redirect_vetoed();
+    assert!(wrong_marker.arm(ORIGINAL.into()));
+    assert!(!wrong_marker.survive(REPLACEMENT));
+    assert!(wrong_marker.verdict().is_err());
+
+    let mut duplicate = redirect_vetoed();
+    assert!(duplicate.arm(ORIGINAL.into()));
+    assert!(duplicate.survive(ORIGINAL));
+    let mut ready = redirect_vetoed();
+    assert!(ready.arm(ORIGINAL.into()));
+    assert!(ready.survive(ORIGINAL));
+    assert!(!duplicate.redirect_destination());
+    assert!(!ready.fail("unexpected destination readiness report"));
+    assert!(duplicate.verdict().is_err());
+    assert!(ready.verdict().is_err());
+}

@@ -8,7 +8,11 @@ import {
 } from '../application-integration/platform.mjs';
 
 const defaultCase = 'same-url-reload';
-const allowedCases = [defaultCase, 'same-url-replace'];
+const redirectCase = 'initial-redirect';
+const allowedCases = [defaultCase, 'same-url-replace', redirectCase];
+const redirectPassRecord =
+	'case=initial-redirect redirect_veto_observed=true original_ephemeral_memory_survived=true ' +
+	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, RedirectVeto, Armed, Survived] verdict=Ok(())';
 
 function passRecord(selectedCase, finishes, afterVeto) {
 	return (
@@ -18,6 +22,9 @@ function passRecord(selectedCase, finishes, afterVeto) {
 }
 
 function matchesPassRecord(record, selectedCase, platform) {
+	if (selectedCase === redirectCase) {
+		return record === redirectPassRecord;
+	}
 	if (record === passRecord(selectedCase, 1, 'Survived')) {
 		return true;
 	}

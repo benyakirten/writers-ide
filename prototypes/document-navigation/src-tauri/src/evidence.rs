@@ -5,6 +5,7 @@ pub enum Event {
     LoadFinished,
     Armed,
     SameUrlVeto,
+    RedirectVeto,
     PostVetoLoadFinished,
     Survived,
 }
@@ -12,6 +13,7 @@ pub enum Event {
 #[derive(Default)]
 pub struct Evidence {
     allow_post_veto_finish: bool,
+    initial_redirect: bool,
     trace: Vec<Event>,
     marker: Option<String>,
     load_starts: u32,
@@ -27,6 +29,13 @@ impl Evidence {
         }
     }
 
+    pub fn initial_redirect() -> Self {
+        Self {
+            initial_redirect: true,
+            ..Self::default()
+        }
+    }
+
     fn advance(&mut self, previous: Option<Event>, next: Event) -> bool {
         if self.failure.is_some() {
             return false;
@@ -38,6 +47,7 @@ impl Evidence {
                 Event::LoadFinished | Event::PostVetoLoadFinished => "unexpected load finish",
                 Event::Armed => "unexpected arm report",
                 Event::SameUrlVeto => "unexpected repeat navigation",
+                Event::RedirectVeto => "unexpected redirect navigation",
                 Event::Survived => "survival report without exactly one preceding veto",
             });
         }
@@ -57,7 +67,18 @@ impl Evidence {
         if self.trace.is_empty() {
             return self.advance(None, Event::Navigation);
         }
+        if self.initial_redirect {
+            return self.fail("unexpected repeat navigation");
+        }
         self.advance(Some(Event::Armed), Event::SameUrlVeto);
+        false
+    }
+
+    pub fn redirect_destination(&mut self) -> bool {
+        if !self.initial_redirect {
+            return self.fail("unexpected redirect navigation");
+        }
+        self.advance(Some(Event::LoadFinished), Event::RedirectVeto);
         false
     }
 
@@ -90,7 +111,12 @@ impl Evidence {
         if marker.len() != 32 || !marker.bytes().all(|b| b.is_ascii_hexdigit()) {
             return self.fail("invalid marker format");
         }
-        if !self.advance(Some(Event::LoadFinished), Event::Armed) {
+        let previous = if self.initial_redirect {
+            Event::RedirectVeto
+        } else {
+            Event::LoadFinished
+        };
+        if !self.advance(Some(previous), Event::Armed) {
             return false;
         }
         self.marker = Some(marker);
@@ -101,7 +127,9 @@ impl Evidence {
         if self.marker.as_deref() != Some(marker) {
             return self.fail("survival marker did not match original");
         }
-        let previous = if self.trace.last() == Some(&Event::PostVetoLoadFinished)
+        let previous = if self.initial_redirect {
+            Event::Armed
+        } else if self.trace.last() == Some(&Event::PostVetoLoadFinished)
             && !self.trace.contains(&Event::Survived)
         {
             Event::PostVetoLoadFinished
