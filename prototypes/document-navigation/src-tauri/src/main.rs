@@ -260,6 +260,29 @@ fn observe_continuity(
     let replacement_caller = current_url.is_some() && current_url == destination.as_deref();
     let action = {
         let mut state = probe.evidence.lock().expect("evidence lock");
+        // Log only fixed labels: neither the report payload nor a raw URL belongs in CI logs.
+        let stage_label = match stage {
+            "continuity-enroll"
+            | "continuity-ready"
+            | "continuity-accepted"
+            | "continuity-refused"
+            | "pagehide" => stage,
+            _ => "unknown",
+        };
+        let url_class = if replacement_caller {
+            "replacement"
+        } else if current_url == Some(&probe.url) {
+            "original"
+        } else if current_url.is_none() {
+            "unavailable"
+        } else {
+            "other"
+        };
+        let (starts, finishes) = state.load_counts();
+        eprintln!(
+            "continuity report: stage={stage_label} url_class={url_class} last_event={:?} load_starts={starts} load_finishes={finishes}",
+            state.trace().last()
+        );
         if webview.label() != LABEL || (current_url != Some(&probe.url) && !replacement_caller) {
             state.fail("unexpected continuity caller");
             return Err("unexpected continuity caller");
