@@ -8,5 +8,6 @@ pub(crate) mod planner;
 mod primitives;
 pub(crate) mod receipts;
 pub(crate) mod session_close;
+pub(crate) mod session_startup;
 pub(crate) mod wire;
 pub(crate) use primitives::*;

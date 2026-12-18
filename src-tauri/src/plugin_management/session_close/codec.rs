@@ -150,7 +150,9 @@ struct OwnerValue(#[serde(with = "WireOwner")] Owner);
 struct TagValue(#[serde(with = "WireTag")] CloseTag);
 
 // Derived struct readers also accept positional arrays. The wire requires objects.
-fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+pub(in crate::plugin_management) fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
     struct Object<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
         type Value = T;

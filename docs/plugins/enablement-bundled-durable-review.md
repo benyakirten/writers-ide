@@ -462,7 +462,15 @@ The separately approved [standalone document navigation probe](../../prototypes/
 
 The owner approved a fixed embedded entry and an explicit opt-in frontend build mode. It must agree with the default-off native feature and the opt-in Tauri config. Before the editor mounts, the frontend must attach to the registered workspace and establish native readiness. A bounded wait may handle a `busy` reply. Refusal, revocation or timeout must stop startup without falling back to an unmanaged session or reloading. This slice exposes only `attach` and `read`. It does not wire Close, Discard or cleanup.
 
-The startup adapter remains unwired. The portable invoke context identifies the WebView, not its current document incarnation. The portable navigation callback also cannot fail closed on paths where Wry does not invoke it. The fixed-entry probe results do not establish these missing guarantees. Review platform-specific caller and navigation evidence before wiring the real workspace. Do not treat a matching URL or a repeated attach as document identity.
+The startup adapter remains unwired. The portable invoke context identifies the WebView, not its current document incarnation. The portable navigation callback cannot fail closed on paths where Wry does not invoke it. The fixed-entry probe results do not establish this missing navigation guarantee. Do not treat a matching URL or a repeated attach as document identity.
+
+#### Internal startup protocol and receiver
+
+The approved private `session_startup_workspace` command is not registered. Its [Rust protocol and gate](../../src-tauri/src/plugin_management/session_startup.rs) are implemented internally. A future driver must authenticate the actual invoking WebView against its native registration before calling the gate. The gate accepts one UTF-8 JSON object up to 4 KiB. Version `1` permits only `enroll` with `marker`, or `acknowledge` with `marker` and `challenge`, within `operation`. An early valid request returns `refused` with code `busy` and retains nothing. The first enrollment after the expected load returns `enrolled`. The random challenge is a separate one-use native delivery, never a reply field. A matching acknowledgement consumes the proof and returns `ready`. Expiry or revocation prevents another enrollment. Only `attach` and `read` pass the startup gate after acknowledgement. The existing close owner still has to check its own binding.
+
+The [private frontend receiver](../../src/lib/plugins/session-startup-receiver.ts) creates a random marker in a top-frame closure. A future startup route must install the receiver before sending its enrollment request. Native code must call the receiver with the expected marker first. It may pass the challenge only to the continuation returned by a matching receiver. The route must revoke the receiver when startup becomes uncertain. Nothing installs it in the application today.
+
+No Cargo feature, opt-in config, command permission or frontend build mode is active. The remaining blocker is an Ubuntu-first packaged driver that can enforce the initial-load boundary and detect or deny document replacement before it can inherit authority. It also needs evidence for caller registration, command ACLs, build-mode agreement, frame blocking and popup denial. The internal tests exercise the protocol and receiver, not these native guarantees.
 
 #### WebKitGTK hook review
 
@@ -484,7 +492,15 @@ A possible standalone experiment pairs evaluation with a fresh, private marker f
 
 The owner approved one enrollment opportunity per native-created WebView for the fixed, trusted embedded startup path. Native readiness requires the expected initial load. An early request receives Busy without admission. A second enrollment is refused. Unexpected replacement or uncertainty permanently disqualifies that WebView; another attach or matching URL cannot restore eligibility.
 
-The [standalone probe](../../prototypes/document-navigation/README.md) implements separate startup, early, duplicate and replacement-before-enrollment cases. They require positive evidence of success or refusal, as appropriate. They have portable tests but no desktop results. The probe does not establish a universal navigation boundary or engine-authenticated caller identity. The real editor and managed startup remain unwired.
+The [standalone probe](../../prototypes/document-navigation/README.md) implements separate startup, early, duplicate and replacement-before-enrollment cases. They require positive evidence of success or refusal, as appropriate. The owner reported that all four passed on Ubuntu 24.04. The passing CI artifacts have not been independently reviewed. The probe does not establish a universal navigation boundary or engine-authenticated caller identity. The real editor and managed startup remain unwired.
+
+#### Linux policy installation order
+
+The locked Wry GTK constructor installs its handlers and requests the configured URL before returning the WebView. Tauri's `with_webview` provides platform access after construction. A handler added there cannot be assumed to cover the constructor's initial request.
+
+A candidate probe would construct a hidden WebView with an inert bootstrap document that has no startup authority. The native callback would install the direct WebKitGTK policy handler before requesting the fixed workspace entry. The direct handler would own the policy decisions for that probe, rather than relying on the ordering of two veto handlers. It would explicitly ignore ambiguous decisions. The locked bindings also expose a main-frame main-resource flag on response policy decisions. That can help classify a response, but it does not identify the sender of a later invoke.
+
+This sequence is a proposal, not verified platform behavior. A separate Linux probe would need to establish that the workspace request begins after handler installation and that ambiguous decisions cannot reach readiness. The internally implemented startup protocol is not wired to this proposal.
 
 ### Implemented first slice: reversible session preparation
 
