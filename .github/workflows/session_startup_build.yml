@@ -1,0 +1,63 @@
+name: Linux Session Startup Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Ubuntu Tauri build dependencies
+        shell: bash
+        run: |
+          # Use only Ubuntu archives and verify them with the Ubuntu archive keyring.
+          ubuntu_sources="$RUNNER_TEMP/session-startup-ubuntu.sources"
+          cat > "$ubuntu_sources" <<'EOF'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu/
+          Suites: noble-security
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Fetch native dependencies
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build Linux opt-in executable with embedded frontend
+        shell: bash
+        run: |
+          pnpm tauri build --config src-tauri/tauri.close-safety.conf.json --no-bundle --ci -- --locked
+          test -s build-close-safety/index.html
+          cmp tooling/session-close-safety/startup-bootstrap.html build-close-safety/startup-bootstrap.html
+          readelf -h src-tauri/target/release/writers-ide
+      - name: Build ordinary Linux executable with embedded frontend
+        shell: bash
+        run: |
+          rm src-tauri/target/release/writers-ide
+          pnpm tauri build --no-bundle --ci -- --locked
+          test -s build/index.html
+          test ! -e build/startup-bootstrap.html
+          readelf -h src-tauri/target/release/writers-ide
