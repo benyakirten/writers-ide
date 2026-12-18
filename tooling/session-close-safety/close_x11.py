@@ -11,9 +11,10 @@ EXPECTED = (
     b"resume-ready",
     b"same-editor-after-cancel",
 )
+DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
 
-def evidence(raw, *, final=False):
+def evidence(raw, *, final=False, expected=EXPECTED):
     *lines, tail = raw.split(b"\n")
     if final and tail.startswith(PREFIX):
         raise ValueError("unterminated close evidence")
@@ -29,7 +30,7 @@ def evidence(raw, *, final=False):
             bounds.append(int(value))
         elif separator:
             raise ValueError("unexpected close evidence value")
-    if tuple(stages) != EXPECTED[: len(stages)] or bounds != sorted(bounds):
+    if tuple(stages) != expected[: len(stages)] or bounds != sorted(bounds):
         raise ValueError("invalid close evidence order")
     return tuple(stages), bounds
 

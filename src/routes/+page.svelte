@@ -20,6 +20,7 @@
 	const managedStartup = import.meta.env.MODE === 'session-close-safety';
 	let closePhase = $state<CloseVerificationPhase>('idle');
 	let cancelClose = $state<(() => void) | undefined>();
+	let confirmDiscard = $state<(() => void) | undefined>();
 
 	let lease = $state.raw<BundledSessionLease | null>(null);
 	let startupError = $state('');
@@ -33,26 +34,37 @@
 		let mounted = true;
 		let owned: BundledSessionLease | null = null;
 		const startup = new AbortController();
+		let discardFence:
+			| import('$lib/editor/state/workspace-discard-fence.svelte').WorkspaceDiscardFence
+			| undefined;
 		async function acquire() {
 			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
 			document.documentElement.setAttribute('data-managed-startup-client', '');
 			const owner = await requireManagedWorkspace(window, startup.signal);
-			const verify = Reflect.get(window, '__writersIdeVerifyCloseCancel') === true;
+			const verifyDiscard = Reflect.get(window, '__writersIdeVerifyDiscard') === true;
+			const verify = verifyDiscard || Reflect.get(window, '__writersIdeVerifyCloseCancel') === true;
+			if (verifyDiscard) {
+				const workspace = await import('$lib/editor/state/workspace-discard-fence.svelte');
+				discardFence = workspace.workspaceDiscardFence;
+			}
 			const verification = verify ? await import('$lib/plugins/session-close-verification') : null;
 			const ipc = verify ? await import('@tauri-apps/api/core') : null;
 			startup.signal.throwIfAborted();
 			const acquired = await acquireBundledApplicationSession();
 			if (verification && ipc && !startup.signal.aborted) {
-				cancelClose = verification.startCloseVerification({
+				const controls = verification.startCloseVerification({
 					owner,
 					invoke: (raw) => ipc.invoke('session_close_workspace', { raw }),
 					prepare: () => acquired.session.prepareClose(),
+					discardFence,
 					publish: (phase) => {
 						closePhase = phase;
 					},
 					signal: startup.signal,
 					wait: () => new Promise((resolve) => window.setTimeout(resolve, 100)),
 				});
+				cancelClose = controls.cancel;
+				confirmDiscard = verifyDiscard ? controls.confirmDiscard : undefined;
 			}
 			return acquired;
 		}
@@ -98,7 +110,7 @@
 		return () => {
 			mounted = false;
 			startup.abort();
-			if (owned) {
+			if (owned && !discardFence?.confirmed) {
 				void owned.release().catch(reportFailure);
 			}
 		};
@@ -131,13 +143,24 @@
 						{closePhase === 'preparing'
 							? 'Preparing to close…'
 							: closePhase === 'ready'
-								? 'Close requested (verification only).'
+								? confirmDiscard
+									? 'Discard the whole workspace? Writing is not saved, and this cannot be undone.'
+									: 'Close requested (verification only).'
 								: closePhase === 'cancelling'
 									? 'Cancelling close…'
-									: 'Close verification unavailable.'}
+									: closePhase === 'confirming-discard'
+										? 'Verifying the discard cutoff…'
+										: closePhase === 'fenced-awaiting'
+											? 'Discard cutoff verified. The workspace remains open and frozen.'
+											: 'Close verification unavailable.'}
 					</p>
 					{#if closePhase === 'preparing' || closePhase === 'ready'}
 						<button type="button" onclick={cancelClose}>Cancel close</button>
+					{/if}
+					{#if confirmDiscard && closePhase === 'ready'}
+						<button type="button" data-confirm-discard onclick={confirmDiscard}
+							>Confirm Discard</button
+						>
 					{/if}
 				{/if}
 			</aside>

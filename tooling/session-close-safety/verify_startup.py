@@ -48,7 +48,7 @@ def evidence(stderr, *, final=False, expected=EXPECTED):
     return stages
 
 
-def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_cancel=False):
+def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expected=None):
     close_sent = 0
     complete_at = None
     while time.monotonic() < deadline:
@@ -68,16 +68,16 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_cancel
         if exited is not None:
             raise ValueError("application exited before external termination")
         complete = stages == expected
-        if close_cancel:
-            close, bounds = close_x11.evidence(raw)
+        if close_expected is not None:
+            close, bounds = close_x11.evidence(raw, expected=close_expected)
             outcome["closeObserved"] = [stage.decode("ascii") for stage in close]
             outcome["vetoToReadMs"] = bounds
             if complete and (close_sent == 0 or (close_sent == 1 and len(bounds) == 2)):
                 close_x11.request_close(process.pid)
                 close_sent += 1
-            complete = complete and close_sent == 2 and close == close_x11.EXPECTED
+            complete = complete and close_sent == 2 and close == close_expected
         if complete:
-            if expected == EXPECTED and not close_cancel:
+            if expected == EXPECTED and close_expected is None:
                 return
             now = time.monotonic()
             if complete_at is None:
@@ -116,7 +116,7 @@ def terminate(process, outcome):
 
 
 def verify(
-    binary, scratch, artifacts, outcome, *, expected=EXPECTED, close_cancel=False
+    binary, scratch, artifacts, outcome, *, expected=EXPECTED, close_expected=None
 ):
     env = {**os.environ, "WRITERS_IDE_VERIFY_STARTUP": "1"}
     env["WRITERS_IDE_VERIFY_RELOAD_REFUSAL"] = (
@@ -125,6 +125,10 @@ def verify(
     env["WRITERS_IDE_VERIFY_REVOKED_BINDING"] = (
         "1" if expected == REVOKED_BINDING_EXPECTED else "0"
     )
+    close_cancel = close_expected == close_x11.EXPECTED
+    discard = close_expected == close_x11.DISCARD_EXPECTED
+    env["WRITERS_IDE_VERIFY_DISCARD"] = "1" if discard else "0"
+    env["WRITERS_IDE_VERIFY_DISCARD_AUTOMATE"] = "1" if discard else "0"
     env["WRITERS_IDE_VERIFY_CLOSE_CANCEL"] = "1" if close_cancel else "0"
     env["WRITERS_IDE_VERIFY_CLOSE_CANCEL_AUTOMATE"] = "1" if close_cancel else "0"
     logs = (artifacts / "stdout.log", artifacts / "stderr.log")
@@ -145,7 +149,7 @@ def verify(
                 outcome,
                 time.monotonic() + 25,
                 expected=expected,
-                close_cancel=close_cancel,
+                close_expected=close_expected,
             )
         finally:
             outcome["applicationReturnCode"] = terminate(process, outcome)
@@ -156,10 +160,11 @@ def verify(
     if evidence(final_log, final=True, expected=expected) != expected:
         raise ValueError("incomplete final startup evidence")
     if (
-        close_cancel
-        and close_x11.evidence(final_log, final=True)[0] != close_x11.EXPECTED
+        close_expected is not None
+        and close_x11.evidence(final_log, final=True, expected=close_expected)[0]
+        != close_expected
     ):
-        raise ValueError("incomplete final Close/Cancel evidence")
+        raise ValueError("incomplete final Close evidence")
     if interrupted:
         raise InterruptedError("startup verification interrupted")
     if (
@@ -179,6 +184,7 @@ def main(
     reload_refusal=False,
     revoked_binding_refusal=False,
     close_cancel=False,
+    discard=False,
 ):
     outcome = {
         "passed": False,
@@ -189,7 +195,12 @@ def main(
         "termination": "external-sigkill-not-graceful",
     }
     expected = EXPECTED
-    if close_cancel:
+    close_expected = None
+    if discard:
+        outcome["case"] = "native-pre-acceptance-discard"
+        close_expected = close_x11.DISCARD_EXPECTED
+    elif close_cancel:
+        close_expected = close_x11.EXPECTED
         outcome["case"] = "native-close-cancel"
     elif revoked_binding_refusal:
         outcome["case"] = "revoked-binding-refusal"
@@ -210,7 +221,7 @@ def main(
             artifacts,
             outcome,
             expected=expected,
-            close_cancel=close_cancel,
+            close_expected=close_expected,
         )
         outcome["passed"] = True
     except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
@@ -232,4 +243,5 @@ if __name__ == "__main__":
     cases.add_argument("--reload-refusal", action="store_true")
     cases.add_argument("--revoked-binding-refusal", action="store_true")
     cases.add_argument("--close-cancel", action="store_true")
+    cases.add_argument("--discard", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))

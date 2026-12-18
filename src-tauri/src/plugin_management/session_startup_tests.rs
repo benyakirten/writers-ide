@@ -61,7 +61,8 @@ fn busy_retains_nothing_and_gate_accepts_one_proof() {
     assert_eq!(gate.request(early.as_bytes(), now), refused(Code::Busy));
     assert!(gate.take_delivery(now).is_none());
     assert_eq!(
-        gate.workspace_request(ATTACH, false).unwrap_err(),
+        gate.workspace_request(ATTACH, CloseVerification::Off)
+            .unwrap_err(),
         ProtocolError::Unavailable
     );
     gate.initial_load_finished(now);
@@ -71,7 +72,8 @@ fn busy_retains_nothing_and_gate_accepts_one_proof() {
     );
     assert_eq!(gate.request(enroll.as_bytes(), now), refused(Code::Stale));
     assert_eq!(
-        gate.workspace_request(ATTACH, false).unwrap_err(),
+        gate.workspace_request(ATTACH, CloseVerification::Off)
+            .unwrap_err(),
         ProtocolError::Unavailable
     );
     let delivery = gate.take_delivery(now).unwrap();
@@ -85,22 +87,27 @@ fn busy_retains_nothing_and_gate_accepts_one_proof() {
         r#"{"version":1,"kind":"ready"}"#
     );
     assert_eq!(gate.request(ack.as_bytes(), now), refused(Code::Stale));
-    assert!(gate.workspace_request(ATTACH, false).is_ok());
+    assert!(gate
+        .workspace_request(ATTACH, CloseVerification::Off)
+        .is_ok());
     let owner = format!(r#""owner":{{"service":"{MARKER}","document":"{MARKER}"}}"#);
     let read = format!(r#"{{"version":1,{owner},"operation":{{"kind":"read"}}}}"#);
-    assert!(gate.workspace_request(read.as_bytes(), false).is_ok());
+    assert!(gate
+        .workspace_request(read.as_bytes(), CloseVerification::Off)
+        .is_ok());
     let write = format!(
         r#"{{"version":1,{owner},"operation":{{"kind":"hostComplete","tag":{{{owner},"request":"{MARKER}","attempt":"{MARKER}","fence":"{MARKER}","generation":"0"}},"success":true}}}}"#
     );
     assert!(decode_workspace(write.as_bytes()).is_ok());
     assert_eq!(
-        gate.workspace_request(write.as_bytes(), false).unwrap_err(),
+        gate.workspace_request(write.as_bytes(), CloseVerification::Off)
+            .unwrap_err(),
         ProtocolError::InvalidInput
     );
     let tag = format!(
         r#""tag":{{{owner},"request":"{MARKER}","attempt":"{MARKER}","fence":"{MARKER}","generation":"0"}}"#
     );
-    for (kind, extra, allowed) in [
+    for (kind, extra, cancel_allowed) in [
         ("cancel", "", true),
         ("resumeReady", r#", "generation":"1""#, true),
         ("fenced", r#", "generation":"1""#, false),
@@ -111,22 +118,32 @@ fn busy_retains_nothing_and_gate_accepts_one_proof() {
             format!(r#"{{"version":1,{owner},"operation":{{"kind":"{kind}",{tag}{extra}}}}}"#);
         assert!(decode_workspace(raw.as_bytes()).is_ok(), "{kind}");
         assert_eq!(
-            gate.workspace_request(raw.as_bytes(), true).is_ok(),
-            allowed,
+            gate.workspace_request(raw.as_bytes(), CloseVerification::Cancel)
+                .is_ok(),
+            cancel_allowed,
             "{kind}"
         );
         assert_eq!(
-            gate.workspace_request(raw.as_bytes(), false).unwrap_err(),
+            gate.workspace_request(raw.as_bytes(), CloseVerification::Discard)
+                .is_ok(),
+            cancel_allowed || kind == "fenced",
+            "{kind}"
+        );
+        assert_eq!(
+            gate.workspace_request(raw.as_bytes(), CloseVerification::Off)
+                .unwrap_err(),
             ProtocolError::InvalidInput
         );
     }
     gate.revoke();
     assert_eq!(
-        gate.workspace_request(read.as_bytes(), true).unwrap_err(),
+        gate.workspace_request(read.as_bytes(), CloseVerification::Cancel)
+            .unwrap_err(),
         ProtocolError::Unavailable
     );
     assert_eq!(
-        gate.workspace_request(ATTACH, false).unwrap_err(),
+        gate.workspace_request(ATTACH, CloseVerification::Off)
+            .unwrap_err(),
         ProtocolError::Unavailable
     );
     assert_eq!(
@@ -185,7 +202,8 @@ fn wrong_proof_duplicate_load_and_expiry_are_terminal() {
         }
         assert!(gate.take_delivery(deadline).is_none());
         assert_eq!(
-            gate.workspace_request(ATTACH, false).unwrap_err(),
+            gate.workspace_request(ATTACH, CloseVerification::Off)
+                .unwrap_err(),
             ProtocolError::Unavailable
         );
         assert_eq!(

@@ -215,7 +215,7 @@ impl Gate {
     pub(crate) fn workspace_request(
         &self,
         raw: &[u8],
-        close_cancel: bool,
+        verification: CloseVerification,
     ) -> Result<WorkspaceRequest, ProtocolError> {
         if !matches!(self.phase, Phase::Ready) {
             return Err(ProtocolError::Unavailable);
@@ -224,13 +224,23 @@ impl Gate {
         match request.operation {
             WorkspaceOperation::Attach | WorkspaceOperation::Read => Ok(request),
             WorkspaceOperation::Cancel { .. } | WorkspaceOperation::ResumeReady { .. }
-                if close_cancel =>
+                if verification != CloseVerification::Off =>
             {
+                Ok(request)
+            }
+            WorkspaceOperation::Fenced { .. } if verification == CloseVerification::Discard => {
                 Ok(request)
             }
             _ => Err(ProtocolError::InvalidInput),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseVerification {
+    Off,
+    Cancel,
+    Discard,
 }
 
 #[cfg(test)]

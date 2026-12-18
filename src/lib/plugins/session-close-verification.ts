@@ -1,3 +1,7 @@
+import type {
+	WorkspaceDiscardCapture,
+	WorkspaceDiscardFence,
+} from '$lib/editor/state/workspace-discard-fence.svelte';
 import type { EnablementClosePreparation } from './enablement-live';
 import { object, type Owner } from './session-startup-client';
 
@@ -9,14 +13,23 @@ type Tag = { owner: Owner; request: string; attempt: string; fence: string; gene
 type Operation =
 	| { kind: 'read' }
 	| { kind: 'cancel'; tag: Tag }
+	| { kind: 'fenced'; tag: Tag; generation: string }
 	| { kind: 'resumeReady'; tag: Tag; generation: string };
 type State = {
 	generation: string;
+	fenced: boolean;
 	starts: boolean;
 	close: { tag: Tag; cancelled: boolean } | null;
 	release: Tag | null;
 };
-export type CloseVerificationPhase = 'idle' | 'preparing' | 'ready' | 'cancelling' | 'unavailable';
+export type CloseVerificationPhase =
+	| 'idle'
+	| 'preparing'
+	| 'ready'
+	| 'cancelling'
+	| 'confirming-discard'
+	| 'fenced-awaiting'
+	| 'unavailable';
 
 function counter(value: unknown): string {
 	if (typeof value !== 'string' || !COUNTER.test(value) || BigInt(value) > 9223372036854775807n) {
@@ -59,7 +72,7 @@ function sameTag(a: Tag | null, b: Tag): boolean {
 	);
 }
 
-function readState(raw: unknown, owner: Owner): State {
+function readState(raw: unknown, owner: Owner, allowFenced: boolean): State {
 	if (typeof raw !== 'string' || raw.length > 4096) {
 		throw new Error(UNAVAILABLE);
 	}
@@ -78,7 +91,8 @@ function readState(raw: unknown, owner: Owner): State {
 	if (
 		frame.version !== 1 ||
 		body.kind !== 'state' ||
-		row.fenced !== false ||
+		typeof row.fenced !== 'boolean' ||
+		(row.fenced && !allowFenced) ||
 		row.nativeFinalizationPending !== false ||
 		typeof row.managedStartsAllowed !== 'boolean'
 	) {
@@ -119,20 +133,27 @@ function readState(raw: unknown, owner: Owner): State {
 		close = { tag: tag(status.tag, owner), cancelled };
 	}
 	const release = row.release === null ? null : tag(row.release, owner);
-	return { generation: counter(row.generation), starts: row.managedStartsAllowed, close, release };
+	return {
+		generation: counter(row.generation),
+		fenced: row.fenced,
+		starts: row.managedStartsAllowed,
+		close,
+		release,
+	};
 }
 
 type Options = {
 	owner: Owner;
 	invoke: (raw: string) => Promise<unknown>;
 	prepare: () => EnablementClosePreparation;
+	discardFence?: WorkspaceDiscardFence;
 	publish: (phase: CloseVerificationPhase) => void;
 	signal: AbortSignal;
 	wait: () => Promise<void>;
 };
 
-// The route owns one loop. UI input only marks the current preparation; it never sends IPC.
-export function startCloseVerification(options: Options): () => void {
+// The route owns one IPC loop. Confirmation closes local admission in the click stack.
+export function startCloseVerification(options: Options) {
 	let active: {
 		tag: Tag;
 		handle: EnablementClosePreparation;
@@ -141,13 +162,15 @@ export function startCloseVerification(options: Options): () => void {
 		failed: boolean;
 	} | null = null;
 	let resumed: Tag | null = null;
+	let ready = false;
+	let capture: Promise<WorkspaceDiscardCapture> | null = null;
 
 	async function call(operation: Operation): Promise<State> {
 		options.signal.throwIfAborted();
 		const raw = JSON.stringify({ version: 1, owner: options.owner, operation });
 		const result = await options.invoke(raw);
 		options.signal.throwIfAborted();
-		return readState(result, options.owner);
+		return readState(result, options.owner, capture !== null);
 	}
 
 	async function mutate(operation: Exclude<Operation, { kind: 'read' }>): Promise<State> {
@@ -206,22 +229,73 @@ export function startCloseVerification(options: Options): () => void {
 		);
 	}
 
+	function requireFenced(state: State, current: Tag): void {
+		if (
+			!state.fenced ||
+			state.starts ||
+			state.release !== null ||
+			state.generation !== current.generation ||
+			!state.close ||
+			state.close.cancelled ||
+			!sameTag(state.close.tag, current)
+		) {
+			throw new Error(UNAVAILABLE);
+		}
+	}
+
+	async function synchronizeDiscard(
+		tag: Tag,
+		captured: Promise<WorkspaceDiscardCapture>,
+	): Promise<void> {
+		try {
+			await captured;
+			// This slice binds the local capture to the existing native close generation.
+			const reply = await call({ kind: 'fenced', tag, generation: tag.generation });
+			requireFenced(reply, tag);
+		} catch {
+			options.signal.throwIfAborted();
+			options.publish('unavailable');
+			// A read can recover evidence, but never turns a refused or lost reply into success.
+			const retained = await call({ kind: 'read' });
+			requireFenced(retained, tag);
+			return;
+		}
+		const retained = await call({ kind: 'read' });
+		requireFenced(retained, tag);
+		options.publish('fenced-awaiting');
+	}
+
 	async function observe(): Promise<void> {
 		while (!options.signal.aborted) {
 			const state = await call({ kind: 'read' });
-			if (state.close && !state.close.cancelled && !state.starts && state.release === null) {
+			if (
+				state.close &&
+				!state.close.cancelled &&
+				!state.fenced &&
+				!state.starts &&
+				state.release === null
+			) {
 				if (!active) {
 					prepare(state.close.tag);
 				}
 				const current = active;
-				if (!current || !sameTag(current.tag, state.close.tag)) {
+				if (
+					!current ||
+					!sameTag(current.tag, state.close.tag) ||
+					(options.discardFence && state.generation !== current.tag.generation)
+				) {
 					throw new Error(UNAVAILABLE);
 				}
 				if (current.cancel) {
+					ready = false;
 					await cancel(current);
+				} else if (capture) {
+					await synchronizeDiscard(current.tag, capture);
+					return;
 				} else if (current.failed) {
 					throw new Error(UNAVAILABLE);
 				} else if (current.settled) {
+					ready = true;
 					options.publish('ready');
 				}
 			} else if (
@@ -236,13 +310,26 @@ export function startCloseVerification(options: Options): () => void {
 	}
 
 	void observe().catch(() => {
+		ready = false;
 		if (!options.signal.aborted) {
 			options.publish('unavailable');
 		}
 	});
-	return () => {
-		if (active) {
-			active.cancel = true;
-		}
+	return {
+		cancel() {
+			if (active && !capture) {
+				active.cancel = true;
+			}
+		},
+		confirmDiscard() {
+			const fence = options.discardFence;
+			if (!fence || !ready || !active || active.cancel || capture || options.signal.aborted) {
+				return;
+			}
+			ready = false;
+			capture = fence.confirmDiscard();
+			void capture.catch(() => {});
+			options.publish('confirming-discard');
+		},
 	};
 }
