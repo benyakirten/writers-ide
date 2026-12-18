@@ -1,5 +1,6 @@
 """Verify one opt-in Linux startup. The caller provides an isolated desktop and scratch root."""
 
+import argparse
 import json
 import os
 import signal
@@ -11,6 +12,12 @@ from pathlib import Path
 NAMESPACE = b"session-startup-verification:"
 PREFIX = NAMESPACE + b"v1:"
 EXPECTED = (b"native-load-ready", b"matching-ack", b"attached", b"editor-mounted")
+RELOAD_EXPECTED = EXPECTED + (
+    b"reload-requested",
+    b"exact-native-reload-denied",
+    b"same-document-and-editor",
+)
+RELOAD_QUIET_SECONDS = 1
 LOG_LIMIT = 1024 * 1024
 interrupted = False
 
@@ -20,7 +27,7 @@ def request_stop(_signum, _frame):
     interrupted = True
 
 
-def evidence(stderr, *, final=False):
+def evidence(stderr, *, final=False, expected=EXPECTED):
     lines = stderr.split(b"\n")
     tail = lines.pop()
     if final and tail.startswith(NAMESPACE):
@@ -29,12 +36,14 @@ def evidence(stderr, *, final=False):
     if any(not line.startswith(PREFIX) for line in records):
         raise ValueError("unknown startup evidence version")
     stages = tuple(line[len(PREFIX) :] for line in records)
-    if stages != EXPECTED[: len(stages)]:
+    if stages != expected[: len(stages)]:
         raise ValueError("failed, unknown, duplicated or out-of-order startup evidence")
     return stages
 
 
-def observe(process, logs, outcome, deadline):
+def observe(process, logs, outcome, deadline, *, reload_refusal=False):
+    expected = RELOAD_EXPECTED if reload_refusal else EXPECTED
+    complete_at = None
     while time.monotonic() < deadline:
         if interrupted:
             raise InterruptedError("startup verification interrupted")
@@ -45,14 +54,20 @@ def observe(process, logs, outcome, deadline):
             raw = stderr.read(LOG_LIMIT + 1)
         if len(raw) > LOG_LIMIT:
             raise ValueError("startup log limit exceeded")
-        stages = evidence(raw)
+        stages = evidence(raw, expected=expected)
         outcome["observed"] = [stage.decode("ascii") for stage in stages]
         # Leave the leader unreaped until after signaling and checking its group.
         exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
         if exited is not None:
             raise ValueError("application exited before external termination")
-        if stages == EXPECTED:
-            return
+        if stages == expected:
+            if not reload_refusal:
+                return
+            now = time.monotonic()
+            if complete_at is None:
+                complete_at = now
+            elif now >= complete_at + RELOAD_QUIET_SECONDS:
+                return
         time.sleep(0.05)
     raise TimeoutError("startup evidence deadline expired")
 
@@ -84,7 +99,10 @@ def terminate(process, outcome):
     return process.wait(timeout=1)
 
 
-def verify(binary, scratch, artifacts, outcome):
+def verify(binary, scratch, artifacts, outcome, *, reload_refusal=False):
+    env = {**os.environ, "WRITERS_IDE_VERIFY_STARTUP": "1"}
+    env["WRITERS_IDE_VERIFY_RELOAD_REFUSAL"] = "1" if reload_refusal else "0"
+    expected = RELOAD_EXPECTED if reload_refusal else EXPECTED
     logs = (artifacts / "stdout.log", artifacts / "stderr.log")
     with logs[0].open("xb") as stdout, logs[1].open("xb") as stderr:
         process = subprocess.Popen(
@@ -94,16 +112,22 @@ def verify(binary, scratch, artifacts, outcome):
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            env={**os.environ, "WRITERS_IDE_VERIFY_STARTUP": "1"},
+            env=env,
         )
         try:
-            observe(process, logs, outcome, time.monotonic() + 25)
+            observe(
+                process,
+                logs,
+                outcome,
+                time.monotonic() + 25,
+                reload_refusal=reload_refusal,
+            )
         finally:
             outcome["applicationReturnCode"] = terminate(process, outcome)
     for log in logs:
         if log.stat().st_size > LOG_LIMIT:
             raise ValueError("startup log limit exceeded")
-    if evidence(logs[1].read_bytes(), final=True) != EXPECTED:
+    if evidence(logs[1].read_bytes(), final=True, expected=expected) != expected:
         raise ValueError("incomplete final startup evidence")
     if interrupted:
         raise InterruptedError("startup verification interrupted")
@@ -116,7 +140,7 @@ def verify(binary, scratch, artifacts, outcome):
         )
 
 
-def main(binary, scratch, artifacts):
+def main(binary, scratch, artifacts, *, reload_refusal=False):
     outcome = {
         "passed": False,
         "observed": [],
@@ -125,6 +149,8 @@ def main(binary, scratch, artifacts):
         "applicationReturnCode": None,
         "termination": "external-sigkill-not-graceful",
     }
+    if reload_refusal:
+        outcome["case"] = "same-url-reload-refusal"
     try:
         if (
             sys.platform != "linux"
@@ -132,7 +158,13 @@ def main(binary, scratch, artifacts):
             or not os.environ.get("DBUS_SESSION_BUS_ADDRESS")
         ):
             raise ValueError("verification requires Linux, X11 and a session bus")
-        verify(binary.resolve(strict=True), scratch, artifacts, outcome)
+        verify(
+            binary.resolve(strict=True),
+            scratch,
+            artifacts,
+            outcome,
+            reload_refusal=reload_refusal,
+        )
         outcome["passed"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         outcome["error"] = str(error)
@@ -145,4 +177,9 @@ def main(binary, scratch, artifacts):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    sys.exit(main(*map(Path, sys.argv[1:])))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("scratch", type=Path)
+    parser.add_argument("artifacts", type=Path)
+    parser.add_argument("--reload-refusal", action="store_true")
+    sys.exit(main(**vars(parser.parse_args())))

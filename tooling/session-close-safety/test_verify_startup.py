@@ -60,6 +60,27 @@ class EvidenceTests(unittest.TestCase):
             runner.evidence(valid + runner.PREFIX + b"failed", final=True)
         self.assertEqual(runner.evidence(valid[:-1]), runner.EXPECTED[:-1])
 
+    def test_reload_refusal_requires_exact_order_and_positive_survival(self):
+        expected = runner.RELOAD_EXPECTED
+        self.assertEqual(
+            runner.evidence(records(*expected), expected=expected), expected
+        )
+        for count in range(len(runner.EXPECTED), len(expected)):
+            self.assertNotEqual(
+                runner.evidence(records(*expected[:count]), expected=expected), expected
+            )
+        for stages in (
+            (*runner.EXPECTED, expected[-1]),
+            (*expected[:-2], expected[-1], expected[-2]),
+            (*expected, b"native-load-ready"),
+            (*expected, b"failed"),
+            (*expected, expected[-2]),
+        ):
+            with self.subTest(stages=stages), self.assertRaises(ValueError):
+                runner.evidence(records(*stages), expected=expected, final=True)
+        with self.assertRaises(ValueError):
+            runner.evidence(records(*expected), final=True)
+
 
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
@@ -91,6 +112,36 @@ class SupervisorTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "exited before"),
         ):
             runner.observe(self.process, self.logs, {}, runner.time.monotonic() + 1)
+
+    def test_reload_waits_after_survival_and_rejects_late_load(self):
+        trace = records(*runner.RELOAD_EXPECTED)
+        self.logs[1].write_bytes(trace)
+
+        def late_load(_seconds):
+            self.logs[1].write_bytes(trace + records(b"native-load-ready"))
+
+        with (
+            patch.object(runner.time, "sleep", side_effect=late_load),
+            patch.object(runner.os, "waitid", return_value=None, create=True),
+            self.assertRaisesRegex(ValueError, "out-of-order"),
+        ):
+            runner.observe(
+                self.process,
+                self.logs,
+                {},
+                runner.time.monotonic() + 2,
+                reload_refusal=True,
+            )
+
+    def test_reload_observes_complete_quiet_window(self):
+        self.logs[1].write_bytes(records(*runner.RELOAD_EXPECTED))
+        with (
+            patch.object(runner.time, "monotonic", side_effect=[0, 0, 1, 1]),
+            patch.object(runner.time, "sleep") as sleep,
+            patch.object(runner.os, "waitid", return_value=None, create=True),
+        ):
+            runner.observe(self.process, self.logs, {}, 2, reload_refusal=True)
+        sleep.assert_called_once()
 
     def test_deadline_without_completion(self):
         with (

@@ -83,9 +83,19 @@ enum Diagnostic {
     ReadinessDeadline,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReloadCheck {
+    Off,
+    WaitingForEditor,
+    Requested,
+    Denied,
+    Observed,
+}
+
 struct Startup {
     evidence: Evidence,
     verify: bool,
+    reload: ReloadCheck,
     diagnostics: u32,
     view: Option<glib::SendWeakRef<WebView>>,
     core: Core<Monotonic>,
@@ -120,6 +130,7 @@ impl Startup {
 
     fn revoke(&mut self) {
         self.report("failed");
+        self.reload = ReloadCheck::Off;
         self.evidence.revoke();
     }
 }
@@ -154,7 +165,7 @@ fn remove_constructor_policy_handler(view: &WebView) -> bool {
     find() == 0
 }
 
-fn exact_action(decision: &PolicyDecision) -> bool {
+fn exact_action(decision: &PolicyDecision, navigation_type: NavigationType) -> bool {
     let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
         return false;
     };
@@ -163,7 +174,7 @@ fn exact_action(decision: &PolicyDecision) -> bool {
     };
     let uri = action.request().and_then(|request| request.uri());
     uri.as_deref() == Some(WORKSPACE_URL)
-        && action.navigation_type() == NavigationType::Other
+        && action.navigation_type() == navigation_type
         && !action.is_redirect()
         && !action.is_user_gesture()
         && action.frame_name().is_none()
@@ -185,16 +196,26 @@ fn exact_main_resource(decision: &PolicyDecision) -> bool {
         && policy.is_main_frame_main_resource()
 }
 
-fn decide(app: &tauri::AppHandle, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
-    let allowed = {
+fn decide(
+    app: &tauri::AppHandle,
+    view: &WebView,
+    decision: &PolicyDecision,
+    kind: PolicyDecisionType,
+) -> bool {
+    let (allowed, expected_refusal) = {
         let mut state = locked(app);
         let now = Instant::now();
+        let expected_refusal = state.reload == ReloadCheck::Requested
+            && !state.evidence.failed()
+            && kind == PolicyDecisionType::NavigationAction
+            && view.uri().as_deref() == Some(WORKSPACE_URL)
+            && exact_action(decision, NavigationType::Reload);
         let accepted = match kind {
-            PolicyDecisionType::NavigationAction => {
-                state
-                    .evidence
-                    .record(Step::Navigation, exact_action(decision), now)
-            }
+            PolicyDecisionType::NavigationAction => state.evidence.record(
+                Step::Navigation,
+                exact_action(decision, NavigationType::Other),
+                now,
+            ),
             PolicyDecisionType::Response => {
                 state
                     .evidence
@@ -202,15 +223,30 @@ fn decide(app: &tauri::AppHandle, decision: &PolicyDecision, kind: PolicyDecisio
             }
             _ => state.evidence.revoke(),
         };
-        if !accepted {
-            state.report("failed");
+        // The expected denial still takes the normal permanent revocation path.
+        if !accepted && expected_refusal {
+            state.reload = ReloadCheck::Denied;
+        } else if !accepted {
+            state.revoke();
         }
-        accepted
+        (accepted, expected_refusal && !accepted)
     };
     if allowed {
         decision.use_();
     } else {
         decision.ignore();
+        if expected_refusal {
+            locked(app).report("exact-native-reload-denied");
+            let app = app.clone();
+            let view = view.downgrade();
+            glib::timeout_add_local_once(Duration::from_millis(750), move || {
+                if let Some(view) = view.upgrade() {
+                    observe_reload_survival(app, &view);
+                } else {
+                    revoke(&app);
+                }
+            });
+        }
     }
     true
 }
@@ -226,7 +262,7 @@ fn observe_load(app: &tauri::AppHandle, view: &WebView, event: LoadEvent) {
         _ => state.evidence.revoke(),
     };
     if !accepted {
-        state.report("failed");
+        state.revoke();
     } else if event == LoadEvent::Finished {
         state.report("native-load-ready");
     }
@@ -241,7 +277,20 @@ fn install_and_request(app: tauri::AppHandle, view: WebView) {
         return;
     }
     let policy = app.clone();
-    view.connect_decide_policy(move |_, decision, kind| decide(&policy, decision, kind));
+    view.connect_decide_policy(move |view, decision, kind| decide(&policy, view, decision, kind));
+    if locked(&app).reload != ReloadCheck::Off {
+        let destination = app.clone();
+        view.connect_uri_notify(move |view| {
+            let mut state = locked(&destination);
+            if matches!(
+                state.reload,
+                ReloadCheck::Requested | ReloadCheck::Denied | ReloadCheck::Observed
+            ) && view.uri().as_deref() != Some(WORKSPACE_URL)
+            {
+                state.revoke();
+            }
+        });
+    }
     let load = app.clone();
     view.connect_load_changed(move |view, event| observe_load(&load, view, event));
     let failed = app.clone();
@@ -446,6 +495,85 @@ fn snapshot_frontend(app: &tauri::AppHandle) {
     );
 }
 
+// Only installed once by native verification, never by a document initialization script.
+// The root descriptor distinguishes a remounted ProseMirror view even if its DOM is reused.
+const CAPTURE_RELOAD_IDENTITY: &str = r#"
+    (() => {
+        const key = '__writersIdeVerifyReloadIdentity';
+        const selector = '.editor-host > .ProseMirror[contenteditable="true"]';
+        const originalDocument = document;
+        const editor = originalDocument.querySelector(selector);
+        const descriptor = editor?.pmViewDesc;
+        if (key in globalThis || !descriptor || descriptor.dom !== editor) {
+            return false;
+        }
+        Object.defineProperty(globalThis, key, { value: () =>
+            document === originalDocument && editor.isConnected &&
+            originalDocument.querySelector(selector) === editor && editor.pmViewDesc === descriptor
+        });
+        return true;
+    })()
+"#;
+
+fn idle_workspace(view: &WebView) -> bool {
+    !view.is_loading() && view.uri().as_deref() == Some(WORKSPACE_URL)
+}
+
+fn request_verification_reload(app: tauri::AppHandle, view: &WebView) {
+    let observed = view.downgrade();
+    view.evaluate_javascript(
+        CAPTURE_RELOAD_IDENTITY,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let Some(view) = observed.upgrade().filter(idle_workspace) else {
+                revoke(&app);
+                return;
+            };
+            {
+                let mut state = locked(&app);
+                if state.reload != ReloadCheck::WaitingForEditor
+                    || state.evidence.failed()
+                    || !result.is_ok_and(|value| value.to_string() == "true")
+                {
+                    state.revoke();
+                    return;
+                }
+                state.reload = ReloadCheck::Requested;
+                state.report("reload-requested");
+            }
+            view.reload();
+        },
+    );
+}
+
+fn observe_reload_survival(app: tauri::AppHandle, view: &WebView) {
+    if !idle_workspace(view) {
+        revoke(&app);
+        return;
+    }
+    let observed = view.downgrade();
+    view.evaluate_javascript(
+        "globalThis.__writersIdeVerifyReloadIdentity?.() === true",
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let mut state = locked(&app);
+            if state.reload == ReloadCheck::Denied
+                && observed.upgrade().is_some_and(|view| idle_workspace(&view))
+                && result.is_ok_and(|value| value.to_string() == "true")
+            {
+                state.reload = ReloadCheck::Observed;
+                state.report("same-document-and-editor");
+            } else {
+                state.revoke();
+            }
+        },
+    );
+}
+
 fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
     // Observe only the editable view, not the workspace shell or its empty host.
     let script = r#"
@@ -466,14 +594,20 @@ fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
-            let state = locked(&app);
-            let exact = observed
+            let view = observed
                 .upgrade()
-                .is_some_and(|view| view.uri().as_deref() == Some(WORKSPACE_URL));
-            if result.is_ok() && exact && !state.evidence.failed() {
+                .filter(|view| view.uri().as_deref() == Some(WORKSPACE_URL));
+            let reload = {
+                let state = locked(&app);
+                if result.is_err() || view.is_none() || state.evidence.failed() {
+                    state.report("failed");
+                    return;
+                }
                 state.report("editor-mounted");
-            } else {
-                state.report("failed");
+                state.reload == ReloadCheck::WaitingForEditor
+            };
+            if let Some(view) = view.filter(|_| reload) {
+                request_verification_reload(app, &view);
             }
         },
     );
@@ -546,9 +680,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (core, binding) = Core::new(Monotonic(now), Platform::Linux, owner, Counter::ZERO);
     let deadline = now + STARTUP_TIMEOUT;
     let verify = std::env::var_os("WRITERS_IDE_VERIFY_STARTUP").as_deref() == Some("1".as_ref());
+    let verify_reload = verify
+        && std::env::var_os("WRITERS_IDE_VERIFY_RELOAD_REFUSAL").as_deref() == Some("1".as_ref());
     app.manage(Mutex::new(Startup {
         evidence: Evidence::new(deadline),
         verify,
+        reload: if verify_reload {
+            ReloadCheck::WaitingForEditor
+        } else {
+            ReloadCheck::Off
+        },
         diagnostics: 0,
         view: None,
         core,
