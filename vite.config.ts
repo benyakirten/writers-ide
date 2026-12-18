@@ -7,7 +7,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vitejs.dev/config/
-export default defineConfig(async () => ({
+export default defineConfig(async ({ mode }) => ({
 	plugins: [
 		paraglideVitePlugin({
 			project: './project.inlang',
@@ -19,7 +19,11 @@ export default defineConfig(async () => ({
 		sveltekit({
 			preprocess: vitePreprocess(),
 			// Tauri has no Node.js server; preserve the static, client-only build.
-			adapter: adapter(),
+			adapter: adapter(
+				mode === 'session-close-safety'
+					? { pages: 'build-close-safety', assets: 'build-close-safety' }
+					: undefined,
+			),
 			alias: {
 				'@/*': 'src/lib/*',
 				$lib: 'src/lib',

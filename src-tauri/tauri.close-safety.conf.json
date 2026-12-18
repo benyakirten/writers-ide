@@ -1,0 +1,22 @@
+{
+  "build": {
+    "beforeDevCommand": null,
+    "devUrl": null,
+    "beforeBuildCommand": "pnpm build:close-safety",
+    "frontendDist": "../build-close-safety",
+    "features": ["session-close-safety"]
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        {
+          "identifier": "session-startup-workspace",
+          "webviews": ["session-workspace"],
+          "permissions": ["allow-session-startup-workspace", "allow-session-close-workspace"]
+        }
+      ]
+    }
+  }
+}

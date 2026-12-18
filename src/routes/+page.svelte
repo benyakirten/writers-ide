@@ -15,6 +15,8 @@
 	import tabState from '$lib/editor/state/tab-state.svelte';
 	import { builtInShortcuts } from './shortcuts';
 
+	const managedStartup = import.meta.env.MODE === 'session-close-safety';
+
 	let lease = $state.raw<BundledSessionLease | null>(null);
 	let startupError = $state('');
 
@@ -26,7 +28,21 @@
 	onMount(() => {
 		let mounted = true;
 		let owned: BundledSessionLease | null = null;
-		void acquireBundledApplicationSession()
+		const startup = new AbortController();
+		async function acquire() {
+			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
+			await requireManagedWorkspace(window, startup.signal);
+			startup.signal.throwIfAborted();
+			return acquireBundledApplicationSession();
+		}
+		const nativeManaged = Reflect.get(window, '__writersIdeManagedStartup') === true;
+		const pending =
+			managedStartup !== nativeManaged
+				? Promise.reject(new Error('Workspace startup build mode does not match native mode'))
+				: managedStartup
+					? acquire()
+					: acquireBundledApplicationSession();
+		void pending
 			.then((acquired) => {
 				owned = acquired;
 				if (!mounted) {
@@ -40,9 +56,14 @@
 				}
 				lease = acquired;
 			})
-			.catch(reportFailure);
+			.catch((error: unknown) => {
+				if (mounted) {
+					reportFailure(error);
+				}
+			});
 		return () => {
 			mounted = false;
+			startup.abort();
 			if (owned) {
 				void owned.release().catch(reportFailure);
 			}
@@ -63,7 +84,10 @@
 </script>
 
 {#if startupError}
-	<p role="alert">Plugin session unavailable: {startupError}. Reload the application to retry.</p>
+	<p role="alert">
+		Plugin session unavailable: {startupError}.
+		{managedStartup ? 'No workspace session was started.' : 'Reload the application to retry.'}
+	</p>
 {:else if lease}
 	<TooltipProvider manager={TooltipManager} renderPointer={false}>
 		<Editor onplugins={openPluginManager} />

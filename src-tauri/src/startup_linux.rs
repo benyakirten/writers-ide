@@ -1,0 +1,421 @@
+//! Packaged Linux startup only. No close effects are dispatched here.
+use std::{
+    ptr,
+    sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use tauri::{
+    webview::{NewWindowResponse, PageLoadEvent},
+    Context, Manager, Webview, WebviewUrl, WebviewWindowBuilder, Wry,
+};
+use tokio::sync::{oneshot, Semaphore};
+use webkit2gtk::{
+    gio,
+    glib::{self, prelude::*, subclass::SignalId, translate::IntoGlib},
+    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
+    PolicyDecision, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
+    ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt, WebView, WebViewExt,
+};
+
+use crate::{
+    plugin_management::{
+        lifecycle::{Owner, Platform},
+        session_close::{
+            codec::{encode_reply, WorkspaceOperation},
+            core::{Core, NativeBinding},
+        },
+        session_startup::{Code, Delivery, Reply},
+        Clock, Counter, DocumentId, ServiceId,
+    },
+    startup_evidence::{Evidence, Step},
+    startup_mode::BOOTSTRAP,
+};
+
+const LABEL: &str = "session-workspace";
+const BOOTSTRAP_URL: &str = "tauri://localhost/startup-bootstrap.html";
+const WORKSPACE_URL: &str = "tauri://localhost/index.html";
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+static CALLS: Semaphore = Semaphore::const_new(7);
+
+struct Monotonic(Instant);
+impl Clock for Monotonic {
+    fn now_ms(&self) -> u64 {
+        self.0.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
+    }
+}
+
+struct Startup {
+    evidence: Evidence,
+    view: Option<glib::SendWeakRef<WebView>>,
+    core: Core<Monotonic>,
+    binding: NativeBinding,
+    shown: bool,
+    deadline: Instant,
+}
+
+type State = Mutex<Startup>;
+
+fn locked(app: &tauri::AppHandle) -> MutexGuard<'_, Startup> {
+    app.state::<State>()
+        .inner()
+        .lock()
+        .expect("startup serialization")
+}
+
+fn revoke(app: &tauri::AppHandle) {
+    locked(app).evidence.revoke();
+}
+
+fn remove_constructor_policy_handler(view: &WebView) -> bool {
+    let Some(signal) = SignalId::lookup("decide-policy", WebView::static_type()) else {
+        return false;
+    };
+    let instance = view.as_ptr().cast();
+    let find = || unsafe {
+        glib::gobject_ffi::g_signal_handler_find(
+            instance,
+            glib::gobject_ffi::G_SIGNAL_MATCH_ID,
+            signal.into_glib(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    let handler = find();
+    if handler == 0 {
+        return false;
+    }
+    // Same GTK turn as installation, outside signal emission. This app installs
+    // no plugins or other policy hooks on the fresh WebView before this point.
+    unsafe { glib::gobject_ffi::g_signal_handler_disconnect(instance, handler) };
+    find() == 0
+}
+
+fn exact_action(decision: &PolicyDecision) -> bool {
+    let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
+        return false;
+    };
+    let Some(mut action) = policy.navigation_action() else {
+        return false;
+    };
+    let uri = action.request().and_then(|request| request.uri());
+    uri.as_deref() == Some(WORKSPACE_URL)
+        && action.navigation_type() == NavigationType::Other
+        && !action.is_redirect()
+        && !action.is_user_gesture()
+        && action.frame_name().is_none()
+}
+
+fn exact_main_resource(decision: &PolicyDecision) -> bool {
+    let Some(policy) = decision.dynamic_cast_ref::<ResponsePolicyDecision>() else {
+        return false;
+    };
+    let request_uri = policy.request().and_then(|request| request.uri());
+    let Some(response) = policy.response() else {
+        return false;
+    };
+    request_uri.as_deref() == Some(WORKSPACE_URL)
+        && response.uri().as_deref() == Some(WORKSPACE_URL)
+        && response.status_code() == 200
+        && response.mime_type().as_deref() == Some("text/html")
+        && policy.is_mime_type_supported()
+        && policy.is_main_frame_main_resource()
+}
+
+fn decide(app: &tauri::AppHandle, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
+    let allowed = {
+        let mut state = locked(app);
+        let now = Instant::now();
+        match kind {
+            PolicyDecisionType::NavigationAction => {
+                state
+                    .evidence
+                    .record(Step::Navigation, exact_action(decision), now)
+            }
+            PolicyDecisionType::Response => {
+                state
+                    .evidence
+                    .record(Step::MainResource, exact_main_resource(decision), now)
+            }
+            _ => state.evidence.revoke(),
+        }
+    };
+    if allowed {
+        decision.use_();
+    } else {
+        decision.ignore();
+    }
+    true
+}
+
+fn observe_load(app: &tauri::AppHandle, view: &WebView, event: LoadEvent) {
+    let exact = view.uri().as_deref() == Some(WORKSPACE_URL);
+    let now = Instant::now();
+    let mut state = locked(app);
+    match event {
+        LoadEvent::Started => state.evidence.start(now),
+        LoadEvent::Committed => state.evidence.record(Step::Committed, exact, now),
+        LoadEvent::Finished => state.evidence.record(Step::Finished, exact, now),
+        _ => state.evidence.revoke(),
+    };
+}
+
+fn install_and_request(app: tauri::AppHandle, view: WebView) {
+    if view.is_loading()
+        || view.uri().as_deref() != Some(BOOTSTRAP_URL)
+        || !remove_constructor_policy_handler(&view)
+    {
+        revoke(&app);
+        return;
+    }
+    let policy = app.clone();
+    view.connect_decide_policy(move |_, decision, kind| decide(&policy, decision, kind));
+    let load = app.clone();
+    view.connect_load_changed(move |view, event| observe_load(&load, view, event));
+    let failed = app.clone();
+    view.connect_load_failed(move |_, _, _, _| {
+        revoke(&failed);
+        true
+    });
+    let terminated = app.clone();
+    view.connect_web_process_terminated(move |_, _| revoke(&terminated));
+    let requested = {
+        let mut state = locked(&app);
+        state.view = Some(view.downgrade().into());
+        state.evidence.record(Step::Requested, true, Instant::now())
+    };
+    if requested {
+        view.load_uri(WORKSPACE_URL);
+    }
+}
+
+fn deliver(app: tauri::AppHandle, view: &WebView, delivery: Delivery) {
+    let (marker, challenge) = delivery.proof();
+    // Both values are validated lowercase hex. Only the continuation from the
+    // matching document receives the challenge; a missing receiver is failure.
+    let script = format!(
+        "(() => {{ const accept = globalThis.__writersIdeSessionStartup?.('{marker}'); \
+        if (typeof accept !== 'function') throw new Error('Startup receiver mismatch'); \
+        accept('{challenge}'); }})()"
+    );
+    view.evaluate_javascript(
+        &script,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            if result.is_err() {
+                revoke(&app);
+            }
+        },
+    );
+}
+
+fn unavailable() -> Reply {
+    Reply::Refused {
+        code: Code::Unavailable,
+    }
+}
+
+type CallerOperation =
+    fn(&tauri::AppHandle, &WebView, &tauri::Window, &str) -> Result<String, &'static str>;
+
+async fn with_caller(
+    caller: Webview,
+    raw: String,
+    operation: CallerOperation,
+) -> Result<String, &'static str> {
+    if caller.label() != LABEL || raw.len() > 4096 {
+        return Err("invalid startup request");
+    }
+    let _permit = CALLS.try_acquire().map_err(|_| "startup busy")?;
+    let app = caller.app_handle().clone();
+    let window = caller.window();
+    let (send, receive) = oneshot::channel();
+    caller
+        .with_webview(move |platform| {
+            let view = platform.inner();
+            let registered = locked(&app).view.as_ref().and_then(|view| view.upgrade());
+            let result = if registered.as_ref() != Some(&view) {
+                Err("unregistered startup caller")
+            } else if view.uri().as_deref() != Some(WORKSPACE_URL) {
+                revoke(&app);
+                Err("unexpected startup caller entry")
+            } else {
+                operation(&app, &view, &window, &raw)
+            };
+            let _ = send.send(result);
+        })
+        .map_err(|_| "startup caller dispatch failed")?;
+    receive.await.map_err(|_| "startup caller disappeared")?
+}
+
+#[tauri::command]
+async fn session_startup_workspace(caller: Webview, raw: String) -> Result<String, &'static str> {
+    with_caller(caller, raw, |app, view, _, raw| {
+        let now = Instant::now();
+        let (reply, delivery) = {
+            let mut state = locked(app);
+            let gate = &mut state.evidence.gate;
+            let reply = gate.request(raw.as_bytes(), now);
+            let delivery = if reply == Reply::Enrolled {
+                gate.take_delivery(now)
+            } else {
+                None
+            };
+            (reply, delivery)
+        };
+        if let Some(delivery) = delivery {
+            deliver(app.clone(), view, delivery);
+        } else if reply == Reply::Enrolled {
+            revoke(app);
+            return Ok(unavailable().encode());
+        }
+        Ok(reply.encode())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn session_close_workspace(caller: Webview, raw: String) -> Result<String, &'static str> {
+    with_caller(caller, raw, |app, _, window, raw| {
+        let (encoded, show) = {
+            let mut state = locked(app);
+            if !state.shown && Instant::now() >= state.deadline {
+                state.evidence.revoke();
+                return Err("workspace startup deadline expired");
+            }
+            let request = state
+                .evidence
+                .gate
+                .workspace_request(raw.as_bytes())
+                .map_err(|_| "workspace startup not authorized")?;
+            let show = matches!(request.operation, WorkspaceOperation::Read) && !state.shown;
+            let binding = state.binding.clone();
+            let (reply, effects) = state
+                .core
+                .workspace(&binding, binding.document(), request)
+                .map_err(|_| "workspace startup attachment refused")?;
+            if !effects.is_empty() {
+                state.evidence.revoke();
+                return Err("unexpected workspace startup effect");
+            }
+            let encoded = encode_reply(&reply).map_err(|_| "invalid workspace startup reply")?;
+            let encoded =
+                String::from_utf8(encoded).map_err(|_| "invalid workspace startup reply")?;
+            (encoded, show)
+        };
+        if show {
+            if window.show().is_err() {
+                revoke(app);
+                return Err("workspace startup show failed");
+            }
+            locked(app).shown = true;
+        }
+        Ok(encoded)
+    })
+    .await
+}
+
+fn random_id() -> Result<String, std::io::Error> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| std::io::Error::other("startup identity unavailable"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let now = Instant::now();
+    let owner = Owner {
+        service: ServiceId::parse(&random_id()?).expect("generated service ID"),
+        document: DocumentId::parse(&random_id()?).expect("generated document ID"),
+    };
+    let (core, binding) = Core::new(Monotonic(now), Platform::Linux, owner, Counter::ZERO);
+    let deadline = now + STARTUP_TIMEOUT;
+    app.manage(Mutex::new(Startup {
+        evidence: Evidence::new(deadline),
+        view: None,
+        core,
+        binding,
+        shown: false,
+        deadline,
+    }));
+    let timeout = app.handle().clone();
+    glib::timeout_add_local_once(STARTUP_TIMEOUT, move || {
+        let mut state = locked(&timeout);
+        if !state.shown {
+            state.evidence.revoke();
+            eprintln!("session-close-safety: managed workspace did not reach startup readiness");
+        }
+    });
+    let navigation = app.handle().clone();
+    let popup = app.handle().clone();
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))
+        .title("writers-ide")
+        .inner_size(1200.0, 800.0)
+        .visible(false)
+        .devtools(false)
+        .initialization_script(
+            "Object.defineProperty(globalThis, '__writersIdeManagedStartup', { value: true });",
+        )
+        .on_navigation(move |url| {
+            if url.as_str() == BOOTSTRAP_URL && !locked(&navigation).evidence.requested() {
+                return true;
+            }
+            revoke(&navigation);
+            false
+        })
+        .on_new_window(move |_, _| {
+            revoke(&popup);
+            NewWindowResponse::Deny
+        })
+        .on_page_load(move |window, payload| {
+            let app = window.app_handle();
+            let exact = payload.url().as_str() == BOOTSTRAP_URL;
+            let finished = {
+                let mut state = locked(app);
+                if state.evidence.requested() {
+                    // Direct GTK load signals own all evidence after bootstrap.
+                    return;
+                }
+                let now = Instant::now();
+                match payload.event() {
+                    PageLoadEvent::Started => {
+                        state.evidence.record(Step::BootstrapCommitted, exact, now);
+                        false
+                    }
+                    PageLoadEvent::Finished => {
+                        state.evidence.record(Step::BootstrapFinished, exact, now)
+                    }
+                }
+            };
+            if finished {
+                let handle = app.clone();
+                if window
+                    .with_webview(move |platform| {
+                        glib::idle_add_local_once(move || {
+                            install_and_request(handle, platform.inner())
+                        });
+                    })
+                    .is_err()
+                {
+                    revoke(app);
+                }
+            }
+        })
+        .build()?;
+    Ok(())
+}
+
+pub(super) fn run(context: Context<Wry>) {
+    tauri::Builder::default()
+        .setup(setup)
+        .invoke_handler(tauri::generate_handler![
+            session_startup_workspace,
+            session_close_workspace
+        ])
+        .run(context)
+        .expect("session-close-safety startup failed");
+}

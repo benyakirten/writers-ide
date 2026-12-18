@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-session-startup-workspace"
+description = "Allows the registered workspace to enroll and acknowledge startup."
+commands.allow = ["session_startup_workspace"]
+
+[[permission]]
+identifier = "allow-session-close-workspace"
+description = "Allows the registered workspace to attach and read during opt-in startup."
+commands.allow = ["session_close_workspace"]
