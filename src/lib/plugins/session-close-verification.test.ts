@@ -59,12 +59,14 @@ function fixture(
 	const handle = { settled: settled.promise, observeForResume: vi.fn(() => 4), resume: vi.fn() };
 	const prepare = vi.fn(() => handle);
 	const publish = vi.fn();
+	const diagnose = vi.fn();
 	const controls = startCloseVerification({
 		owner,
 		signal: lifetime.signal,
 		prepare,
 		discardFence,
 		releaseAccepted,
+		diagnose: releaseAccepted ? diagnose : undefined,
 		publish,
 		invoke: async (raw) => {
 			operations.push(JSON.parse(raw).operation);
@@ -82,6 +84,7 @@ function fixture(
 		settled,
 		operations,
 		prepare,
+		diagnose,
 		publish,
 		handle,
 		advance() {
@@ -206,6 +209,17 @@ describe('verification-only Discard', () => {
 			await ready(f);
 			f.captured.resolve({ views: [], buffers: [] });
 			await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+			expect(f.diagnose.mock.calls.flat()).toEqual([
+				'discard-confirm-entered',
+				'capture-requested',
+				'capture-completed',
+				'fenced-requested',
+				'fenced-reply-unusable',
+				'retained-fence-checked',
+				'accept-requested',
+				'accept-reply-unusable',
+				'acceptance-checked',
+			]);
 			const throughAccept = [request, { kind: 'read' }, { kind: 'accept', tag }, { kind: 'read' }];
 			expect(f.operations.slice(3)).toEqual(throughAccept);
 			f.cancel();
@@ -266,11 +280,20 @@ describe('verification-only Discard', () => {
 	});
 
 	it('reads retained state without submitting fenced if local capture fails', async () => {
-		const f = discardFixture([state('awaiting')]);
+		const release = vi.fn();
+		const f = discardFixture([state('awaiting')], release);
 		await ready(f);
+		expect(f.diagnose.mock.calls.flat()).toEqual(['discard-confirm-entered', 'capture-requested']);
 		f.captured.reject(new Error('capture failed'));
 		await vi.waitFor(() => expect(f.operations).toHaveLength(4));
 		expect(f.operations[3]).toEqual({ kind: 'read' });
+		expect(f.diagnose.mock.calls.flat()).toEqual([
+			'discard-confirm-entered',
+			'capture-requested',
+			'capture-rejected',
+			'close-unavailable',
+		]);
+		expect(release).not.toHaveBeenCalled();
 		expect(f.publish).toHaveBeenLastCalledWith('unavailable');
 		expect(f.fence.confirmed).toBe(true);
 		expect(f.handle.resume).not.toHaveBeenCalled();

@@ -177,12 +177,27 @@ function readState(
 	};
 }
 
+export type CloseDiagnostic =
+	| 'discard-confirm-entered'
+	| 'capture-requested'
+	| 'capture-completed'
+	| 'capture-rejected'
+	| 'fenced-requested'
+	| 'fenced-reply-checked'
+	| 'fenced-reply-unusable'
+	| 'retained-fence-checked'
+	| 'accept-requested'
+	| 'accept-reply-unusable'
+	| 'acceptance-checked'
+	| 'close-unavailable';
+
 type Options = {
 	owner: Owner;
 	invoke: (raw: string) => Promise<unknown>;
 	prepare: () => EnablementClosePreparation;
 	discardFence?: WorkspaceDiscardFence;
 	releaseAccepted?: () => Promise<void>;
+	diagnose?: (stage: CloseDiagnostic) => void;
 	publish: (phase: CloseVerificationPhase) => void;
 	signal: AbortSignal;
 	wait: () => Promise<void>;
@@ -218,6 +233,9 @@ export function startCloseVerification(options: Options) {
 		try {
 			return await call(operation);
 		} catch {
+			if (operation.kind === 'accept') {
+				options.diagnose?.('accept-reply-unusable');
+			}
 			return call({ kind: 'read' });
 		}
 	}
@@ -293,11 +311,15 @@ export function startCloseVerification(options: Options) {
 		try {
 			await captured;
 			captureSucceeded = true;
+			options.diagnose?.('capture-completed');
 			// This slice binds the local capture to the existing native close generation.
+			options.diagnose?.('fenced-requested');
 			const reply = await call({ kind: 'fenced', tag, generation: tag.generation });
 			requireFenced(reply, tag);
+			options.diagnose?.('fenced-reply-checked');
 		} catch {
 			options.signal.throwIfAborted();
+			options.diagnose?.(captureSucceeded ? 'fenced-reply-unusable' : 'capture-rejected');
 			const release = options.releaseAccepted;
 			if (!captureSucceeded || !release) {
 				options.publish('unavailable');
@@ -305,6 +327,7 @@ export function startCloseVerification(options: Options) {
 			// Only accepted-close verification can proceed from a recovered exact fence.
 			const retained = await call({ kind: 'read' });
 			requireFenced(retained, tag);
+			options.diagnose?.('retained-fence-checked');
 			if (captureSucceeded && release) {
 				await acceptAndRelease(tag, release);
 			}
@@ -312,6 +335,7 @@ export function startCloseVerification(options: Options) {
 		}
 		const retained = await call({ kind: 'read' });
 		requireFenced(retained, tag);
+		options.diagnose?.('retained-fence-checked');
 		if (!options.releaseAccepted) {
 			options.publish('fenced-awaiting');
 			return;
@@ -333,8 +357,10 @@ export function startCloseVerification(options: Options) {
 	}
 
 	async function acceptAndRelease(tag: Tag, release: () => Promise<void>): Promise<void> {
+		options.diagnose?.('accept-requested');
 		const accepted = await mutate({ kind: 'accept', tag });
 		requireAccepted(accepted, tag, 'pending');
+		options.diagnose?.('acceptance-checked');
 		let success = false;
 		try {
 			await release();
@@ -394,6 +420,7 @@ export function startCloseVerification(options: Options) {
 	void observe().catch(() => {
 		ready = false;
 		if (!options.signal.aborted) {
+			options.diagnose?.('close-unavailable');
 			options.publish('unavailable');
 		}
 	});
@@ -408,7 +435,9 @@ export function startCloseVerification(options: Options) {
 			if (!fence || !ready || !active || active.cancel || capture || options.signal.aborted) {
 				return;
 			}
+			options.diagnose?.('discard-confirm-entered');
 			ready = false;
+			options.diagnose?.('capture-requested');
 			capture = fence.confirmDiscard();
 			void capture.catch(() => {});
 			options.publish('confirming-discard');

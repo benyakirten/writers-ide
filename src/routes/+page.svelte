@@ -60,6 +60,9 @@
 					prepare: () => acquired.session.prepareClose(),
 					discardFence,
 					releaseAccepted: verifyAccepted ? () => acquired.release() : undefined,
+					diagnose: verifyAccepted
+						? (stage) => document.documentElement.setAttribute(`data-close-diagnostic-${stage}`, '')
+						: undefined,
 					publish: (phase) => {
 						closePhase = phase;
 					},

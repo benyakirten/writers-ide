@@ -54,6 +54,49 @@ const FRONTEND_CHECKPOINT_LABELS: [&str; 6] = [
     "enroll-invoke-rejected",
     "workspace-shell-present",
 ];
+// Bit order matches the fixed DOM attributes in the route. Never log JS results.
+const CLOSE_FRONTEND_LABELS: [&str; 12] = [
+    "discard-confirm-entered",
+    "capture-requested",
+    "capture-completed",
+    "capture-rejected",
+    "fenced-requested",
+    "fenced-reply-checked",
+    "fenced-reply-unusable",
+    "retained-fence-checked",
+    "accept-requested",
+    "accept-reply-unusable",
+    "acceptance-checked",
+    "close-unavailable",
+];
+
+#[derive(Clone, Copy, Debug)]
+enum CloseDiagnostic {
+    DiscardCheckRequested,
+    DiscardCheckReturned,
+    DiscardCheckViewUnavailable,
+    FrontendSnapshotCaptured,
+    FrontendSnapshotUnavailable,
+    StartupRevoked,
+    DiscardCheckRejected,
+    StartupGateRefused,
+    FencedReceived,
+    FencedCoreRefused,
+    FencedCoreReturned,
+    FencedEffectsRefused,
+    ReadCoreRefused,
+    AcceptReceived,
+    AcceptCoreRefused,
+    AcceptCoreReturned,
+    HideEffectRefused,
+    HideEffectMissing,
+    HideAttempted,
+    HidePlatformUnconfirmed,
+    HideCompletionRefused,
+    HideCompletionUnconfirmed,
+    HideConfirmed,
+}
+
 static CALLS: Semaphore = Semaphore::const_new(7);
 
 struct Monotonic(Instant);
@@ -108,6 +151,9 @@ struct Startup {
     verify_revoked_binding: bool,
     original_read: Option<String>,
     diagnostics: u32,
+    close_diagnostics: u32,
+    close_frontend_seen: u16,
+    close_frontend_samples: u8,
     view: Option<glib::SendWeakRef<WebView>>,
     core: Core<Monotonic>,
     binding: NativeBinding,
@@ -143,6 +189,17 @@ impl Startup {
         }
     }
 
+    fn diagnose_close(&mut self, stage: CloseDiagnostic) {
+        let bit = 1u32 << stage as u32;
+        if self.close_observed.is_some()
+            && self.close_verification == CloseVerification::Accepted
+            && self.close_diagnostics & bit == 0
+        {
+            self.close_diagnostics |= bit;
+            eprintln!("session-close-diagnostic:v1:native:{stage:?}");
+        }
+    }
+
     fn observe_workspace_refusal(&mut self, raw: &str, error: &str) -> bool {
         if error != WORKSPACE_NOT_AUTHORIZED {
             return false;
@@ -162,6 +219,7 @@ impl Startup {
     }
 
     fn revoke(&mut self) {
+        self.diagnose_close(CloseDiagnostic::StartupRevoked);
         self.report("failed");
         self.reload = ReloadCheck::Off;
         self.evidence.revoke();
@@ -728,12 +786,68 @@ fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
     );
 }
 
+// Sample the registered view without delaying the automation callback or IPC reply.
+fn snapshot_close_frontend(app: &tauri::AppHandle, view: &WebView) {
+    let script = format!(
+        "[{}].reduce((mask, label, index) => mask | \
+         (document.documentElement.hasAttribute('data-close-diagnostic-' + label) ? 1 << index : 0), 0)",
+        CLOSE_FRONTEND_LABELS.map(|label| format!("'{label}'")).join(",")
+    );
+    let observed = view.downgrade();
+    let app = app.clone();
+    view.evaluate_javascript(
+        &script,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            if !observed
+                .upgrade()
+                .is_some_and(|view| view.uri().as_deref() == Some(WORKSPACE_URL))
+            {
+                return;
+            }
+            let mask = result
+                .ok()
+                .and_then(|value| value.to_string().parse::<u16>().ok());
+            let mut state = locked(&app);
+            let Some(mask) =
+                mask.filter(|mask| (*mask as usize) < (1 << CLOSE_FRONTEND_LABELS.len()))
+            else {
+                state.diagnose_close(CloseDiagnostic::FrontendSnapshotUnavailable);
+                return;
+            };
+            state.diagnose_close(CloseDiagnostic::FrontendSnapshotCaptured);
+            let new = mask & !state.close_frontend_seen;
+            state.close_frontend_seen |= mask;
+            for (index, label) in CLOSE_FRONTEND_LABELS.iter().enumerate() {
+                if new & (1 << index) != 0 {
+                    eprintln!("session-close-diagnostic:v1:frontend-snapshot:{label}");
+                }
+            }
+        },
+    );
+}
+
 #[tauri::command]
 async fn session_close_workspace(caller: Webview, raw: String) -> Result<String, &'static str> {
     with_caller(caller, raw, |app, view, window, raw| {
+        let sample = {
+            let mut state = locked(app);
+            if state.close_frontend_samples == 0 {
+                false
+            } else {
+                state.close_frontend_samples -= 1;
+                true
+            }
+        };
+        if sample {
+            snapshot_close_frontend(app, view);
+        }
         let (encoded, show, hide) = {
             let mut state = locked(app);
             if !state.shown && Instant::now() >= state.deadline {
+                state.diagnose_close(CloseDiagnostic::StartupGateRefused);
                 state.revoke();
                 return Err("workspace startup deadline expired");
             }
@@ -746,11 +860,20 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 .evidence
                 .gate
                 .workspace_request(raw.as_bytes(), verification)
-                .map_err(|_| WORKSPACE_NOT_AUTHORIZED)?;
+                .map_err(|_| {
+                    state.diagnose_close(CloseDiagnostic::StartupGateRefused);
+                    WORKSPACE_NOT_AUTHORIZED
+                })?;
             let show = matches!(request.operation, WorkspaceOperation::Read) && !state.shown;
             let read = matches!(request.operation, WorkspaceOperation::Read);
             let resume = matches!(request.operation, WorkspaceOperation::ResumeReady { .. });
             let accept = matches!(request.operation, WorkspaceOperation::Accept { .. });
+            let fenced = matches!(request.operation, WorkspaceOperation::Fenced { .. });
+            if fenced {
+                state.diagnose_close(CloseDiagnostic::FencedReceived);
+            } else if accept {
+                state.diagnose_close(CloseDiagnostic::AcceptReceived);
+            }
             let host = match &request.operation {
                 WorkspaceOperation::HostComplete { tag, success } => {
                     if state.hidden_close.as_ref() != Some(tag) {
@@ -764,13 +887,36 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             let (reply, effects) = state
                 .core
                 .workspace(&binding, binding.document(), request)
-                .map_err(|_| "workspace startup attachment refused")?;
+                .map_err(|_| {
+                    if fenced {
+                        state.diagnose_close(CloseDiagnostic::FencedCoreRefused);
+                    } else if accept {
+                        state.diagnose_close(CloseDiagnostic::AcceptCoreRefused);
+                    } else if read {
+                        state.diagnose_close(CloseDiagnostic::ReadCoreRefused);
+                    }
+                    "workspace startup attachment refused"
+                })?;
+            if fenced {
+                state.diagnose_close(CloseDiagnostic::FencedCoreReturned);
+            } else if accept {
+                state.diagnose_close(CloseDiagnostic::AcceptCoreReturned);
+            }
             let hide = if accept {
-                accepted_hide(&mut state.core, effects)?
+                let hide = accepted_hide(&mut state.core, effects).inspect_err(|_| {
+                    state.diagnose_close(CloseDiagnostic::HideEffectRefused);
+                })?;
+                if hide.is_none() {
+                    state.diagnose_close(CloseDiagnostic::HideEffectMissing);
+                }
+                hide
             } else if let Some((tag, success)) = host {
                 report_host_barrier(&state.core, &tag, success, effects)?;
                 None
             } else if !close_effects(&mut state.core, effects) {
+                if fenced {
+                    state.diagnose_close(CloseDiagnostic::FencedEffectsRefused);
+                }
                 state.revoke();
                 return Err("unexpected workspace startup effect");
             } else {
@@ -800,8 +946,12 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             (encoded, show, hide)
         };
         if let Some(tag) = hide {
+            locked(app).diagnose_close(CloseDiagnostic::HideAttempted);
             let success = window.hide().is_ok() && matches!(window.is_visible(), Ok(false));
             let mut state = locked(app);
+            if !success {
+                state.diagnose_close(CloseDiagnostic::HidePlatformUnconfirmed);
+            }
             // Deliberately do not execute status or fallback effects on hide failure.
             let effects = state
                 .core
@@ -809,11 +959,16 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                     tag: tag.clone(),
                     success,
                 })
-                .map_err(|_| "workspace hide completion refused")?;
+                .map_err(|_| {
+                    state.diagnose_close(CloseDiagnostic::HideCompletionRefused);
+                    "workspace hide completion refused"
+                })?;
             if !success || !effects.is_empty() || state.evidence.failed() {
+                state.diagnose_close(CloseDiagnostic::HideCompletionUnconfirmed);
                 return Err("workspace hide not confirmed");
             }
             state.hidden_close = Some(tag);
+            state.diagnose_close(CloseDiagnostic::HideConfirmed);
             eprintln!("session-close-verification:v1:accepted-hidden");
         }
         if show {
@@ -953,14 +1108,21 @@ fn retain_close(state: &mut Startup, started: Instant) -> Result<bool, ()> {
 
 fn verify_close_decision(app: tauri::AppHandle, discard: bool, accepted: bool) {
     let view = {
-        let state = locked(&app);
+        let mut state = locked(&app);
         if state.evidence.failed() {
             return;
+        }
+        if accepted {
+            state.diagnose_close(CloseDiagnostic::DiscardCheckRequested);
         }
         state.view.as_ref().and_then(|view| view.upgrade())
     };
     let Some(view) = view.filter(|view| view.uri().as_deref() == Some(WORKSPACE_URL)) else {
-        revoke(&app);
+        let mut state = locked(&app);
+        if accepted {
+            state.diagnose_close(CloseDiagnostic::DiscardCheckViewUnavailable);
+        }
+        state.revoke();
         return;
     };
     let script = if discard || accepted {
@@ -968,6 +1130,7 @@ fn verify_close_decision(app: tauri::AppHandle, discard: bool, accepted: bool) {
     } else {
         include_str!("../../tooling/session-close-safety/verify-close-cancel.js")
     };
+    let observed_view = view.downgrade();
     view.call_async_javascript_function(
         script,
         None,
@@ -979,8 +1142,19 @@ fn verify_close_decision(app: tauri::AppHandle, discard: bool, accepted: bool) {
             let snapshot = state.core.state();
             let observed = result.is_ok() && !state.evidence.failed();
             if accepted {
-                if !observed {
+                if observed {
+                    state.diagnose_close(CloseDiagnostic::DiscardCheckReturned);
+                } else {
+                    state.diagnose_close(CloseDiagnostic::DiscardCheckRejected);
                     eprintln!("session-close-verification:v1:discard-check-failed");
+                }
+                state.close_frontend_samples = 4;
+                drop(state);
+                if let Some(view) = observed_view
+                    .upgrade()
+                    .filter(|view| view.uri().as_deref() == Some(WORKSPACE_URL))
+                {
+                    snapshot_close_frontend(&app, &view);
                 }
             } else if discard {
                 if observed
@@ -1069,6 +1243,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         verify_revoked_binding,
         original_read: None,
         diagnostics: 0,
+        close_diagnostics: 0,
+        close_frontend_seen: 0,
+        close_frontend_samples: 0,
         view: None,
         core,
         binding,

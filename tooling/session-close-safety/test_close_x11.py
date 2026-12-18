@@ -50,6 +50,18 @@ class CloseEvidenceTest(unittest.TestCase):
                     final=True,
                 )
 
+    def test_close_diagnostics_neither_supply_nor_invalidate_pass_evidence(self):
+        expected = close_x11.ACCEPTED_EXPECTED
+        prefix = (b"retained", b"read-1-ms:37", b"read-2-ms:293", b"reused")
+        raw = b"".join(close_x11.PREFIX + record + b"\n" for record in prefix)
+        raw += (
+            b"session-close-diagnostic:v1:frontend-snapshot:capture-completed\n"
+            b"session-close-diagnostic:v1:native:HideConfirmed\n"
+        )
+        self.assertEqual(close_x11.evidence(raw, final=True, expected=expected)[0], expected[:4])
+        raw += b"".join(close_x11.PREFIX + record + b"\n" for record in expected[4:])
+        self.assertEqual(close_x11.evidence(raw, final=True, expected=expected)[0], expected)
+
     def test_accepted_close_checks_hiding_and_pending_drain_in_order(self):
         def trace(records):
             return b"".join(close_x11.PREFIX + record + b"\n" for record in records)
