@@ -474,11 +474,15 @@ Native commands check the actual GTK WebView against the registered instance. Th
 
 This slice wires startup only. It does not intercept Close or wire Discard, status, cleanup or process exit. Normal desktop and browser startup stay unchanged.
 
-#### Ubuntu build-only verification
+#### Ubuntu build and optional startup verification
 
 When the workflow is available in GitHub Actions, select [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml), choose **Run workflow**, and select the branch to verify. It runs only by manual dispatch. The Ubuntu 24.04 job builds the opt-in configuration first and then the ordinary configuration. Both builds link a Linux executable with embedded frontend assets. The job checks that the opt-in frontend contains the exact bootstrap stamp and that the ordinary frontend has no bootstrap stamp. See the job log for the results.
 
 By default the job does not create installers or launch the app. A default pass provides build evidence only. Select `verify_startup` to run the opt-in executable in an isolated Ubuntu Xvfb and D-Bus session. The runner requires native load readiness, a matching challenge acknowledgement, attachment, and an observed editable ProseMirror view, in that order. The job retains the verdict and logs. It terminates the test process group externally, so this is not a graceful-shutdown check. Permission refusals and document replacement still need separate integrated checks.
+
+For a failed startup, check `stderr.log` for `session-startup-diagnostic:v1:native:`. Native code writes each fixed label at most once per verification launch. The labels cover caller checks, startup request receipt and gate replies, challenge evaluation, and the readiness deadline. `RequestInvalid` covers request preflight or decoding. `EvaluationCompleted` means WebKit reported successful evaluation. It is not proof that native code received a matching acknowledgement. The verifier ignores the diagnostic prefix and still requires the exact `session-startup-verification:v1:` trace.
+
+The opt-in frontend writes fixed entry and invoke labels under `session-startup-diagnostic:v1:frontend:` to the WebView console. The verifier captures process stdout and stderr, not the WebView console. The Linux adapter and its locked Tauri and Wry paths do not enable WebKitGTK console forwarding. This change does not enable broad forwarding because it would also capture unrelated messages. Do not infer that JavaScript failed to run from missing frontend labels in the Ubuntu artifacts. A missing native receipt also cannot distinguish a frontend failure from an invoke rejected before the native handler.
 
 #### Internal startup protocol and receiver
 

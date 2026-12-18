@@ -64,9 +64,11 @@ describe('managed workspace startup client', () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		vi.mocked(isTauri).mockReturnValue(true);
+		vi.spyOn(console, 'info').mockImplementation(() => {});
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		expect(Reflect.has(window, receiverName)).toBe(false);
 	});
 
@@ -74,6 +76,26 @@ describe('managed workspace startup client', () => {
 		const seen = serveStartup(true);
 		await requireManagedWorkspace(window, new AbortController().signal);
 		expect(seen).toEqual(['enroll', 'enroll', 'acknowledge', 'attach', 'read']);
+		const calls = vi.mocked(console.info).mock.calls;
+		const enrollInvokes = calls.filter(
+			([label]) => label === 'session-startup-diagnostic:v1:frontend:enroll:invoke',
+		);
+		expect(enrollInvokes).toHaveLength(1);
+		expect(console.info).toHaveBeenCalledWith('session-startup-diagnostic:v1:frontend:enroll:busy');
+	});
+
+	it('reports an invoke rejection without logging its value', async () => {
+		const refusal = new Error('arbitrary native error');
+		ipc.mockRejectedValue(refusal);
+		await expect(requireManagedWorkspace(window, new AbortController().signal)).rejects.toBe(
+			refusal,
+		);
+		expect(vi.mocked(console.info).mock.calls).toEqual([
+			['session-startup-diagnostic:v1:frontend:client:entered'],
+			['session-startup-diagnostic:v1:frontend:enroll:invoke'],
+			['session-startup-diagnostic:v1:frontend:enroll:rejected'],
+			['session-startup-diagnostic:v1:frontend:client:failed'],
+		]);
 	});
 
 	it('refuses a changed owner even after successful proof', async () => {

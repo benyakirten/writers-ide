@@ -36,6 +36,13 @@
 			return acquireBundledApplicationSession();
 		}
 		const nativeManaged = Reflect.get(window, '__writersIdeManagedStartup') === true;
+		if (managedStartup || nativeManaged) {
+			console.info(
+				managedStartup === nativeManaged
+					? 'session-startup-diagnostic:v1:frontend:entry:managed'
+					: 'session-startup-diagnostic:v1:frontend:entry:mode-mismatch',
+			);
+		}
 		const pending =
 			managedStartup !== nativeManaged
 				? Promise.reject(new Error('Workspace startup build mode does not match native mode'))
@@ -58,7 +65,12 @@
 			})
 			.catch((error: unknown) => {
 				if (mounted) {
-					reportFailure(error);
+					if (managedStartup || nativeManaged) {
+						startupError = 'Managed workspace startup refused';
+						console.info('session-startup-diagnostic:v1:frontend:entry:failed');
+					} else {
+						reportFailure(error);
+					}
 				}
 			});
 		return () => {

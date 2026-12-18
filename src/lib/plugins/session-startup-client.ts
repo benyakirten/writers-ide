@@ -7,6 +7,14 @@ const TOKEN = /^[0-9a-f]{32}$/;
 const UNAVAILABLE = 'Managed workspace startup refused';
 
 type Owner = { service: string; document: string };
+type InvokeStage = 'enroll' | 'acknowledge' | 'attach' | 'read';
+type Diagnostic =
+	| `${InvokeStage}:${'invoke' | 'rejected' | 'invalid-result' | 'returned'}`
+	| 'client:entered'
+	| 'client:preflight-refused'
+	| 'client:stopped'
+	| 'client:failed'
+	| 'enroll:busy';
 
 function object(value: unknown, keys: string[]): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -64,33 +72,53 @@ function readOwner(raw: string, kind: 'attached' | 'state'): Owner {
 }
 
 export async function requireManagedWorkspace(target: Window, signal: AbortSignal): Promise<void> {
+	const reported = new Set<Diagnostic>();
+	function diagnose(label: Diagnostic): void {
+		if (!reported.has(label)) {
+			reported.add(label);
+			console.info(`session-startup-diagnostic:v1:frontend:${label}`);
+		}
+	}
+
+	diagnose('client:entered');
 	if (!isTauri() || Object.hasOwn(target, RECEIVER)) {
+		diagnose('client:preflight-refused');
 		throw new Error(UNAVAILABLE);
 	}
 	const lifetime = AbortSignal.any([signal, AbortSignal.timeout(STARTUP_TIMEOUT_MS)]);
 	lifetime.throwIfAborted();
 
-	async function call(command: string, raw: string): Promise<string> {
+	async function call(stage: InvokeStage, raw: string): Promise<string> {
 		lifetime.throwIfAborted();
-		const result = await invoke<unknown>(command, { raw });
+		const command =
+			stage === 'enroll' || stage === 'acknowledge'
+				? 'session_startup_workspace'
+				: 'session_close_workspace';
+		diagnose(`${stage}:invoke`);
+		let result: unknown;
+		try {
+			result = await invoke<unknown>(command, { raw });
+		} catch (error) {
+			diagnose(`${stage}:rejected`);
+			throw error;
+		}
 		lifetime.throwIfAborted();
 		if (typeof result !== 'string' || result.length > 4096) {
+			diagnose(`${stage}:invalid-result`);
 			throw new Error(UNAVAILABLE);
 		}
+		diagnose(`${stage}:returned`);
 		return result;
 	}
-
-	const startup = (raw: string) => call('session_startup_workspace', raw);
-	const workspace = (raw: string) => call('session_close_workspace', raw);
 	const ack = Promise.withResolvers<string>();
 	const receiver = createSessionStartupReceiver(target, (raw) => {
-		void startup(raw).then(ack.resolve, ack.reject);
+		void call('acknowledge', raw).then(ack.resolve, ack.reject);
 	});
 	Object.defineProperty(target, RECEIVER, { value: receiver.receive, configurable: true });
 
 	async function enroll(): Promise<void> {
 		for (;;) {
-			const raw = await startup(receiver.enroll);
+			const raw = await call('enroll', receiver.enroll);
 			const value: unknown = JSON.parse(raw);
 			if (
 				typeof value === 'object' &&
@@ -100,6 +128,7 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 			) {
 				const refusal = object(value, ['version', 'kind', 'code']);
 				if (refusal.version === 1 && refusal.code === 'busy') {
+					diagnose('enroll:busy');
 					await new Promise<void>((resolve) => target.setTimeout(resolve, 50));
 					continue;
 				}
@@ -112,9 +141,13 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 	async function attach(): Promise<void> {
 		const [, ready] = await Promise.all([enroll(), ack.promise]);
 		reply(ready, 'ready');
-		const attached = await workspace(JSON.stringify({ version: 1, operation: { kind: 'attach' } }));
+		const attached = await call(
+			'attach',
+			JSON.stringify({ version: 1, operation: { kind: 'attach' } }),
+		);
 		const owner = readOwner(attached, 'attached');
-		const current = await workspace(
+		const current = await call(
+			'read',
 			JSON.stringify({ version: 1, owner, operation: { kind: 'read' } }),
 		);
 		const confirmed = readOwner(current, 'state');
@@ -128,6 +161,9 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 	lifetime.addEventListener('abort', stop, { once: true });
 	try {
 		await Promise.race([attach(), stopped.promise]);
+	} catch (error) {
+		diagnose(lifetime.aborted ? 'client:stopped' : 'client:failed');
+		throw error;
 	} finally {
 		receiver.revoke();
 		Reflect.deleteProperty(target, RECEIVER);

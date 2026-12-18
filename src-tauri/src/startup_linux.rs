@@ -45,9 +45,36 @@ impl Clock for Monotonic {
     }
 }
 
+// Each fixed label is emitted at most once, including under repeated Busy replies.
+#[derive(Clone, Copy, Debug)]
+enum Diagnostic {
+    CallerReceived,
+    CallerLabelRejected,
+    CallerSizeRejected,
+    CallerBusy,
+    CallerUnregistered,
+    CallerEntryRejected,
+    CallerDispatchFailed,
+    CallerDisappeared,
+    CallerAccepted,
+    StartupRequestReceived,
+    EnrollmentAccepted,
+    AcknowledgementAccepted,
+    RequestBusy,
+    RequestInvalid,
+    RequestStale,
+    RequestUnavailable,
+    DeliveryMissing,
+    EvaluationRequested,
+    EvaluationCompleted,
+    EvaluationFailed,
+    ReadinessDeadline,
+}
+
 struct Startup {
     evidence: Evidence,
     verify: bool,
+    diagnostics: u32,
     view: Option<glib::SendWeakRef<WebView>>,
     core: Core<Monotonic>,
     binding: NativeBinding,
@@ -68,6 +95,14 @@ impl Startup {
     fn report(&self, stage: &str) {
         if self.verify {
             eprintln!("session-startup-verification:v1:{stage}");
+        }
+    }
+
+    fn diagnose(&mut self, stage: Diagnostic) {
+        let bit = 1u32 << stage as u32;
+        if self.verify && self.diagnostics & bit == 0 {
+            self.diagnostics |= bit;
+            eprintln!("session-startup-diagnostic:v1:native:{stage:?}");
         }
     }
 
@@ -223,14 +258,19 @@ fn deliver(app: tauri::AppHandle, view: &WebView, delivery: Delivery) {
         if (typeof accept !== 'function') throw new Error('Startup receiver mismatch'); \
         accept('{challenge}'); }})()"
     );
+    locked(&app).diagnose(Diagnostic::EvaluationRequested);
     view.evaluate_javascript(
         &script,
         None,
         None,
         None::<&gio::Cancellable>,
         move |result| {
+            let mut state = locked(&app);
             if result.is_err() {
-                revoke(&app);
+                state.diagnose(Diagnostic::EvaluationFailed);
+                state.revoke();
+            } else {
+                state.diagnose(Diagnostic::EvaluationCompleted);
             }
         },
     );
@@ -250,23 +290,38 @@ async fn with_caller(
     raw: String,
     operation: CallerOperation,
 ) -> Result<String, &'static str> {
-    if caller.label() != LABEL || raw.len() > 4096 {
+    let app = caller.app_handle().clone();
+    locked(&app).diagnose(Diagnostic::CallerReceived);
+    if caller.label() != LABEL {
+        locked(&app).diagnose(Diagnostic::CallerLabelRejected);
         return Err("invalid startup request");
     }
-    let _permit = CALLS.try_acquire().map_err(|_| "startup busy")?;
-    let app = caller.app_handle().clone();
+    if raw.len() > 4096 {
+        locked(&app).diagnose(Diagnostic::CallerSizeRejected);
+        return Err("invalid startup request");
+    }
+    let _permit = CALLS.try_acquire().map_err(|_| {
+        locked(&app).diagnose(Diagnostic::CallerBusy);
+        "startup busy"
+    })?;
+    let dispatch_app = app.clone();
     let window = caller.window();
     let (send, receive) = oneshot::channel();
     caller
         .with_webview(move |platform| {
+            let app = dispatch_app;
             let view = platform.inner();
             let registered = locked(&app).view.as_ref().and_then(|view| view.upgrade());
             let result = if registered.as_ref() != Some(&view) {
+                locked(&app).diagnose(Diagnostic::CallerUnregistered);
                 Err("unregistered startup caller")
             } else if view.uri().as_deref() != Some(WORKSPACE_URL) {
-                revoke(&app);
+                let mut state = locked(&app);
+                state.diagnose(Diagnostic::CallerEntryRejected);
+                state.revoke();
                 Err("unexpected startup caller entry")
             } else {
+                locked(&app).diagnose(Diagnostic::CallerAccepted);
                 operation(&app, &view, &window, &raw)
             };
             if result.is_err() {
@@ -274,8 +329,14 @@ async fn with_caller(
             }
             let _ = send.send(result);
         })
-        .map_err(|_| "startup caller dispatch failed")?;
-    receive.await.map_err(|_| "startup caller disappeared")?
+        .map_err(|_| {
+            locked(&app).diagnose(Diagnostic::CallerDispatchFailed);
+            "startup caller dispatch failed"
+        })?;
+    receive.await.map_err(|_| {
+        locked(&app).diagnose(Diagnostic::CallerDisappeared);
+        "startup caller disappeared"
+    })?
 }
 
 #[tauri::command]
@@ -284,6 +345,7 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
         let now = Instant::now();
         let (reply, delivery) = {
             let mut state = locked(app);
+            state.diagnose(Diagnostic::StartupRequestReceived);
             let gate = &mut state.evidence.gate;
             let reply = gate.request(raw.as_bytes(), now);
             let delivery = if reply == Reply::Enrolled {
@@ -291,6 +353,17 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
             } else {
                 None
             };
+            let diagnostic = match reply {
+                Reply::Enrolled => Diagnostic::EnrollmentAccepted,
+                Reply::Ready => Diagnostic::AcknowledgementAccepted,
+                Reply::Refused { code } => match code {
+                    Code::Busy => Diagnostic::RequestBusy,
+                    Code::Invalid => Diagnostic::RequestInvalid,
+                    Code::Stale => Diagnostic::RequestStale,
+                    Code::Unavailable => Diagnostic::RequestUnavailable,
+                },
+            };
+            state.diagnose(diagnostic);
             match reply {
                 Reply::Ready => state.report("matching-ack"),
                 Reply::Refused { code } if code != Code::Busy => state.report("failed"),
@@ -301,7 +374,9 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
         if let Some(delivery) = delivery {
             deliver(app.clone(), view, delivery);
         } else if reply == Reply::Enrolled {
-            revoke(app);
+            let mut state = locked(app);
+            state.diagnose(Diagnostic::DeliveryMissing);
+            state.revoke();
             return Ok(unavailable().encode());
         }
         Ok(reply.encode())
@@ -411,6 +486,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Mutex::new(Startup {
         evidence: Evidence::new(deadline),
         verify: std::env::var_os("WRITERS_IDE_VERIFY_STARTUP").as_deref() == Some("1".as_ref()),
+        diagnostics: 0,
         view: None,
         core,
         binding,
@@ -421,6 +497,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     glib::timeout_add_local_once(STARTUP_TIMEOUT, move || {
         let mut state = locked(&timeout);
         if !state.shown {
+            state.diagnose(Diagnostic::ReadinessDeadline);
             state.revoke();
             eprintln!("session-close-safety: managed workspace did not reach startup readiness");
         }

@@ -17,6 +17,22 @@ class EvidenceTests(unittest.TestCase):
         raw = b"webkit diagnostic\n" + records(*runner.EXPECTED)
         self.assertEqual(runner.evidence(raw, final=True), runner.EXPECTED)
 
+    def test_startup_diagnostics_cannot_supply_or_mask_evidence(self):
+        diagnostics = (
+            b"session-startup-diagnostic:v1:native:EnrollmentAccepted\n"
+            b"session-startup-diagnostic:v1:frontend:enroll:returned\n"
+        )
+        load = records(b"native-load-ready")
+        self.assertEqual(
+            runner.evidence(load + diagnostics, final=True), runner.EXPECTED[:1]
+        )
+        self.assertEqual(
+            runner.evidence(diagnostics + records(*runner.EXPECTED), final=True),
+            runner.EXPECTED,
+        )
+        with self.assertRaises(ValueError):
+            runner.evidence(load + diagnostics + records(b"failed"), final=True)
+
     def test_missing_stage_is_not_complete(self):
         self.assertNotEqual(
             runner.evidence(records(*runner.EXPECTED[:-1])), runner.EXPECTED
