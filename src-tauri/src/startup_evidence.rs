@@ -3,6 +3,9 @@ use std::time::Instant;
 
 use crate::plugin_management::session_startup::Gate;
 
+// Tauri serves embedded index.html at the root, where SvelteKit registers the workspace.
+pub(super) const WORKSPACE_URL: &str = "tauri://localhost/";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     BootstrapCommitted,
@@ -89,6 +92,12 @@ mod tests {
     use std::time::Duration;
 
     const ENROLL: &[u8] = br#"{"version":1,"operation":{"kind":"enroll","marker":"00000000000000000000000000000001"}}"#;
+
+    #[test]
+    fn packaged_workspace_requests_the_root_route_not_the_asset_filename() {
+        assert_eq!(WORKSPACE_URL, "tauri://localhost/");
+        assert_eq!(tauri::Url::parse(WORKSPACE_URL).unwrap().path(), "/");
+    }
 
     #[test]
     fn requires_exact_order_and_finish_before_enrollment() {

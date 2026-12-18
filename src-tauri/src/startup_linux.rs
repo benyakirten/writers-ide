@@ -28,13 +28,13 @@ use crate::{
         session_startup::{Code, Delivery, Reply},
         Clock, Counter, DocumentId, ServiceId,
     },
-    startup_evidence::{Evidence, Step},
+    startup_evidence::{Evidence, Step, WORKSPACE_URL},
     startup_mode::BOOTSTRAP,
 };
 
 const LABEL: &str = "session-workspace";
 const BOOTSTRAP_URL: &str = "tauri://localhost/startup-bootstrap.html";
-const WORKSPACE_URL: &str = "tauri://localhost/index.html";
+
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
 const FRONTEND_CHECKPOINT_SCRIPT: &str =
