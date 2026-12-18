@@ -35,6 +35,9 @@ use crate::{
 const LABEL: &str = "session-workspace";
 const BOOTSTRAP_URL: &str = "tauri://localhost/startup-bootstrap.html";
 
+const WORKSPACE_NOT_AUTHORIZED: &str = "workspace startup not authorized";
+const VERIFY_ATTACH: &str = r#"{"version":1,"operation":{"kind":"attach"}}"#;
+
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
 const FRONTEND_CHECKPOINT_SCRIPT: &str =
@@ -89,6 +92,9 @@ enum ReloadCheck {
     WaitingForEditor,
     Requested,
     Denied,
+    AwaitAttachRefusal,
+    AwaitReadRefusal,
+    AwaitFinalIdentity,
     Observed,
 }
 
@@ -96,6 +102,8 @@ struct Startup {
     evidence: Evidence,
     verify: bool,
     reload: ReloadCheck,
+    verify_revoked_binding: bool,
+    original_read: Option<String>,
     diagnostics: u32,
     view: Option<glib::SendWeakRef<WebView>>,
     core: Core<Monotonic>,
@@ -126,6 +134,24 @@ impl Startup {
             self.diagnostics |= bit;
             eprintln!("session-startup-diagnostic:v1:native:{stage:?}");
         }
+    }
+
+    fn observe_workspace_refusal(&mut self, raw: &str, error: &str) -> bool {
+        if error != WORKSPACE_NOT_AUTHORIZED {
+            return false;
+        }
+        match self.reload {
+            ReloadCheck::AwaitAttachRefusal if raw == VERIFY_ATTACH => {
+                self.reload = ReloadCheck::AwaitReadRefusal;
+                self.report("revoked-attach-refused");
+            }
+            ReloadCheck::AwaitReadRefusal if self.original_read.as_deref() == Some(raw) => {
+                self.reload = ReloadCheck::AwaitFinalIdentity;
+                self.report("revoked-read-refused");
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn revoke(&mut self) {
@@ -284,7 +310,12 @@ fn install_and_request(app: tauri::AppHandle, view: WebView) {
             let mut state = locked(&destination);
             if matches!(
                 state.reload,
-                ReloadCheck::Requested | ReloadCheck::Denied | ReloadCheck::Observed
+                ReloadCheck::Requested
+                    | ReloadCheck::Denied
+                    | ReloadCheck::AwaitAttachRefusal
+                    | ReloadCheck::AwaitReadRefusal
+                    | ReloadCheck::AwaitFinalIdentity
+                    | ReloadCheck::Observed
             ) && view.uri().as_deref() != Some(WORKSPACE_URL)
             {
                 state.revoke();
@@ -385,8 +416,11 @@ async fn with_caller(
                 locked(&app).diagnose(Diagnostic::CallerAccepted);
                 operation(&app, &view, &window, &raw)
             };
-            if result.is_err() {
-                locked(&app).report("failed");
+            if let Err(error) = &result {
+                let mut state = locked(&app);
+                if !state.observe_workspace_refusal(&raw, error) {
+                    state.report("failed");
+                }
             }
             let _ = send.send(result);
         })
@@ -560,16 +594,75 @@ fn observe_reload_survival(app: tauri::AppHandle, view: &WebView) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
-            let mut state = locked(&app);
-            if state.reload == ReloadCheck::Denied
-                && observed.upgrade().is_some_and(|view| idle_workspace(&view))
-                && result.is_ok_and(|value| value.to_string() == "true")
-            {
-                state.reload = ReloadCheck::Observed;
+            let Some(view) = observed.upgrade().filter(idle_workspace) else {
+                revoke(&app);
+                return;
+            };
+            let read = {
+                let mut state = locked(&app);
+                if state.reload != ReloadCheck::Denied
+                    || !result.is_ok_and(|value| value.to_string() == "true")
+                {
+                    state.revoke();
+                    return;
+                }
                 state.report("same-document-and-editor");
-            } else {
+                if !state.verify_revoked_binding {
+                    state.reload = ReloadCheck::Observed;
+                    return;
+                }
+                let Some(read) = state.original_read.clone() else {
+                    state.revoke();
+                    return;
+                };
+                state.reload = ReloadCheck::AwaitAttachRefusal;
+                read
+            };
+            verify_revoked_workspace(app, &view, &read);
+        },
+    );
+}
+
+fn verify_revoked_workspace(app: tauri::AppHandle, view: &WebView, read: &str) {
+    // Replay the exact successful startup read, including its original owner.
+    let requests = serde_json::json!([VERIFY_ATTACH, read]);
+    let refusal = serde_json::json!(WORKSPACE_NOT_AUTHORIZED);
+    let script = format!(
+        r#"
+        for (const raw of {requests}) {{
+            if (globalThis.__writersIdeVerifyReloadIdentity?.() !== true) {{
+                return false;
+            }}
+            try {{
+                await globalThis.__TAURI_INTERNALS__.invoke('session_close_workspace', {{ raw }});
+                return false;
+            }} catch (error) {{
+                if (error !== {refusal}) {{
+                    return false;
+                }}
+            }}
+        }}
+        return globalThis.__writersIdeVerifyReloadIdentity?.() === true;
+        "#
+    );
+    let observed = view.downgrade();
+    view.call_async_javascript_function(
+        &script,
+        None,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let mut state = locked(&app);
+            if state.reload != ReloadCheck::AwaitFinalIdentity
+                || !observed.upgrade().is_some_and(|view| idle_workspace(&view))
+                || !result.is_ok_and(|value| value.to_string() == "true")
+            {
                 state.revoke();
+                return;
             }
+            state.reload = ReloadCheck::Observed;
+            state.report("same-document-and-editor-after-refusals");
         },
     );
 }
@@ -626,7 +719,7 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 .evidence
                 .gate
                 .workspace_request(raw.as_bytes())
-                .map_err(|_| "workspace startup not authorized")?;
+                .map_err(|_| WORKSPACE_NOT_AUTHORIZED)?;
             let show = matches!(request.operation, WorkspaceOperation::Read) && !state.shown;
             let binding = state.binding.clone();
             let (reply, effects) = state
@@ -642,6 +735,9 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 String::from_utf8(encoded).map_err(|_| "invalid workspace startup reply")?;
             if matches!(reply, WorkspaceReply::Attached(_)) {
                 state.report("attached");
+            }
+            if show && state.verify_revoked_binding {
+                state.original_read = Some(raw.to_owned());
             }
             (encoded, show)
         };
@@ -680,8 +776,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (core, binding) = Core::new(Monotonic(now), Platform::Linux, owner, Counter::ZERO);
     let deadline = now + STARTUP_TIMEOUT;
     let verify = std::env::var_os("WRITERS_IDE_VERIFY_STARTUP").as_deref() == Some("1".as_ref());
-    let verify_reload = verify
-        && std::env::var_os("WRITERS_IDE_VERIFY_RELOAD_REFUSAL").as_deref() == Some("1".as_ref());
+    let verify_revoked_binding = verify
+        && std::env::var_os("WRITERS_IDE_VERIFY_REVOKED_BINDING").as_deref() == Some("1".as_ref());
+    let verify_reload = verify_revoked_binding
+        || verify
+            && std::env::var_os("WRITERS_IDE_VERIFY_RELOAD_REFUSAL").as_deref()
+                == Some("1".as_ref());
     app.manage(Mutex::new(Startup {
         evidence: Evidence::new(deadline),
         verify,
@@ -690,6 +790,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         } else {
             ReloadCheck::Off
         },
+        verify_revoked_binding,
+        original_read: None,
         diagnostics: 0,
         view: None,
         core,

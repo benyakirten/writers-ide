@@ -17,6 +17,11 @@ RELOAD_EXPECTED = EXPECTED + (
     b"exact-native-reload-denied",
     b"same-document-and-editor",
 )
+REVOKED_BINDING_EXPECTED = RELOAD_EXPECTED + (
+    b"revoked-attach-refused",
+    b"revoked-read-refused",
+    b"same-document-and-editor-after-refusals",
+)
 RELOAD_QUIET_SECONDS = 1
 LOG_LIMIT = 1024 * 1024
 interrupted = False
@@ -41,8 +46,7 @@ def evidence(stderr, *, final=False, expected=EXPECTED):
     return stages
 
 
-def observe(process, logs, outcome, deadline, *, reload_refusal=False):
-    expected = RELOAD_EXPECTED if reload_refusal else EXPECTED
+def observe(process, logs, outcome, deadline, *, expected=EXPECTED):
     complete_at = None
     while time.monotonic() < deadline:
         if interrupted:
@@ -61,7 +65,7 @@ def observe(process, logs, outcome, deadline, *, reload_refusal=False):
         if exited is not None:
             raise ValueError("application exited before external termination")
         if stages == expected:
-            if not reload_refusal:
+            if expected == EXPECTED:
                 return
             now = time.monotonic()
             if complete_at is None:
@@ -99,10 +103,12 @@ def terminate(process, outcome):
     return process.wait(timeout=1)
 
 
-def verify(binary, scratch, artifacts, outcome, *, reload_refusal=False):
+def verify(binary, scratch, artifacts, outcome, *, expected=EXPECTED):
     env = {**os.environ, "WRITERS_IDE_VERIFY_STARTUP": "1"}
-    env["WRITERS_IDE_VERIFY_RELOAD_REFUSAL"] = "1" if reload_refusal else "0"
-    expected = RELOAD_EXPECTED if reload_refusal else EXPECTED
+    env["WRITERS_IDE_VERIFY_RELOAD_REFUSAL"] = "1" if expected == RELOAD_EXPECTED else "0"
+    env["WRITERS_IDE_VERIFY_REVOKED_BINDING"] = (
+        "1" if expected == REVOKED_BINDING_EXPECTED else "0"
+    )
     logs = (artifacts / "stdout.log", artifacts / "stderr.log")
     with logs[0].open("xb") as stdout, logs[1].open("xb") as stderr:
         process = subprocess.Popen(
@@ -120,7 +126,7 @@ def verify(binary, scratch, artifacts, outcome, *, reload_refusal=False):
                 logs,
                 outcome,
                 time.monotonic() + 25,
-                reload_refusal=reload_refusal,
+                expected=expected,
             )
         finally:
             outcome["applicationReturnCode"] = terminate(process, outcome)
@@ -140,7 +146,7 @@ def verify(binary, scratch, artifacts, outcome, *, reload_refusal=False):
         )
 
 
-def main(binary, scratch, artifacts, *, reload_refusal=False):
+def main(binary, scratch, artifacts, *, reload_refusal=False, revoked_binding_refusal=False):
     outcome = {
         "passed": False,
         "observed": [],
@@ -149,8 +155,13 @@ def main(binary, scratch, artifacts, *, reload_refusal=False):
         "applicationReturnCode": None,
         "termination": "external-sigkill-not-graceful",
     }
-    if reload_refusal:
+    expected = EXPECTED
+    if revoked_binding_refusal:
+        outcome["case"] = "revoked-binding-refusal"
+        expected = REVOKED_BINDING_EXPECTED
+    elif reload_refusal:
         outcome["case"] = "same-url-reload-refusal"
+        expected = RELOAD_EXPECTED
     try:
         if (
             sys.platform != "linux"
@@ -163,7 +174,7 @@ def main(binary, scratch, artifacts, *, reload_refusal=False):
             scratch,
             artifacts,
             outcome,
-            reload_refusal=reload_refusal,
+            expected=expected,
         )
         outcome["passed"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -181,5 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("artifacts", type=Path)
-    parser.add_argument("--reload-refusal", action="store_true")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--reload-refusal", action="store_true")
+    cases.add_argument("--revoked-binding-refusal", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))

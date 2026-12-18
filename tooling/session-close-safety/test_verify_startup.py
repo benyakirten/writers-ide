@@ -81,6 +81,28 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.evidence(records(*expected), final=True)
 
+    def test_revoked_binding_requires_both_refusals_and_final_identity(self):
+        expected = runner.REVOKED_BINDING_EXPECTED
+        self.assertEqual(
+            runner.evidence(records(*expected), expected=expected), expected
+        )
+        for count in range(len(runner.RELOAD_EXPECTED), len(expected)):
+            with self.subTest(count=count):
+                self.assertEqual(
+                    runner.evidence(records(*expected[:count]), expected=expected),
+                    expected[:count],
+                )
+        for stages in (
+            (*expected[:-3], expected[-2], expected[-3], expected[-1]),
+            (*expected[:-2], expected[-1]),
+            (*expected, expected[-2]),
+            (*expected, b"failed"),
+        ):
+            with self.subTest(stages=stages), self.assertRaises(ValueError):
+                runner.evidence(records(*stages), expected=expected, final=True)
+        with self.assertRaises(ValueError):
+            runner.evidence(records(*expected), expected=runner.RELOAD_EXPECTED)
+
 
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
@@ -130,7 +152,7 @@ class SupervisorTests(unittest.TestCase):
                 self.logs,
                 {},
                 runner.time.monotonic() + 2,
-                reload_refusal=True,
+                expected=runner.RELOAD_EXPECTED,
             )
 
     def test_reload_observes_complete_quiet_window(self):
@@ -140,8 +162,23 @@ class SupervisorTests(unittest.TestCase):
             patch.object(runner.time, "sleep") as sleep,
             patch.object(runner.os, "waitid", return_value=None, create=True),
         ):
-            runner.observe(self.process, self.logs, {}, 2, reload_refusal=True)
+            runner.observe(
+                self.process, self.logs, {}, 2, expected=runner.RELOAD_EXPECTED
+            )
         sleep.assert_called_once()
+
+    def test_revoked_binding_missing_refusal_or_final_identity_times_out(self):
+        expected = runner.REVOKED_BINDING_EXPECTED
+        for count in range(len(runner.RELOAD_EXPECTED), len(expected)):
+            self.logs[1].write_bytes(records(*expected[:count]))
+            with (
+                self.subTest(count=count),
+                patch.object(runner.time, "monotonic", side_effect=[0, 2]),
+                patch.object(runner.time, "sleep"),
+                patch.object(runner.os, "waitid", return_value=None, create=True),
+                self.assertRaises(TimeoutError),
+            ):
+                runner.observe(self.process, self.logs, {}, 1, expected=expected)
 
     def test_deadline_without_completion(self):
         with (
