@@ -4,22 +4,23 @@ This standalone Tauri probe checks document lifetime in a WebView. The navigatio
 
 Rust accepts exactly one selector. It opens a fixed embedded page for that case. The scripted cases use the page’s path to pick a role. Evidence reports cannot select the native case.
 
-| Selector                           | Embedded page                       | Trigger                                                                                                              |
-| ---------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `--case=same-url-reload`           | `probe.html`                        | `location.reload()`                                                                                                  |
-| `--case=same-url-replace`          | `probe-replace.html`                | `location.replace(location.href)`                                                                                    |
-| `--case=initial-redirect`          | `probe-redirect.html`               | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                                     |
-| `--case=child-frame`               | `probe-child-frame.html`            | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL                         |
-| `--case=child-frame-csp`           | `probe-child-frame-csp.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL                     |
-| `--case=popup-denial`              | `probe-popup-denial.html`           | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                                          |
-| `--case=popup-denial-click`        | `probe-popup-denial-click.html`     | A trusted primary click opens the same exact popup destination                                                       |
-| `--case=continuity-original`       | `probe-continuity.html`             | Rust attempts one challenge delivery to the original document.                                                       |
-| `--case=continuity-replacement`    | `probe-continuity.html`             | Rust opens `probe-continuity-destination.html` in the same WebView before attempting delivery to the old enrollment. |
-| `--case=enrollment-startup`        | `probe-enrollment.html`             | Report readiness, enroll once and acknowledge a matching challenge.                                                  |
-| `--case=enrollment-early`          | `probe-enrollment.html`             | Attempt enrollment before readiness, then retry once after a `busy` reply and readiness.                             |
-| `--case=enrollment-duplicate`      | `probe-enrollment.html`             | Complete startup, then attempt a second enrollment and confirm its refusal.                                          |
-| `--case=enrollment-replacement`    | `probe-enrollment.html`             | Replace the source before enrollment. The fixed replacement page attempts enrollment and confirms its refusal.       |
-| `--case=linux-policy-installation` | `probe-linux-policy-bootstrap.html` | On Linux, Rust installs the direct policy hook after bootstrap and requests `probe-linux-policy-workspace.html`.     |
+| Selector                                  | Embedded page                       | Trigger                                                                                                              |
+| ----------------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--case=same-url-reload`                  | `probe.html`                        | `location.reload()`                                                                                                  |
+| `--case=same-url-replace`                 | `probe-replace.html`                | `location.replace(location.href)`                                                                                    |
+| `--case=initial-redirect`                 | `probe-redirect.html`               | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                                     |
+| `--case=child-frame`                      | `probe-child-frame.html`            | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL                         |
+| `--case=child-frame-csp`                  | `probe-child-frame-csp.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL                     |
+| `--case=popup-denial`                     | `probe-popup-denial.html`           | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                                          |
+| `--case=popup-denial-click`               | `probe-popup-denial-click.html`     | A trusted primary click opens the same exact popup destination                                                       |
+| `--case=continuity-original`              | `probe-continuity.html`             | Rust attempts one challenge delivery to the original document.                                                       |
+| `--case=continuity-replacement`           | `probe-continuity.html`             | Rust opens `probe-continuity-destination.html` in the same WebView before attempting delivery to the old enrollment. |
+| `--case=enrollment-startup`               | `probe-enrollment.html`             | Report readiness, enroll once and acknowledge a matching challenge.                                                  |
+| `--case=enrollment-early`                 | `probe-enrollment.html`             | Attempt enrollment before readiness, then retry once after a `busy` reply and readiness.                             |
+| `--case=enrollment-duplicate`             | `probe-enrollment.html`             | Complete startup, then attempt a second enrollment and confirm its refusal.                                          |
+| `--case=enrollment-replacement`           | `probe-enrollment.html`             | Replace the source before enrollment. The fixed replacement page attempts enrollment and confirms its refusal.       |
+| `--case=linux-policy-installation`        | `probe-linux-policy-bootstrap.html` | On Linux, Rust installs the direct policy hook after bootstrap and requests `probe-linux-policy-workspace.html`.     |
+| `--case=linux-policy-installation-denial` | `probe-linux-policy-bootstrap.html` | On Linux, Rust installs the same direct hook and checks that it denies `probe-linux-policy-unexpected.html`.         |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -147,7 +148,7 @@ This is evidence for these fixed, trusted assets only. Tauri identifies the WebV
 
 ### Linux policy installation order
 
-This standalone Ubuntu probe tests the [approved installation sequence](../../docs/plugins/enablement-bundled-durable-review.md#linux-policy-installation-order). It has no startup command, enrollment, challenge, editor, or workspace authority. It uses a hidden WebView and two static embedded pages. Neither page contains scripts, frames, redirects, or subresources.
+This standalone Ubuntu probe tests the [approved installation sequence](../../docs/plugins/enablement-bundled-durable-review.md#linux-policy-installation-order). It has no startup command, enrollment, challenge, editor, or workspace authority. It uses a hidden WebView and static embedded pages. These pages contain no scripts, frames, redirects, or subresources.
 
 After a separate desktop approval, build on Ubuntu 24.04 with the native Tauri prerequisites, including WebKitGTK 4.1 development libraries. From the repository root, use the existing runner in an Xvfb and D-Bus session:
 
@@ -168,11 +169,23 @@ The runner requires exit `0` and exactly one native result line in standard outp
 case=linux-policy-installation order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, WorkspaceRequested, DirectNavigation, DirectMainResource, WorkspaceCommitted, WorkspaceFinished, ObservationComplete] verdict=Ok(())
 ```
 
-The portable tests check the evidence rules and runner. They do not compile the Linux adapter on macOS or exercise WebKitGTK signals. The Linux build and desktop behavior remain unverified. This probe does not test a native rejection trigger, identify the sender of an IPC message, or establish that every possible navigation reaches the hook. It depends on the locked Tauri/Wry handler layout for this isolated WebView. It is not a production adapter.
+#### Negative case: deny the unexpected embedded entry
+
+Use `linux-policy-installation-denial` as the runner's bare case name or as the manual workflow choice. The executable accepts only `--case=linux-policy-installation-denial` for this case. The runner rejects it outside Linux before checking the desktop or launching the probe. The manual choice runs only on Ubuntu 24.04 and requires separate authorization to dispatch.
+
+The negative case uses the same inert bootstrap and installs the same direct hooks before making its request. Rust requests `tauri://localhost/probe-linux-policy-unexpected.html` once instead of requesting the workspace. The hook must see the exact navigation action and call WebKitGTK's `ignore()` on it. Only that observed decision starts a one-second observation window. Any other policy decision, including a response, fails. Any post-bootstrap load event, load failure, unexpected window event, or Web process termination also fails. At the end, the view must still be at the bootstrap URL with no pending load. Missing evidence fails at the ten-second native deadline. Silence is not a denial.
+
+The runner requires exit `0` and exactly this native result line in standard output. It rejects a second native result, including one in standard error.
+
+```text
+case=linux-policy-installation-denial order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, UnexpectedEntryRequested, DirectUnexpectedNavigation, DirectIgnoreApplied, ObservationComplete] verdict=Ok(())
+```
+
+The portable tests check the evidence rules and runner. On macOS they do not compile the Linux adapter or exercise WebKitGTK signals. The owner reported an Ubuntu pass for the positive case. Its artifact has not been independently reviewed. The negative case does not yet have Linux build or desktop evidence. Neither case identifies the sender of an IPC message or shows that every possible navigation reaches the hook. Both depend on the locked Tauri/Wry handler layout for this isolated WebView. Neither is a production adapter.
 
 ## Manual Ubuntu and Windows workflow
 
-The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity, enrollment and Linux policy installation cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
+The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity, enrollment and Linux policy cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
 
 The workflow file must already exist on the default branch. To run an authorized test from a branch, the updated workflow must be present on that remote branch. With the GitHub CLI, run this from the repository and replace `YOUR_BRANCH` with the remote branch name:
 

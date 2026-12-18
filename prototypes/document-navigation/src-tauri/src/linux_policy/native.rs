@@ -1,6 +1,6 @@
 use super::{
     proof::{Event, Proof},
-    CASE,
+    Case,
 };
 use crate::{LABEL, OBSERVATION, TIMEOUT};
 use std::{
@@ -22,16 +22,21 @@ use webkit2gtk::{
 const BOOTSTRAP: &str = "probe-linux-policy-bootstrap.html";
 const BOOTSTRAP_URL: &str = "tauri://localhost/probe-linux-policy-bootstrap.html";
 const WORKSPACE_URL: &str = "tauri://localhost/probe-linux-policy-workspace.html";
+const UNEXPECTED_URL: &str = "tauri://localhost/probe-linux-policy-unexpected.html";
 type State = Arc<Mutex<Proof>>;
 
 fn fail(state: &State, reason: &'static str) {
     state.lock().expect("policy proof lock").fail(reason);
 }
 
-fn report(state: &State) -> ! {
+fn report(state: &State, case: Case) -> ! {
     let proof = state.lock().expect("policy proof lock");
     let verdict = proof.verdict();
-    println!("case={CASE} order={:?} verdict={verdict:?}", proof.trace());
+    println!(
+        "case={} order={:?} verdict={verdict:?}",
+        case.name(),
+        proof.trace()
+    );
     process::exit(i32::from(verdict.is_err()));
 }
 
@@ -62,7 +67,7 @@ fn remove_constructor_policy_handler(view: &WebView) -> bool {
     find() == 0
 }
 
-fn exact_action(decision: &PolicyDecision) -> bool {
+fn exact_action(decision: &PolicyDecision, expected_uri: &str) -> bool {
     let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
         return false;
     };
@@ -70,7 +75,7 @@ fn exact_action(decision: &PolicyDecision) -> bool {
         return false;
     };
     let uri = action.request().and_then(|request| request.uri());
-    uri.as_deref() == Some(WORKSPACE_URL)
+    uri.as_deref() == Some(expected_uri)
         && action.navigation_type() == NavigationType::Other
         && !action.is_redirect()
         && !action.is_user_gesture()
@@ -97,9 +102,10 @@ fn decide(state: &State, decision: &PolicyDecision, kind: PolicyDecisionType) ->
     let allowed = {
         let mut proof = state.lock().expect("policy proof lock");
         match kind {
-            PolicyDecisionType::NavigationAction => {
-                proof.record(Event::DirectNavigation, exact_action(decision))
-            }
+            PolicyDecisionType::NavigationAction => proof.record(
+                Event::DirectNavigation,
+                exact_action(decision, WORKSPACE_URL),
+            ),
             PolicyDecisionType::Response => {
                 proof.record(Event::DirectMainResource, exact_main_resource(decision))
             }
@@ -112,6 +118,44 @@ fn decide(state: &State, decision: &PolicyDecision, kind: PolicyDecisionType) ->
         decision.ignore();
     }
     true
+}
+
+fn observe_denial(
+    state: &State,
+    view: &WebView,
+    decision: &PolicyDecision,
+    kind: PolicyDecisionType,
+) -> bool {
+    let exact =
+        kind == PolicyDecisionType::NavigationAction && exact_action(decision, UNEXPECTED_URL);
+    let matched = state
+        .lock()
+        .expect("policy proof lock")
+        .record(Event::DirectUnexpectedNavigation, exact);
+    decision.ignore();
+    if matched {
+        let ignored = state
+            .lock()
+            .expect("policy proof lock")
+            .record(Event::DirectIgnoreApplied, true);
+        if ignored {
+            observe_settled(state, view, Case::InstallationDenial, BOOTSTRAP_URL);
+        }
+    }
+    true
+}
+
+fn observe_settled(state: &State, view: &WebView, case: Case, expected_uri: &'static str) {
+    let state = Arc::clone(state);
+    let view = view.clone();
+    glib::timeout_add_local_once(OBSERVATION, move || {
+        let stable = !view.is_loading() && view.uri().as_deref() == Some(expected_uri);
+        state
+            .lock()
+            .expect("policy proof lock")
+            .record(Event::ObservationComplete, stable);
+        report(&state, case);
+    });
 }
 
 fn observe_load(state: &State, view: &WebView, event: LoadEvent) {
@@ -132,20 +176,11 @@ fn observe_load(state: &State, view: &WebView, event: LoadEvent) {
         }
     };
     if finished {
-        let state = Arc::clone(state);
-        let view = view.clone();
-        glib::timeout_add_local_once(OBSERVATION, move || {
-            let stable = !view.is_loading() && view.uri().as_deref() == Some(WORKSPACE_URL);
-            state
-                .lock()
-                .expect("policy proof lock")
-                .record(Event::ObservationComplete, stable);
-            report(&state);
-        });
+        observe_settled(state, view, Case::Installation, WORKSPACE_URL);
     }
 }
 
-fn install_and_request(view: WebView, state: State) {
+fn install_and_request(view: WebView, state: State, case: Case) {
     if view.is_loading() || view.uri().as_deref() != Some(BOOTSTRAP_URL) {
         fail(&state, "bootstrap not settled at the fixed entry");
         return;
@@ -160,9 +195,15 @@ fn install_and_request(view: WebView, state: State) {
         return;
     }
     let policy = Arc::clone(&state);
-    view.connect_decide_policy(move |_, decision, kind| decide(&policy, decision, kind));
+    view.connect_decide_policy(move |view, decision, kind| match case {
+        Case::Installation => decide(&policy, decision, kind),
+        Case::InstallationDenial => observe_denial(&policy, view, decision, kind),
+    });
     let load = Arc::clone(&state);
-    view.connect_load_changed(move |view, event| observe_load(&load, view, event));
+    view.connect_load_changed(move |view, event| match case {
+        Case::Installation => observe_load(&load, view, event),
+        Case::InstallationDenial => fail(&load, "unexpected load event after bootstrap"),
+    });
     let failed = Arc::clone(&state);
     view.connect_load_failed(move |_, _, _, _| {
         fail(&failed, "direct load failure");
@@ -170,30 +211,35 @@ fn install_and_request(view: WebView, state: State) {
     });
     let terminated = Arc::clone(&state);
     view.connect_web_process_terminated(move |_, _| fail(&terminated, "web process terminated"));
+    let (requested, uri) = match case {
+        Case::Installation => (Event::WorkspaceRequested, WORKSPACE_URL),
+        Case::InstallationDenial => (Event::UnexpectedEntryRequested, UNEXPECTED_URL),
+    };
     let request = {
         let mut proof = state.lock().expect("policy proof lock");
-        proof.record(Event::PolicyInstalled, true) && proof.record(Event::WorkspaceRequested, true)
+        proof.record(Event::PolicyInstalled, true) && proof.record(requested, true)
     };
     if request {
-        view.load_uri(WORKSPACE_URL);
+        view.load_uri(uri);
     }
 }
 
-pub fn run() -> ! {
-    let state = State::default();
+pub fn run(case: Case) -> ! {
+    let state = Arc::new(Mutex::new(Proof::new(case)));
+    let name = case.name();
     let watchdog = Arc::clone(&state);
     thread::spawn(move || {
         thread::sleep(TIMEOUT);
         if let Ok(mut proof) = watchdog.try_lock() {
             proof.fail("native deadline exceeded");
             println!(
-                "case={CASE} order={:?} verdict={:?}",
+                "case={name} order={:?} verdict={:?}",
                 proof.trace(),
                 proof.verdict()
             );
             process::exit(1);
         }
-        eprintln!("case={CASE} FAIL: native deadline exceeded");
+        eprintln!("case={name} FAIL: native deadline exceeded");
         process::exit(1);
     });
     let setup = Arc::clone(&state);
@@ -240,7 +286,7 @@ pub fn run() -> ! {
                         let state = Arc::clone(&load);
                         let result = window.with_webview(move |platform| {
                             glib::idle_add_local_once(move || {
-                                install_and_request(platform.inner(), state)
+                                install_and_request(platform.inner(), state, case)
                             });
                         });
                         if result.is_err() {
@@ -253,7 +299,7 @@ pub fn run() -> ! {
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| {
-            eprintln!("case={CASE} FAIL: native setup: {error}");
+            eprintln!("case={name} FAIL: native setup: {error}");
             process::exit(1);
         });
     app.run(move |_, event| {
@@ -268,7 +314,7 @@ pub fn run() -> ! {
             } if label == LABEL => fail(&state, "unexpected window closure"),
             _ => return,
         }
-        report(&state);
+        report(&state, case);
     });
     process::exit(1);
 }

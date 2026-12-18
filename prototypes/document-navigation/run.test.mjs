@@ -733,6 +733,54 @@ test('enrollment selectors require their own complete, exact native evidence', (
 	}
 });
 
+test('Linux policy denial requires explicit ignore and a clean observation, not silence', () => {
+	const selectedCase = 'linux-policy-installation-denial';
+	const preflight = processResult({ stdout: 'name of display:    :99\n' });
+	const record =
+		'case=linux-policy-installation-denial order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, UnexpectedEntryRequested, DirectUnexpectedNavigation, DirectIgnoreApplied, ObservationComplete] verdict=Ok(())';
+	const runDenial = (child) => runCase('linux', selectedCase, preflight, processResult(child));
+	const { result, calls } = runDenial({ stdout: `${record}\n` });
+	assert.equal(result.status, 'passed');
+	assert.equal(result.exitCode, 0);
+	assert.deepEqual(calls[1].args, ['--case=linux-policy-installation-denial']);
+
+	for (const stdout of [
+		'',
+		` ${record}`,
+		`${record} `,
+		`${record}\n ${record}`,
+		`${record}\ncase=linux-policy-installation verdict=Err("unexpected load")`,
+		record.replace('DirectIgnoreApplied, ', ''),
+		record.replace('DirectUnexpectedNavigation, ', ''),
+		record.replace(', ObservationComplete', ''),
+		record.replace(
+			'PolicyInstalled, UnexpectedEntryRequested',
+			'UnexpectedEntryRequested, PolicyInstalled',
+		),
+		record.replace('ObservationComplete', 'DirectMainResource, ObservationComplete'),
+		record.replace('ObservationComplete', 'WorkspaceCommitted, ObservationComplete'),
+		record.replace('Ok(())', 'Err("native deadline exceeded")'),
+		record.replace(selectedCase, 'linux-policy-installation'),
+	]) {
+		assert.equal(runDenial({ stdout }).result.status, 'invalid-evidence', JSON.stringify(stdout));
+	}
+	assert.equal(runDenial({ stdout: record, stderr: record }).result.status, 'invalid-evidence');
+	assert.equal(runDenial({ stdout: record, status: 1 }).result.status, 'probe-failed');
+	assert.equal(
+		runDenial({ error: 'spawnSync ETIMEDOUT', status: null }).result.status,
+		'runner-error',
+	);
+
+	for (const platform of ['darwin', 'win32']) {
+		const unsupported = runCase(platform, selectedCase);
+		assert.match(unsupported.result.reason, /requires Linux with WebKitGTK/);
+		assert.deepEqual(unsupported.calls, []);
+	}
+	const nearMatch = runCase('linux', `${selectedCase}-extra`);
+	assert.equal(nearMatch.result.status, 'runner-error');
+	assert.deepEqual(nearMatch.calls, []);
+});
+
 test('Linux policy installation requires both direct decisions and an exact isolated trace', () => {
 	const selectedCase = 'linux-policy-installation';
 	const preflight = processResult({ stdout: 'name of display:    :99\n' });
