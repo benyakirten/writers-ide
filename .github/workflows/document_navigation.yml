@@ -22,6 +22,7 @@ on:
           - enrollment-early
           - enrollment-duplicate
           - enrollment-replacement
+          - linux-policy-installation
 
 permissions:
   contents: read
@@ -34,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.case == 'popup-denial-click' || startsWith(inputs.case, 'continuity-') || startsWith(inputs.case, 'enrollment-')) && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
+        os: ${{ fromJSON((inputs.case == 'popup-denial-click' || startsWith(inputs.case, 'continuity-') || startsWith(inputs.case, 'enrollment-') || inputs.case == 'linux-policy-installation') && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

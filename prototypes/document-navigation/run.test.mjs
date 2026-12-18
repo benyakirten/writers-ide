@@ -732,3 +732,46 @@ test('enrollment selectors require their own complete, exact native evidence', (
 		}
 	}
 });
+
+test('Linux policy installation requires both direct decisions and an exact isolated trace', () => {
+	const selectedCase = 'linux-policy-installation';
+	const preflight = processResult({ stdout: 'name of display:    :99\n' });
+	const record =
+		'case=linux-policy-installation order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, WorkspaceRequested, DirectNavigation, DirectMainResource, WorkspaceCommitted, WorkspaceFinished, ObservationComplete] verdict=Ok(())';
+	const runPolicy = (stdout, status = 0) =>
+		runCase('linux', selectedCase, preflight, processResult({ stdout, status }));
+	const { result, calls } = runPolicy(`${record}\n`);
+	assert.equal(result.status, 'passed');
+	assert.equal(result.exitCode, 0);
+	assert.deepEqual(calls[1].args, ['--case=linux-policy-installation']);
+	const failed = runPolicy(record, 1);
+	assert.equal(failed.result.status, 'probe-failed');
+	assert.equal(failed.result.exitCode, 1);
+	for (const invalid of [
+		'',
+		`${record}\n${record}`,
+		`${record}\n${pass}`,
+		` ${record}`,
+		`${record} `,
+		`${record} extra=true`,
+		record.replace('Ok(())', 'Err("incomplete evidence")'),
+		record.replace(selectedCase, 'enrollment-startup'),
+		record.replace('DirectNavigation, ', ''),
+		record.replace('DirectMainResource, ', ''),
+		record.replace('PolicyInstalled, WorkspaceRequested', 'WorkspaceRequested, PolicyInstalled'),
+		record.replace('WorkspaceFinished, ', 'WorkspaceFinished, WorkspaceFinished, '),
+		record.replace(', ObservationComplete', ''),
+		pass,
+	]) {
+		const { result } = runPolicy(invalid);
+		assert.equal(result.status, 'invalid-evidence', JSON.stringify(invalid));
+		assert.equal(result.exitCode, 4);
+	}
+	for (const platform of ['darwin', 'win32']) {
+		const unsupported = runCase(platform, selectedCase);
+		assert.equal(unsupported.result.status, 'runner-error');
+		assert.equal(unsupported.result.exitCode, 4);
+		assert.match(unsupported.result.reason, /requires Linux with WebKitGTK/);
+		assert.deepEqual(unsupported.calls, []);
+	}
+});

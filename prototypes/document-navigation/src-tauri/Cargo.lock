@@ -641,6 +641,7 @@ dependencies = [
  "getrandom 0.3.4",
  "tauri",
  "tauri-build",
+ "webkit2gtk",
 ]
 
 [[package]]

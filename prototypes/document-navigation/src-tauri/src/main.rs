@@ -1,5 +1,6 @@
 mod enrollment;
 mod evidence;
+mod linux_policy;
 
 use evidence::{ContinuityAction, Event, Evidence};
 use std::{
@@ -468,9 +469,12 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
 }
 
 fn main() {
+    if linux_policy::selected(std::env::args_os().skip(1)) {
+        linux_policy::run();
+    }
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement|--case=enrollment-startup|--case=enrollment-early|--case=enrollment-duplicate|--case=enrollment-replacement"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement|--case=enrollment-startup|--case=enrollment-early|--case=enrollment-duplicate|--case=enrollment-replacement|--case=linux-policy-installation"
         );
         process::exit(2);
     };

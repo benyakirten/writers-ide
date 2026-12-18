@@ -1,24 +1,25 @@
 # Document navigation probe
 
-This standalone Tauri probe checks document lifetime in a WebView. The navigation cases test whether a native veto or Content Security Policy (CSP) enforcement leaves the original JavaScript document alive. The continuity cases test whether a one-time challenge reaches only the document that enrolled. The enrollment cases test when the probe admits or refuses an enrollment attempt. Each case uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
+This standalone Tauri probe checks document lifetime in a WebView. The navigation cases test whether a native veto or Content Security Policy (CSP) enforcement leaves the original JavaScript document alive. The continuity cases test whether a one-time challenge reaches only the document that enrolled. The enrollment cases test when the probe admits or refuses an enrollment attempt. Each case uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust. The Linux policy installation case registers no IPC command.
 
-Rust accepts exactly one selector. It opens a fixed embedded page for that case. The shared script uses the page’s path to pick its role. Evidence reports cannot select the native case.
+Rust accepts exactly one selector. It opens a fixed embedded page for that case. The scripted cases use the page’s path to pick a role. Evidence reports cannot select the native case.
 
-| Selector                        | Embedded page                   | Trigger                                                                                                              |
-| ------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `--case=same-url-reload`        | `probe.html`                    | `location.reload()`                                                                                                  |
-| `--case=same-url-replace`       | `probe-replace.html`            | `location.replace(location.href)`                                                                                    |
-| `--case=initial-redirect`       | `probe-redirect.html`           | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                                     |
-| `--case=child-frame`            | `probe-child-frame.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL                         |
-| `--case=child-frame-csp`        | `probe-child-frame-csp.html`    | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL                     |
-| `--case=popup-denial`           | `probe-popup-denial.html`       | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                                          |
-| `--case=popup-denial-click`     | `probe-popup-denial-click.html` | A trusted primary click opens the same exact popup destination                                                       |
-| `--case=continuity-original`    | `probe-continuity.html`         | Rust attempts one challenge delivery to the original document.                                                       |
-| `--case=continuity-replacement` | `probe-continuity.html`         | Rust opens `probe-continuity-destination.html` in the same WebView before attempting delivery to the old enrollment. |
-| `--case=enrollment-startup`     | `probe-enrollment.html`         | Report readiness, enroll once and acknowledge a matching challenge.                                                  |
-| `--case=enrollment-early`       | `probe-enrollment.html`         | Attempt enrollment before readiness, then retry once after a `busy` reply and readiness.                             |
-| `--case=enrollment-duplicate`   | `probe-enrollment.html`         | Complete startup, then attempt a second enrollment and confirm its refusal.                                          |
-| `--case=enrollment-replacement` | `probe-enrollment.html`         | Replace the source before enrollment. The fixed replacement page attempts enrollment and confirms its refusal.       |
+| Selector                           | Embedded page                       | Trigger                                                                                                              |
+| ---------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--case=same-url-reload`           | `probe.html`                        | `location.reload()`                                                                                                  |
+| `--case=same-url-replace`          | `probe-replace.html`                | `location.replace(location.href)`                                                                                    |
+| `--case=initial-redirect`          | `probe-redirect.html`               | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                                     |
+| `--case=child-frame`               | `probe-child-frame.html`            | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL                         |
+| `--case=child-frame-csp`           | `probe-child-frame-csp.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL                     |
+| `--case=popup-denial`              | `probe-popup-denial.html`           | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                                          |
+| `--case=popup-denial-click`        | `probe-popup-denial-click.html`     | A trusted primary click opens the same exact popup destination                                                       |
+| `--case=continuity-original`       | `probe-continuity.html`             | Rust attempts one challenge delivery to the original document.                                                       |
+| `--case=continuity-replacement`    | `probe-continuity.html`             | Rust opens `probe-continuity-destination.html` in the same WebView before attempting delivery to the old enrollment. |
+| `--case=enrollment-startup`        | `probe-enrollment.html`             | Report readiness, enroll once and acknowledge a matching challenge.                                                  |
+| `--case=enrollment-early`          | `probe-enrollment.html`             | Attempt enrollment before readiness, then retry once after a `busy` reply and readiness.                             |
+| `--case=enrollment-duplicate`      | `probe-enrollment.html`             | Complete startup, then attempt a second enrollment and confirm its refusal.                                          |
+| `--case=enrollment-replacement`    | `probe-enrollment.html`             | Replace the source before enrollment. The fixed replacement page attempts enrollment and confirms its refusal.       |
+| `--case=linux-policy-installation` | `probe-linux-policy-bootstrap.html` | On Linux, Rust installs the direct policy hook after bootstrap and requests `probe-linux-policy-workspace.html`.     |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -33,7 +34,7 @@ cargo build --offline --locked --manifest-path prototypes/document-navigation/sr
 cargo clippy --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The continuity tests check that only the original closure accepts the challenge and that the replacement refuses without evaluating the challenge argument. The enrollment tests check readiness, one-time challenge delivery and explicit refusals. The runner tests check the selectors and exact native results for all thirteen cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
+The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The continuity tests check that only the original closure accepts the challenge and that the replacement refuses without evaluating the challenge argument. The enrollment tests check readiness, one-time challenge delivery and explicit refusals. The runner tests check the selectors and exact native results for all fourteen cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
 
 ## Intended desktop run (separate approval)
 
@@ -144,9 +145,34 @@ Unexpected callbacks, reports or caller observations invalidate the case and can
 
 This is evidence for these fixed, trusted assets only. Tauri identifies the WebView, not the document that sent IPC. Reading the current URL and evaluating a marker check do not authenticate a document or establish a universal initial-load boundary. These cases have portable tests, not desktop results. Each is available as a separate choice in the manual Ubuntu workflow.
 
+### Linux policy installation order
+
+This standalone Ubuntu probe tests the [approved installation sequence](../../docs/plugins/enablement-bundled-durable-review.md#linux-policy-installation-order). It has no startup command, enrollment, challenge, editor, or workspace authority. It uses a hidden WebView and two static embedded pages. Neither page contains scripts, frames, redirects, or subresources.
+
+After a separate desktop approval, build on Ubuntu 24.04 with the native Tauri prerequisites, including WebKitGTK 4.1 development libraries. From the repository root, use the existing runner in an Xvfb and D-Bus session:
+
+```sh
+node prototypes/document-navigation/run.mjs ./policy-probe-reports ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe linux-policy-installation
+```
+
+The executable selector is `--case=linux-policy-installation`. The runner rejects it on non-Linux platforms before preflight or launch. You can also select `linux-policy-installation` in the [manual workflow](#manual-ubuntu-and-windows-workflow). That choice runs only on Ubuntu 24.04.
+
+1. Tauri constructs the WebView at `tauri://localhost/probe-linux-policy-bootstrap.html`. The constructor's Wry handler still owns this first navigation. Rust waits for the exact bootstrap commit and finish.
+2. Rust uses `with_webview` to access the underlying WebKitGTK view. On the GTK event loop, it checks that the bootstrap has settled and disables JavaScript before requesting the workspace. It checks for one existing instance handler for `decide-policy` and removes it. Locked Tauri installs the Wry handler even without a user callback. Leaving it in place could consume the signal before the new handler runs. Zero or multiple existing handlers fail the probe.
+3. Rust connects the direct policy and load hooks, then calls `load_uri` once for `tauri://localhost/probe-linux-policy-workspace.html`. The direct hook allows one exact, unnamed, non-redirect navigation action of type `Other` with no user gesture. This action does not establish frame identity. The response decision must independently mark the exact request and response as the main frame's main resource. It must report HTTP status `200` and supported `text/html`. Rust explicitly ignores unexpected, ambiguous, and duplicate decisions. These decisions disqualify the run.
+4. The direct load hook must see exactly one start, then the exact workspace commit and finish. The start can occur on either side of the policy callbacks, but it must follow the native request and precede the commit. The view must remain at the workspace URL with no pending load for the one-second observation. Failure, another load, or process termination disqualifies the run. A ten-second native watchdog bounds missing evidence.
+
+The runner requires exit `0` and exactly one native result line in standard output. The line must match the record below without any added fields or whitespace. Missing, reordered, or repeated events fail. A load notification or a matching URL alone cannot pass.
+
+```text
+case=linux-policy-installation order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, WorkspaceRequested, DirectNavigation, DirectMainResource, WorkspaceCommitted, WorkspaceFinished, ObservationComplete] verdict=Ok(())
+```
+
+The portable tests check the evidence rules and runner. They do not compile the Linux adapter on macOS or exercise WebKitGTK signals. The Linux build and desktop behavior remain unverified. This probe does not test a native rejection trigger, identify the sender of an IPC message, or establish that every possible navigation reaches the hook. It depends on the locked Tauri/Wry handler layout for this isolated WebView. It is not a production adapter.
+
 ## Manual Ubuntu and Windows workflow
 
-The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity and enrollment cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
+The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity, enrollment and Linux policy installation cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
 
 The workflow file must already exist on the default branch. To run an authorized test from a branch, the updated workflow must be present on that remote branch. With the GitHub CLI, run this from the repository and replace `YOUR_BRANCH` with the remote branch name:
 
