@@ -65,7 +65,8 @@ export type EnablementLiveSnapshot<Snapshot extends PlanningSnapshot = Enablemen
 // Application-owned preparation only. Native consent and editor fencing are separate.
 export interface EnablementClosePreparation {
 	readonly settled: Promise<void>;
-	resume(): void;
+	observeForResume(): number;
+	resume(expectedGeneration?: number): void;
 }
 
 type Review<Snapshot extends PlanningSnapshot> = {
@@ -206,7 +207,11 @@ export class EnablementLiveCoordinator<
 		// Settlement starts in a microtask, after the handle and any reentrant action are retained.
 		const preparation: EnablementClosePreparation = Object.freeze({
 			settled: Promise.resolve().then(() => this.#settleClose(preparation)),
-			resume: () => this.#resumeClose(preparation),
+			observeForResume: () => {
+				this.#refreshClosePreparation(preparation);
+				return this.#generation;
+			},
+			resume: (expectedGeneration?: number) => this.#resumeClose(preparation, expectedGeneration),
 		});
 		this.#closePreparation = preparation;
 		this.#review = null;
@@ -243,8 +248,11 @@ export class EnablementLiveCoordinator<
 		await this.#pending;
 		this.#refreshClosePreparation(preparation);
 	}
-	#resumeClose(preparation: EnablementClosePreparation): void {
+	#resumeClose(preparation: EnablementClosePreparation, expectedGeneration?: number): void {
 		this.#refreshClosePreparation(preparation);
+		if (expectedGeneration !== undefined && expectedGeneration !== this.#generation) {
+			throw new Error('Close preparation observation changed');
+		}
 		this.#closePreparation = null;
 		this.#dirty = true;
 		this.#notify();

@@ -1,4 +1,4 @@
-//! Packaged Linux startup only. No close effects are dispatched here.
+//! Packaged Linux startup and explicitly selected Close/Cancel verification.
 use std::{
     ptr,
     sync::{Mutex, MutexGuard},
@@ -7,7 +7,7 @@ use std::{
 
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    Context, Manager, Webview, WebviewUrl, WebviewWindowBuilder, Wry,
+    Context, Manager, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tokio::sync::{oneshot, Semaphore};
 use webkit2gtk::{
@@ -20,13 +20,13 @@ use webkit2gtk::{
 
 use crate::{
     plugin_management::{
-        lifecycle::{Owner, Platform},
+        lifecycle::{CloseOutcome, CloseTag, Effect as ModelEffect, Owner, Platform},
         session_close::{
             codec::{encode_reply, Reply as WorkspaceReply, WorkspaceOperation},
-            core::{Core, NativeBinding},
+            core::{Core, NativeAction, NativeBinding},
         },
         session_startup::{Code, Delivery, Reply},
-        Clock, Counter, DocumentId, ServiceId,
+        CleanupAttemptId, Clock, CloseRequestId, Counter, DocumentId, FenceId, ServiceId,
     },
     startup_evidence::{Evidence, Step, WORKSPACE_URL},
     startup_mode::BOOTSTRAP,
@@ -109,6 +109,9 @@ struct Startup {
     core: Core<Monotonic>,
     binding: NativeBinding,
     shown: bool,
+    close_cancel: bool,
+    close_observed: Option<(Instant, u8)>,
+    close_repeated: bool,
     deadline: Instant,
 }
 
@@ -669,19 +672,29 @@ fn verify_revoked_workspace(app: tauri::AppHandle, view: &WebView, read: &str) {
 
 fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
     // Observe only the editable view, not the workspace shell or its empty host.
+    let close_cancel = locked(&app).close_cancel;
     let script = r#"
         const deadline = performance.now() + 10000;
         while (performance.now() < deadline) {
-            if (document.querySelector('.editor-host > .ProseMirror[contenteditable="true"]')) {
+            const editor = document.querySelector('.editor-host > .ProseMirror[contenteditable="true"]');
+            if (editor) {
+                /* close verification */
                 return true;
             }
             await new Promise(resolve => setTimeout(resolve, 50));
         }
         throw new Error('Editor mount not observed');
     "#;
+    let script = script.replace("/* close verification */", if close_cancel {
+        r#"const original = document;
+        Object.defineProperty(globalThis, '__writersIdeVerifyOriginalEditor', {
+            value: () => document === original && editor.isConnected &&
+                editor === document.querySelector('.editor-host > .ProseMirror[contenteditable="true"]'),
+        });"#
+    } else { "" });
     let observed = view.downgrade();
     view.call_async_javascript_function(
-        script,
+        &script,
         None,
         None,
         None,
@@ -718,17 +731,31 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             let request = state
                 .evidence
                 .gate
-                .workspace_request(raw.as_bytes())
+                .workspace_request(raw.as_bytes(), state.close_cancel && state.shown)
                 .map_err(|_| WORKSPACE_NOT_AUTHORIZED)?;
             let show = matches!(request.operation, WorkspaceOperation::Read) && !state.shown;
+            let read = matches!(request.operation, WorkspaceOperation::Read);
+            let resume = matches!(request.operation, WorkspaceOperation::ResumeReady { .. });
             let binding = state.binding.clone();
             let (reply, effects) = state
                 .core
                 .workspace(&binding, binding.document(), request)
                 .map_err(|_| "workspace startup attachment refused")?;
-            if !effects.is_empty() {
+            if !close_effects(&mut state.core, effects) {
                 state.revoke();
                 return Err("unexpected workspace startup effect");
+            }
+            if let Some((started, reads)) = state.close_observed.as_mut().filter(|_| read) {
+                if *reads < 2 {
+                    *reads += 1;
+                    eprintln!(
+                        "session-close-verification:v1:read-{reads}-ms:{}",
+                        started.elapsed().as_millis()
+                    );
+                }
+            }
+            if resume {
+                eprintln!("session-close-verification:v1:resume-ready");
             }
             let encoded = encode_reply(&reply).map_err(|_| "invalid workspace startup reply")?;
             let encoded =
@@ -760,6 +787,97 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
     .await
 }
 
+// These effects are represented by the retained reply and workspace reads.
+// No platform action is executed, even if an unexpected effect is received.
+fn close_effects(
+    core: &mut Core<Monotonic>,
+    effects: Vec<crate::plugin_management::session_close::core::Effect>,
+) -> bool {
+    effects.into_iter().all(|effect| {
+        matches!(
+            core.dispatch(effect),
+            Ok(NativeAction::Lifecycle(
+                ModelEffect::RetireReviewsAndPause { .. }
+                    | ModelEffect::RequestDocumentDecision { .. }
+                    | ModelEffect::ReleaseDocumentFence { .. }
+                    | ModelEffect::CaptureBeforeResume { .. }
+            ))
+        )
+    })
+}
+
+fn retain_close(state: &mut Startup, started: Instant) -> Result<bool, ()> {
+    if !state.shown || state.evidence.failed() {
+        return Ok(false);
+    }
+    let snapshot = state.core.state();
+    if !snapshot.managed_starts_allowed {
+        if !state.close_repeated
+            && snapshot
+                .close
+                .is_some_and(|close| close.outcome == CloseOutcome::Awaiting)
+        {
+            state.close_repeated = true;
+            eprintln!("session-close-verification:v1:reused");
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    let tag = CloseTag {
+        owner: snapshot.owner.ok_or(())?,
+        request: CloseRequestId::parse(&random_id().map_err(|_| ())?).map_err(|_| ())?,
+        attempt: CleanupAttemptId::parse(&random_id().map_err(|_| ())?).map_err(|_| ())?,
+        fence: FenceId::parse(&random_id().map_err(|_| ())?).map_err(|_| ())?,
+        generation: snapshot.generation,
+    };
+    let effects = state
+        .core
+        .native_close(&state.binding, tag)
+        .map_err(|_| ())?;
+    if !close_effects(&mut state.core, effects) {
+        return Err(());
+    }
+    state.close_observed = Some((started, 0));
+    state.close_repeated = false;
+    eprintln!("session-close-verification:v1:retained");
+    Ok(false)
+}
+
+fn verify_cancel(app: tauri::AppHandle) {
+    let view = {
+        let state = locked(&app);
+        if state.evidence.failed() {
+            return;
+        }
+        state.view.as_ref().and_then(|view| view.upgrade())
+    };
+    let Some(view) = view.filter(|view| view.uri().as_deref() == Some(WORKSPACE_URL)) else {
+        revoke(&app);
+        return;
+    };
+    let script = include_str!("../../tooling/session-close-safety/verify-close-cancel.js");
+    view.call_async_javascript_function(
+        script,
+        None,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let mut state = locked(&app);
+            let snapshot = state.core.state();
+            if result.is_ok()
+                && !state.evidence.failed()
+                && snapshot.managed_starts_allowed
+                && snapshot.release.is_some()
+            {
+                eprintln!("session-close-verification:v1:same-editor-after-cancel");
+            } else {
+                state.revoke();
+            }
+        },
+    );
+}
+
 fn random_id() -> Result<String, std::io::Error> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)
@@ -782,6 +900,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         || verify
             && std::env::var_os("WRITERS_IDE_VERIFY_RELOAD_REFUSAL").as_deref()
                 == Some("1".as_ref());
+    let close_cancel = verify
+        && !verify_reload
+        && std::env::var_os("WRITERS_IDE_VERIFY_CLOSE_CANCEL").as_deref() == Some("1".as_ref());
+    let auto_cancel = close_cancel
+        && std::env::var_os("WRITERS_IDE_VERIFY_CLOSE_CANCEL_AUTOMATE").as_deref()
+            == Some("1".as_ref());
     app.manage(Mutex::new(Startup {
         evidence: Evidence::new(deadline),
         verify,
@@ -797,6 +921,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         core,
         binding,
         shown: false,
+        close_cancel,
+        close_observed: None,
+        close_repeated: false,
         deadline,
     }));
     let timeout = app.handle().clone();
@@ -816,7 +943,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let navigation = app.handle().clone();
     let popup = app.handle().clone();
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))
         .title("writers-ide")
         .inner_size(1200.0, 800.0)
         .visible(false)
@@ -824,6 +951,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .initialization_script(
             "Object.defineProperty(globalThis, '__writersIdeManagedStartup', { value: true });",
         )
+        .initialization_script(if close_cancel {
+            "Object.defineProperty(globalThis, '__writersIdeVerifyCloseCancel', { value: true });"
+        } else {
+            ""
+        })
         .on_navigation(move |url| {
             if url.as_str() == BOOTSTRAP_URL && !locked(&navigation).evidence.requested() {
                 return true;
@@ -870,6 +1002,29 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .build()?;
+    if close_cancel {
+        let handle = app.handle().clone();
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                revoke(&handle);
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let started = Instant::now();
+                api.prevent_close();
+                let repeated = {
+                    let mut state = locked(&handle);
+                    retain_close(&mut state, started).unwrap_or_else(|()| {
+                        state.revoke();
+                        false
+                    })
+                };
+                if repeated && auto_cancel {
+                    let app = handle.clone();
+                    glib::idle_add_local_once(move || verify_cancel(app));
+                }
+            }
+        });
+    }
     Ok(())
 }
 

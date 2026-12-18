@@ -16,6 +16,10 @@ on:
         description: Verify reload denial and explicit attach and read refusals for the revoked binding
         type: boolean
         default: false
+      verify_close_cancel:
+        description: Verify native X11 Close and Cancel in the packaged opt-in editor
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,11 +61,15 @@ jobs:
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
       - name: Install isolated desktop dependencies
-        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel
         shell: bash
         run: |
           sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" \
             -o 'Dir::Etc::sourceparts=-' install -y xvfb xauth dbus-daemon
+      - name: Install X11 Close verifier dependency
+        if: inputs.verify_close_cancel
+        run: |
+          sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" -o 'Dir::Etc::sourceparts=-' install -y python3-xlib
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
       - name: Fetch native dependencies
@@ -75,13 +83,14 @@ jobs:
           cmp tooling/session-close-safety/startup-bootstrap.html build-close-safety/startup-bootstrap.html
           readelf -h src-tauri/target/release/writers-ide
       - name: Test startup evidence verifier
-        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel
         run: python3 -B -m unittest discover -s tooling/session-close-safety -v
       - name: Verify selected packaged opt-in cases
-        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel
         id: verify-startup
         shell: bash
         env:
+          VERIFY_CLOSE_CANCEL: ${{ inputs.verify_close_cancel }}
           VERIFY_STARTUP: ${{ inputs.verify_startup }}
           VERIFY_RELOAD_REFUSAL: ${{ inputs.verify_reload_refusal }}
           VERIFY_REVOKED_BINDING_REFUSAL: ${{ inputs.verify_revoked_binding_refusal }}
@@ -97,12 +106,14 @@ jobs:
             scratch=$(mktemp -d "$RUNNER_TEMP/session-startup.XXXXXXXX") || exit 1
             mkdir "$scratch"/{home,config,data,cache,state,runtime,tmp} || exit 1
             status=0
+            python=python3
+            if [[ "${1:-}" == --close-cancel ]]; then python=/usr/bin/python3; fi
             env -i PATH="$PATH" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" \
               XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache" \
               XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/runtime" \
               TMPDIR="$scratch/tmp" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
               timeout --kill-after=5s 45s xvfb-run -a -e "$artifacts/xvfb.log" dbus-run-session -- \
-              python3 -B tooling/session-close-safety/verify_startup.py \
+              "$python" -B tooling/session-close-safety/verify_startup.py \
               src-tauri/target/release/writers-ide "$scratch" "$artifacts" "$@" \
               > "$artifacts/session.log" 2>&1 || status=$?
             if [[ ! -s "$artifacts/outcome.json" ]]; then
@@ -123,6 +134,9 @@ jobs:
           fi
           if [[ "$VERIFY_REVOKED_BINDING_REFUSAL" == true ]]; then
             verify_case "$evidence_root/revoked-binding-refusal" --revoked-binding-refusal || status=$?
+          fi
+          if [[ "$VERIFY_CLOSE_CANCEL" == true ]]; then
+            verify_case "$evidence_root/close-cancel" --close-cancel || status=$?
           fi
           exit "$status"
       - name: Retain startup verification evidence

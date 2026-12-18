@@ -212,13 +212,22 @@ impl Gate {
         None
     }
 
-    pub(crate) fn workspace_request(&self, raw: &[u8]) -> Result<WorkspaceRequest, ProtocolError> {
+    pub(crate) fn workspace_request(
+        &self,
+        raw: &[u8],
+        close_cancel: bool,
+    ) -> Result<WorkspaceRequest, ProtocolError> {
         if !matches!(self.phase, Phase::Ready) {
             return Err(ProtocolError::Unavailable);
         }
         let request = decode_workspace(raw)?;
         match request.operation {
             WorkspaceOperation::Attach | WorkspaceOperation::Read => Ok(request),
+            WorkspaceOperation::Cancel { .. } | WorkspaceOperation::ResumeReady { .. }
+                if close_cancel =>
+            {
+                Ok(request)
+            }
             _ => Err(ProtocolError::InvalidInput),
         }
     }

@@ -15,7 +15,11 @@
 	import tabState from '$lib/editor/state/tab-state.svelte';
 	import { builtInShortcuts } from './shortcuts';
 
+	import type { CloseVerificationPhase } from '$lib/plugins/session-close-verification';
+
 	const managedStartup = import.meta.env.MODE === 'session-close-safety';
+	let closePhase = $state<CloseVerificationPhase>('idle');
+	let cancelClose = $state<(() => void) | undefined>();
 
 	let lease = $state.raw<BundledSessionLease | null>(null);
 	let startupError = $state('');
@@ -32,9 +36,25 @@
 		async function acquire() {
 			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
 			document.documentElement.setAttribute('data-managed-startup-client', '');
-			await requireManagedWorkspace(window, startup.signal);
+			const owner = await requireManagedWorkspace(window, startup.signal);
+			const verify = Reflect.get(window, '__writersIdeVerifyCloseCancel') === true;
+			const verification = verify ? await import('$lib/plugins/session-close-verification') : null;
+			const ipc = verify ? await import('@tauri-apps/api/core') : null;
 			startup.signal.throwIfAborted();
-			return acquireBundledApplicationSession();
+			const acquired = await acquireBundledApplicationSession();
+			if (verification && ipc && !startup.signal.aborted) {
+				cancelClose = verification.startCloseVerification({
+					owner,
+					invoke: (raw) => ipc.invoke('session_close_workspace', { raw }),
+					prepare: () => acquired.session.prepareClose(),
+					publish: (phase) => {
+						closePhase = phase;
+					},
+					signal: startup.signal,
+					wait: () => new Promise((resolve) => window.setTimeout(resolve, 100)),
+				});
+			}
+			return acquired;
 		}
 		const nativeManaged = Reflect.get(window, '__writersIdeManagedStartup') === true;
 		if (managedStartup || nativeManaged) {
@@ -104,6 +124,24 @@
 	</p>
 {:else if lease}
 	<TooltipProvider manager={TooltipManager} renderPointer={false}>
+		{#if cancelClose}
+			<aside aria-label="Close verification" data-close-verification={closePhase}>
+				{#if closePhase !== 'idle'}
+					<p aria-live="polite">
+						{closePhase === 'preparing'
+							? 'Preparing to close…'
+							: closePhase === 'ready'
+								? 'Close requested (verification only).'
+								: closePhase === 'cancelling'
+									? 'Cancelling close…'
+									: 'Close verification unavailable.'}
+					</p>
+					{#if closePhase === 'preparing' || closePhase === 'ready'}
+						<button type="button" onclick={cancelClose}>Cancel close</button>
+					{/if}
+				{/if}
+			</aside>
+		{/if}
 		<Editor onplugins={openPluginManager} />
 	</TooltipProvider>
 {:else}

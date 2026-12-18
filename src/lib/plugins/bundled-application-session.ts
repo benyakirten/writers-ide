@@ -113,9 +113,13 @@ export class BundledApplicationSession {
 		}
 		const guarded = Object.freeze({
 			settled: preparation.settled,
-			resume: () => {
+			observeForResume: () => {
 				this.#assertAvailable();
-				preparation.resume();
+				return preparation.observeForResume();
+			},
+			resume: (expectedGeneration?: number) => {
+				this.#assertAvailable();
+				preparation.resume(expectedGeneration);
 			},
 		});
 		this.#preparations.set(preparation, guarded);

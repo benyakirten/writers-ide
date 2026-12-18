@@ -6,7 +6,7 @@ const STARTUP_TIMEOUT_MS = 10_000;
 const TOKEN = /^[0-9a-f]{32}$/;
 const UNAVAILABLE = 'Managed workspace startup refused';
 
-type Owner = { service: string; document: string };
+export type Owner = { service: string; document: string };
 type InvokeStage = 'enroll' | 'acknowledge' | 'attach' | 'read';
 type Diagnostic =
 	| `${InvokeStage}:${'invoke' | 'rejected' | 'invalid-result' | 'returned'}`
@@ -16,7 +16,7 @@ type Diagnostic =
 	| 'client:failed'
 	| 'enroll:busy';
 
-function object(value: unknown, keys: string[]): Record<string, unknown> {
+export function object(value: unknown, keys: string[]): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		throw new Error(UNAVAILABLE);
 	}
@@ -71,7 +71,7 @@ function readOwner(raw: string, kind: 'attached' | 'state'): Owner {
 	return { service, document };
 }
 
-export async function requireManagedWorkspace(target: Window, signal: AbortSignal): Promise<void> {
+export async function requireManagedWorkspace(target: Window, signal: AbortSignal): Promise<Owner> {
 	const reported = new Set<Diagnostic>();
 	function diagnose(label: Diagnostic): void {
 		if (!reported.has(label)) {
@@ -145,7 +145,7 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 		}
 	}
 
-	async function attach(): Promise<void> {
+	async function attach(): Promise<Owner> {
 		const [, ready] = await Promise.all([enroll(), ack.promise]);
 		reply(ready, 'ready');
 		const attached = await call(
@@ -161,13 +161,14 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 		if (confirmed.service !== owner.service || confirmed.document !== owner.document) {
 			throw new Error(UNAVAILABLE);
 		}
+		return confirmed;
 	}
 
 	const stopped = Promise.withResolvers<never>();
 	const stop = () => stopped.reject(new Error(UNAVAILABLE));
 	lifetime.addEventListener('abort', stop, { once: true });
 	try {
-		await Promise.race([attach(), stopped.promise]);
+		return await Promise.race([attach(), stopped.promise]);
 	} catch (error) {
 		diagnose(lifetime.aborted ? 'client:stopped' : 'client:failed');
 		throw error;
