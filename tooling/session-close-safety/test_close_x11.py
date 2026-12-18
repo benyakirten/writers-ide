@@ -49,3 +49,16 @@ class CloseEvidenceTest(unittest.TestCase):
                     b"".join(close_x11.PREFIX + record for record in records),
                     final=True,
                 )
+
+    def test_accepted_close_checks_hiding_and_pending_drain_in_order(self):
+        def trace(records):
+            return b"".join(close_x11.PREFIX + record + b"\n" for record in records)
+
+        expected = close_x11.ACCEPTED_EXPECTED
+        prefix = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused")
+        self.assertEqual(close_x11.evidence(trace(prefix + expected[4:]), final=True,
+                                            expected=expected)[0], expected)
+        for tail in (expected[4:][::-1], (b"host-cleanup-failed",),
+                     expected[4:] + (b"drain-complete",)):
+            with self.subTest(tail=tail), self.assertRaises(ValueError):
+                close_x11.evidence(trace(prefix + tail), final=True, expected=expected)

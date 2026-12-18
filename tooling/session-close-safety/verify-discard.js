@@ -22,6 +22,9 @@ if (!button) {
 	throw new Error('Confirm Discard button unavailable');
 }
 button.click();
+if (globalThis.__writersIdeVerifyAcceptedClose === true) {
+	return true;
+}
 await waitFor('fenced-awaiting');
 if (!globalThis.__writersIdeVerifyOriginalEditor?.(false) || panel().querySelector('button')) {
 	throw new Error('Expected the same frozen editor with no remaining close actions');

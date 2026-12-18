@@ -50,6 +50,8 @@ def evidence(stderr, *, final=False, expected=EXPECTED):
 
 def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expected=None):
     close_sent = 0
+    close_window = None
+    accepted = close_expected == close_x11.ACCEPTED_EXPECTED
     complete_at = None
     while time.monotonic() < deadline:
         if interrupted:
@@ -73,9 +75,15 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expect
             outcome["closeObserved"] = [stage.decode("ascii") for stage in close]
             outcome["vetoToReadMs"] = bounds
             if complete and (close_sent == 0 or (close_sent == 1 and len(bounds) == 2)):
-                close_x11.request_close(process.pid)
+                if accepted:
+                    close_window = close_x11.request_close(process.pid, expected_window=close_window)
+                else:
+                    close_x11.request_close(process.pid)
                 close_sent += 1
             complete = complete and close_sent == 2 and close == close_expected
+        if accepted and complete:
+            close_x11.require_hidden(process.pid, close_window)
+            outcome["originalX11WindowUnmapped"] = True
         if complete:
             if expected == EXPECTED and close_expected is None:
                 return
@@ -127,6 +135,9 @@ def verify(
     )
     close_cancel = close_expected == close_x11.EXPECTED
     discard = close_expected == close_x11.DISCARD_EXPECTED
+    accepted = close_expected == close_x11.ACCEPTED_EXPECTED
+    env["WRITERS_IDE_VERIFY_ACCEPTED_CLOSE"] = "1" if accepted else "0"
+    env["WRITERS_IDE_VERIFY_ACCEPTED_CLOSE_AUTOMATE"] = "1" if accepted else "0"
     env["WRITERS_IDE_VERIFY_DISCARD"] = "1" if discard else "0"
     env["WRITERS_IDE_VERIFY_DISCARD_AUTOMATE"] = "1" if discard else "0"
     env["WRITERS_IDE_VERIFY_CLOSE_CANCEL"] = "1" if close_cancel else "0"
@@ -185,6 +196,7 @@ def main(
     revoked_binding_refusal=False,
     close_cancel=False,
     discard=False,
+    accepted_close=False,
 ):
     outcome = {
         "passed": False,
@@ -196,7 +208,10 @@ def main(
     }
     expected = EXPECTED
     close_expected = None
-    if discard:
+    if accepted_close:
+        outcome["case"] = "native-accepted-close"
+        close_expected = close_x11.ACCEPTED_EXPECTED
+    elif discard:
         outcome["case"] = "native-pre-acceptance-discard"
         close_expected = close_x11.DISCARD_EXPECTED
     elif close_cancel:
@@ -244,4 +259,5 @@ if __name__ == "__main__":
     cases.add_argument("--revoked-binding-refusal", action="store_true")
     cases.add_argument("--close-cancel", action="store_true")
     cases.add_argument("--discard", action="store_true")
+    cases.add_argument("--accepted-close", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))

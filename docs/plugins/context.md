@@ -68,6 +68,8 @@ The explicit [Ubuntu Close/Cancel verification mode](enablement-bundled-durable-
 
 The separate, default-off [Ubuntu pre-acceptance Discard mode](enablement-bundled-durable-review.md#ubuntu-pre-acceptance-discard-verification) reuses the native attempt and session preparation. Only explicit confirmation freezes the editor and cancels pagination work. The app captures the model and checks that native retained the matching fence while still Awaiting. It leaves the same workspace and session in place even when native refuses or a reply is lost. It does not accept the close or start cleanup. Packaged Linux verification is pending.
 
+The separate [Ubuntu accepted-close mode](enablement-bundled-durable-review.md#ubuntu-accepted-close-verification) hides the exact workspace after native acceptance. It then awaits the frontend lease release and reports the settled host barrier. A successful host leaves native drain pending and unexecuted. Failure retains ownership. This default-off mode does not connect status, destruction or graceful exit. Packaged Linux verification is pending.
+
 ## The distinction
 
 A **plugin** is an identifiable application feature with declared extension points and a host-managed lifetime. It can supply UI, behavior, or both. A **reusable library** has a useful imported contract outside Writer's IDE application state. Importing it does not give it a plugin lifetime or permissions. The **application core** composes features and enforces shared workspace and platform rules.

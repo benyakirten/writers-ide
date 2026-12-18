@@ -12,14 +12,15 @@ const COUNTER = /^(0|[1-9][0-9]{0,18})$/;
 type Tag = { owner: Owner; request: string; attempt: string; fence: string; generation: string };
 type Operation =
 	| { kind: 'read' }
-	| { kind: 'cancel'; tag: Tag }
+	| { kind: 'cancel' | 'accept'; tag: Tag }
+	| { kind: 'hostComplete'; tag: Tag; success: boolean }
 	| { kind: 'fenced'; tag: Tag; generation: string }
 	| { kind: 'resumeReady'; tag: Tag; generation: string };
 type State = {
 	generation: string;
 	fenced: boolean;
 	starts: boolean;
-	close: { tag: Tag; cancelled: boolean } | null;
+	close: { tag: Tag; cancelled: boolean; host: 'pending' | 'complete' | 'failed' | null } | null;
 	release: Tag | null;
 };
 export type CloseVerificationPhase =
@@ -29,6 +30,7 @@ export type CloseVerificationPhase =
 	| 'cancelling'
 	| 'confirming-discard'
 	| 'fenced-awaiting'
+	| 'host-complete'
 	| 'unavailable';
 
 function counter(value: unknown): string {
@@ -72,7 +74,12 @@ function sameTag(a: Tag | null, b: Tag): boolean {
 	);
 }
 
-function readState(raw: unknown, owner: Owner, allowFenced: boolean): State {
+function readState(
+	raw: unknown,
+	owner: Owner,
+	allowFenced: boolean,
+	allowAccepted: boolean,
+): State {
 	if (typeof raw !== 'string' || raw.length > 4096) {
 		throw new Error(UNAVAILABLE);
 	}
@@ -116,21 +123,49 @@ function readState(raw: unknown, owner: Owner, allowFenced: boolean): State {
 		]);
 		const awaiting = status.outcome === 'awaiting' && status.phase === 'awaiting-document-decision';
 		const cancelled = status.outcome === 'cancelled' && status.phase === 'open';
+		const current = tag(status.tag, owner);
+		let host: NonNullable<State['close']>['host'] = null;
+		if (allowAccepted && status.outcome === 'accepted') {
+			if (
+				status.phase === 'closing' &&
+				status.host === 'pending' &&
+				status.drain === 'not-requested' &&
+				status.failure === null
+			) {
+				host = 'pending';
+			} else if (
+				status.phase === 'finalizing' &&
+				status.host === 'complete' &&
+				status.drain === 'pending' &&
+				status.failure === null
+			) {
+				host = 'complete';
+			} else if (
+				status.phase === 'cleanup-failed' &&
+				status.host === 'failed' &&
+				status.drain === 'not-requested' &&
+				status.failure === 'host-cleanup'
+			) {
+				host = 'failed';
+			}
+		}
 		if (
-			(!awaiting && !cancelled) ||
 			status.destroyed !== false ||
-			status.failure !== null ||
-			status.acceptedGeneration !== null ||
-			status.attempt !== null ||
 			status.quit !== false ||
 			status.reopen !== false ||
-			status.host !== 'not-requested' ||
-			status.drain !== 'not-requested' ||
-			status.unfinishedTermination !== false
+			status.unfinishedTermination !== false ||
+			(host !== null
+				? status.acceptedGeneration !== current.generation || status.attempt !== current.attempt
+				: (!awaiting && !cancelled) ||
+					status.failure !== null ||
+					status.acceptedGeneration !== null ||
+					status.attempt !== null ||
+					status.host !== 'not-requested' ||
+					status.drain !== 'not-requested')
 		) {
 			throw new Error(UNAVAILABLE);
 		}
-		close = { tag: tag(status.tag, owner), cancelled };
+		close = { tag: current, cancelled, host };
 	}
 	const release = row.release === null ? null : tag(row.release, owner);
 	return {
@@ -147,6 +182,7 @@ type Options = {
 	invoke: (raw: string) => Promise<unknown>;
 	prepare: () => EnablementClosePreparation;
 	discardFence?: WorkspaceDiscardFence;
+	releaseAccepted?: () => Promise<void>;
 	publish: (phase: CloseVerificationPhase) => void;
 	signal: AbortSignal;
 	wait: () => Promise<void>;
@@ -170,7 +206,12 @@ export function startCloseVerification(options: Options) {
 		const raw = JSON.stringify({ version: 1, owner: options.owner, operation });
 		const result = await options.invoke(raw);
 		options.signal.throwIfAborted();
-		return readState(result, options.owner, capture !== null);
+		return readState(
+			result,
+			options.owner,
+			capture !== null,
+			capture !== null && !!options.releaseAccepted,
+		);
 	}
 
 	async function mutate(operation: Exclude<Operation, { kind: 'read' }>): Promise<State> {
@@ -237,6 +278,7 @@ export function startCloseVerification(options: Options) {
 			state.generation !== current.generation ||
 			!state.close ||
 			state.close.cancelled ||
+			state.close.host !== null ||
 			!sameTag(state.close.tag, current)
 		) {
 			throw new Error(UNAVAILABLE);
@@ -247,22 +289,62 @@ export function startCloseVerification(options: Options) {
 		tag: Tag,
 		captured: Promise<WorkspaceDiscardCapture>,
 	): Promise<void> {
+		let captureSucceeded = false;
 		try {
 			await captured;
+			captureSucceeded = true;
 			// This slice binds the local capture to the existing native close generation.
 			const reply = await call({ kind: 'fenced', tag, generation: tag.generation });
 			requireFenced(reply, tag);
 		} catch {
 			options.signal.throwIfAborted();
-			options.publish('unavailable');
-			// A read can recover evidence, but never turns a refused or lost reply into success.
+			const release = options.releaseAccepted;
+			if (!captureSucceeded || !release) {
+				options.publish('unavailable');
+			}
+			// Only accepted-close verification can proceed from a recovered exact fence.
 			const retained = await call({ kind: 'read' });
 			requireFenced(retained, tag);
+			if (captureSucceeded && release) {
+				await acceptAndRelease(tag, release);
+			}
 			return;
 		}
 		const retained = await call({ kind: 'read' });
 		requireFenced(retained, tag);
-		options.publish('fenced-awaiting');
+		if (!options.releaseAccepted) {
+			options.publish('fenced-awaiting');
+			return;
+		}
+		await acceptAndRelease(tag, options.releaseAccepted);
+	}
+
+	function requireAccepted(state: State, tag: Tag, host: 'pending' | 'complete' | 'failed') {
+		if (
+			!state.fenced ||
+			state.starts ||
+			state.release !== null ||
+			state.generation !== tag.generation ||
+			state.close?.host !== host ||
+			!sameTag(state.close.tag, tag)
+		) {
+			throw new Error(UNAVAILABLE);
+		}
+	}
+
+	async function acceptAndRelease(tag: Tag, release: () => Promise<void>): Promise<void> {
+		const accepted = await mutate({ kind: 'accept', tag });
+		requireAccepted(accepted, tag, 'pending');
+		let success = false;
+		try {
+			await release();
+			success = true;
+		} catch {
+			// Report the settled failure without reopening the cutoff or trying release again.
+		}
+		const completed = await mutate({ kind: 'hostComplete', tag, success });
+		requireAccepted(completed, tag, success ? 'complete' : 'failed');
+		options.publish(success ? 'host-complete' : 'unavailable');
 	}
 
 	async function observe(): Promise<void> {

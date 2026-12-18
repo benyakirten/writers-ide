@@ -47,7 +47,11 @@ function state(
 	});
 }
 
-function fixture(replies: (string | Error)[], discardFence?: WorkspaceDiscardFence) {
+function fixture(
+	replies: (string | Error)[],
+	discardFence?: WorkspaceDiscardFence,
+	releaseAccepted?: () => Promise<void>,
+) {
 	const lifetime = new AbortController();
 	const operations: unknown[] = [];
 	const settled = Promise.withResolvers<void>();
@@ -60,6 +64,7 @@ function fixture(replies: (string | Error)[], discardFence?: WorkspaceDiscardFen
 		signal: lifetime.signal,
 		prepare,
 		discardFence,
+		releaseAccepted,
 		publish,
 		invoke: async (raw) => {
 			operations.push(JSON.parse(raw).operation);
@@ -87,7 +92,7 @@ function fixture(replies: (string | Error)[], discardFence?: WorkspaceDiscardFen
 	};
 }
 
-function discardFixture(replies: (string | Error)[]) {
+function discardFixture(replies: (string | Error)[], releaseAccepted?: () => Promise<void>) {
 	const captured =
 		Promise.withResolvers<Awaited<ReturnType<WorkspaceDiscardFence['confirmDiscard']>>>();
 	let confirmed = false;
@@ -101,7 +106,11 @@ function discardFixture(replies: (string | Error)[]) {
 		}),
 	};
 	return {
-		...fixture([state('awaiting'), state('awaiting'), state('awaiting'), ...replies], fence),
+		...fixture(
+			[state('awaiting'), state('awaiting'), state('awaiting'), ...replies],
+			fence,
+			releaseAccepted,
+		),
 		fence,
 		captured,
 	};
@@ -163,6 +172,82 @@ describe('verification-only Discard', () => {
 		expect(f.handle.resume).not.toHaveBeenCalled();
 		f.lifetime.abort();
 	});
+
+	function accepted(host: 'pending' | 'complete' | 'failed') {
+		const frame = JSON.parse(fenced);
+		Object.assign(frame.body.state.close, {
+			outcome: 'accepted',
+			phase: { pending: 'closing', complete: 'finalizing', failed: 'cleanup-failed' }[host],
+			acceptedGeneration: tag.generation,
+			attempt: tag.attempt,
+			host,
+			drain: host === 'complete' ? 'pending' : 'not-requested',
+			failure: host === 'failed' ? 'host-cleanup' : null,
+		});
+		return JSON.stringify(frame);
+	}
+
+	it.each([true, false])(
+		'recovers by read and reports the actual retained release result (%s)',
+		async (success) => {
+			const released = Promise.withResolvers<void>();
+			const release = vi.fn(() => released.promise);
+			const f = discardFixture(
+				[
+					new Error('lost fenced reply'),
+					fenced,
+					new Error('lost accept'),
+					accepted('pending'),
+					new Error('lost completion'),
+					accepted(success ? 'complete' : 'failed'),
+				],
+				release,
+			);
+			await ready(f);
+			f.captured.resolve({ views: [], buffers: [] });
+			await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+			const throughAccept = [request, { kind: 'read' }, { kind: 'accept', tag }, { kind: 'read' }];
+			expect(f.operations.slice(3)).toEqual(throughAccept);
+			f.cancel();
+			f.confirmDiscard();
+			if (success) {
+				released.resolve();
+			} else {
+				released.reject(new Error('physical removal failed'));
+			}
+			await vi.waitFor(() =>
+				expect(f.publish).toHaveBeenLastCalledWith(success ? 'host-complete' : 'unavailable'),
+			);
+			expect(f.operations.slice(3)).toEqual([
+				...throughAccept,
+				{ kind: 'hostComplete', tag, success },
+				{ kind: 'read' },
+			]);
+			expect(release).toHaveBeenCalledTimes(1);
+			expect(f.handle.resume).not.toHaveBeenCalled();
+			f.lifetime.abort();
+		},
+	);
+
+	it.each([fenced, accepted('pending').replaceAll(tag.fence, 'f'.repeat(32))])(
+		'does not release without exact retained acceptance',
+		async (read) => {
+			const release = vi.fn();
+			const f = discardFixture([fenced, fenced, new Error('ambiguous accept'), read], release);
+			await ready(f);
+			f.captured.resolve({ views: [], buffers: [] });
+			await vi.waitFor(() => expect(f.publish).toHaveBeenLastCalledWith('unavailable'));
+			expect(f.operations.slice(3)).toEqual([
+				request,
+				{ kind: 'read' },
+				{ kind: 'accept', tag },
+				{ kind: 'read' },
+			]);
+			expect(release).not.toHaveBeenCalled();
+			expect(f.handle.resume).not.toHaveBeenCalled();
+			f.lifetime.abort();
+		},
+	);
 
 	it('still permits the existing Cancel release before local confirmation', async () => {
 		const confirmDiscard = vi.fn();

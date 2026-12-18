@@ -228,7 +228,17 @@ impl Gate {
             {
                 Ok(request)
             }
-            WorkspaceOperation::Fenced { .. } if verification == CloseVerification::Discard => {
+            WorkspaceOperation::Fenced { .. }
+                if matches!(
+                    verification,
+                    CloseVerification::Discard | CloseVerification::Accepted
+                ) =>
+            {
+                Ok(request)
+            }
+            WorkspaceOperation::Accept { .. } | WorkspaceOperation::HostComplete { .. }
+                if verification == CloseVerification::Accepted =>
+            {
                 Ok(request)
             }
             _ => Err(ProtocolError::InvalidInput),
@@ -241,6 +251,7 @@ pub(crate) enum CloseVerification {
     Off,
     Cancel,
     Discard,
+    Accepted,
 }
 
 #[cfg(test)]

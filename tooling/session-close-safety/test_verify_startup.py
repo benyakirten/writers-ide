@@ -180,6 +180,41 @@ class SupervisorTests(unittest.TestCase):
             ):
                 runner.observe(self.process, self.logs, {}, 1, expected=expected)
 
+    def test_accepted_close_requires_original_unmapped_window_during_quiet_period(self):
+        expected = runner.close_x11.ACCEPTED_EXPECTED
+        startup = records(*runner.EXPECTED)
+        before = (b"retained", b"read-1-ms:40", b"read-2-ms:142")
+        pending = before + expected[3:]
+        for remaps in (False, True):
+            self.logs[1].write_bytes(startup)
+            outcome = {}
+
+            def request(pid, *, expected_window):
+                self.assertEqual(pid, 1234)
+                stage = before if expected_window is None else pending
+                self.assertIn(expected_window, (None, 123))
+                trace = b"".join(runner.close_x11.PREFIX + item + b"\n" for item in stage)
+                self.logs[1].write_bytes(startup + trace)
+                return 123
+
+            hidden_checks = [None, ValueError("workspace remapped") if remaps else None]
+            with (
+                self.subTest(remaps=remaps),
+                patch.object(runner.close_x11, "request_close", side_effect=request),
+                patch.object(runner.close_x11, "require_hidden", side_effect=hidden_checks) as hidden,
+                patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 0, 1, 1]),
+                patch.object(runner.time, "sleep"),
+                patch.object(runner.os, "waitid", return_value=None, create=True),
+            ):
+                if remaps:
+                    with self.assertRaisesRegex(ValueError, "remapped"):
+                        runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+                else:
+                    runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+                    self.assertTrue(outcome["originalX11WindowUnmapped"])
+                self.assertEqual(hidden.call_count, 2)
+                hidden.assert_called_with(1234, 123)
+
     def test_deadline_without_completion(self):
         with (
             patch.object(runner.time, "monotonic", side_effect=[0, 2]),

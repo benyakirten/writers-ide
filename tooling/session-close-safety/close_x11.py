@@ -11,6 +11,7 @@ EXPECTED = (
     b"resume-ready",
     b"same-editor-after-cancel",
 )
+ACCEPTED_EXPECTED = EXPECTED[:4] + (b"accepted-hidden", b"host-complete-drain-pending")
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
 
@@ -35,7 +36,7 @@ def evidence(raw, *, final=False, expected=EXPECTED):
     return tuple(stages), bounds
 
 
-def request_close(pid):
+def request_close(pid, *, expected_window=None):
     # Send the window-manager protocol, not XDestroyWindow or Tauri close().
     from Xlib import X, Xatom, display, error, protocol
 
@@ -60,6 +61,8 @@ def request_close(pid):
         if len(candidates) != 1:
             raise ValueError("expected one mapped app window with WM_DELETE_WINDOW")
         window = candidates[0]
+        if expected_window is not None and window.id != expected_window:
+            raise ValueError("X11 workspace changed between Close requests")
         message = protocol.event.ClientMessage(
             window=window,
             client_type=protocols,
@@ -67,7 +70,23 @@ def request_close(pid):
         )
         window.send_event(message, event_mask=0, propagate=False)
         connection.sync()
+        return window.id
     except error.XError as exc:
         raise ValueError("X11 close request failed") from exc
+    finally:
+        connection.close()
+
+
+def require_hidden(pid, window_id):
+    from Xlib import X, Xatom, display, error
+
+    connection = display.Display()
+    try:
+        window = connection.create_resource_object("window", window_id)
+        prop = window.get_full_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL)
+        if prop is None or list(prop.value) != [pid] or window.get_attributes().map_state != X.IsUnmapped:
+            raise ValueError("expected original app X11 window to remain present and unmapped")
+    except error.XError as exc:
+        raise ValueError("original X11 workspace no longer observable") from exc
     finally:
         connection.close()

@@ -41,7 +41,9 @@
 			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
 			document.documentElement.setAttribute('data-managed-startup-client', '');
 			const owner = await requireManagedWorkspace(window, startup.signal);
-			const verifyDiscard = Reflect.get(window, '__writersIdeVerifyDiscard') === true;
+			const verifyAccepted = Reflect.get(window, '__writersIdeVerifyAcceptedClose') === true;
+			const verifyDiscard =
+				verifyAccepted || Reflect.get(window, '__writersIdeVerifyDiscard') === true;
 			const verify = verifyDiscard || Reflect.get(window, '__writersIdeVerifyCloseCancel') === true;
 			if (verifyDiscard) {
 				const workspace = await import('$lib/editor/state/workspace-discard-fence.svelte');
@@ -57,6 +59,7 @@
 					invoke: (raw) => ipc.invoke('session_close_workspace', { raw }),
 					prepare: () => acquired.session.prepareClose(),
 					discardFence,
+					releaseAccepted: verifyAccepted ? () => acquired.release() : undefined,
 					publish: (phase) => {
 						closePhase = phase;
 					},
@@ -152,7 +155,9 @@
 										? 'Verifying the discard cutoff…'
 										: closePhase === 'fenced-awaiting'
 											? 'Discard cutoff verified. The workspace remains open and frozen.'
-											: 'Close verification unavailable.'}
+											: closePhase === 'host-complete'
+												? 'Host cleanup verified. Native drain has not run.'
+												: 'Close verification unavailable.'}
 					</p>
 					{#if closePhase === 'preparing' || closePhase === 'ready'}
 						<button type="button" onclick={cancelClose}>Cancel close</button>

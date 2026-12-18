@@ -129,6 +129,11 @@ fn busy_retains_nothing_and_gate_accepts_one_proof() {
             cancel_allowed || kind == "fenced",
             "{kind}"
         );
+        assert!(
+            gate.workspace_request(raw.as_bytes(), CloseVerification::Accepted)
+                .is_ok(),
+            "{kind}"
+        );
         assert_eq!(
             gate.workspace_request(raw.as_bytes(), CloseVerification::Off)
                 .unwrap_err(),

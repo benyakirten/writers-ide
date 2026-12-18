@@ -20,10 +20,13 @@ use webkit2gtk::{
 
 use crate::{
     plugin_management::{
-        lifecycle::{CloseOutcome, CloseTag, Effect as ModelEffect, Owner, Platform},
+        lifecycle::{
+            Barrier, CloseOutcome, CloseTag, Completion as ModelCompletion, Effect as ModelEffect,
+            Failure, Owner, Platform,
+        },
         session_close::{
             codec::{encode_reply, Reply as WorkspaceReply, WorkspaceOperation},
-            core::{Core, NativeAction, NativeBinding},
+            core::{Core, Effect, NativeAction, NativeBinding},
         },
         session_startup::{CloseVerification, Code, Delivery, Reply},
         CleanupAttemptId, Clock, CloseRequestId, Counter, DocumentId, FenceId, ServiceId,
@@ -112,6 +115,7 @@ struct Startup {
     close_verification: CloseVerification,
     close_observed: Option<(Instant, u8)>,
     close_repeated: bool,
+    hidden_close: Option<CloseTag>,
     deadline: Instant,
 }
 
@@ -727,7 +731,7 @@ fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
 #[tauri::command]
 async fn session_close_workspace(caller: Webview, raw: String) -> Result<String, &'static str> {
     with_caller(caller, raw, |app, view, window, raw| {
-        let (encoded, show) = {
+        let (encoded, show, hide) = {
             let mut state = locked(app);
             if !state.shown && Instant::now() >= state.deadline {
                 state.revoke();
@@ -746,15 +750,32 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             let show = matches!(request.operation, WorkspaceOperation::Read) && !state.shown;
             let read = matches!(request.operation, WorkspaceOperation::Read);
             let resume = matches!(request.operation, WorkspaceOperation::ResumeReady { .. });
+            let accept = matches!(request.operation, WorkspaceOperation::Accept { .. });
+            let host = match &request.operation {
+                WorkspaceOperation::HostComplete { tag, success } => {
+                    if state.hidden_close.as_ref() != Some(tag) {
+                        return Err("workspace hide not confirmed");
+                    }
+                    Some((tag.clone(), *success))
+                }
+                _ => None,
+            };
             let binding = state.binding.clone();
             let (reply, effects) = state
                 .core
                 .workspace(&binding, binding.document(), request)
                 .map_err(|_| "workspace startup attachment refused")?;
-            if !close_effects(&mut state.core, effects) {
+            let hide = if accept {
+                accepted_hide(&mut state.core, effects)?
+            } else if let Some((tag, success)) = host {
+                report_host_barrier(&state.core, &tag, success, effects)?;
+                None
+            } else if !close_effects(&mut state.core, effects) {
                 state.revoke();
                 return Err("unexpected workspace startup effect");
-            }
+            } else {
+                None
+            };
             if let Some((started, reads)) = state.close_observed.as_mut().filter(|_| read) {
                 if *reads < 2 {
                     *reads += 1;
@@ -776,8 +797,25 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             if show && state.verify_revoked_binding {
                 state.original_read = Some(raw.to_owned());
             }
-            (encoded, show)
+            (encoded, show, hide)
         };
+        if let Some(tag) = hide {
+            let success = window.hide().is_ok() && matches!(window.is_visible(), Ok(false));
+            let mut state = locked(app);
+            // Deliberately do not execute status or fallback effects on hide failure.
+            let effects = state
+                .core
+                .complete(ModelCompletion::Hidden {
+                    tag: tag.clone(),
+                    success,
+                })
+                .map_err(|_| "workspace hide completion refused")?;
+            if !success || !effects.is_empty() || state.evidence.failed() {
+                return Err("workspace hide not confirmed");
+            }
+            state.hidden_close = Some(tag);
+            eprintln!("session-close-verification:v1:accepted-hidden");
+        }
         if show {
             if window.show().is_err() {
                 revoke(app);
@@ -795,6 +833,66 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
         Ok(encoded)
     })
     .await
+}
+
+// Consume only the current model authorization for this exact authenticated window.
+// The matching CleanupHost effect is delivered through the retained IPC projection.
+fn accepted_hide(
+    core: &mut Core<Monotonic>,
+    effects: Vec<Effect>,
+) -> Result<Option<CloseTag>, &'static str> {
+    let mut effects = effects.into_iter();
+    let Some(hide) = effects.next() else {
+        return Ok(None);
+    };
+    let Some(cleanup) = effects.next() else {
+        return Err("missing workspace host effect");
+    };
+    let Ok(NativeAction::Lifecycle(ModelEffect::Hide { tag })) = core.dispatch(hide) else {
+        return Err("unexpected workspace hide effect");
+    };
+    if effects.next().is_some()
+        || !matches!(core.dispatch(cleanup), Ok(NativeAction::Lifecycle(ModelEffect::CleanupHost { tag: host })) if host == tag)
+    {
+        return Err("unexpected workspace host effect");
+    }
+    Ok(Some(tag))
+}
+
+fn report_host_barrier(
+    core: &Core<Monotonic>,
+    tag: &CloseTag,
+    success: bool,
+    effects: Vec<Effect>,
+) -> Result<(), &'static str> {
+    let snapshot = core.state();
+    let close = snapshot
+        .close
+        .filter(|close| {
+            &close.tag == tag && close.outcome == CloseOutcome::Accepted && !close.destroyed
+        })
+        .ok_or("missing exact accepted close")?;
+    if !success
+        && close.host == Barrier::Failed
+        && close.drain == Barrier::NotRequested
+        && close.failure == Some(Failure::HostCleanup)
+    {
+        // Keep the failed barrier in Core. Do not dispatch the status effect.
+        eprintln!("session-close-verification:v1:host-cleanup-failed");
+        return Ok(());
+    }
+    if !success
+        || close.host != Barrier::Complete
+        || close.drain != Barrier::Pending
+        || close.failure.is_some()
+        || snapshot.native_finalization_pending
+        || effects.len() != 1
+    {
+        return Err("unexpected workspace host barrier");
+    }
+    // Drain is pending in the model. The effect is intentionally never dispatched.
+    eprintln!("session-close-verification:v1:host-complete-drain-pending");
+    Ok(())
 }
 
 // These effects are represented by the retained reply and workspace reads.
@@ -853,7 +951,7 @@ fn retain_close(state: &mut Startup, started: Instant) -> Result<bool, ()> {
     Ok(false)
 }
 
-fn verify_close_decision(app: tauri::AppHandle, discard: bool) {
+fn verify_close_decision(app: tauri::AppHandle, discard: bool, accepted: bool) {
     let view = {
         let state = locked(&app);
         if state.evidence.failed() {
@@ -865,7 +963,7 @@ fn verify_close_decision(app: tauri::AppHandle, discard: bool) {
         revoke(&app);
         return;
     };
-    let script = if discard {
+    let script = if discard || accepted {
         include_str!("../../tooling/session-close-safety/verify-discard.js")
     } else {
         include_str!("../../tooling/session-close-safety/verify-close-cancel.js")
@@ -880,7 +978,11 @@ fn verify_close_decision(app: tauri::AppHandle, discard: bool) {
             let mut state = locked(&app);
             let snapshot = state.core.state();
             let observed = result.is_ok() && !state.evidence.failed();
-            if discard {
+            if accepted {
+                if !observed {
+                    eprintln!("session-close-verification:v1:discard-check-failed");
+                }
+            } else if discard {
                 if observed
                     && snapshot.fenced
                     && !snapshot.managed_starts_allowed
@@ -939,7 +1041,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && std::env::var_os("WRITERS_IDE_VERIFY_DISCARD").as_deref() == Some("1".as_ref());
     let auto_discard = discard
         && std::env::var_os("WRITERS_IDE_VERIFY_DISCARD_AUTOMATE").as_deref() == Some("1".as_ref());
-    let close_verification = if discard {
+    let accepted = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_ACCEPTED_CLOSE").as_deref() == Some("1".as_ref());
+    let auto_accepted = accepted
+        && std::env::var_os("WRITERS_IDE_VERIFY_ACCEPTED_CLOSE_AUTOMATE").as_deref()
+            == Some("1".as_ref());
+    let close_verification = if accepted {
+        CloseVerification::Accepted
+    } else if discard {
         CloseVerification::Discard
     } else if close_cancel {
         CloseVerification::Cancel
@@ -964,6 +1076,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         close_verification,
         close_observed: None,
         close_repeated: false,
+        hidden_close: None,
         deadline,
     }));
     let timeout = app.handle().clone();
@@ -997,6 +1110,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
             CloseVerification::Discard => {
                 "Object.defineProperty(globalThis, '__writersIdeVerifyDiscard', { value: true });"
+            }
+            CloseVerification::Accepted => {
+                "Object.defineProperty(globalThis, '__writersIdeVerifyAcceptedClose', { value: true });"
             }
             CloseVerification::Off => "",
         })
@@ -1062,9 +1178,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         false
                     })
                 };
-                if repeated && (auto_cancel || auto_discard) {
+                if repeated && (auto_cancel || auto_discard || auto_accepted) {
                     let app = handle.clone();
-                    glib::idle_add_local_once(move || verify_close_decision(app, discard));
+                    glib::idle_add_local_once(move || {
+                        verify_close_decision(app, discard, accepted)
+                    });
                 }
             }
         });

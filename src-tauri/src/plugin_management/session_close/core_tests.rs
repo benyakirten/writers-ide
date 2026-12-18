@@ -258,6 +258,40 @@ fn fenced_sync_is_exact_and_read_recovers_lost_acceptance_without_replaying_effe
 }
 
 #[test]
+fn host_success_without_drain_execution_retains_pending_close() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    assert!(driver
+        .core
+        .complete(ModelCompletion::Hidden {
+            tag: tag.clone(),
+            success: true
+        })
+        .unwrap()
+        .is_empty());
+    let (reply, effects) = driver
+        .workspace(WorkspaceOperation::HostComplete {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    drop(effects);
+    let (read, effects) = driver.workspace(WorkspaceOperation::Read).unwrap();
+    assert_eq!(read, reply);
+    assert!(effects.is_empty());
+    let state = driver.core.state();
+    assert!(state.fenced);
+    assert!(!state.managed_starts_allowed);
+    assert!(!state.native_finalization_pending);
+    let close = state.close.unwrap();
+    assert_eq!(close.tag, tag);
+    assert_eq!(close.host, Barrier::Complete);
+    assert_eq!(close.drain, Barrier::Pending);
+    assert!(!close.destroyed);
+}
+
+#[test]
 fn resume_requires_exact_cancel_release_and_current_observation() {
     let mut driver = Driver::new(Platform::MacOs);
     let tag = driver.start();
