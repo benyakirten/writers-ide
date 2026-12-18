@@ -22,7 +22,7 @@ use crate::{
     plugin_management::{
         lifecycle::{Owner, Platform},
         session_close::{
-            codec::{encode_reply, WorkspaceOperation},
+            codec::{encode_reply, Reply as WorkspaceReply, WorkspaceOperation},
             core::{Core, NativeBinding},
         },
         session_startup::{Code, Delivery, Reply},
@@ -47,6 +47,7 @@ impl Clock for Monotonic {
 
 struct Startup {
     evidence: Evidence,
+    verify: bool,
     view: Option<glib::SendWeakRef<WebView>>,
     core: Core<Monotonic>,
     binding: NativeBinding,
@@ -63,8 +64,21 @@ fn locked(app: &tauri::AppHandle) -> MutexGuard<'_, Startup> {
         .expect("startup serialization")
 }
 
+impl Startup {
+    fn report(&self, stage: &str) {
+        if self.verify {
+            eprintln!("session-startup-verification:v1:{stage}");
+        }
+    }
+
+    fn revoke(&mut self) {
+        self.report("failed");
+        self.evidence.revoke();
+    }
+}
+
 fn revoke(app: &tauri::AppHandle) {
-    locked(app).evidence.revoke();
+    locked(app).revoke();
 }
 
 fn remove_constructor_policy_handler(view: &WebView) -> bool {
@@ -128,7 +142,7 @@ fn decide(app: &tauri::AppHandle, decision: &PolicyDecision, kind: PolicyDecisio
     let allowed = {
         let mut state = locked(app);
         let now = Instant::now();
-        match kind {
+        let accepted = match kind {
             PolicyDecisionType::NavigationAction => {
                 state
                     .evidence
@@ -140,7 +154,11 @@ fn decide(app: &tauri::AppHandle, decision: &PolicyDecision, kind: PolicyDecisio
                     .record(Step::MainResource, exact_main_resource(decision), now)
             }
             _ => state.evidence.revoke(),
+        };
+        if !accepted {
+            state.report("failed");
         }
+        accepted
     };
     if allowed {
         decision.use_();
@@ -154,12 +172,17 @@ fn observe_load(app: &tauri::AppHandle, view: &WebView, event: LoadEvent) {
     let exact = view.uri().as_deref() == Some(WORKSPACE_URL);
     let now = Instant::now();
     let mut state = locked(app);
-    match event {
+    let accepted = match event {
         LoadEvent::Started => state.evidence.start(now),
         LoadEvent::Committed => state.evidence.record(Step::Committed, exact, now),
         LoadEvent::Finished => state.evidence.record(Step::Finished, exact, now),
         _ => state.evidence.revoke(),
     };
+    if !accepted {
+        state.report("failed");
+    } else if event == LoadEvent::Finished {
+        state.report("native-load-ready");
+    }
 }
 
 fn install_and_request(app: tauri::AppHandle, view: WebView) {
@@ -246,6 +269,9 @@ async fn with_caller(
             } else {
                 operation(&app, &view, &window, &raw)
             };
+            if result.is_err() {
+                locked(&app).report("failed");
+            }
             let _ = send.send(result);
         })
         .map_err(|_| "startup caller dispatch failed")?;
@@ -265,6 +291,11 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
             } else {
                 None
             };
+            match reply {
+                Reply::Ready => state.report("matching-ack"),
+                Reply::Refused { code } if code != Code::Busy => state.report("failed"),
+                _ => {}
+            }
             (reply, delivery)
         };
         if let Some(delivery) = delivery {
@@ -278,13 +309,46 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
     .await
 }
 
+fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
+    // Observe only the editable view, not the workspace shell or its empty host.
+    let script = r#"
+        const deadline = performance.now() + 10000;
+        while (performance.now() < deadline) {
+            if (document.querySelector('.editor-host > .ProseMirror[contenteditable="true"]')) {
+                return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error('Editor mount not observed');
+    "#;
+    let observed = view.downgrade();
+    view.call_async_javascript_function(
+        script,
+        None,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let state = locked(&app);
+            let exact = observed
+                .upgrade()
+                .is_some_and(|view| view.uri().as_deref() == Some(WORKSPACE_URL));
+            if result.is_ok() && exact && !state.evidence.failed() {
+                state.report("editor-mounted");
+            } else {
+                state.report("failed");
+            }
+        },
+    );
+}
+
 #[tauri::command]
 async fn session_close_workspace(caller: Webview, raw: String) -> Result<String, &'static str> {
-    with_caller(caller, raw, |app, _, window, raw| {
+    with_caller(caller, raw, |app, view, window, raw| {
         let (encoded, show) = {
             let mut state = locked(app);
             if !state.shown && Instant::now() >= state.deadline {
-                state.evidence.revoke();
+                state.revoke();
                 return Err("workspace startup deadline expired");
             }
             let request = state
@@ -299,12 +363,15 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 .workspace(&binding, binding.document(), request)
                 .map_err(|_| "workspace startup attachment refused")?;
             if !effects.is_empty() {
-                state.evidence.revoke();
+                state.revoke();
                 return Err("unexpected workspace startup effect");
             }
             let encoded = encode_reply(&reply).map_err(|_| "invalid workspace startup reply")?;
             let encoded =
                 String::from_utf8(encoded).map_err(|_| "invalid workspace startup reply")?;
+            if matches!(reply, WorkspaceReply::Attached(_)) {
+                state.report("attached");
+            }
             (encoded, show)
         };
         if show {
@@ -312,7 +379,14 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 revoke(app);
                 return Err("workspace startup show failed");
             }
-            locked(app).shown = true;
+            let verify = {
+                let mut state = locked(app);
+                state.shown = true;
+                state.verify
+            };
+            if verify {
+                observe_editor_mount(app.clone(), view);
+            }
         }
         Ok(encoded)
     })
@@ -336,6 +410,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let deadline = now + STARTUP_TIMEOUT;
     app.manage(Mutex::new(Startup {
         evidence: Evidence::new(deadline),
+        verify: std::env::var_os("WRITERS_IDE_VERIFY_STARTUP").as_deref() == Some("1".as_ref()),
         view: None,
         core,
         binding,
@@ -346,7 +421,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     glib::timeout_add_local_once(STARTUP_TIMEOUT, move || {
         let mut state = locked(&timeout);
         if !state.shown {
-            state.evidence.revoke();
+            state.revoke();
             eprintln!("session-close-safety: managed workspace did not reach startup readiness");
         }
     });

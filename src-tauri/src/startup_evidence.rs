@@ -49,6 +49,10 @@ impl Evidence {
         false
     }
 
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
     pub(super) fn requested(&self) -> bool {
         self.next > 2
     }
@@ -62,7 +66,7 @@ impl Evidence {
     }
 
     pub(super) fn record(&mut self, step: Step, exact: bool, now: Instant) -> bool {
-        if self.failed
+        if self.failed()
             || !exact
             || now >= self.deadline
             || ORDER.get(self.next) != Some(&step)

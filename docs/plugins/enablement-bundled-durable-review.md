@@ -478,7 +478,7 @@ This slice wires startup only. It does not intercept Close or wire Discard, stat
 
 When the workflow is available in GitHub Actions, select [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml), choose **Run workflow**, and select the branch to verify. It runs only by manual dispatch. The Ubuntu 24.04 job builds the opt-in configuration first and then the ordinary configuration. Both builds link a Linux executable with embedded frontend assets. The job checks that the opt-in frontend contains the exact bootstrap stamp and that the ordinary frontend has no bootstrap stamp. See the job log for the results.
 
-The job does not create installers or launch the app. A passing run provides build evidence only. Packaged runtime verification of actual callers and permissions, navigation policy denial, and document continuity remains separate.
+By default the job does not create installers or launch the app. A default pass provides build evidence only. Select `verify_startup` to run the opt-in executable in an isolated Ubuntu Xvfb and D-Bus session. The runner requires native load readiness, a matching challenge acknowledgement, attachment, and an observed editable ProseMirror view, in that order. The job retains the verdict and logs. It terminates the test process group externally, so this is not a graceful-shutdown check. Permission refusals and document replacement still need separate integrated checks.
 
 #### Internal startup protocol and receiver
 

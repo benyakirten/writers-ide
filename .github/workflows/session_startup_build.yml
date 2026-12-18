@@ -2,6 +2,11 @@ name: Linux Session Startup Build
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_startup:
+        description: Verify opt-in startup under Xvfb and D-Bus before the ordinary build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,18 +47,64 @@ jobs:
           apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: Install isolated desktop dependencies
+        if: inputs.verify_startup
+        shell: bash
+        run: |
+          sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" \
+            -o 'Dir::Etc::sourceparts=-' install -y xvfb xauth dbus-daemon
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
       - name: Fetch native dependencies
         run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Build Linux opt-in executable with embedded frontend
+        id: opt-in-build
         shell: bash
         run: |
           pnpm tauri build --config src-tauri/tauri.close-safety.conf.json --no-bundle --ci -- --locked
           test -s build-close-safety/index.html
           cmp tooling/session-close-safety/startup-bootstrap.html build-close-safety/startup-bootstrap.html
           readelf -h src-tauri/target/release/writers-ide
+      - name: Test startup evidence verifier
+        if: inputs.verify_startup
+        run: python3 -B -m unittest discover -s tooling/session-close-safety -v
+      - name: Verify packaged opt-in startup once
+        if: inputs.verify_startup
+        id: verify-startup
+        shell: bash
+        run: |
+          umask 077
+          artifacts="$RUNNER_TEMP/session-startup-evidence"
+          mkdir "$artifacts"
+          sha256sum src-tauri/target/release/writers-ide > "$artifacts/executable.sha256"
+          scratch=$(mktemp -d "$RUNNER_TEMP/session-startup.XXXXXXXX")
+          mkdir "$scratch"/{home,config,data,cache,state,runtime,tmp}
+          status=0
+          env -i PATH="$PATH" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" \
+            XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache" \
+            XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/runtime" \
+            TMPDIR="$scratch/tmp" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --kill-after=5s 45s xvfb-run -a -e "$artifacts/xvfb.log" dbus-run-session -- \
+            python3 -B tooling/session-close-safety/verify_startup.py \
+            src-tauri/target/release/writers-ide "$scratch" "$artifacts" \
+            > "$artifacts/session.log" 2>&1 || status=$?
+          if [[ ! -s "$artifacts/outcome.json" ]]; then
+            printf '{"passed":false,"sessionExitCode":%d,"error":"No verifier outcome"}\n' \
+              "$status" > "$artifacts/outcome.json"
+            if [[ "$status" == 0 ]]; then status=1; fi
+          fi
+          printf '%d\n' "$status" > "$artifacts/session-exit-code.txt"
+          cat "$artifacts/outcome.json"
+          exit "$status"
+      - name: Retain startup verification evidence
+        if: ${{ !cancelled() && (steps.verify-startup.outcome == 'success' || steps.verify-startup.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-session-startup-evidence
+          path: ${{ runner.temp }}/session-startup-evidence
+          if-no-files-found: error
       - name: Build ordinary Linux executable with embedded frontend
+        if: ${{ !cancelled() && steps.opt-in-build.outcome == 'success' }}
         shell: bash
         run: |
           rm src-tauri/target/release/writers-ide

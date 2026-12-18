@@ -1,0 +1,148 @@
+"""Verify one opt-in Linux startup. The caller provides an isolated desktop and scratch root."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NAMESPACE = b"session-startup-verification:"
+PREFIX = NAMESPACE + b"v1:"
+EXPECTED = (b"native-load-ready", b"matching-ack", b"attached", b"editor-mounted")
+LOG_LIMIT = 1024 * 1024
+interrupted = False
+
+
+def request_stop(_signum, _frame):
+    global interrupted
+    interrupted = True
+
+
+def evidence(stderr, *, final=False):
+    lines = stderr.split(b"\n")
+    tail = lines.pop()
+    if final and tail.startswith(NAMESPACE):
+        raise ValueError("unterminated startup evidence")
+    records = [line for line in lines if line.startswith(NAMESPACE)]
+    if any(not line.startswith(PREFIX) for line in records):
+        raise ValueError("unknown startup evidence version")
+    stages = tuple(line[len(PREFIX) :] for line in records)
+    if stages != EXPECTED[: len(stages)]:
+        raise ValueError("failed, unknown, duplicated or out-of-order startup evidence")
+    return stages
+
+
+def observe(process, logs, outcome, deadline):
+    while time.monotonic() < deadline:
+        if interrupted:
+            raise InterruptedError("startup verification interrupted")
+        for log in logs:
+            if log.stat().st_size > LOG_LIMIT:
+                raise ValueError("startup log limit exceeded")
+        with logs[1].open("rb") as stderr:
+            raw = stderr.read(LOG_LIMIT + 1)
+        if len(raw) > LOG_LIMIT:
+            raise ValueError("startup log limit exceeded")
+        stages = evidence(raw)
+        outcome["observed"] = [stage.decode("ascii") for stage in stages]
+        # Leave the leader unreaped until after signaling and checking its group.
+        exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if exited is not None:
+            raise ValueError("application exited before external termination")
+        if stages == EXPECTED:
+            return
+        time.sleep(0.05)
+    raise TimeoutError("startup evidence deadline expired")
+
+
+def group_has_live_members(group):
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            raw = stat.read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        state, _, pgrp, *_ = raw.rsplit(b")", 1)[1].split()
+        if int(pgrp) == group and state not in (b"Z", b"X", b"x"):
+            return True
+    return False
+
+
+def terminate(process, outcome):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return process.wait(timeout=1)
+    outcome["sentSigkill"] = True
+    deadline = time.monotonic() + 5
+    while group_has_live_members(process.pid):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("live process group members after SIGKILL")
+        time.sleep(0.05)
+    outcome["groupStopped"] = True
+    return process.wait(timeout=1)
+
+
+def verify(binary, scratch, artifacts, outcome):
+    logs = (artifacts / "stdout.log", artifacts / "stderr.log")
+    with logs[0].open("xb") as stdout, logs[1].open("xb") as stderr:
+        process = subprocess.Popen(
+            [binary],
+            cwd=scratch,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+            env={**os.environ, "WRITERS_IDE_VERIFY_STARTUP": "1"},
+        )
+        try:
+            observe(process, logs, outcome, time.monotonic() + 25)
+        finally:
+            outcome["applicationReturnCode"] = terminate(process, outcome)
+    for log in logs:
+        if log.stat().st_size > LOG_LIMIT:
+            raise ValueError("startup log limit exceeded")
+    if evidence(logs[1].read_bytes(), final=True) != EXPECTED:
+        raise ValueError("incomplete final startup evidence")
+    if interrupted:
+        raise InterruptedError("startup verification interrupted")
+    if (
+        not outcome["groupStopped"]
+        or outcome["applicationReturnCode"] != -signal.SIGKILL
+    ):
+        raise ValueError(
+            "expected externally terminated application and stopped process group"
+        )
+
+
+def main(binary, scratch, artifacts):
+    outcome = {
+        "passed": False,
+        "observed": [],
+        "sentSigkill": False,
+        "groupStopped": False,
+        "applicationReturnCode": None,
+        "termination": "external-sigkill-not-graceful",
+    }
+    try:
+        if (
+            sys.platform != "linux"
+            or not os.environ.get("DISPLAY")
+            or not os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+        ):
+            raise ValueError("verification requires Linux, X11 and a session bus")
+        verify(binary.resolve(strict=True), scratch, artifacts, outcome)
+        outcome["passed"] = True
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        outcome["error"] = str(error)
+    report = json.dumps(outcome, indent=2) + "\n"
+    (artifacts / "outcome.json").write_text(report, encoding="utf-8")
+    print(report, end="")
+    return 0 if outcome["passed"] else 1
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    sys.exit(main(*map(Path, sys.argv[1:])))
