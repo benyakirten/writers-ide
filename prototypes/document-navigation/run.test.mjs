@@ -687,3 +687,48 @@ test('the Windows child-frame failure from run 49210221748 remains a failure', (
 		assert.equal(zeroExit.result.status, 'invalid-evidence');
 	}
 });
+
+test('enrollment selectors require their own complete, exact native evidence', () => {
+	const initial = 'Navigation, LoadStarted, LoadFinished';
+	const positive = 'Ready, ChallengeIssued, ChallengeAccepted';
+	for (const [name, order] of [
+		['enrollment-startup', `${initial}, ${positive}`],
+		['enrollment-early', `${initial}, EarlyBusy, ${positive}`],
+		['enrollment-duplicate', `${initial}, ${positive}, DuplicateRefused, DuplicateConfirmed`],
+		[
+			'enrollment-replacement',
+			`${initial}, ReplacementRequested, ReplacementNavigation, ReplacementLoadStarted, ReplacementLoadFinished, ReplacementRefused, ReplacementConfirmed`,
+		],
+	]) {
+		const record = `case=${name} order=[${order}] verdict=Ok(())`;
+		const incomplete = order.slice(0, order.lastIndexOf(', '));
+		const wrongCase = name === 'enrollment-startup' ? 'enrollment-early' : 'enrollment-startup';
+		for (const [stdout, exitCode, status] of [
+			[`${record}\r\n`, 0, 'passed'],
+			[`case=${name} order=[${incomplete}] verdict=Ok(())`, 0, 'invalid-evidence'],
+			[
+				record.replace('LoadStarted, LoadFinished', 'LoadFinished, LoadStarted'),
+				0,
+				'invalid-evidence',
+			],
+			[record.replace('] verdict=', ', LoadFinished] verdict='), 0, 'invalid-evidence'],
+			[record.replace(name, wrongCase), 0, 'invalid-evidence'],
+			[record.replace('Ok(())', 'Err("unexpected report")'), 0, 'invalid-evidence'],
+			[`${record}\n${record}`, 0, 'invalid-evidence'],
+			[`${record} `, 0, 'invalid-evidence'],
+			[pass, 0, 'invalid-evidence'],
+			['', 0, 'invalid-evidence'],
+			[record, 1, 'probe-failed'],
+		]) {
+			const { result, calls } = runCase(
+				'linux',
+				name,
+				processResult({ stdout: 'name of display:    :99\n' }),
+				processResult({ stdout, status: exitCode }),
+			);
+			assert.equal(result.status, status, `${name}: ${JSON.stringify(stdout)} (exit ${exitCode})`);
+			assert.equal(result.exitCode, status === 'invalid-evidence' ? 4 : exitCode);
+			assert.deepEqual(calls[1].args, [`--case=${name}`]);
+		}
+	}
+});

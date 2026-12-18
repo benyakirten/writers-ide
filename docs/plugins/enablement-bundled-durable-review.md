@@ -480,6 +480,12 @@ The locked Linux evaluation APIs target a `WebView`. They do not accept an expec
 
 A possible standalone experiment pairs evaluation with a fresh, private marker from a top-frame closure. The evaluated code would have to check the expected marker before exposing the challenge. If a replacement runs the same script, it must have a different marker and receive no challenge. This would test continuity across the delivery race. It would not establish that the first marker received came from the intended initial document. That still depends on the native initial-load boundary. The standalone probe now implements `continuity-original` and `continuity-replacement` under the trusted embedded-content assumption. The first requires a matching one-time acknowledgement. The second requires an observed replacement load, a fresh marker and an explicit refusal of delivery aimed at the original enrollment. Neither silence nor a blocked replacement counts as a pass. The owner reported that both cases passed on Ubuntu. The passing CI artifacts have not been independently reviewed. Initial document identity remains open.
 
+#### Standalone enrollment checks
+
+The owner approved one enrollment opportunity per native-created WebView for the fixed, trusted embedded startup path. Native readiness requires the expected initial load. An early request receives Busy without admission. A second enrollment is refused. Unexpected replacement or uncertainty permanently disqualifies that WebView; another attach or matching URL cannot restore eligibility.
+
+The [standalone probe](../../prototypes/document-navigation/README.md) implements separate startup, early, duplicate and replacement-before-enrollment cases. They require positive evidence of success or refusal, as appropriate. They have portable tests but no desktop results. The probe does not establish a universal navigation boundary or engine-authenticated caller identity. The real editor and managed startup remain unwired.
+
 ### Implemented first slice: reversible session preparation
 
 The owner authorized this bounded code slice after approving the contract. [`EnablementLiveCoordinator.prepareClose()`](../../src/lib/plugins/enablement-live.ts) now pauses new reviews, confirmations, policy writes, window/project starts and automatic reconciliation. It retires the unconfirmed review. Already-admitted work retains ownership and may finish its authorized stops/starts. Source observation and stop-only safety remain live. Nothing calls preparation in normal startup yet.

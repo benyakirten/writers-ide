@@ -1,3 +1,4 @@
+mod enrollment;
 mod evidence;
 
 use evidence::{ContinuityAction, Event, Evidence};
@@ -95,7 +96,7 @@ impl Case {
                 entry: CONTINUITY_ENTRY,
                 destination: Some(CONTINUITY_DESTINATION),
             }),
-            _ => None,
+            selector => enrollment::Mode::select(selector),
         }
     }
 
@@ -176,14 +177,13 @@ fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
 }
 
 #[tauri::command]
-fn observe_document(
-    webview: Webview,
-    probe: tauri::State<'_, Probe>,
-    stage: &str,
-    marker: String,
-) -> Result<(), &'static str> {
+fn observe_document(webview: Webview, stage: &str, marker: String) -> Result<(), &'static str> {
+    if let Some(probe) = webview.try_state::<Arc<enrollment::Probe>>() {
+        return probe.observe(&webview, stage, marker);
+    }
+    let probe = webview.state::<Probe>();
     if probe.case.is_continuity() {
-        return observe_continuity(webview, &probe, stage, marker);
+        return observe_continuity(webview.clone(), &probe, stage, marker);
     }
     let exact_caller =
         webview.label() == LABEL && webview.url().is_ok_and(|url| url.as_str() == probe.url);
@@ -470,10 +470,13 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
 fn main() {
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement|--case=enrollment-startup|--case=enrollment-early|--case=enrollment-duplicate|--case=enrollment-replacement"
         );
         process::exit(2);
     };
+    if let Some(mode) = enrollment::Mode::for_case(case) {
+        enrollment::run(case, mode);
+    }
     let name = case.name;
 
     let state = match name {

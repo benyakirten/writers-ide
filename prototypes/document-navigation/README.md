@@ -1,6 +1,6 @@
 # Document navigation probe
 
-This standalone Tauri probe checks document lifetime in a WebView. The navigation cases test whether a native veto or Content Security Policy (CSP) enforcement leaves the original JavaScript document alive. The continuity cases test whether a one-time challenge reaches only the document that enrolled. It uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
+This standalone Tauri probe checks document lifetime in a WebView. The navigation cases test whether a native veto or Content Security Policy (CSP) enforcement leaves the original JavaScript document alive. The continuity cases test whether a one-time challenge reaches only the document that enrolled. The enrollment cases test when the probe admits or refuses an enrollment attempt. Each case uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
 
 Rust accepts exactly one selector. It opens a fixed embedded page for that case. The shared script uses the page’s path to pick its role. Evidence reports cannot select the native case.
 
@@ -15,6 +15,10 @@ Rust accepts exactly one selector. It opens a fixed embedded page for that case.
 | `--case=popup-denial-click`     | `probe-popup-denial-click.html` | A trusted primary click opens the same exact popup destination                                                       |
 | `--case=continuity-original`    | `probe-continuity.html`         | Rust attempts one challenge delivery to the original document.                                                       |
 | `--case=continuity-replacement` | `probe-continuity.html`         | Rust opens `probe-continuity-destination.html` in the same WebView before attempting delivery to the old enrollment. |
+| `--case=enrollment-startup`     | `probe-enrollment.html`         | Report readiness, enroll once and acknowledge a matching challenge.                                                  |
+| `--case=enrollment-early`       | `probe-enrollment.html`         | Attempt enrollment before readiness, then retry once after a `busy` reply and readiness.                             |
+| `--case=enrollment-duplicate`   | `probe-enrollment.html`         | Complete startup, then attempt a second enrollment and confirm its refusal.                                          |
+| `--case=enrollment-replacement` | `probe-enrollment.html`         | Replace the source before enrollment. The fixed replacement page attempts enrollment and confirms its refusal.       |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -29,7 +33,7 @@ cargo build --offline --locked --manifest-path prototypes/document-navigation/sr
 cargo clippy --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The continuity tests check that only the original closure accepts the challenge and that the replacement refuses without evaluating the challenge argument. The runner tests check the selectors and exact native results for all nine cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
+The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The continuity tests check that only the original closure accepts the challenge and that the replacement refuses without evaluating the challenge argument. The enrollment tests check readiness, one-time challenge delivery and explicit refusals. The runner tests check the selectors and exact native results for all thirteen cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
 
 ## Intended desktop run (separate approval)
 
@@ -44,6 +48,10 @@ After the build, run this only when a desktop run is authorized. Use a real desk
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=popup-denial
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=continuity-original
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=continuity-replacement
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=enrollment-startup
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=enrollment-early
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=enrollment-duplicate
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=enrollment-replacement
 ```
 
 On Windows the executable has an `.exe` suffix. If you set a custom Cargo target directory, use that directory instead. Do not interact with the app during the run. Use an external process timeout as a backstop when collecting evidence. The probe has a ten-second native watchdog that can terminate the process without the WebView or event loop responding. The probe exits directly; it does not test graceful teardown.
@@ -123,9 +131,22 @@ case=continuity-replacement challenge_accepted=false challenge_refused=true load
 
 This tests continuity across one controlled replacement. The native evaluation still targets the WebView, not a document. The evaluated source contains the challenge, so the marker check is only meaningful with these fixed, trusted assets. It does not protect against hostile JavaScript in the same evaluation context or prove that an IPC message originated in a particular document. The first enrollment still relies on the controlled initial-load boundary. Portable checks do not establish desktop behavior. Select `continuity-original` or `continuity-replacement` in the manual workflow to run one case on Ubuntu only. Run each case in a separate dispatch. The owner reported that both cases passed on Ubuntu. The passing CI artifacts have not been independently reviewed.
 
+### Standalone enrollment evidence
+
+The enrollment cases reuse `observe_document` and keep a separate Rust evidence model. Each fixed top-level page loads `enrollment.js`. The script generates a fresh marker and keeps it in a private closure. After the expected navigation, load start and load finish, Rust calls the script in the probe WebView. The call specifies the case and the expected page role. The script checks that role before it reports evidence.
+
+- **Startup:** The source reports readiness with its marker. It then attempts enrollment. Rust issues one challenge tied to that marker. The closure checks the marker before accepting the challenge. Rust requires an acknowledgement with both exact values and consumes the challenge once.
+- **Early:** The source attempts enrollment after the load finishes but before it reports readiness. This makes the early attempt deterministic without depending on IPC timing during page load. Rust replies `enrollment busy` and does not admit the attempt or issue a challenge. The source requires that exact reply before reporting readiness and retrying once. Only the later matching acknowledgement completes the case.
+- **Duplicate:** The source completes the same startup sequence and waits for Rust to accept the acknowledgement. It then tries enrolling again with the same marker. Rust refuses the attempt without issuing another challenge. The source must confirm that it received `enrollment already used`.
+- **Replacement:** The source asks Rust to allow replacement without reporting readiness or attempting enrollment. Rust permanently disqualifies the source before allowing one navigation to `probe-enrollment-destination.html`. The replacement must produce its own navigation, load start and load finish. It then attempts enrollment with a different marker and confirms that it received `enrollment disqualified`. A blocked replacement, missing report or timeout is not a pass.
+
+Unexpected callbacks, reports or caller observations invalidate the case and cannot restore enrollment. The native watchdog bounds all four cases. Rust keeps observing briefly after a terminal report before emitting the verdict. The runner requires native exit `0` and exactly one `case=` result line on standard output. The line must name the selected case, list its full event sequence in order and end with `verdict=Ok(())`. A missing, extra or reordered event fails the run.
+
+This is evidence for these fixed, trusted assets only. Tauri identifies the WebView, not the document that sent IPC. Reading the current URL and evaluating a marker check do not authenticate a document or establish a universal initial-load boundary. These cases have portable tests, not desktop results. Each is available as a separate choice in the manual Ubuntu workflow.
+
 ## Manual Ubuntu and Windows workflow
 
-The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe on Ubuntu 24.04 and Windows and runs one selected case per job. It does not start Writer’s IDE or the application-integration campaign.
+The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity and enrollment cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
 
 The workflow file must already exist on the default branch. To run an authorized test from a branch, the updated workflow must be present on that remote branch. With the GitHub CLI, run this from the repository and replace `YOUR_BRANCH` with the remote branch name:
 
@@ -133,9 +154,9 @@ The workflow file must already exist on the default branch. To run an authorized
 gh workflow run document_navigation.yml --ref YOUR_BRANCH -f case=child-frame
 ```
 
-Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select `same-url-reload` (the default), `same-url-replace`, `initial-redirect`, `child-frame`, `child-frame-csp`, `popup-denial` or `popup-denial-click`. Only Ubuntu runs `popup-denial-click`.
+Once the choice is available in the repository’s Actions tab, open **Document Navigation Probe**, select **Run workflow**, choose the branch with the updated workflow, and select one case. The default is `same-url-reload`. To collect enrollment evidence, select `enrollment-startup`, `enrollment-early`, `enrollment-duplicate` or `enrollment-replacement`. Use a separate authorized dispatch for each case.
 
-Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict, the case-specific blocking and survival flags, the load counts and the event order. The ordinary `initial-redirect` record has one load start and one finish, with `RedirectVeto` before `Armed`. On Windows only, the runner also accepts the exact two-finish record with `PostVetoLoadFinished` between those events. Reload and replacement keep their separate Windows rules described above. For `child-frame`, the runner accepts only this line on either platform. An extra finish fails, even on Windows.
+Ubuntu runs the probe inside Xvfb and a D-Bus session. Windows checks for an input desktop and a WebView2 runtime before launch. A confirmed unavailable environment fails the job with `environment-unavailable` and runner exit `3`. A broken preflight or runner is a separate error. Even if the executable exits `0`, the runner requires exactly one native result for the selected case. It checks the verdict and event order, along with any flags and load counts required by the selected case. The ordinary `initial-redirect` record has one load start and one finish, with `RedirectVeto` before `Armed`. On Windows only, the runner also accepts the exact two-finish record with `PostVetoLoadFinished` between those events. Reload and replacement keep their separate Windows rules described above. For `child-frame`, the runner accepts only this line on either platform. An extra finish fails, even on Windows.
 
 ```text
 case=child-frame child_frame_veto_observed=true original_ephemeral_memory_survived=true load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, ChildFrameVeto, Survived] verdict=Ok(())

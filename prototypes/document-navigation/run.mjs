@@ -16,6 +16,24 @@ const popupClickDriver = new URL('./popup-click-x11.sh', import.meta.url);
 const popupDenialCase = 'popup-denial';
 const continuityOriginal = 'continuity-original';
 const continuityReplacement = 'continuity-replacement';
+const enrollmentOrders = new Map([
+	[
+		'enrollment-startup',
+		'Navigation, LoadStarted, LoadFinished, Ready, ChallengeIssued, ChallengeAccepted',
+	],
+	[
+		'enrollment-early',
+		'Navigation, LoadStarted, LoadFinished, EarlyBusy, Ready, ChallengeIssued, ChallengeAccepted',
+	],
+	[
+		'enrollment-duplicate',
+		'Navigation, LoadStarted, LoadFinished, Ready, ChallengeIssued, ChallengeAccepted, DuplicateRefused, DuplicateConfirmed',
+	],
+	[
+		'enrollment-replacement',
+		'Navigation, LoadStarted, LoadFinished, ReplacementRequested, ReplacementNavigation, ReplacementLoadStarted, ReplacementLoadFinished, ReplacementRefused, ReplacementConfirmed',
+	],
+]);
 const allowedCases = [
 	defaultCase,
 	'same-url-replace',
@@ -26,6 +44,7 @@ const allowedCases = [
 	popupClickCase,
 	continuityOriginal,
 	continuityReplacement,
+	...enrollmentOrders.keys(),
 ];
 const continuityOriginalPassRecord =
 	'case=continuity-original challenge_accepted=true challenge_refused=false load_starts=1 load_finishes=1 ' +
@@ -65,6 +84,10 @@ function popupClickPassRecord(clickAndDenial) {
 }
 
 function matchesPassRecord(record, selectedCase, platform) {
+	const enrollmentOrder = enrollmentOrders.get(selectedCase);
+	if (enrollmentOrder) {
+		return record === `case=${selectedCase} order=[${enrollmentOrder}] verdict=Ok(())`;
+	}
 	if (selectedCase === continuityOriginal) {
 		return record === continuityOriginalPassRecord;
 	}

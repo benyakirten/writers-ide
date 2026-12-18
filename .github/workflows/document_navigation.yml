@@ -18,6 +18,10 @@ on:
           - popup-denial-click
           - continuity-original
           - continuity-replacement
+          - enrollment-startup
+          - enrollment-early
+          - enrollment-duplicate
+          - enrollment-replacement
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.case == 'popup-denial-click' || startsWith(inputs.case, 'continuity-')) && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
+        os: ${{ fromJSON((inputs.case == 'popup-denial-click' || startsWith(inputs.case, 'continuity-') || startsWith(inputs.case, 'enrollment-')) && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,7 +61,7 @@ jobs:
         shell: bash
         run: sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y xdotool
       - name: Check probe and runner JavaScript without a desktop
-        run: node --test prototypes/document-navigation/frontend.test.mjs prototypes/document-navigation/run.test.mjs prototypes/document-navigation/continuity.test.mjs
+        run: node --test prototypes/document-navigation/frontend.test.mjs prototypes/document-navigation/run.test.mjs prototypes/document-navigation/continuity.test.mjs prototypes/document-navigation/enrollment.test.mjs
       # The probe enables tauri/custom-protocol in Cargo.toml. No frontend build or bundling.
       - name: Build the embedded-assets probe
         shell: bash
