@@ -1,6 +1,6 @@
 mod evidence;
 
-use evidence::{Event, Evidence};
+use evidence::{ContinuityAction, Event, Evidence};
 use std::{
     process,
     sync::{Arc, Mutex},
@@ -23,6 +23,10 @@ const POPUP_CLICK_ENTRY: &str = "probe-popup-denial-click.html";
 const POPUP_CLICK_TITLE: &str = "Document Navigation Trusted Popup Probe";
 const POPUP_ENTRY: &str = "probe-popup-denial.html";
 const POPUP_DESTINATION: &str = "probe-popup-destination.html";
+const CONTINUITY_ORIGINAL: &str = "continuity-original";
+const CONTINUITY_REPLACEMENT: &str = "continuity-replacement";
+const CONTINUITY_ENTRY: &str = "probe-continuity.html";
+const CONTINUITY_DESTINATION: &str = "probe-continuity-destination.html";
 const LABEL: &str = "document-navigation-probe";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const OBSERVATION: Duration = Duration::from_secs(1);
@@ -81,8 +85,22 @@ impl Case {
                 entry: POPUP_CLICK_ENTRY,
                 destination: Some(POPUP_DESTINATION),
             }),
+            "--case=continuity-original" => Some(Self {
+                name: CONTINUITY_ORIGINAL,
+                entry: CONTINUITY_ENTRY,
+                destination: None,
+            }),
+            "--case=continuity-replacement" => Some(Self {
+                name: CONTINUITY_REPLACEMENT,
+                entry: CONTINUITY_ENTRY,
+                destination: Some(CONTINUITY_DESTINATION),
+            }),
             _ => None,
         }
+    }
+
+    fn is_continuity(self) -> bool {
+        matches!(self.name, CONTINUITY_ORIGINAL | CONTINUITY_REPLACEMENT)
     }
 
     fn is_popup(self) -> bool {
@@ -110,6 +128,13 @@ struct Probe {
 fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
     let trace = evidence.trace();
     let (load_starts, load_finishes) = evidence.load_counts();
+    if matches!(case, CONTINUITY_ORIGINAL | CONTINUITY_REPLACEMENT) {
+        let verdict = failure.map_or_else(|| evidence.verdict(), Err);
+        let accepted = trace.contains(&Event::ChallengeAccepted);
+        let refused = trace.contains(&Event::ChallengeRefused);
+        println!("case={case} challenge_accepted={accepted} challenge_refused={refused} load_starts={load_starts} load_finishes={load_finishes} order={trace:?} verdict={verdict:?}");
+        process::exit(if verdict.is_ok() { 0 } else { 1 });
+    }
     let blocker = if case == POPUP_DENIAL_CLICK {
         format!(
             "popup_denial_observed={} trusted_click_reported={}",
@@ -157,6 +182,9 @@ fn observe_document(
     stage: &str,
     marker: String,
 ) -> Result<(), &'static str> {
+    if probe.case.is_continuity() {
+        return observe_continuity(webview, &probe, stage, marker);
+    }
     let exact_caller =
         webview.label() == LABEL && webview.url().is_ok_and(|url| url.as_str() == probe.url);
     let accepted = {
@@ -187,20 +215,78 @@ fn observe_document(
         println!("popup-denial-click: ready for X11 click");
     }
     if stage == "survived" {
-        let app = webview.app_handle().clone();
-        let evidence = Arc::clone(&probe.evidence);
-        let deadline = probe.deadline;
-        let case = probe.case.name;
-        thread::spawn(move || {
-            thread::sleep(OBSERVATION);
-            // Keep collecting evidence until the event loop delivers the verdict,
-            // no sooner than OBSERVATION after the matching marker report.
-            let _ = app.run_on_main_thread(move || {
-                let state = evidence.lock().expect("evidence lock");
-                let expired = (Instant::now() >= deadline).then_some("native deadline exceeded");
-                report(case, &state, expired);
-            });
+        observe_until_verdict(&webview, &probe);
+    }
+    Ok(())
+}
+
+fn observe_until_verdict(webview: &Webview, probe: &Probe) {
+    let app = webview.app_handle().clone();
+    let evidence = Arc::clone(&probe.evidence);
+    let deadline = probe.deadline;
+    let case = probe.case.name;
+    thread::spawn(move || {
+        thread::sleep(OBSERVATION);
+        // Keep collecting evidence until the event loop delivers the verdict.
+        let _ = app.run_on_main_thread(move || {
+            let state = evidence.lock().expect("evidence lock");
+            let expired = (Instant::now() >= deadline).then_some("native deadline exceeded");
+            report(case, &state, expired);
         });
+    });
+}
+
+fn issue_challenge() -> Option<String> {
+    use std::fmt::Write;
+
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    let mut challenge = String::with_capacity(32);
+    for byte in bytes {
+        write!(&mut challenge, "{byte:02x}").ok()?;
+    }
+    Some(challenge)
+}
+
+fn observe_continuity(
+    webview: Webview,
+    probe: &Probe,
+    stage: &str,
+    marker: String,
+) -> Result<(), &'static str> {
+    let current_url = webview.url().ok();
+    let current_url = current_url.as_ref().map(tauri::Url::as_str);
+    let destination = probe.case.destination_url();
+    let replacement_caller = current_url.is_some() && current_url == destination.as_deref();
+    let action = {
+        let mut state = probe.evidence.lock().expect("evidence lock");
+        if webview.label() != LABEL || (current_url != Some(&probe.url) && !replacement_caller) {
+            state.fail("unexpected continuity caller");
+            return Err("unexpected continuity caller");
+        }
+        state.continuity_report(stage, marker, replacement_caller, issue_challenge)?
+    };
+    let result = match action {
+        ContinuityAction::Navigate => {
+            let url = destination
+                .expect("fixed replacement destination")
+                .parse()
+                .expect("fixed URL");
+            webview.navigate(url)
+        }
+        ContinuityAction::Deliver(script) => webview.eval(script),
+        ContinuityAction::Observe => {
+            observe_until_verdict(&webview, probe);
+            Ok(())
+        }
+    };
+    if result.is_err() {
+        probe
+            .evidence
+            .lock()
+            .expect("evidence lock")
+            .fail("continuity action failed");
+        return Err("continuity action failed");
     }
     Ok(())
 }
@@ -282,6 +368,7 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
     let load_url = case.url();
     let navigation_url = load_url.clone();
     let destination_url = case.destination_url();
+    let load_destination = destination_url.clone();
     let popup_url = if case.is_popup() {
         destination_url.clone()
     } else {
@@ -316,15 +403,36 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
                     POPUP_DENIAL | POPUP_DENIAL_CLICK => {
                         state.fail("unexpected popup destination navigation")
                     }
+                    CONTINUITY_REPLACEMENT => state.replacement_navigation(),
                     _ => state.redirect_destination(),
                 };
             }
             state.navigation(url.as_str() == navigation_url)
         })
-        .on_page_load(move |_, payload| {
-            let mut state = load.lock().expect("evidence lock");
+        .on_page_load(move |webview, payload| {
             let started = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
-            state.load(payload.url().as_str() == load_url, started);
+            let url = payload.url().as_str();
+            let accepted = {
+                let mut state = load.lock().expect("evidence lock");
+                if case.name == CONTINUITY_REPLACEMENT && Some(url) == load_destination.as_deref() {
+                    state.replacement_load(started)
+                } else {
+                    state.load(url == load_url, started)
+                }
+            };
+            if case.is_continuity() && accepted && !started {
+                let role = if url == load_url {
+                    "original"
+                } else {
+                    "replacement"
+                };
+                let script = format!("window.continuityProbe.announce('{role}')");
+                if webview.eval(script).is_err() {
+                    load.lock()
+                        .expect("evidence lock")
+                        .fail("continuity readiness dispatch failed");
+                }
+            }
         })
         .on_new_window(move |url, _| {
             let exact_candidate = Some(url.as_str()) == popup_url.as_deref();
@@ -341,7 +449,7 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
 fn main() {
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement"
         );
         process::exit(2);
     };
@@ -352,6 +460,9 @@ fn main() {
         CHILD_FRAME_CSP => Evidence::child_frame_csp(),
         POPUP_DENIAL => Evidence::popup_denial(),
         POPUP_DENIAL_CLICK => Evidence::popup_denial_click(),
+        CONTINUITY_ORIGINAL | CONTINUITY_REPLACEMENT => {
+            Evidence::continuity(name == CONTINUITY_REPLACEMENT)
+        }
         "initial-redirect" => Evidence::initial_redirect(cfg!(target_os = "windows")),
         _ => Evidence::new(cfg!(target_os = "windows")),
     };
@@ -413,6 +524,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuity_selectors_bind_only_the_fixed_embedded_documents() {
+        let original = Case::select(["--case=continuity-original"].into_iter()).unwrap();
+        let replacement = Case::select(["--case=continuity-replacement"].into_iter()).unwrap();
+        assert!(original.is_continuity() && replacement.is_continuity());
+        assert_eq!(original.url(), format!("{ORIGIN}/probe-continuity.html"));
+        assert_eq!(replacement.url(), original.url());
+        assert_eq!(original.destination_url(), None);
+        assert_eq!(
+            replacement.destination_url(),
+            Some(format!("{ORIGIN}/probe-continuity-destination.html"))
+        );
+        assert!(Case::select(["--case=continuity-replacement?other"].into_iter()).is_none());
+        assert!(Case::select(["--case=continuity-original", "extra"].into_iter()).is_none());
+    }
 
     #[test]
     fn popup_selector_binds_fixed_source_and_destination() {

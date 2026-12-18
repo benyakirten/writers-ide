@@ -13,6 +13,13 @@ pub enum Event {
     TrustedClickReported,
     PostVetoLoadFinished,
     Survived,
+    ReplacementNavigation,
+    ReplacementLoadStarted,
+    ReplacementLoadFinished,
+    ReplacementReady,
+    DeliveryAttempted,
+    ChallengeAccepted,
+    ChallengeRefused,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -24,6 +31,14 @@ enum Mode {
     ChildFrameCsp,
     PopupDenial,
     PopupDenialClick,
+    ContinuityOriginal,
+    ContinuityReplacement,
+}
+
+pub enum ContinuityAction {
+    Navigate,
+    Deliver(String),
+    Observe,
 }
 
 #[derive(Default)]
@@ -32,6 +47,8 @@ pub struct Evidence {
     mode: Mode,
     trace: Vec<Event>,
     marker: Option<String>,
+    challenge: Option<String>,
+    replacement_marker: Option<String>,
     load_starts: u32,
     load_finishes: u32,
     failure: Option<&'static str>,
@@ -79,6 +96,121 @@ impl Evidence {
             mode: Mode::PopupDenialClick,
             ..Self::default()
         }
+    }
+
+    pub fn continuity(replace: bool) -> Self {
+        Self {
+            mode: if replace {
+                Mode::ContinuityReplacement
+            } else {
+                Mode::ContinuityOriginal
+            },
+            ..Self::default()
+        }
+    }
+
+    pub fn replacement_navigation(&mut self) -> bool {
+        if self.mode != Mode::ContinuityReplacement {
+            return self.fail("unexpected replacement navigation");
+        }
+        self.advance(Some(Event::Armed), Event::ReplacementNavigation)
+    }
+
+    pub fn replacement_load(&mut self, started: bool) -> bool {
+        if started {
+            self.load_starts = self.load_starts.saturating_add(1);
+            self.advance(
+                Some(Event::ReplacementNavigation),
+                Event::ReplacementLoadStarted,
+            )
+        } else {
+            self.load_finishes = self.load_finishes.saturating_add(1);
+            self.advance(
+                Some(Event::ReplacementLoadStarted),
+                Event::ReplacementLoadFinished,
+            )
+        }
+    }
+
+    pub fn continuity_report(
+        &mut self,
+        stage: &str,
+        value: String,
+        replacement_caller: bool,
+        issue: impl FnOnce() -> Option<String>,
+    ) -> Result<ContinuityAction, &'static str> {
+        let replace = self.mode == Mode::ContinuityReplacement;
+        let action = match (stage, replacement_caller) {
+            ("continuity-enroll", false) => {
+                if !valid_continuity_value(&value) || !self.arm(value) {
+                    return self.reject("original enrollment rejected");
+                }
+                let Some(challenge) = issue().filter(|value| valid_continuity_value(value)) else {
+                    return self.reject("challenge generation failed");
+                };
+                self.challenge = Some(challenge);
+                if replace {
+                    ContinuityAction::Navigate
+                } else {
+                    return self.delivery(Event::Armed);
+                }
+            }
+            ("continuity-ready", true) if replace => {
+                if !valid_continuity_value(&value) || self.marker.as_deref() == Some(&value) {
+                    return self.reject("replacement marker was not fresh");
+                }
+                if !self.advance(
+                    Some(Event::ReplacementLoadFinished),
+                    Event::ReplacementReady,
+                ) {
+                    return Err("replacement readiness rejected");
+                }
+                self.replacement_marker = Some(value);
+                return self.delivery(Event::ReplacementReady);
+            }
+            ("continuity-accepted", false) if !replace => {
+                let Some((marker, challenge)) = value.split_once(':') else {
+                    return self.reject("invalid challenge response");
+                };
+                if self.marker.as_deref() != Some(marker)
+                    || self.challenge.as_deref() != Some(challenge)
+                {
+                    return self.reject("challenge response did not match enrollment");
+                }
+                if !self.advance(Some(Event::DeliveryAttempted), Event::ChallengeAccepted) {
+                    return Err("challenge acceptance rejected");
+                }
+                ContinuityAction::Observe
+            }
+            ("continuity-refused", true) if replace => {
+                if self.replacement_marker.as_deref() != Some(&value) {
+                    return self.reject("refusal did not match fresh replacement");
+                }
+                if !self.advance(Some(Event::DeliveryAttempted), Event::ChallengeRefused) {
+                    return Err("challenge refusal rejected");
+                }
+                ContinuityAction::Observe
+            }
+            _ => return self.reject("unexpected continuity report"),
+        };
+        Ok(action)
+    }
+
+    fn reject<T>(&mut self, reason: &'static str) -> Result<T, &'static str> {
+        self.fail(reason);
+        Err(reason)
+    }
+
+    fn delivery(&mut self, previous: Event) -> Result<ContinuityAction, &'static str> {
+        if !self.advance(Some(previous), Event::DeliveryAttempted) {
+            return Err("challenge delivery rejected");
+        }
+        let (Some(marker), Some(challenge)) = (&self.marker, &self.challenge) else {
+            return self.reject("missing original enrollment");
+        };
+        // Both values are fixed-length lowercase hex, not interpolated arbitrary JS.
+        let script = format!("window.continuityProbe.deliver('{marker}')?.('{challenge}')");
+        Ok(ContinuityAction::Deliver(script))
     }
 
     pub fn click_ready(&mut self, marker: &str) -> bool {
@@ -161,6 +293,13 @@ impl Evidence {
                     "survival report without exactly one preceding frame-src enforcement report"
                 }
                 Event::Survived => "survival report without exactly one preceding veto",
+                Event::ReplacementNavigation
+                | Event::ReplacementLoadStarted
+                | Event::ReplacementLoadFinished
+                | Event::ReplacementReady
+                | Event::DeliveryAttempted
+                | Event::ChallengeAccepted
+                | Event::ChallengeRefused => "unexpected continuity event order",
             });
         }
         self.trace.push(next);
@@ -287,7 +426,12 @@ impl Evidence {
         if let Some(reason) = self.failure {
             return Err(reason);
         }
-        if !self.trace.contains(&Event::Survived) {
+        let terminal = match self.mode {
+            Mode::ContinuityOriginal => Event::ChallengeAccepted,
+            Mode::ContinuityReplacement => Event::ChallengeRefused,
+            _ => Event::Survived,
+        };
+        if !self.trace.contains(&terminal) {
             return Err("incomplete evidence");
         }
         Ok(())
@@ -301,6 +445,17 @@ impl Evidence {
         &self.trace
     }
 }
+
+fn valid_continuity_value(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+#[path = "continuity_tests.rs"]
+mod continuity_tests;
 
 #[cfg(test)]
 #[path = "evidence_tests.rs"]

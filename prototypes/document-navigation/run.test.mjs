@@ -63,6 +63,49 @@ test('runs only the exact case after bounded platform preflight', () => {
 	}
 });
 
+test('continuity cases require exactly one matching result and no extra loads', () => {
+	const original =
+		'case=continuity-original challenge_accepted=true challenge_refused=false load_starts=1 load_finishes=1 ' +
+		'order=[Navigation, LoadStarted, LoadFinished, Armed, DeliveryAttempted, ChallengeAccepted] verdict=Ok(())';
+	const replacement =
+		'case=continuity-replacement challenge_accepted=false challenge_refused=true load_starts=2 load_finishes=2 ' +
+		'order=[Navigation, LoadStarted, LoadFinished, Armed, ReplacementNavigation, ReplacementLoadStarted, ReplacementLoadFinished, ReplacementReady, DeliveryAttempted, ChallengeRefused] verdict=Ok(())';
+	for (const [platform, stdout] of [
+		['win32', windowsAvailable],
+		['linux', 'name of display:    :99\n'],
+	]) {
+		const preflight = processResult({ stdout });
+		for (const [selectedCase, record] of [
+			['continuity-original', original],
+			['continuity-replacement', replacement],
+		]) {
+			const runContinuity = (stdout, status = 0) =>
+				runCase(platform, selectedCase, preflight, processResult({ stdout, status }));
+			const { result, calls } = runContinuity(`${record}\n`);
+			assert.equal(result.status, 'passed');
+			assert.deepEqual(calls[1].args, [`--case=${selectedCase}`]);
+			assert.equal(runContinuity(record, 1).result.status, 'probe-failed');
+			for (const invalid of [
+				`${record}\n${record}`,
+				selectedCase === 'continuity-original' ? replacement : original,
+				record.replace('DeliveryAttempted, ', ''),
+				record.replace(/load_finishes=\d/, 'load_finishes=3'),
+				record.replace(/, Challenge(Accepted|Refused)/, ''),
+			]) {
+				assert.equal(runContinuity(invalid).result.status, 'invalid-evidence');
+			}
+		}
+		const missingReady = replacement.replace('ReplacementReady, ', '');
+		const invalid = runCase(
+			platform,
+			'continuity-replacement',
+			preflight,
+			processResult({ stdout: missingReady }),
+		);
+		assert.equal(invalid.result.status, 'invalid-evidence');
+	}
+});
+
 test('trusted click requires Ubuntu and exactly one native record with both observations', () => {
 	const selectedCase = 'popup-denial-click';
 	assert.equal(runCase('win32', selectedCase).result.status, 'runner-error');

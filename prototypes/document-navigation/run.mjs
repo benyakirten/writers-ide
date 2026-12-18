@@ -14,6 +14,8 @@ const childFrameCspCase = 'child-frame-csp';
 const popupClickCase = 'popup-denial-click';
 const popupClickDriver = new URL('./popup-click-x11.sh', import.meta.url);
 const popupDenialCase = 'popup-denial';
+const continuityOriginal = 'continuity-original';
+const continuityReplacement = 'continuity-replacement';
 const allowedCases = [
 	defaultCase,
 	'same-url-replace',
@@ -22,7 +24,15 @@ const allowedCases = [
 	childFrameCspCase,
 	popupDenialCase,
 	popupClickCase,
+	continuityOriginal,
+	continuityReplacement,
 ];
+const continuityOriginalPassRecord =
+	'case=continuity-original challenge_accepted=true challenge_refused=false load_starts=1 load_finishes=1 ' +
+	'order=[Navigation, LoadStarted, LoadFinished, Armed, DeliveryAttempted, ChallengeAccepted] verdict=Ok(())';
+const continuityReplacementPassRecord =
+	'case=continuity-replacement challenge_accepted=false challenge_refused=true load_starts=2 load_finishes=2 ' +
+	'order=[Navigation, LoadStarted, LoadFinished, Armed, ReplacementNavigation, ReplacementLoadStarted, ReplacementLoadFinished, ReplacementReady, DeliveryAttempted, ChallengeRefused] verdict=Ok(())';
 const popupDenialPassRecord =
 	'case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=true ' +
 	'load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, PopupDenied, Survived] verdict=Ok(())';
@@ -55,6 +65,12 @@ function popupClickPassRecord(clickAndDenial) {
 }
 
 function matchesPassRecord(record, selectedCase, platform) {
+	if (selectedCase === continuityOriginal) {
+		return record === continuityOriginalPassRecord;
+	}
+	if (selectedCase === continuityReplacement) {
+		return record === continuityReplacementPassRecord;
+	}
 	if (selectedCase === popupClickCase) {
 		return (
 			record === popupClickPassRecord('PopupDenied, TrustedClickReported') ||

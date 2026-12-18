@@ -1,32 +1,35 @@
 # Document navigation probe
 
-This standalone Tauri probe checks whether blocking a document navigation attempt leaves the original JavaScript document alive. The selected case tests either a native veto or Content Security Policy (CSP) enforcement. It uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
+This standalone Tauri probe checks document lifetime in a WebView. The navigation cases test whether a native veto or Content Security Policy (CSP) enforcement leaves the original JavaScript document alive. The continuity cases test whether a one-time challenge reaches only the document that enrolled. It uses one WebView and embedded static assets. Only `popup-denial-click` shows a window. It does not start Writer’s IDE, load plugins, open manuscripts or use application data. It uses no server or external URLs. Its only IPC permission allows the named probe WebView to report evidence to Rust.
 
 Rust accepts exactly one selector. It opens a fixed embedded page for that case. The shared script uses the page’s path to pick its role. Evidence reports cannot select the native case.
 
-| Selector                    | Embedded page                   | Trigger                                                                                          |
-| --------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `--case=same-url-reload`    | `probe.html`                    | `location.reload()`                                                                              |
-| `--case=same-url-replace`   | `probe-replace.html`            | `location.replace(location.href)`                                                                |
-| `--case=initial-redirect`   | `probe-redirect.html`           | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                 |
-| `--case=child-frame`        | `probe-child-frame.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL     |
-| `--case=child-frame-csp`    | `probe-child-frame-csp.html`    | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL |
-| `--case=popup-denial`       | `probe-popup-denial.html`       | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                      |
-| `--case=popup-denial-click` | `probe-popup-denial-click.html` | A trusted primary click opens the same exact popup destination                                   |
+| Selector                        | Embedded page                   | Trigger                                                                                                              |
+| ------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--case=same-url-reload`        | `probe.html`                    | `location.reload()`                                                                                                  |
+| `--case=same-url-replace`       | `probe-replace.html`            | `location.replace(location.href)`                                                                                    |
+| `--case=initial-redirect`       | `probe-redirect.html`           | Embedded HTML meta refresh to `/probe-redirect-destination.html`                                                     |
+| `--case=child-frame`            | `probe-child-frame.html`        | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-destination.html` URL                         |
+| `--case=child-frame-csp`        | `probe-child-frame-csp.html`    | Hidden iframe with `src` set to the exact embedded `/probe-child-frame-csp-destination.html` URL                     |
+| `--case=popup-denial`           | `probe-popup-denial.html`       | `window.open()` with the exact embedded `/probe-popup-destination.html` URL                                          |
+| `--case=popup-denial-click`     | `probe-popup-denial-click.html` | A trusted primary click opens the same exact popup destination                                                       |
+| `--case=continuity-original`    | `probe-continuity.html`         | Rust attempts one challenge delivery to the original document.                                                       |
+| `--case=continuity-replacement` | `probe-continuity.html`         | Rust opens `probe-continuity-destination.html` in the same WebView before attempting delivery to the old enrollment. |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
 ## Build and test without opening a WebView
 
-From the repository root, use the [repository toolchain](../../CONTRIBUTING.md#toolchain), native Tauri build prerequisites for your platform and cached dependencies for this crate’s lockfile. No frontend build or Tauri CLI is needed. Cargo embeds the assets directly.
+From the repository root, use Node 26, the [repository toolchain](../../CONTRIBUTING.md#toolchain), native Tauri build prerequisites for your platform and cached dependencies for this crate’s lockfile. No frontend build or Tauri CLI is needed. Cargo embeds the assets directly.
 
 ```sh
 node --test prototypes/document-navigation/*.test.mjs
 cargo test --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml
 cargo build --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml
+cargo clippy --offline --locked --manifest-path prototypes/document-navigation/src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The runner tests check the selectors and exact native results for all seven cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
+The JavaScript tests check the navigation triggers and destination reports in simulated documents. They check that a replacement document generates its own marker even when the old marker is available in simulated storage. The continuity tests check that only the original closure accepts the challenge and that the replacement refuses without evaluating the challenge argument. The runner tests check the selectors and exact native results for all nine cases. They also exercise the click driver with fake probe and X11 commands on macOS and Linux. None of these tests launches a desktop probe. The Rust tests check selector binding and which callback and report sequences count as evidence. Neither test suite opens a WebView or demonstrates a native veto or browser CSP enforcement.
 
 ## Intended desktop run (separate approval)
 
@@ -39,6 +42,8 @@ After the build, run this only when a desktop run is authorized. Use a real desk
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=child-frame
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=child-frame-csp
 ./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=popup-denial
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=continuity-original
+./prototypes/document-navigation/src-tauri/target/debug/document-navigation-probe --case=continuity-replacement
 ```
 
 On Windows the executable has an `.exe` suffix. If you set a custom Cargo target directory, use that directory instead. Do not interact with the app during the run. Use an external process timeout as a backstop when collecting evidence. The probe has a ten-second native watchdog that can terminate the process without the WebView or event loop responding. The probe exits directly; it does not test graceful teardown.
@@ -100,6 +105,23 @@ case=popup-denial popup_denial_observed=true original_ephemeral_memory_survived=
 Use `popup-denial-click` only in a separately authorized run of the manual Ubuntu workflow. The runner uses a fresh Xvfb display, which provides an isolated X11 session. It waits for Rust to acknowledge that the visible button is ready. It then matches exactly one visible window by the launched PID and exact title. The driver moves the pointer to a fixed point inside the button. It uses Ubuntu’s Python 3 and `libX11` to ask the X server which top-level window is under the pointer. The server must report the exact selected window and the expected point relative to that window. This check does not rely on window-manager properties. If the check fails, the driver does not click. Otherwise, it issues one `xdotool` click through X11’s input testing extension. The workflow retains the selected window, pointer check and command logs with the native result.
 
 The fixed button handler accepts a trusted primary pointer click. It calls `window.open()` before any asynchronous work so the browser can use the click’s activation. It then reports the trusted click with the original closure marker. Rust requires `ClickReady` after `Armed`, followed by exactly one `PopupDenied` and one `TrustedClickReported`. Those two observations may arrive in either order because the native callback and frontend report use different delivery paths. The frontend report is not native denial evidence. `Survived` comes last and must carry the original marker. The same destination checks, load counts, observation period and native watchdog apply as in `popup-denial`.
+
+### Standalone document continuity evidence
+
+Both cases start on the same fixed embedded page. The top-level script creates a random marker and keeps it in a document-local closure. After the exact native source load finishes, Rust asks the script to report that marker using the existing `observe_document` command. Rust retains that one enrollment and creates one challenge. Neither value goes into storage, the URL, the IPC reply, or the result line.
+
+For `continuity-original`, Rust schedules one delivery to the same WebView. The document's closure compares the requested marker with its own before the delivery expression passes the challenge. Rust requires a response with both the original marker and the exact challenge.
+
+For `continuity-replacement`, Rust navigates the existing WebView to a second fixed embedded page. It requires the destination navigation, load start and load finish. It also requires a readiness report with a different marker from the replacement closure. That report is not a new enrollment. Rust then attempts delivery once with the **original** enrollment marker. The replacement closure reports the mismatch using its own marker. The challenge argument is not evaluated on a mismatch. A navigation callback, failure to evaluate JavaScript, missing response or timeout cannot count as refusal.
+
+These are the only passing result lines. Each requires native exit `0`. An extra callback or report invalidates the result, including during the one-second observation period. The ten-second watchdog applies to both cases. No platform gets an extra load-finish allowance.
+
+```text
+case=continuity-original challenge_accepted=true challenge_refused=false load_starts=1 load_finishes=1 order=[Navigation, LoadStarted, LoadFinished, Armed, DeliveryAttempted, ChallengeAccepted] verdict=Ok(())
+case=continuity-replacement challenge_accepted=false challenge_refused=true load_starts=2 load_finishes=2 order=[Navigation, LoadStarted, LoadFinished, Armed, ReplacementNavigation, ReplacementLoadStarted, ReplacementLoadFinished, ReplacementReady, DeliveryAttempted, ChallengeRefused] verdict=Ok(())
+```
+
+This tests continuity across one controlled replacement. The native evaluation still targets the WebView, not a document. The evaluated source contains the challenge, so the marker check is only meaningful with these fixed, trusted assets. It does not protect against hostile JavaScript in the same evaluation context or prove that an IPC message originated in a particular document. The first enrollment still relies on the controlled initial-load boundary. Portable checks do not establish desktop behavior. The existing runner accepts the bare names `continuity-original` and `continuity-replacement`, but neither is a workflow input.
 
 ## Manual Ubuntu and Windows workflow
 

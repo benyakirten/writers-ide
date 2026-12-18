@@ -8,4 +8,5 @@ rust-version = "1.90"
 tauri-build = "=2.7.4"
 
 [dependencies]
+getrandom = "0.3.4"
 tauri = { version = "=2.12.5", features = ["custom-protocol"] }
