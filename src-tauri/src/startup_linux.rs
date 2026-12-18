@@ -36,6 +36,18 @@ const LABEL: &str = "session-workspace";
 const BOOTSTRAP_URL: &str = "tauri://localhost/startup-bootstrap.html";
 const WORKSPACE_URL: &str = "tauri://localhost/index.html";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
+const FRONTEND_CHECKPOINT_SCRIPT: &str =
+    include_str!("../../tooling/session-close-safety/frontend-checkpoint.js");
+// Bit order matches the script. Never write the raw evaluation result to stderr.
+const FRONTEND_CHECKPOINT_LABELS: [&str; 6] = [
+    "route-mounted",
+    "client-loaded",
+    "preflight-refused",
+    "enroll-invoke-attempted",
+    "enroll-invoke-rejected",
+    "workspace-shell-present",
+];
 static CALLS: Semaphore = Semaphore::const_new(7);
 
 struct Monotonic(Instant);
@@ -384,6 +396,56 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
     .await
 }
 
+fn report_frontend_snapshot(label: &str) {
+    eprintln!("session-startup-diagnostic:v1:frontend-snapshot:{label}");
+}
+
+fn snapshot_frontend(app: &tauri::AppHandle) {
+    let (view, deadline) = {
+        let state = locked(app);
+        if state.evidence.failed() || Instant::now() >= state.deadline {
+            return;
+        }
+        let view = state.view.as_ref().and_then(|view| view.upgrade());
+        (view, state.deadline)
+    };
+    let Some(view) = view.filter(|view| view.uri().as_deref() == Some(WORKSPACE_URL)) else {
+        report_frontend_snapshot("workspace-unavailable");
+        return;
+    };
+    report_frontend_snapshot("requested");
+    let observed = view.downgrade();
+    view.evaluate_javascript(
+        FRONTEND_CHECKPOINT_SCRIPT,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            if Instant::now() >= deadline {
+                return;
+            }
+            let exact = observed
+                .upgrade()
+                .is_some_and(|view| view.uri().as_deref() == Some(WORKSPACE_URL));
+            let mask = result
+                .ok()
+                .and_then(|value| value.to_string().parse::<u8>().ok());
+            let Some(mask) = mask
+                .filter(|mask| exact && (*mask as usize) < (1 << FRONTEND_CHECKPOINT_LABELS.len()))
+            else {
+                report_frontend_snapshot("unavailable");
+                return;
+            };
+            report_frontend_snapshot("captured");
+            for (index, label) in FRONTEND_CHECKPOINT_LABELS.iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    report_frontend_snapshot(label);
+                }
+            }
+        },
+    );
+}
+
 fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
     // Observe only the editable view, not the workspace shell or its empty host.
     let script = r#"
@@ -483,9 +545,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let (core, binding) = Core::new(Monotonic(now), Platform::Linux, owner, Counter::ZERO);
     let deadline = now + STARTUP_TIMEOUT;
+    let verify = std::env::var_os("WRITERS_IDE_VERIFY_STARTUP").as_deref() == Some("1".as_ref());
     app.manage(Mutex::new(Startup {
         evidence: Evidence::new(deadline),
-        verify: std::env::var_os("WRITERS_IDE_VERIFY_STARTUP").as_deref() == Some("1".as_ref()),
+        verify,
         diagnostics: 0,
         view: None,
         core,
@@ -502,6 +565,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("session-close-safety: managed workspace did not reach startup readiness");
         }
     });
+    if verify {
+        // Best effort only. The readiness timeout never waits for WebKit's callback.
+        let snapshot = app.handle().clone();
+        let delay = (deadline - FRONTEND_SNAPSHOT_LEAD).saturating_duration_since(Instant::now());
+        glib::timeout_add_local_once(delay, move || snapshot_frontend(&snapshot));
+    }
     let navigation = app.handle().clone();
     let popup = app.handle().clone();
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))

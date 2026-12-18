@@ -31,12 +31,14 @@
 		const startup = new AbortController();
 		async function acquire() {
 			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
+			document.documentElement.setAttribute('data-managed-startup-client', '');
 			await requireManagedWorkspace(window, startup.signal);
 			startup.signal.throwIfAborted();
 			return acquireBundledApplicationSession();
 		}
 		const nativeManaged = Reflect.get(window, '__writersIdeManagedStartup') === true;
 		if (managedStartup || nativeManaged) {
+			document.documentElement.setAttribute('data-managed-startup-route', '');
 			console.info(
 				managedStartup === nativeManaged
 					? 'session-startup-diagnostic:v1:frontend:entry:managed'

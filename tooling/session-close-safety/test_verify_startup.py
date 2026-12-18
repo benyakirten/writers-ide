@@ -21,6 +21,9 @@ class EvidenceTests(unittest.TestCase):
         diagnostics = (
             b"session-startup-diagnostic:v1:native:EnrollmentAccepted\n"
             b"session-startup-diagnostic:v1:frontend:enroll:returned\n"
+            b"session-startup-diagnostic:v1:frontend-snapshot:captured\n"
+            b"session-startup-diagnostic:v1:frontend-snapshot:route-mounted\n"
+            b"session-startup-diagnostic:v1:frontend-snapshot:workspace-shell-present\n"
         )
         load = records(b"native-load-ready")
         self.assertEqual(

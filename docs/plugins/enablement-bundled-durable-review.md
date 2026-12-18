@@ -482,7 +482,18 @@ By default the job does not create installers or launch the app. A default pass 
 
 For a failed startup, check `stderr.log` for `session-startup-diagnostic:v1:native:`. Native code writes each fixed label at most once per verification launch. The labels cover caller checks, startup request receipt and gate replies, challenge evaluation, and the readiness deadline. `RequestInvalid` covers request preflight or decoding. `EvaluationCompleted` means WebKit reported successful evaluation. It is not proof that native code received a matching acknowledgement. The verifier ignores the diagnostic prefix and still requires the exact `session-startup-verification:v1:` trace.
 
-The opt-in frontend writes fixed entry and invoke labels under `session-startup-diagnostic:v1:frontend:` to the WebView console. The verifier captures process stdout and stderr, not the WebView console. The Linux adapter and its locked Tauri and Wry paths do not enable WebKitGTK console forwarding. This change does not enable broad forwarding because it would also capture unrelated messages. Do not infer that JavaScript failed to run from missing frontend labels in the Ubuntu artifacts. A missing native receipt also cannot distinguish a frontend failure from an invoke rejected before the native handler.
+The opt-in frontend writes fixed entry and invoke labels to the WebView console. The verifier does not capture that console. Instead, during verification the Linux adapter schedules one read-only DOM snapshot one second before the existing native readiness deadline. It samples the registered WebView at the expected workspace URL if the verifier is still running and startup has not already failed. It does not send a command or wait for the snapshot before failing startup.
+
+Check `stderr.log` for `session-startup-diagnostic:v1:frontend-snapshot:`. `captured` means the snapshot completed. Look for the following labels at that point in time:
+
+- `route-mounted`: The route entered its managed startup mount callback.
+- `client-loaded`: The route finished importing the startup client.
+- `preflight-refused`: The client stopped before enrollment because the Tauri check failed or the receiver slot was already occupied.
+- `enroll-invoke-attempted`: The client reached the call to Tauri for enrollment. This does not show that IPC delivered the request.
+- `enroll-invoke-rejected`: The enrollment call threw or rejected. The snapshot contains no error reason.
+- `workspace-shell-present`: The workspace shell element existed. This does not show that an editable view mounted.
+
+`workspace-unavailable` means there was no registered WebView at the expected URL when the timer ran. `requested` without `captured` can mean evaluation failed (`unavailable`), was still pending, or completed too late. An earlier failure or a stalled main loop can leave no snapshot at all. A missing marker in a captured snapshot does not rule out later progress. These labels contain no page data and are not readiness or document identity evidence. The verifier still stops on a failed trace.
 
 #### Internal startup protocol and receiver
 

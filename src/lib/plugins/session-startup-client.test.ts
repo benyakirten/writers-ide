@@ -1,4 +1,6 @@
+import { runInNewContext } from 'node:vm';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import checkpointScript from '../../../tooling/session-close-safety/frontend-checkpoint.js?raw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireManagedWorkspace } from './session-startup-client';
 
@@ -69,6 +71,9 @@ describe('managed workspace startup client', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		for (const marker of ['route', 'client', 'preflight-refused', 'invoke', 'invoke-rejected']) {
+			document.documentElement.removeAttribute(`data-managed-startup-${marker}`);
+		}
 		expect(Reflect.has(window, receiverName)).toBe(false);
 	});
 
@@ -84,12 +89,37 @@ describe('managed workspace startup client', () => {
 		expect(console.info).toHaveBeenCalledWith('session-startup-diagnostic:v1:frontend:enroll:busy');
 	});
 
+	it('samples route, loaded client and shell independently of IPC', () => {
+		const snapshot = () => runInNewContext(checkpointScript, { document });
+		expect(snapshot()).toBe(0);
+		document.documentElement.setAttribute('data-managed-startup-route', '');
+		expect(snapshot()).toBe(1);
+		document.documentElement.setAttribute('data-managed-startup-client', '');
+		expect(snapshot()).toBe(3);
+		const shell = document.createElement('div');
+		shell.className = 'main-container';
+		const main = document.createElement('main');
+		main.className = 'main';
+		shell.append(main);
+		document.body.append(shell);
+		try {
+			expect(snapshot()).toBe(35);
+		} finally {
+			shell.remove();
+		}
+		expect(ipc).not.toHaveBeenCalled();
+	});
+
 	it('reports an invoke rejection without logging its value', async () => {
 		const refusal = new Error('arbitrary native error');
-		ipc.mockRejectedValue(refusal);
+		ipc.mockImplementation(async () => {
+			expect(runInNewContext(checkpointScript, { document })).toBe(8);
+			throw refusal;
+		});
 		await expect(requireManagedWorkspace(window, new AbortController().signal)).rejects.toBe(
 			refusal,
 		);
+		expect(runInNewContext(checkpointScript, { document })).toBe(24);
 		expect(vi.mocked(console.info).mock.calls).toEqual([
 			['session-startup-diagnostic:v1:frontend:client:entered'],
 			['session-startup-diagnostic:v1:frontend:enroll:invoke'],
@@ -129,5 +159,6 @@ describe('managed workspace startup client', () => {
 		vi.mocked(isTauri).mockReturnValue(false);
 		await expect(requireManagedWorkspace(window, new AbortController().signal)).rejects.toThrow();
 		expect(ipc).not.toHaveBeenCalled();
+		expect(runInNewContext(checkpointScript, { document })).toBe(4);
 	});
 });

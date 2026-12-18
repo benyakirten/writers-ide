@@ -82,6 +82,7 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 
 	diagnose('client:entered');
 	if (!isTauri() || Object.hasOwn(target, RECEIVER)) {
+		target.document.documentElement.setAttribute('data-managed-startup-preflight-refused', '');
 		diagnose('client:preflight-refused');
 		throw new Error(UNAVAILABLE);
 	}
@@ -96,9 +97,15 @@ export async function requireManagedWorkspace(target: Window, signal: AbortSigna
 				: 'session_close_workspace';
 		diagnose(`${stage}:invoke`);
 		let result: unknown;
+		if (stage === 'enroll') {
+			target.document.documentElement.setAttribute('data-managed-startup-invoke', '');
+		}
 		try {
 			result = await invoke<unknown>(command, { raw });
 		} catch (error) {
+			if (stage === 'enroll') {
+				target.document.documentElement.setAttribute('data-managed-startup-invoke-rejected', '');
+			}
 			diagnose(`${stage}:rejected`);
 			throw error;
 		}
