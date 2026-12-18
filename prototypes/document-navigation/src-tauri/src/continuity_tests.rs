@@ -33,7 +33,10 @@ fn report(
 
 fn replacement_loaded() -> Evidence {
     let mut state = loaded(true);
-    assert!(matches!(enroll(&mut state), ContinuityAction::Navigate));
+    assert!(matches!(
+        enroll(&mut state),
+        ContinuityAction::AcknowledgeEnrollment
+    ));
     assert!(state.replacement_navigation());
     assert!(state.replacement_load(true));
     assert!(state.replacement_load(false));
@@ -81,6 +84,38 @@ fn original_rejects_wrong_proof_and_duplicate_enrollment() {
     enroll(&mut state);
     let wrong = format!("{ORIGINAL}:{FRESH}");
     assert!(report(&mut state, "continuity-accepted", &wrong, false).is_err());
+}
+
+#[test]
+fn replacement_navigation_requires_replacement_mode_and_one_enrollment() {
+    let mut original = loaded(false);
+    enroll(&mut original);
+    assert!(!original.replacement_navigation());
+
+    let mut not_enrolled = loaded(true);
+    assert!(!not_enrolled.replacement_navigation());
+
+    let mut duplicate_navigation = loaded(true);
+    enroll(&mut duplicate_navigation);
+    assert!(duplicate_navigation.replacement_navigation());
+    assert!(!duplicate_navigation.replacement_navigation());
+
+    for replacement_caller in [false, true] {
+        let mut duplicate_enrollment = loaded(true);
+        enroll(&mut duplicate_enrollment);
+        if replacement_caller {
+            assert!(duplicate_enrollment.replacement_navigation());
+        }
+        assert!(report(
+            &mut duplicate_enrollment,
+            "continuity-enroll",
+            ORIGINAL,
+            replacement_caller
+        )
+        .is_err());
+        assert!(!duplicate_enrollment.replacement_load(true));
+        assert!(duplicate_enrollment.verdict().is_err());
+    }
 }
 
 #[test]

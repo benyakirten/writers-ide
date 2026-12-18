@@ -36,7 +36,7 @@ enum Mode {
 }
 
 pub enum ContinuityAction {
-    Navigate,
+    AcknowledgeEnrollment,
     Deliver(String),
     Observe,
 }
@@ -150,7 +150,7 @@ impl Evidence {
                 };
                 self.challenge = Some(challenge);
                 if replace {
-                    ContinuityAction::Navigate
+                    ContinuityAction::AcknowledgeEnrollment
                 } else {
                     return self.delivery(Event::Armed);
                 }

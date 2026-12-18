@@ -290,13 +290,7 @@ fn observe_continuity(
         state.continuity_report(stage, marker, replacement_caller, issue_challenge)?
     };
     let result = match action {
-        ContinuityAction::Navigate => {
-            let url = destination
-                .expect("fixed replacement destination")
-                .parse()
-                .expect("fixed URL");
-            webview.navigate(url)
-        }
+        ContinuityAction::AcknowledgeEnrollment => Ok(()),
         ContinuityAction::Deliver(script) => webview.eval(script),
         ContinuityAction::Observe => {
             observe_until_verdict(&webview, probe);
@@ -449,7 +443,11 @@ fn build_window(app: &mut tauri::App, case: Case, evidence: Observations) -> tau
                 } else {
                     "replacement"
                 };
-                let script = format!("window.continuityProbe.announce('{role}')");
+                let replace_after_enrollment =
+                    role == "original" && case.name == CONTINUITY_REPLACEMENT;
+                let script = format!(
+                    "window.continuityProbe.announce('{role}', {replace_after_enrollment})"
+                );
                 if webview.eval(script).is_err() {
                     load.lock()
                         .expect("evidence lock")

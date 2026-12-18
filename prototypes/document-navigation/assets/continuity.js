@@ -2,9 +2,10 @@
 	if (window !== window.top) {
 		return;
 	}
+	const destination = '/probe-continuity-destination.html';
 	const roles = {
 		'/probe-continuity.html': 'original',
-		'/probe-continuity-destination.html': 'replacement',
+		[destination]: 'replacement',
 	};
 	const role = roles[location.pathname];
 	if (!role) {
@@ -16,17 +17,29 @@
 	let attempted = false;
 	let hidden = false;
 
-	function observe(stage, value) {
-		void window.__TAURI_INTERNALS__
-			.invoke('observe_document', { stage, marker: value })
-			.catch(console.error);
+	function invoke(stage, value) {
+		return window.__TAURI_INTERNALS__.invoke('observe_document', { stage, marker: value });
 	}
 
-	function announce(expectedRole) {
+	function observe(stage, value) {
+		void invoke(stage, value).catch(console.error);
+	}
+
+	async function enrollThenReplace() {
+		await invoke('continuity-enroll', marker);
+		if (!hidden) {
+			location.replace(destination);
+		}
+	}
+
+	function announce(expectedRole, replaceAfterEnrollment) {
 		if (hidden || announced || role !== expectedRole) {
 			return;
 		}
 		announced = true;
+		if (role === 'original' && replaceAfterEnrollment === true) {
+			return enrollThenReplace().catch(console.error);
+		}
 		observe(role === 'original' ? 'continuity-enroll' : 'continuity-ready', marker);
 	}
 
