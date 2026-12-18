@@ -598,6 +598,69 @@ fn uncertain_status_creation_falls_back_without_erasing_retirement_obligation() 
 }
 
 #[test]
+fn linux_without_status_requires_exact_destruction_before_consuming_exit() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let (_, mut effects) = driver
+        .workspace(WorkspaceOperation::HostComplete {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    assert!(matches!(
+        driver.core.dispatch(effects.pop().unwrap()),
+        Ok(NativeAction::Lifecycle(ModelEffect::DrainNative { tag: issued })) if issued == tag
+    ));
+    let mut effects = driver
+        .core
+        .complete(ModelCompletion::NativeDrain {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    assert!(matches!(
+        driver.core.dispatch(effects.pop().unwrap()),
+        Ok(NativeAction::Lifecycle(ModelEffect::Destroy { tag: issued })) if issued == tag
+    ));
+    assert!(driver
+        .core
+        .complete(ModelCompletion::DestroyRequested {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap()
+        .is_empty());
+    let expected = ExitPermit {
+        tag,
+        unfinished_cleanup: false,
+    };
+    assert!(!driver.core.consume_exit_permit(&expected));
+    let foreign = NativeBinding::issue(driver.owner.document.clone());
+    assert!(matches!(
+        driver.core.native_evidence(
+            &foreign,
+            NativeEvidence::Destroyed {
+                owner: driver.owner.clone(),
+            }
+        ),
+        Err(ProtocolError::Stale)
+    ));
+    assert!(!driver.core.state().close.unwrap().destroyed);
+    let mut effects = driver.destroyed().unwrap();
+    assert_eq!(effects.len(), 1);
+    assert!(!driver.core.consume_exit_permit(&expected));
+    assert!(matches!(
+        driver.core.dispatch(effects.pop().unwrap()),
+        Ok(NativeAction::Lifecycle(ModelEffect::Exit { permit })) if permit == expected
+    ));
+    assert!(driver.core.consume_exit_permit(&expected));
+    assert!(!driver.core.consume_exit_permit(&expected));
+    assert!(driver.destroyed().unwrap().is_empty());
+}
+
+#[test]
 fn queued_effects_lose_authority_as_evidence_arrives() {
     let mut driver = Driver::new(Platform::Linux);
     let tag = driver.accept();

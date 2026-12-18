@@ -74,3 +74,19 @@ class CloseEvidenceTest(unittest.TestCase):
                      expected[4:] + (b"drain-complete",)):
             with self.subTest(tail=tail), self.assertRaises(ValueError):
                 close_x11.evidence(trace(prefix + tail), final=True, expected=expected)
+
+    def test_native_exit_requires_destroyed_before_the_one_shot_permit(self):
+        expected = close_x11.NATIVE_EXIT_EXPECTED
+        prefix = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused")
+        stages = prefix + expected[4:]
+
+        def parse(records):
+            log = b"".join(close_x11.PREFIX + record + b"\n" for record in records)
+            return close_x11.evidence(log, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(stages), expected)
+        self.assertNotEqual(parse(stages[:-1]), expected)
+        without_destroyed = tuple(record for record in stages if record != b"workspace-destroyed")
+        for invalid in (without_destroyed, stages + (b"exit-permit-consumed",)):
+            with self.assertRaises(ValueError):
+                parse(invalid)

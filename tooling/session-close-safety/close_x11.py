@@ -12,6 +12,15 @@ EXPECTED = (
     b"same-editor-after-cancel",
 )
 ACCEPTED_EXPECTED = EXPECTED[:4] + (b"accepted-hidden", b"host-complete-drain-pending")
+NATIVE_EXIT_EXPECTED = ACCEPTED_EXPECTED + (
+    b"native-drain-dispatched",
+    b"native-obligations-settled",
+    b"workspace-destroy-requested",
+    b"workspace-destroyed",
+    b"exit-permit-dispatched",
+    b"exit-permit-consumed",
+    b"native-event-loop-exit",
+)
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
 

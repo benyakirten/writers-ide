@@ -8,7 +8,7 @@ use std::{
 use gtk::prelude::WidgetExt;
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    Context, Manager, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+    Context, Manager, RunEvent, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tokio::sync::{oneshot, Semaphore};
 use webkit2gtk::{
@@ -23,7 +23,7 @@ use crate::{
     plugin_management::{
         lifecycle::{
             Barrier, CloseOutcome, CloseTag, Completion as ModelCompletion, Effect as ModelEffect,
-            Failure, Owner, Platform,
+            ExitPermit, Failure, NativeEvidence, Owner, Platform,
         },
         session_close::{
             codec::{encode_reply, Refusal, Reply as WorkspaceReply, WorkspaceOperation},
@@ -36,6 +36,7 @@ use crate::{
         hide_observation, withhold_host_release, Evidence, HideObservation, Step, WORKSPACE_URL,
     },
     startup_mode::BOOTSTRAP,
+    startup_work::WorkGate,
 };
 
 const LABEL: &str = "session-workspace";
@@ -172,6 +173,27 @@ struct Startup {
     close_repeated: bool,
     hidden_close: Option<CloseTag>,
     deadline: Instant,
+    exit_verification: Option<ExitVerification>,
+}
+
+#[derive(Default)]
+struct ExitVerification {
+    work: WorkGate,
+    destroy_requested: Option<CloseTag>,
+    exit_permit: Option<ExitPermit>,
+    exit_allowed: bool,
+}
+
+fn admit_work(app: &tauri::AppHandle) -> Result<Option<crate::startup_work::Ticket>, &'static str> {
+    locked(app)
+        .exit_verification
+        .as_ref()
+        .map(|verification| verification.work.enter().ok_or("native admission closed"))
+        .transpose()
+}
+
+fn close_stage(stage: &str) {
+    eprintln!("session-close-verification:v1:{stage}");
 }
 
 type State = Mutex<Startup>;
@@ -416,6 +438,9 @@ fn install_and_request(app: tauri::AppHandle, view: WebView) {
 }
 
 fn deliver(app: tauri::AppHandle, view: &WebView, delivery: Delivery) {
+    let Ok(work) = admit_work(&app) else {
+        return;
+    };
     let (marker, challenge) = delivery.proof();
     // Both values are validated lowercase hex. Only the continuation from the
     // matching document receives the challenge; a missing receiver is failure.
@@ -431,6 +456,7 @@ fn deliver(app: tauri::AppHandle, view: &WebView, delivery: Delivery) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
+            let _work = work;
             let mut state = locked(&app);
             if result.is_err() {
                 state.diagnose(Diagnostic::EvaluationFailed);
@@ -487,16 +513,19 @@ async fn with_caller(
         locked(&app).diagnose(Diagnostic::CallerSizeRejected);
         return Err("invalid startup request");
     }
+    let work = admit_work(&app)?;
     let _permit = CALLS.try_acquire().map_err(|_| {
         locked(&app).diagnose(Diagnostic::CallerBusy);
         "startup busy"
     })?;
+    let native_work = work.clone();
     let dispatch_app = app.clone();
     let window = caller.window();
     let (send, receive) = oneshot::channel();
     caller
         .with_webview(move |platform| {
             let app = dispatch_app;
+            let work = native_work;
             let view = platform.inner();
             let registered = locked(&app).view.as_ref().and_then(|view| view.upgrade());
             let result = if registered.as_ref() != Some(&view) {
@@ -514,6 +543,7 @@ async fn with_caller(
             match result {
                 Ok(CallerReply::AfterHide { encoded, tag }) => {
                     observe_hide(&app, &view, &window, move |app, failure| {
+                        let _work = work;
                         let result = complete_hide(app, tag, failure).map(|()| encoded);
                         finish_caller(app, &raw, result, send);
                     });
@@ -582,6 +612,9 @@ fn report_frontend_snapshot(label: &str) {
 }
 
 fn snapshot_frontend(app: &tauri::AppHandle) {
+    let Ok(work) = admit_work(app) else {
+        return;
+    };
     let (view, deadline) = {
         let state = locked(app);
         if state.evidence.failed() || Instant::now() >= state.deadline {
@@ -602,6 +635,7 @@ fn snapshot_frontend(app: &tauri::AppHandle) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
+            let _work = work;
             if Instant::now() >= deadline {
                 return;
             }
@@ -766,6 +800,9 @@ fn verify_revoked_workspace(app: tauri::AppHandle, view: &WebView, read: &str) {
 }
 
 fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
+    let Ok(work) = admit_work(&app) else {
+        return;
+    };
     // Observe only the editable view, not the workspace shell or its empty host.
     let verify_close = locked(&app).close_verification != CloseVerification::Off;
     let script = r#"
@@ -800,6 +837,7 @@ fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
+            let _work = work;
             let view = observed
                 .upgrade()
                 .filter(|view| view.uri().as_deref() == Some(WORKSPACE_URL));
@@ -821,6 +859,9 @@ fn observe_editor_mount(app: tauri::AppHandle, view: &WebView) {
 
 // Sample the registered view without delaying the automation callback or IPC reply.
 fn snapshot_close_frontend(app: &tauri::AppHandle, view: &WebView) {
+    let Ok(work) = admit_work(app) else {
+        return;
+    };
     let script = format!(
         "[{}].reduce((mask, label, index) => mask | \
          (document.documentElement.hasAttribute('data-close-diagnostic-' + label) ? 1 << index : 0), 0)",
@@ -834,6 +875,7 @@ fn snapshot_close_frontend(app: &tauri::AppHandle, view: &WebView) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
+            let _work = work;
             if !observed
                 .upgrade()
                 .is_some_and(|view| view.uri().as_deref() == Some(WORKSPACE_URL))
@@ -944,7 +986,7 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 }
                 hide
             } else if let Some((tag, success)) = host {
-                report_host_barrier(&state.core, &tag, success, effects)?;
+                begin_drain(app, &mut state, window, tag, success, effects)?;
                 None
             } else if !close_effects(&mut state.core, effects) {
                 if fenced {
@@ -1128,17 +1170,19 @@ fn accepted_hide(
     Ok(Some(tag))
 }
 
-fn report_host_barrier(
-    core: &Core<Monotonic>,
-    tag: &CloseTag,
+fn begin_drain(
+    app: &tauri::AppHandle,
+    state: &mut Startup,
+    window: &tauri::Window,
+    tag: CloseTag,
     success: bool,
-    effects: Vec<Effect>,
+    mut effects: Vec<Effect>,
 ) -> Result<(), &'static str> {
-    let snapshot = core.state();
+    let snapshot = state.core.state();
     let close = snapshot
         .close
         .filter(|close| {
-            &close.tag == tag && close.outcome == CloseOutcome::Accepted && !close.destroyed
+            close.tag == tag && close.outcome == CloseOutcome::Accepted && !close.destroyed
         })
         .ok_or("missing exact accepted close")?;
     if !success
@@ -1159,9 +1203,151 @@ fn report_host_barrier(
     {
         return Err("unexpected workspace host barrier");
     }
-    // Drain is pending in the model. The effect is intentionally never dispatched.
-    eprintln!("session-close-verification:v1:host-complete-drain-pending");
+    close_stage("host-complete-drain-pending");
+    let Some(verification) = &state.exit_verification else {
+        return Ok(());
+    };
+    if !verification.work.close() {
+        return Err("native admission already closed");
+    }
+    if !matches!(state.core.dispatch(effects.pop().unwrap()),
+        Ok(NativeAction::Lifecycle(ModelEffect::DrainNative { tag: issued })) if issued == tag)
+    {
+        return Err("unexpected native drain effect");
+    }
+    close_stage("native-drain-dispatched");
+    let app = app.clone();
+    let window = window.clone();
+    glib::timeout_add_local(HIDE_POLL_INTERVAL, move || {
+        let state = locked(&app);
+        if state.evidence.failed() {
+            return glib::ControlFlow::Break;
+        }
+        if !state.exit_verification.as_ref().unwrap().work.settled() {
+            return glib::ControlFlow::Continue;
+        }
+        drop(state);
+        if drain_and_destroy(&app, &window, &tag).is_err() {
+            revoke(&app);
+        }
+        glib::ControlFlow::Break
+    });
     Ok(())
+}
+
+fn drain_and_destroy(
+    app: &tauri::AppHandle,
+    window: &tauri::Window,
+    tag: &CloseTag,
+) -> Result<(), ()> {
+    let view = locked(app).view.as_ref().and_then(|view| view.upgrade());
+    let native = window.gtk_window().map_err(|_| ())?;
+    if !view.is_some_and(|view| {
+        view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(&view, &native)
+    }) || native.is_visible()
+        || native.is_mapped()
+        || app.webview_windows().len() != 1
+    {
+        return Err(());
+    }
+    drop(native);
+    {
+        let mut state = locked(app);
+        if state.evidence.failed() || state.hidden_close.as_ref() != Some(tag) {
+            return Err(());
+        }
+        let mut effects = state
+            .core
+            .complete(ModelCompletion::NativeDrain {
+                tag: tag.clone(),
+                success: true,
+            })
+            .map_err(|_| ())?;
+        if effects.len() != 1
+            || !matches!(state.core.dispatch(effects.pop().unwrap()),
+            Ok(NativeAction::Lifecycle(ModelEffect::Destroy { tag: issued })) if &issued == tag)
+        {
+            return Err(());
+        }
+        close_stage("native-obligations-settled");
+    }
+    // The locked Wry runtime queues Destroy; it cannot invoke Destroyed inline.
+    let success = window.destroy().is_ok();
+    let mut state = locked(app);
+    let effects = state
+        .core
+        .complete(ModelCompletion::DestroyRequested {
+            tag: tag.clone(),
+            success,
+        })
+        .map_err(|_| ())?;
+    if !success || !effects.is_empty() {
+        return Err(());
+    }
+    state.exit_verification.as_mut().unwrap().destroy_requested = Some(tag.clone());
+    close_stage("workspace-destroy-requested");
+    Ok(())
+}
+
+fn workspace_destroyed(state: &mut Startup, binding: &NativeBinding) -> Result<(), ()> {
+    if state.evidence.failed() {
+        return Err(());
+    }
+    let verification = state.exit_verification.as_mut().ok_or(())?;
+    let tag = verification.destroy_requested.take().ok_or(())?;
+    let mut effects = state
+        .core
+        .native_evidence(
+            binding,
+            NativeEvidence::Destroyed {
+                owner: tag.owner.clone(),
+            },
+        )
+        .map_err(|_| ())?;
+    close_stage("workspace-destroyed");
+    if effects.len() != 1 {
+        return Err(());
+    }
+    let Ok(NativeAction::Lifecycle(ModelEffect::Exit { permit })) =
+        state.core.dispatch(effects.pop().unwrap())
+    else {
+        return Err(());
+    };
+    if permit.tag != tag || permit.unfinished_cleanup {
+        return Err(());
+    }
+    verification.exit_permit = Some(permit);
+    close_stage("exit-permit-dispatched");
+    Ok(())
+}
+
+fn observe_exit(app: &tauri::AppHandle, event: RunEvent) {
+    let Some(state) = app.try_state::<State>() else {
+        return;
+    };
+    let mut state = state.inner().lock().expect("startup serialization");
+    let failed = state.evidence.failed();
+    let Some(verification) = state.exit_verification.as_mut() else {
+        return;
+    };
+    // Wry emits the code-less last-window request immediately after the
+    // registered Destroyed handlers return. No later request inherits it.
+    let permit = verification.exit_permit.take();
+    match event {
+        RunEvent::ExitRequested { code, api, .. } => {
+            let allowed = !failed
+                && code.is_none()
+                && permit.is_some_and(|permit| state.core.consume_exit_permit(&permit));
+            if allowed {
+                state.exit_verification.as_mut().unwrap().exit_allowed = true;
+                close_stage("exit-permit-consumed");
+            } else {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit if verification.exit_allowed => close_stage("native-event-loop-exit"),
+        _ => {}
+    }
 }
 
 // These effects are represented by the retained reply and workspace reads.
@@ -1221,6 +1407,9 @@ fn retain_close(state: &mut Startup, started: Instant) -> Result<bool, ()> {
 }
 
 fn verify_close_decision(app: tauri::AppHandle, discard: bool, accepted: bool) {
+    let Ok(work) = admit_work(&app) else {
+        return;
+    };
     let view = {
         let mut state = locked(&app);
         if state.evidence.failed() {
@@ -1252,6 +1441,7 @@ fn verify_close_decision(app: tauri::AppHandle, discard: bool, accepted: bool) {
         None,
         None::<&gio::Cancellable>,
         move |result| {
+            let _work = work;
             let mut state = locked(&app);
             let snapshot = state.core.state();
             let observed = result.is_ok() && !state.evidence.failed();
@@ -1329,14 +1519,22 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && std::env::var_os("WRITERS_IDE_VERIFY_DISCARD").as_deref() == Some("1".as_ref());
     let auto_discard = discard
         && std::env::var_os("WRITERS_IDE_VERIFY_DISCARD_AUTOMATE").as_deref() == Some("1".as_ref());
+    let exit = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_NATIVE_EXIT").as_deref() == Some("1".as_ref());
     let accepted = verify
         && !verify_reload
         && !close_cancel
         && !discard
-        && std::env::var_os("WRITERS_IDE_VERIFY_ACCEPTED_CLOSE").as_deref() == Some("1".as_ref());
+        && (exit
+            || std::env::var_os("WRITERS_IDE_VERIFY_ACCEPTED_CLOSE").as_deref()
+                == Some("1".as_ref()));
     let auto_accepted = accepted
-        && std::env::var_os("WRITERS_IDE_VERIFY_ACCEPTED_CLOSE_AUTOMATE").as_deref()
-            == Some("1".as_ref());
+        && (exit
+            || std::env::var_os("WRITERS_IDE_VERIFY_ACCEPTED_CLOSE_AUTOMATE").as_deref()
+                == Some("1".as_ref()));
     let close_verification = if accepted {
         CloseVerification::Accepted
     } else if discard {
@@ -1369,9 +1567,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         close_repeated: false,
         hidden_close: None,
         deadline,
+        exit_verification: exit.then(ExitVerification::default),
     }));
     let timeout = app.handle().clone();
+    let work = admit_work(&timeout)?;
     glib::timeout_add_local_once(STARTUP_TIMEOUT, move || {
+        let _work = work;
         let mut state = locked(&timeout);
         if !state.shown {
             state.diagnose(Diagnostic::ReadinessDeadline);
@@ -1383,7 +1584,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         // Best effort only. The readiness timeout never waits for WebKit's callback.
         let snapshot = app.handle().clone();
         let delay = (deadline - FRONTEND_SNAPSHOT_LEAD).saturating_duration_since(Instant::now());
-        glib::timeout_add_local_once(delay, move || snapshot_frontend(&snapshot));
+        let work = admit_work(&snapshot)?;
+        glib::timeout_add_local_once(delay, move || {
+            let _work = work;
+            snapshot_frontend(&snapshot);
+        });
     }
     let navigation = app.handle().clone();
     let popup = app.handle().clone();
@@ -1439,10 +1644,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             if finished {
+                let Ok(work) = admit_work(app) else {
+                    return;
+                };
                 let handle = app.clone();
                 if window
                     .with_webview(move |platform| {
                         glib::idle_add_local_once(move || {
+                            let _work = work;
                             install_and_request(handle, platform.inner())
                         });
                     })
@@ -1455,13 +1664,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     if close_verification != CloseVerification::Off {
         let handle = app.handle().clone();
+        let binding = locked(&handle).binding.clone();
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed) {
-                revoke(&handle);
+                let mut state = locked(&handle);
+                if workspace_destroyed(&mut state, &binding).is_err() {
+                    state.revoke();
+                }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let started = Instant::now();
                 api.prevent_close();
+                let Ok(work) = admit_work(&handle) else {
+                    return;
+                };
                 let repeated = {
                     let mut state = locked(&handle);
                     retain_close(&mut state, started).unwrap_or_else(|()| {
@@ -1472,6 +1688,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 if repeated && (auto_cancel || auto_discard || auto_accepted) {
                     let app = handle.clone();
                     glib::idle_add_local_once(move || {
+                        let _work = work;
                         verify_close_decision(app, discard, accepted)
                     });
                 }
@@ -1488,6 +1705,7 @@ pub(super) fn run(context: Context<Wry>) {
             session_startup_workspace,
             session_close_workspace
         ])
-        .run(context)
-        .expect("session-close-safety startup failed");
+        .build(context)
+        .expect("session-close-safety startup failed")
+        .run(observe_exit);
 }

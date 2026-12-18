@@ -23,6 +23,8 @@ mod startup_evidence;
 #[cfg(all(feature = "session-close-safety", target_os = "linux"))]
 mod startup_linux;
 mod startup_mode;
+#[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
+mod startup_work;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[cfg(not(feature = "session-close-safety"))]

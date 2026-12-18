@@ -215,6 +215,69 @@ class SupervisorTests(unittest.TestCase):
                 self.assertEqual(hidden.call_count, 2)
                 hidden.assert_called_with(1234, 123)
 
+    def test_native_exit_waits_for_normal_leader_and_stopped_group_without_signaling(self):
+        expected = runner.close_x11.NATIVE_EXIT_EXPECTED
+        self.logs[1].write_bytes(records(*runner.EXPECTED))
+        outcome = {}
+
+        def request(pid, *, expected_window):
+            self.assertEqual(pid, 1234)
+            stages = (b"retained", b"read-1-ms:40", b"read-2-ms:142")
+            if expected_window is not None:
+                self.assertEqual(expected_window, 123)
+                stages += expected[3:]
+            trace = b"".join(runner.close_x11.PREFIX + stage + b"\n" for stage in stages)
+            self.logs[1].write_bytes(records(*runner.EXPECTED) + trace)
+            return 123
+
+        with (
+            patch.object(runner.os, "CLD_EXITED", 1, create=True),
+            patch.object(runner.os, "waitid", create=True,
+                         side_effect=[None, None, None, Mock(si_code=1, si_status=0), Mock(si_code=1, si_status=0)]),
+            patch.object(runner.os, "killpg", create=True) as kill,
+            patch.object(runner.close_x11, "request_close", side_effect=request) as close,
+            patch.object(runner.close_x11, "require_hidden") as hidden,
+            patch.object(runner, "group_has_live_members", side_effect=[True, False]),
+            patch.object(runner.time, "sleep"),
+        ):
+            runner.observe(self.process, self.logs, outcome, runner.time.monotonic() + 1,
+                           close_expected=expected)
+        self.assertTrue(outcome["groupStopped"])
+        self.assertEqual(close.call_count, 2)
+        hidden.assert_not_called()
+        kill.assert_not_called()
+        self.process.wait.assert_not_called()
+
+    def test_native_exit_rejects_incomplete_evidence_wrong_code_and_signal(self):
+        with patch.object(runner.os, "CLD_EXITED", 1, create=True):
+            for complete, kind, status in ((False, 1, 0), (True, 1, 2), (True, 2, 9)):
+                with self.subTest(complete=complete, kind=kind), self.assertRaises(ValueError):
+                    runner.require_normal_exit(Mock(si_code=kind, si_status=status), complete)
+
+    def test_native_exit_without_group_settlement_times_out(self):
+        expected = runner.close_x11.NATIVE_EXIT_EXPECTED
+        self.logs[1].write_bytes(records(*runner.EXPECTED))
+
+        def request(_pid, *, expected_window):
+            stages = (b"retained", b"read-1-ms:40", b"read-2-ms:142")
+            if expected_window is not None:
+                stages += expected[3:]
+            trace = b"".join(runner.close_x11.PREFIX + stage + b"\n" for stage in stages)
+            self.logs[1].write_bytes(records(*runner.EXPECTED) + trace)
+            return 123
+
+        with (
+            patch.object(runner.os, "CLD_EXITED", 1, create=True),
+            patch.object(runner.os, "waitid", create=True,
+                         side_effect=[None, None, Mock(si_code=1, si_status=0)]),
+            patch.object(runner.close_x11, "request_close", side_effect=request),
+            patch.object(runner, "group_has_live_members", return_value=True),
+            patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 2]),
+            patch.object(runner.time, "sleep"),
+            self.assertRaises(TimeoutError),
+        ):
+            runner.observe(self.process, self.logs, {}, 1, close_expected=expected)
+
     def test_deadline_without_completion(self):
         with (
             patch.object(runner.time, "monotonic", side_effect=[0, 2]),
