@@ -764,3 +764,50 @@ fn dispatch_refuses_effect_from_another_core_with_identical_wire_ids() {
         Err(ProtocolError::Stale)
     ));
 }
+
+#[test]
+fn startup_read_cannot_authorize_host_release_before_exact_hide_confirmation() {
+    use crate::{
+        plugin_management::lifecycle::{Completion, Failure},
+        startup_evidence::withhold_host_release,
+    };
+
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let wrong_tag = driver.tag(11);
+    let (pending, effects) = driver.workspace(WorkspaceOperation::Read).unwrap();
+    assert!(effects.is_empty());
+    assert!(withhold_host_release(&pending, None));
+    assert!(withhold_host_release(&pending, Some(&wrong_tag)));
+    let (duplicate, effects) = driver
+        .workspace(WorkspaceOperation::Accept { tag: tag.clone() })
+        .unwrap();
+    assert!(effects.is_empty());
+    assert!(withhold_host_release(&duplicate, None));
+    assert!(driver
+        .core
+        .complete(Completion::Hidden {
+            tag: tag.clone(),
+            success: true
+        })
+        .unwrap()
+        .is_empty());
+    let (hidden, _) = driver.workspace(WorkspaceOperation::Read).unwrap();
+    assert!(!withhold_host_release(&hidden, Some(&tag)));
+
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let _undispatched = driver
+        .core
+        .complete(Completion::Hidden {
+            tag,
+            success: false,
+        })
+        .unwrap();
+    let (failed, effects) = driver.workspace(WorkspaceOperation::Read).unwrap();
+    assert!(effects.is_empty());
+    assert!(!withhold_host_release(&failed, None));
+    assert!(
+        matches!(failed, Reply::State(state) if state.close.as_ref().unwrap().failure == Some(Failure::Hide))
+    );
+}

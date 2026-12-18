@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gtk::prelude::WidgetExt;
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
     Context, Manager, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
@@ -25,13 +26,15 @@ use crate::{
             Failure, Owner, Platform,
         },
         session_close::{
-            codec::{encode_reply, Reply as WorkspaceReply, WorkspaceOperation},
+            codec::{encode_reply, Refusal, Reply as WorkspaceReply, WorkspaceOperation},
             core::{Core, Effect, NativeAction, NativeBinding},
         },
         session_startup::{CloseVerification, Code, Delivery, Reply},
         CleanupAttemptId, Clock, CloseRequestId, Counter, DocumentId, FenceId, ServiceId,
     },
-    startup_evidence::{Evidence, Step, WORKSPACE_URL},
+    startup_evidence::{
+        hide_observation, withhold_host_release, Evidence, HideObservation, Step, WORKSPACE_URL,
+    },
     startup_mode::BOOTSTRAP,
 };
 
@@ -42,6 +45,8 @@ const WORKSPACE_NOT_AUTHORIZED: &str = "workspace startup not authorized";
 const VERIFY_ATTACH: &str = r#"{"version":1,"operation":{"kind":"attach"}}"#;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const HIDE_OBSERVATION_LIMIT: Duration = Duration::from_millis(750);
+const HIDE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
 const FRONTEND_CHECKPOINT_SCRIPT: &str =
     include_str!("../../tooling/session-close-safety/frontend-checkpoint.js");
@@ -91,6 +96,10 @@ enum CloseDiagnostic {
     HideEffectRefused,
     HideEffectMissing,
     HideAttempted,
+    HideRequestQueued,
+    HideRequestRefused,
+    HideTargetUnavailable,
+    HideObservationTimedOut,
     HidePlatformUnconfirmed,
     HideCompletionRefused,
     HideCompletionUnconfirmed,
@@ -439,8 +448,29 @@ fn unavailable() -> Reply {
     }
 }
 
+enum CallerReply {
+    Immediate(String),
+    AfterHide { encoded: String, tag: CloseTag },
+}
+
+type CallerResult = Result<String, &'static str>;
 type CallerOperation =
-    fn(&tauri::AppHandle, &WebView, &tauri::Window, &str) -> Result<String, &'static str>;
+    fn(&tauri::AppHandle, &WebView, &tauri::Window, &str) -> Result<CallerReply, &'static str>;
+
+fn finish_caller(
+    app: &tauri::AppHandle,
+    raw: &str,
+    result: CallerResult,
+    send: oneshot::Sender<CallerResult>,
+) {
+    if let Err(error) = &result {
+        let mut state = locked(app);
+        if !state.observe_workspace_refusal(raw, error) {
+            state.report("failed");
+        }
+    }
+    let _ = send.send(result);
+}
 
 async fn with_caller(
     caller: Webview,
@@ -481,13 +511,16 @@ async fn with_caller(
                 locked(&app).diagnose(Diagnostic::CallerAccepted);
                 operation(&app, &view, &window, &raw)
             };
-            if let Err(error) = &result {
-                let mut state = locked(&app);
-                if !state.observe_workspace_refusal(&raw, error) {
-                    state.report("failed");
+            match result {
+                Ok(CallerReply::AfterHide { encoded, tag }) => {
+                    observe_hide(&app, &view, &window, move |app, failure| {
+                        let result = complete_hide(app, tag, failure).map(|()| encoded);
+                        finish_caller(app, &raw, result, send);
+                    });
                 }
+                Ok(CallerReply::Immediate(encoded)) => finish_caller(&app, &raw, Ok(encoded), send),
+                Err(error) => finish_caller(&app, &raw, Err(error), send),
             }
-            let _ = send.send(result);
         })
         .map_err(|_| {
             locked(&app).diagnose(Diagnostic::CallerDispatchFailed);
@@ -537,9 +570,9 @@ async fn session_startup_workspace(caller: Webview, raw: String) -> Result<Strin
             let mut state = locked(app);
             state.diagnose(Diagnostic::DeliveryMissing);
             state.revoke();
-            return Ok(unavailable().encode());
+            return Ok(CallerReply::Immediate(unavailable().encode()));
         }
-        Ok(reply.encode())
+        Ok(CallerReply::Immediate(reply.encode()))
     })
     .await
 }
@@ -934,6 +967,12 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             if resume {
                 eprintln!("session-close-verification:v1:resume-ready");
             }
+            let reply =
+                if hide.is_none() && withhold_host_release(&reply, state.hidden_close.as_ref()) {
+                    WorkspaceReply::Refused(Refusal::Busy)
+                } else {
+                    reply
+                };
             let encoded = encode_reply(&reply).map_err(|_| "invalid workspace startup reply")?;
             let encoded =
                 String::from_utf8(encoded).map_err(|_| "invalid workspace startup reply")?;
@@ -946,30 +985,7 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             (encoded, show, hide)
         };
         if let Some(tag) = hide {
-            locked(app).diagnose_close(CloseDiagnostic::HideAttempted);
-            let success = window.hide().is_ok() && matches!(window.is_visible(), Ok(false));
-            let mut state = locked(app);
-            if !success {
-                state.diagnose_close(CloseDiagnostic::HidePlatformUnconfirmed);
-            }
-            // Deliberately do not execute status or fallback effects on hide failure.
-            let effects = state
-                .core
-                .complete(ModelCompletion::Hidden {
-                    tag: tag.clone(),
-                    success,
-                })
-                .map_err(|_| {
-                    state.diagnose_close(CloseDiagnostic::HideCompletionRefused);
-                    "workspace hide completion refused"
-                })?;
-            if !success || !effects.is_empty() || state.evidence.failed() {
-                state.diagnose_close(CloseDiagnostic::HideCompletionUnconfirmed);
-                return Err("workspace hide not confirmed");
-            }
-            state.hidden_close = Some(tag);
-            state.diagnose_close(CloseDiagnostic::HideConfirmed);
-            eprintln!("session-close-verification:v1:accepted-hidden");
+            return Ok(CallerReply::AfterHide { encoded, tag });
         }
         if show {
             if window.show().is_err() {
@@ -985,9 +1001,107 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                 observe_editor_mount(app.clone(), view);
             }
         }
-        Ok(encoded)
+        Ok(CallerReply::Immediate(encoded))
     })
     .await
+}
+
+// Runs on the GTK thread. Tao queues the hide even when Tauri dispatches inline.
+fn observe_hide(
+    app: &tauri::AppHandle,
+    view: &WebView,
+    window: &tauri::Window,
+    finish: impl FnOnce(&tauri::AppHandle, Option<CloseDiagnostic>) + 'static,
+) {
+    let Ok(native) = window.gtk_window() else {
+        finish(app, Some(CloseDiagnostic::HideTargetUnavailable));
+        return;
+    };
+    if !is_live_toplevel(view, &native) {
+        finish(app, Some(CloseDiagnostic::HideTargetUnavailable));
+        return;
+    }
+    let deadline = Instant::now() + HIDE_OBSERVATION_LIMIT;
+    locked(app).diagnose_close(CloseDiagnostic::HideAttempted);
+    if window.hide().is_err() {
+        finish(app, Some(CloseDiagnostic::HideRequestRefused));
+        return;
+    }
+    locked(app).diagnose_close(CloseDiagnostic::HideRequestQueued);
+    let app = app.clone();
+    let view = view.downgrade();
+    let native = native.downgrade();
+    let mut finish = Some(finish);
+    glib::timeout_add_local(HIDE_POLL_INTERVAL, move || {
+        let registered = {
+            let state = locked(&app);
+            if state.evidence.failed() {
+                None
+            } else {
+                state.view.as_ref().and_then(|view| view.upgrade())
+            }
+        };
+        let flags = match (view.upgrade(), native.upgrade()) {
+            (Some(view), Some(native))
+                if registered.as_ref() == Some(&view)
+                    && view.uri().as_deref() == Some(WORKSPACE_URL)
+                    && is_live_toplevel(&view, &native) =>
+            {
+                Some((native.is_visible(), native.is_mapped()))
+            }
+            _ => None,
+        };
+        let failure = match hide_observation(deadline, Instant::now(), flags) {
+            HideObservation::Pending => return glib::ControlFlow::Continue,
+            HideObservation::Hidden => None,
+            HideObservation::TargetUnavailable => Some(CloseDiagnostic::HideTargetUnavailable),
+            HideObservation::TimedOut => Some(CloseDiagnostic::HideObservationTimedOut),
+        };
+        if let Some(finish) = finish.take() {
+            finish(&app, failure);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+fn is_live_toplevel(view: &WebView, native: &gtk::ApplicationWindow) -> bool {
+    native.is_realized()
+        && !native.in_destruction()
+        && view.toplevel().as_ref() == Some(native.upcast_ref::<gtk::Widget>())
+}
+
+fn complete_hide(
+    app: &tauri::AppHandle,
+    tag: CloseTag,
+    failure: Option<CloseDiagnostic>,
+) -> Result<(), &'static str> {
+    let mut state = locked(app);
+    if let Some(stage) = failure {
+        state.diagnose_close(stage);
+    }
+    let success = failure.is_none() && !state.evidence.failed();
+    if !success {
+        state.diagnose_close(CloseDiagnostic::HidePlatformUnconfirmed);
+    }
+    // Keep failure in Core without dispatching status or fallback effects.
+    let effects = state
+        .core
+        .complete(ModelCompletion::Hidden {
+            tag: tag.clone(),
+            success,
+        })
+        .map_err(|_| {
+            state.diagnose_close(CloseDiagnostic::HideCompletionRefused);
+            "workspace hide completion refused"
+        })?;
+    if !success || !effects.is_empty() {
+        state.diagnose_close(CloseDiagnostic::HideCompletionUnconfirmed);
+        return Err("workspace hide not confirmed");
+    }
+    state.hidden_close = Some(tag);
+    state.diagnose_close(CloseDiagnostic::HideConfirmed);
+    eprintln!("session-close-verification:v1:accepted-hidden");
+    Ok(())
 }
 
 // Consume only the current model authorization for this exact authenticated window.
