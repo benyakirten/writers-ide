@@ -62,8 +62,10 @@
 	}
 
 	.container {
-		margin: 0;
-		padding-top: 10vh;
+		width: 100%;
+		max-width: 1400px;
+		margin-inline: auto;
+		padding: 10vh 2rem 0;
 		display: flex;
 		flex-direction: column;
 		justify-content: center;
@@ -114,21 +116,12 @@
 		box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
 	}
 
-	button {
-		cursor: pointer;
-	}
-
 	button:hover {
 		border-color: #396cd8;
 	}
 	button:active {
 		border-color: #396cd8;
 		background-color: #e8e8e8;
-	}
-
-	input,
-	button {
-		outline: none;
 	}
 
 	#greet-input {

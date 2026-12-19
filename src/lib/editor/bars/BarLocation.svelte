@@ -17,9 +17,9 @@
 	import type { BarTransferLocation } from '../state/bar-transfer-handler.svelte';
 	import { HorizontalBarPosition } from '../state/horizontal-bar-state.svelte';
 	import { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index';
-	import TransferHandler from '../state/bar-transfer-handler.svelte';
+	import { DropdownMenu, type DropdownMenuGroup } from '@writers-ide/components';
 	import Shortcuts from '$lib/services/shortcuts.svelte';
+	import TooltipManager from '$lib/services/tooltip.svelte';
 
 	let {
 		onrelocate,
@@ -35,15 +35,42 @@
 
 	let open = $state(false);
 
-	function handleRelocate(val: string | undefined) {
-		if (!val) {
-			return;
-		}
+	const locations = [
+		[HorizontalBarPosition.WindowBlockStart, m.window_block_start, 'move-bar-block-start'],
+		[HorizontalBarPosition.WindowBlockEnd, m.window_block_end, 'move-bar-block-end'],
+		[VerticalBarPosition.InlineStart, m.window_inline_start, 'move-bar-inline-start'],
+		[VerticalBarPosition.InlineEnd, m.window_inline_end, 'move-bar-inline-end'],
+		['floating', m.window_floating, 'move-bar-floating'],
+	] as const;
+	const directions = [
+		['up', m.move_up, 'move-bar-up'],
+		['down', m.move_down, 'move-bar-down'],
+		['left', m.move_left, 'move-bar-left'],
+		['right', m.move_right, 'move-bar-right'],
+	] as const;
 
-		if (TransferHandler.isBarLocation(val)) {
-			onrelocate(val);
+	const groups: DropdownMenuGroup[] = $derived.by(() => {
+		const placements = locations.map(([id, label, command]) => ({
+			id,
+			label: label(),
+			shortcut: Shortcuts.commandsToDisplayedShortcuts[command],
+			checked: position === id,
+			onselect: () => onrelocate(id),
+		}));
+		const available = directions.filter(([direction]) => moveDetails[direction] !== null);
+		const moves = available.map(([id, label, command]) => ({
+			id,
+			label: label(),
+			shortcut: Shortcuts.commandsToDisplayedShortcuts[command],
+			disabled: !moveDetails[id],
+			onselect: () => onmove(id),
+		}));
+		const result: DropdownMenuGroup[] = [{ label: m.position_item(), items: placements }];
+		if (moves.length > 0) {
+			result.push({ items: moves });
 		}
-	}
+		return result;
+	});
 
 	onMount(() => {
 		// TODO: Figure out to determine if what bar the keydown is relevant to - maybe track last interacted bar?
@@ -62,79 +89,13 @@
 	});
 </script>
 
-<DropdownMenu.Root bind:open>
-	<DropdownMenu.Trigger aria-label={m.position_item()}>
+<DropdownMenu
+	label={m.position_item()}
+	{groups}
+	bind:open
+	tooltip={{ text: m.position_item(), direction: 'vertical', manager: TooltipManager }}
+>
+	{#snippet triggerContent()}
 		<Icon src={DotsThree} size="16px" />
-	</DropdownMenu.Trigger>
-	<DropdownMenu.Content class="w-56">
-		<DropdownMenu.Label>{m.position_item()}</DropdownMenu.Label>
-		<DropdownMenu.Separator />
-		<DropdownMenu.RadioGroup value={position} onValueChange={(e) => handleRelocate(e)}>
-			<DropdownMenu.RadioItem value={HorizontalBarPosition.WindowBlockStart}>
-				<span>{m.window_block_start()}</span>
-				<DropdownMenu.Shortcut>
-					{Shortcuts.commandsToDisplayedShortcuts['move-bar-block-start']}
-				</DropdownMenu.Shortcut>
-			</DropdownMenu.RadioItem>
-			<DropdownMenu.RadioItem value={HorizontalBarPosition.WindowBlockEnd}>
-				<span>{m.window_block_end()}</span>
-				<DropdownMenu.Shortcut>
-					{Shortcuts.commandsToDisplayedShortcuts['move-bar-block-end']}
-				</DropdownMenu.Shortcut>
-			</DropdownMenu.RadioItem>
-			<DropdownMenu.RadioItem value={VerticalBarPosition.InlineStart}>
-				<span>{m.window_inline_start()}</span>
-				<DropdownMenu.Shortcut>
-					{Shortcuts.commandsToDisplayedShortcuts['move-bar-inline-start']}
-				</DropdownMenu.Shortcut>
-			</DropdownMenu.RadioItem>
-			<DropdownMenu.RadioItem value={VerticalBarPosition.InlineEnd}>
-				<span>{m.window_inline_end()}</span>
-				<DropdownMenu.Shortcut>
-					{Shortcuts.commandsToDisplayedShortcuts['move-bar-inline-end']}
-				</DropdownMenu.Shortcut>
-			</DropdownMenu.RadioItem>
-			<DropdownMenu.RadioItem value="floating">
-				<span>{m.window_floating()}</span>
-				<DropdownMenu.Shortcut>
-					{Shortcuts.commandsToDisplayedShortcuts['move-bar-floating']}
-				</DropdownMenu.Shortcut>
-			</DropdownMenu.RadioItem>
-		</DropdownMenu.RadioGroup>
-		<DropdownMenu.Separator />
-		<DropdownMenu.Group>
-			{#if moveDetails.up !== null}
-				<DropdownMenu.Item disabled={!moveDetails.up} on:click={() => onmove('up')}>
-					<span>{m.move_up()}</span>
-					<DropdownMenu.Shortcut>
-						{Shortcuts.commandsToDisplayedShortcuts['move-bar-up']}
-					</DropdownMenu.Shortcut>
-				</DropdownMenu.Item>
-			{/if}
-			{#if moveDetails.down !== null}
-				<DropdownMenu.Item disabled={!moveDetails.down} on:click={() => onmove('down')}>
-					<span>{m.move_down()}</span>
-					<DropdownMenu.Shortcut>
-						{Shortcuts.commandsToDisplayedShortcuts['move-bar-down']}
-					</DropdownMenu.Shortcut>
-				</DropdownMenu.Item>
-			{/if}
-			{#if moveDetails.left !== null}
-				<DropdownMenu.Item disabled={!moveDetails.left} on:click={() => onmove('left')}>
-					<span>{m.move_left()}</span>
-					<DropdownMenu.Shortcut>
-						{Shortcuts.commandsToDisplayedShortcuts['move-bar-left']}
-					</DropdownMenu.Shortcut>
-				</DropdownMenu.Item>
-			{/if}
-			{#if moveDetails.right !== null}
-				<DropdownMenu.Item disabled={!moveDetails.right} on:click={() => onmove('right')}>
-					<span> {m.move_right()}</span>
-					<DropdownMenu.Shortcut>
-						{Shortcuts.commandsToDisplayedShortcuts['move-bar-right']}
-					</DropdownMenu.Shortcut>
-				</DropdownMenu.Item>
-			{/if}
-		</DropdownMenu.Group>
-	</DropdownMenu.Content>
-</DropdownMenu.Root>
+	{/snippet}
+</DropdownMenu>

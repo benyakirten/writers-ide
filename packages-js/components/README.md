@@ -1,6 +1,6 @@
 # @writers-ide/components
 
-`@writers-ide/components` provides optional Svelte 5 buttons and tooltips for small toolbars. Use `IconButton` for a labelled icon control. Use `Tooltip` to add a tooltip to other content. A `TooltipProvider` gives those controls a shared tooltip manager and renderer. The manager tracks which tooltip is open. The renderer displays it.
+`@writers-ide/components` provides reusable Svelte 5 controls with plain CSS. It includes buttons, tooltips, menus, virtualized pickers, a dialog, and notification rendering. Use `IconButton` for a labelled icon control. Use `Tooltip` to add a tooltip to other content. A `TooltipProvider` gives those controls a shared tooltip manager and renderer. The manager tracks which tooltip is open. The renderer displays it.
 
 Your feature supplies labels, icons, and click behavior. The library does not translate text or execute formatting commands. A feature plugin can use these components, but the library has no plugin lifecycle of its own.
 
@@ -89,9 +89,61 @@ Authors can replace the snippet's markup with their own Svelte components. A cus
 
 `IconButton` already includes tooltip wiring to its own button. Its optional `tooltip` prop accepts a string or named snippet. Without custom content it uses the accessible `label`. Rich visual content is supported; interactive buttons, links and forms need a popover with deliberate focus and dismissal behavior, not an ordinary tooltip.
 
-## Planned shared controls
+## Dialog and notifications
 
-The library is intended to grow beyond buttons and tooltips. Selects, comboboxes and virtual lists are approved future-work direction, not implemented exports or Part 4 prerequisites. Their APIs, accessibility, keyboard/focus behavior and data contracts need review before implementation. Virtual lists also need bounded rendering and real-browser validation. Shared controls remain optional; plugin authors may use their own components.
+`Modal` renders a controlled, non-modal HTML dialog. Pass `open`, a dialog `label`, a visible `closeLabel`, and `onclose`. The caller opens it and updates `open` when the close button calls `onclose`. Put the dialog body in the children snippet. The component does not trap focus or make the rest of the page inert. Use a native modal dialog when the page needs those behaviors.
+
+Render `Toast` items inside `Toaster`, a polite live list. Each item takes a string or snippet as its `message`. Pass an optional `remaining` percentage to render a visual time indicator. Use a `controls` snippet for actions such as dismissal. The caller owns the queue and decides when items are removed. In Writer's IDE, the app toaster service still owns timers and notification state. See the [feedback story fixture](tests/FeedbackFixture.svelte) for both examples.
+
+## Dropdown menu
+
+Use `DropdownMenu` for actions, not value entry. Pass a `label` for the trigger and `groups` of items. Each item has a stable `id`, a `label`, and an `onselect` callback. The menu calls `onselect` on activation and closes. Set `checked` on every item in a radio group and update those booleans when the caller's state changes. Use `disabled` to prevent activation while keeping the item readable in keyboard navigation. Supply `shortcut` to display a shortcut. The caller registers the actual shortcut.
+
+Use `triggerContent` to replace the trigger's visible text, or `itemContent(item)` to replace an item's visible label. Keep the label in custom visible content and do not add interactive controls inside these snippets. `highlightedId` draws attention to an item without moving focus or changing its checked state. Bind `open` if the caller needs to know when the menu is open, as the bar does for its shortcuts. Pass `tooltip` with `text` and `direction` to show a shared tooltip on the trigger. The tooltip uses the enclosing `TooltipProvider` unless `tooltip.manager` supplies an explicit manager.
+
+The menu follows the [ARIA menu button pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/). Use arrow keys, Home, End, or type ahead to move among items. Escape restores focus to the trigger. Tab leaves the menu. An outside click closes it. The internal positioning helper places the menu below the trigger or above it when there is more room there. It tracks movement while the popup is open. See the [bar settings story](tests/DropdownMenu.stories.ts) for a working example with radio and action groups.
+
+## Single select
+
+Use `Select` to choose one value from a local list without typing into a search field. Pass `options` with unique, stable string IDs, labels, and optional `disabled` flags. The caller owns `value`, which is a selected ID or `null`. `onValueChange(id)` runs when the user commits an enabled option. Update `value` in that callback to accept the change. An absent or unknown ID displays `placeholder`. Pass `label`, `placeholder`, and `emptyLabel` in the caller's language. See the [projects story fixture](tests/SelectFixture.svelte) for an example.
+
+Arrow keys, Home, End, and typing move the active option without committing it. Enter or Space commits an active option. Escape, Tab, and outside clicks close without selecting. Disabled options cannot be selected. Set `readonly` to let users focus the control and inspect options without changing the selection. Keyboard and pointer activation do not call `onValueChange` in read-only mode. The caller can still update `value`. `highlightedId` only changes appearance. It is separate from the active and selected IDs.
+
+Rows are 32 CSS pixels high. The list mounts only the visible rows and a few neighbors. Keyboard navigation scrolls the active option into that window. DOM focus stays on the combobox while navigating options. The listbox is hidden when closed but keeps its ID. An option keeps its DOM ID as filtering or scrolling changes its position. The combobox sets `aria-activedescendant` after the active row is mounted. It clears the reference on close, on focus leaving the combobox, or when scrolling unmounts the active row.
+
+## Searchable single-select combobox
+
+Use `Combobox` instead of `Select` when users need to filter local options. It accepts the same props. The input displays the selected label when closed. Typing opens the list and filters labels by case-insensitive substring. Typing alone never changes the selected ID. Use Arrow Down or Arrow Up to navigate results and Enter to commit the active option. Home, End, and Space retain their normal text-editing behavior in the input. Escape, Tab, and outside clicks discard the search text and restore the selected label without committing. In `readonly` mode, users can inspect options but cannot edit the search text or change the selection.
+
+The [projects story](tests/Combobox.stories.ts) uses the same option fixture as `Select`. Both controls share pointer and keyboard selection rules and the fixed-height list window. Neither control loads options asynchronously.
+
+## Multiple selection and custom content
+
+Set `multiple` on `Select` or `Combobox` to select more than one option. Pass a `value` array of unique option IDs in display order. When the user toggles an option or removes a chip, `onValueChange` receives the full next array. The popup stays open after toggling an option. Search text stays in the editable picker until the popup closes or the user edits it. Pass `removeLabel(option)` to provide a translated accessible name for each remove button, such as `Remove First draft`.
+
+The picker is one Tab stop, even when it displays multiple chips. Left Arrow enters chip navigation from `Select`, or from `Combobox` when its cursor is at the start of the input and no text is selected. Left and Right Arrow move between chips. Right Arrow from the last chip returns to the picker. Backspace or Delete removes the focused chip. Enter or Space activates the focused remove button. Tab and Shift+Tab continue to the next or previous field. In `readonly` mode the chips remain inspectable, but removal is unavailable.
+
+Use these Svelte snippets to replace visible content. The picker calls them when it renders the corresponding content and passes the listed props:
+
+- `optionContent({ option, selected, active, highlighted })` renders a row label. Rows stay 32 CSS pixels high.
+- `chipContent({ option, readonly })` renders the label inside a chip. The picker still supplies the remove button and its accessible name.
+- `selectedContent({ option })` renders the current label in single-select `Select`. Single-select `Combobox` displays plain text because its trigger is an editable input.
+- `emptyContent({ label, query })` replaces the empty state. `label` comes from `emptyLabel`. `query` is the current search text, or an empty string for `Select`.
+
+Use text or non-interactive markup in the snippets. Keep option and chip labels recognizable. The picker owns option IDs, roles, focus, events, and clipping. See the [shared story fixture](tests/SelectFixture.svelte) for examples of all four snippets.
+
+## Accessibility and scope
+
+The approved controls below are not implemented exports yet. Shared controls remain optional. Plugin authors may use their own components.
+
+- The [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) is the single-selection baseline. Multiple selection uses a multi-select listbox and the chip interaction above. The [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) is a visual reference.
+- The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
+- Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.
+- A caller can visually highlight an item by ID. This does not change focus, selection, scroll position, or the item Enter activates.
+- The list renders a window of fixed-height rows. Keyboard navigation scrolls the active option into the rendered window. Typed Svelte snippets can customize option content, selected values, and empty states. The control keeps ownership of roles, IDs, and events.
+- An internal helper positions popups next to their triggers and keeps them within the viewport. Controls use plain CSS and do not need a separate positioning library.
+
+See [component context](../../docs/components/context.md) for Storybook and browser test requirements.
 
 ## System design and lifetime
 
