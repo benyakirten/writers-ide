@@ -1,6 +1,6 @@
 # @writers-ide/components
 
-`@writers-ide/components` provides optional Svelte 5 buttons and tooltips for small toolbars. Use `IconButton` for a labelled icon control. Use `Tooltip` to add a tooltip to other content. A `TooltipProvider` gives those controls a shared tooltip manager and renderer. The manager tracks which tooltip is open. The renderer displays it.
+`@writers-ide/components` provides reusable Svelte 5 controls with plain CSS. It includes buttons, tooltips, menus, virtualized pickers, a dialog, and notification rendering. Use `IconButton` for a labelled icon control. Use `Tooltip` to add a tooltip to other content. A `TooltipProvider` gives those controls a shared tooltip manager and renderer. The manager tracks which tooltip is open. The renderer displays it.
 
 Your feature supplies labels, icons, and click behavior. The library does not translate text or execute formatting commands. A feature plugin can use these components, but the library has no plugin lifecycle of its own.
 
@@ -88,6 +88,12 @@ Place this example in a component below a `TooltipProvider`. The current applica
 Authors can replace the snippet's markup with their own Svelte components. A custom button component must expose its trigger element when explicit association is needed. Do not infer that an arbitrary parent component is the trigger.
 
 `IconButton` already includes tooltip wiring to its own button. Its optional `tooltip` prop accepts a string or named snippet. Without custom content it uses the accessible `label`. Rich visual content is supported; interactive buttons, links and forms need a popover with deliberate focus and dismissal behavior, not an ordinary tooltip.
+
+## Dialog and notifications
+
+`Modal` renders a controlled, non-modal HTML dialog. Pass `open`, a dialog `label`, a visible `closeLabel`, and `onclose`. The caller opens it and updates `open` when the close button calls `onclose`. Put the dialog body in the children snippet. The component does not trap focus or make the rest of the page inert. Use a native modal dialog when the page needs those behaviors.
+
+Render `Toast` items inside `Toaster`, a polite live list. Each item takes a string or snippet as its `message`. Pass an optional `remaining` percentage to render a visual time indicator. Use a `controls` snippet for actions such as dismissal. The caller owns the queue and decides when items are removed. In Writer's IDE, the app toaster service still owns timers and notification state. See the [feedback story fixture](tests/FeedbackFixture.svelte) for both examples.
 
 ## Dropdown menu
 

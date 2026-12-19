@@ -43,7 +43,7 @@ For current API usage, start with these package guides:
 - [Word processing](packages-js/word-processing/README.md): read and edit documents, register commands, and add editor behaviors.
 - [Tasks](packages-js/tasks/README.md): schedule incremental work, manage asynchronous operations, and run module-only activation-owned workers. The guide also explains advanced factory services and lifetime ownership.
 - [Layout](packages-js/layout/README.md): reuse bar placement, capacity, and drag-and-drop logic.
-- [Components](packages-js/components/README.md): reuse buttons, tooltips, and pointer components.
+- [Components](packages-js/components/README.md): reuse buttons, tooltips, menus, pickers, dialogs, and toast rendering.
 
 When updating topic documentation:
 

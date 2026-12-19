@@ -3,6 +3,8 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
 	testDir: 'packages-js/components/tests',
 	testMatch: '**/*.browser.test.ts',
+	forbidOnly: Boolean(process.env.CI),
+	reporter: [['list'], ['html', { outputFolder: 'browser-report', open: 'never' }]],
 	projects: [
 		{ name: 'chromium', use: { browserName: 'chromium' } },
 		{ name: 'webkit', use: { browserName: 'webkit' } },
@@ -10,6 +12,7 @@ export default defineConfig({
 	use: {
 		baseURL: 'http://127.0.0.1:6007',
 		trace: 'retain-on-failure',
+		screenshot: 'only-on-failure',
 	},
 	webServer: {
 		command:

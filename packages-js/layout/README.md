@@ -246,7 +246,7 @@ The library does not provide persistence or layout undo. It also does not provid
 
 Application facades and independent-host tests import `@writers-ide/layout` through the workspace dependency. The app palette adapter imports `@writers-ide/layout/dock-colors.css`.
 
-Consumers must compile the package's source exports with Svelte. The primitives use plain CSS rather than Tailwind utility classes. No extra Tailwind scan source is currently required.
+Consumers must compile the package's source exports with Svelte. The primitives use plain CSS and do not require a separate CSS build step.
 
 `Editor.svelte`, host contribution adapters, and bar renderers share the application workbench through the app state modules.
 

@@ -1,17 +1,5 @@
-<script module lang="ts">
-	type Entry = {
-		id: string;
-		label: string;
-		shortcut?: string;
-		disabled?: boolean;
-		onselect: () => void;
-		checked?: boolean;
-	};
-
-	export type DropdownMenuGroup = { label?: string; items: readonly Entry[] };
-</script>
-
 <script lang="ts">
+	import type { DropdownMenuGroup, Entry } from './dropdown-menu-types';
 	import { tick, type Snippet } from 'svelte';
 	import { anchorPopup } from './anchored-popup';
 

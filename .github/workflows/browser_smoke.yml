@@ -35,6 +35,8 @@ jobs:
         run: cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
       - name: Install browser and system dependencies
         run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: Shared component Storybook tests
+        run: pnpm test:components --project=${{ matrix.browser }}
       - name: Smoke tests
         run: pnpm test:smoke --project=${{ matrix.browser }}
       - name: Bundled worker and shared task tests
