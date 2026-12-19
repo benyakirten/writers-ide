@@ -180,7 +180,7 @@ struct Startup {
     close_repeated: bool,
     // Authorization to release the host, not merely evidence of hiding.
     hidden_close: Option<CloseTag>,
-    slow_status: bool,
+    status_check: Option<StatusCheck>,
     deadline: Instant,
     exit_verification: Option<ExitVerification>,
     status: Option<StatusView>,
@@ -573,10 +573,15 @@ async fn with_caller(
                                 finish_caller(app, &raw, result.map(|()| encoded), send);
                             };
                         match complete_hide(app, &tag, failure) {
-                            Ok(true) => {
-                                drive_slow_status(app.clone(), held_window, tag, accepted, finish)
-                            }
-                            Ok(false) => finish(app, Ok(())),
+                            Ok(Some(check)) => drive_status_check(
+                                app.clone(),
+                                held_window,
+                                tag,
+                                accepted,
+                                check,
+                                finish,
+                            ),
+                            Ok(None) => finish(app, Ok(())),
                             Err(error) => finish(app, Err(error)),
                         }
                     });
@@ -1154,7 +1159,7 @@ fn complete_hide(
     app: &tauri::AppHandle,
     tag: &CloseTag,
     failure: Option<CloseDiagnostic>,
-) -> Result<bool, &'static str> {
+) -> Result<Option<StatusCheck>, &'static str> {
     let mut state = locked(app);
     if let Some(stage) = failure {
         state.diagnose_close(stage);
@@ -1178,38 +1183,54 @@ fn complete_hide(
         state.diagnose_close(CloseDiagnostic::HideCompletionUnconfirmed);
         return Err("workspace hide not confirmed");
     }
-    if !state.slow_status {
+    if state.status_check.is_none() {
         state.hidden_close = Some(tag.clone());
     }
     state.diagnose_close(CloseDiagnostic::HideConfirmed);
     close_stage("accepted-hidden");
-    Ok(state.slow_status)
+    Ok(state.status_check)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusCheck {
+    Slow,
+    InjectedFailure,
 }
 
 #[derive(Debug)]
-enum SlowStatus {
+enum StatusPhase {
     Waiting,
     Loading(Presentation),
     Connecting(Presentation),
     Presented,
+    Hidden,
 }
 
-fn drive_slow_status(
+fn drive_status_check(
     app: tauri::AppHandle,
     window: tauri::Window,
     tag: CloseTag,
     accepted: Instant,
+    check: StatusCheck,
     finish: impl FnOnce(&tauri::AppHandle, Result<(), &'static str>) + 'static,
 ) {
-    let mut phase = SlowStatus::Waiting;
+    let mut phase = StatusPhase::Waiting;
+    if check == StatusCheck::InjectedFailure {
+        if let Err(error) = advance_status_check(&app, &window, &tag, accepted, check, &mut phase) {
+            eprintln!("session-close-diagnostic:v1:status-check:{phase:?}:{error:?}");
+            locked(&app).evidence.revoke();
+            finish(&app, Err("injected cleanup status unconfirmed"));
+            return;
+        }
+    }
     let mut finish = Some(finish);
     glib::timeout_add_local(HIDE_POLL_INTERVAL, move || {
-        let result = advance_slow_status(&app, &window, &tag, accepted, &mut phase);
+        let result = advance_status_check(&app, &window, &tag, accepted, check, &mut phase);
         if matches!(result, Ok(false) | Err(ProtocolError::Busy)) {
             return glib::ControlFlow::Continue;
         }
         if let Err(error) = &result {
-            eprintln!("session-close-diagnostic:v1:slow-status:{phase:?}:{error:?}");
+            eprintln!("session-close-diagnostic:v1:status-check:{phase:?}:{error:?}");
             // The held caller reports failure. Revoke before settling its reply.
             locked(&app).evidence.revoke();
         }
@@ -1218,19 +1239,20 @@ fn drive_slow_status(
                 &app,
                 result
                     .map(|_| ())
-                    .map_err(|_| "slow cleanup status unconfirmed"),
+                    .map_err(|_| "cleanup status verification unconfirmed"),
             );
         }
         glib::ControlFlow::Break
     });
 }
 
-fn advance_slow_status(
+fn advance_status_check(
     app: &tauri::AppHandle,
     window: &tauri::Window,
     tag: &CloseTag,
     accepted: Instant,
-    phase: &mut SlowStatus,
+    check: StatusCheck,
+    phase: &mut StatusPhase,
 ) -> Result<bool, ProtocolError> {
     let elapsed = accepted.elapsed();
     let mut state = locked(app);
@@ -1253,9 +1275,13 @@ fn advance_slow_status(
     if !snapshot.close.is_some_and(|close| {
         &close.tag == tag
             && close.outcome == CloseOutcome::Accepted
-            && close.host == Barrier::Pending
-            && close.failure.is_none()
+            && close.drain == Barrier::NotRequested
             && !close.destroyed
+            && if check == StatusCheck::InjectedFailure && !matches!(phase, StatusPhase::Waiting) {
+                close.host == Barrier::Failed && close.failure == Some(Failure::HostCleanup)
+            } else {
+                close.host == Barrier::Pending && close.failure.is_none()
+            }
     }) {
         return Err(ProtocolError::Stale);
     }
@@ -1266,11 +1292,19 @@ fn advance_slow_status(
         ..
     } = &mut *state;
     match phase {
-        SlowStatus::Waiting => {
-            if elapsed < SLOW_STATUS_DELAY {
-                return Ok(false);
-            }
-            let effects = core.tick();
+        StatusPhase::Waiting => {
+            let effects = match check {
+                StatusCheck::Slow => {
+                    if elapsed < SLOW_STATUS_DELAY {
+                        return Ok(false);
+                    }
+                    core.tick()
+                }
+                StatusCheck::InjectedFailure => core.complete(ModelCompletion::HostCleanup {
+                    tag: tag.clone(),
+                    success: false,
+                })?,
+            };
             let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
             let NativeAction::ShowStatus {
                 tag: issued,
@@ -1283,35 +1317,69 @@ fn advance_slow_status(
             if &issued != tag || status.is_some() {
                 return Err(ProtocolError::Stale);
             }
-            eprintln!(
-                "session-close-verification:v1:status-requested-ms:{}",
-                elapsed.as_millis()
-            );
+            let title = match check {
+                StatusCheck::Slow => {
+                    eprintln!(
+                        "session-close-verification:v1:status-requested-ms:{}",
+                        elapsed.as_millis()
+                    );
+                    "Cleanup status"
+                }
+                StatusCheck::InjectedFailure => {
+                    let failed = core.state().close.is_some_and(|close| {
+                        &close.tag == tag
+                            && close.host == Barrier::Failed
+                            && close.drain == Barrier::NotRequested
+                            && close.failure == Some(Failure::HostCleanup)
+                    });
+                    if !failed || hidden_close.is_some() {
+                        return Err(ProtocolError::Stale);
+                    }
+                    close_stage("injected-host-cleanup-failed-status-requested");
+                    "Verification: injected host cleanup failure"
+                }
+            };
             let id = random_id().map_err(|_| ProtocolError::Unavailable)?;
             let document = DocumentId::parse(&id).map_err(|_| ProtocolError::Unavailable)?;
-            *status = Some(StatusView::create(app, core, &presentation, document)?);
-            *phase = SlowStatus::Loading(presentation);
+            *status = Some(StatusView::create(
+                app,
+                core,
+                &presentation,
+                document,
+                title,
+            )?);
+            *phase = StatusPhase::Loading(presentation);
         }
-        SlowStatus::Loading(presentation) => {
+        StatusPhase::Loading(presentation) => {
             let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
             status.signal_ready(core, presentation)?;
-            *phase = SlowStatus::Connecting(presentation.clone());
+            *phase = StatusPhase::Connecting(presentation.clone());
         }
-        SlowStatus::Connecting(presentation) => {
+        StatusPhase::Connecting(presentation) => {
             let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
             if !status.show(core, presentation)?.is_empty() {
                 return Err(ProtocolError::Unavailable);
             }
             close_stage("status-presented");
-            *phase = SlowStatus::Presented;
+            *phase = StatusPhase::Presented;
         }
-        SlowStatus::Presented => {
+        StatusPhase::Presented => {
             let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
             if status.hidden_by_native_close(core)? {
                 close_stage("status-native-close-hidden");
-                *hidden_close = Some(tag.clone());
-                close_stage("host-release-authorized");
-                return Ok(true);
+                if check == StatusCheck::Slow {
+                    *hidden_close = Some(tag.clone());
+                    close_stage("host-release-authorized");
+                    return Ok(true);
+                }
+                close_stage("injected-host-cleanup-failure-retained");
+                *phase = StatusPhase::Hidden;
+            }
+        }
+        StatusPhase::Hidden => {
+            let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
+            if hidden_close.is_some() || !status.hidden_by_native_close(core)? {
+                return Err(ProtocolError::Stale);
             }
         }
     }
@@ -1338,7 +1406,7 @@ fn encode_status_delivery(delivery: StatusDelivery) -> StatusResult {
 #[tauri::command]
 async fn session_close_status(caller: Webview, raw: String) -> StatusResult {
     let app = caller.app_handle().clone();
-    if caller.label() != STATUS_LABEL || raw.len() > 4096 || !locked(&app).slow_status {
+    if caller.label() != STATUS_LABEL || raw.len() > 4096 || locked(&app).status_check.is_none() {
         return Err(STATUS_REFUSED);
     }
     let _permit = STATUS_IPC.try_acquire().map_err(|_| STATUS_REFUSED)?;
@@ -1828,11 +1896,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && !close_cancel
         && !discard
         && std::env::var_os("WRITERS_IDE_VERIFY_SLOW_STATUS").as_deref() == Some("1".as_ref());
+    let failed_status = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && !slow_status
+        && std::env::var_os("WRITERS_IDE_VERIFY_FAILED_STATUS").as_deref() == Some("1".as_ref());
+    let status_check = if slow_status {
+        Some(StatusCheck::Slow)
+    } else if failed_status {
+        Some(StatusCheck::InjectedFailure)
+    } else {
+        None
+    };
     let exit = verify
         && !verify_reload
         && !close_cancel
         && !discard
-        && (slow_status
+        && (status_check.is_some()
             || std::env::var_os("WRITERS_IDE_VERIFY_NATIVE_EXIT").as_deref() == Some("1".as_ref()));
     let accepted = verify
         && !verify_reload
@@ -1876,7 +1957,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         close_observed: None,
         close_repeated: false,
         hidden_close: None,
-        slow_status,
+        status_check,
         deadline,
         exit_verification: exit.then(ExitVerification::default),
         status: None,

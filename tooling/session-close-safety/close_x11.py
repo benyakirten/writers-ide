@@ -30,6 +30,12 @@ SLOW_STATUS_EXPECTED = NATIVE_EXIT_EXPECTED[:5] + (
     b"status-destroy-requested",
     b"status-destroyed",
 ) + NATIVE_EXIT_EXPECTED[-3:]
+FAILED_STATUS_EXPECTED = ACCEPTED_EXPECTED[:5] + (
+    b"injected-host-cleanup-failed-status-requested",
+    b"status-presented",
+    b"status-native-close-hidden",
+    b"injected-host-cleanup-failure-retained",
+)
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
 
@@ -100,7 +106,7 @@ def request_close(pid, *, expected_window=None, excluded_window=None):
         connection.close()
 
 
-def require_hidden(pid, window_id):
+def require_hidden(pid, window_id, *, role="original workspace"):
     from Xlib import X, Xatom, display, error
 
     connection = display.Display()
@@ -108,8 +114,8 @@ def require_hidden(pid, window_id):
         window = connection.create_resource_object("window", window_id)
         prop = window.get_full_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL)
         if prop is None or list(prop.value) != [pid] or window.get_attributes().map_state != X.IsUnmapped:
-            raise ValueError("expected original app X11 window to remain present and unmapped")
+            raise ValueError(f"expected {role} X11 window to remain present and unmapped")
     except error.XError as exc:
-        raise ValueError("original X11 workspace no longer observable") from exc
+        raise ValueError(f"{role} X11 window no longer observable") from exc
     finally:
         connection.close()

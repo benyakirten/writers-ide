@@ -227,6 +227,7 @@ impl StatusView {
         core: &mut Core<C>,
         presentation: &Presentation,
         document: DocumentId,
+        title: &str,
     ) -> Result<Self, ProtocolError> {
         let assets = app.asset_resolver();
         if tauri::is_dev()
@@ -255,7 +256,7 @@ impl StatusView {
         let popup = state.clone();
         let load = state.clone();
         let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))
-            .title("Cleanup status")
+            .title(title)
             .visible(false)
             .devtools(false)
             .on_navigation(move |url| {

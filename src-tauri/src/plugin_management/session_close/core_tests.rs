@@ -366,6 +366,36 @@ fn resume_requires_exact_cancel_release_and_current_observation() {
 }
 
 #[test]
+fn injected_native_host_completion_requests_status_without_a_timer() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    let effects = driver
+        .core
+        .complete(ModelCompletion::HostCleanup {
+            tag: tag.clone(),
+            success: false,
+        })
+        .unwrap();
+    let (status, presentation) = driver.register_status_effect(effects);
+    assert!(driver
+        .core
+        .status_presented(&presentation, &status, true)
+        .unwrap()
+        .is_empty());
+    assert_eq!(driver.clock.now_ms(), 0);
+    let before = driver.core.state();
+    let close = before.close.as_ref().unwrap();
+    assert_eq!(close.host, Barrier::Failed);
+    assert_eq!(close.drain, Barrier::NotRequested);
+    let (reply, effects) = driver
+        .status(&status, StatusOperation::Read { tag }, None)
+        .unwrap();
+    assert_eq!(reply, Reply::State(before.clone()));
+    assert!(effects.is_empty());
+    assert_eq!(driver.core.state(), before);
+}
+
+#[test]
 fn host_completion_failure_is_monotonic_and_does_not_reissue_status() {
     let mut driver = Driver::new(Platform::Linux);
     let tag = driver.accept();

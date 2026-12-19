@@ -114,3 +114,28 @@ class CloseEvidenceTest(unittest.TestCase):
         values[b"status-requested-ms"] = b":4999"
         with self.assertRaisesRegex(ValueError, "five-second"):
             parse(expected)
+
+    def test_failed_status_requires_injected_failure_and_forbids_cleanup_progress(self):
+        expected = close_x11.FAILED_STATUS_EXPECTED
+        prefix = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused")
+        stages = prefix + expected[4:]
+
+        def parse(trace):
+            raw = b"".join(close_x11.PREFIX + stage + b"\n" for stage in trace)
+            return close_x11.evidence(raw, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(stages), expected)
+        self.assertNotEqual(parse(stages[:-1]), expected)
+        for invalid in (
+            stages[:5] + (b"status-requested-ms:5000",) + stages[6:],
+            stages[:5] + (b"host-cleanup-failed",) + stages[6:],
+            stages[:6] + stages[7:],
+            stages + (stages[-1],),
+            *(stages + (stage,) for stage in (
+                b"host-release-authorized", b"host-complete-drain-pending",
+                b"native-drain-dispatched", b"workspace-destroyed", b"status-destroyed",
+                b"exit-permit-consumed", b"native-event-loop-exit",
+            )),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse(invalid)

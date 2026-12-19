@@ -135,6 +135,55 @@ class SupervisorTests(unittest.TestCase):
         ):
             runner.observe(self.process, self.logs, {}, runner.time.monotonic() + 1)
 
+    def test_failed_status_observes_exact_hidden_windows_before_termination(self):
+        expected = runner.close_x11.FAILED_STATUS_EXPECTED
+        close = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused") + expected[4:]
+
+        def write_trace(stages):
+            raw = b"".join(runner.close_x11.PREFIX + stage + b"\n" for stage in stages)
+            self.logs[1].write_bytes(records(*runner.EXPECTED) + raw)
+
+        def deliver(_pid, *, expected_window=None, excluded_window=None):
+            if excluded_window is not None:
+                self.assertEqual(excluded_window, 10)
+                write_trace(close)
+                return 20
+            if expected_window is not None:
+                self.assertEqual(expected_window, 10)
+                write_trace(close[:-2])
+            return 10
+
+        write_trace(close[:3])
+        outcome = {}
+        with (
+            patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 0, 0, 1, 1]),
+            patch.object(runner.time, "sleep"),
+            patch.object(runner.os, "waitid", return_value=None, create=True),
+            patch.object(runner.close_x11, "request_close", side_effect=deliver) as request,
+            patch.object(runner.close_x11, "require_hidden") as hidden,
+        ):
+            runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(hidden.call_count, 5)
+        hidden.assert_called_with(self.process.pid, 20, role="status")
+        self.assertTrue(outcome["failureObservedWhileAlive"])
+        self.assertTrue(outcome["statusX11WindowUnmapped"])
+
+    def test_failed_status_requires_supervisor_signal_and_stopped_group(self):
+        valid = dict(
+            failureObservedWhileAlive=True,
+            statusX11WindowUnmapped=True,
+            sentSigkill=True,
+            groupStopped=True,
+            applicationReturnCode=-signal.SIGKILL,
+        )
+        runner.require_expected_incomplete(valid)
+        for key in valid:
+            invalid = {**valid, key: 0}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "SIGKILL"):
+                runner.require_expected_incomplete(invalid)
+
     def test_reload_waits_after_survival_and_rejects_late_load(self):
         trace = records(*runner.RELOAD_EXPECTED)
         self.logs[1].write_bytes(trace)
