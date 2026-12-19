@@ -273,6 +273,10 @@ describe('verification-only Discard', () => {
 		await vi.waitFor(() => expect(f.publish).toHaveBeenLastCalledWith('preparing'));
 		f.cancel();
 		f.advance();
+		await vi.waitFor(() => expect(f.operations).toContainEqual({ kind: 'cancel', tag }));
+		expect(f.publish).toHaveBeenLastCalledWith('cancelling');
+		expect(f.handle.observeForResume).not.toHaveBeenCalled();
+		f.settled.resolve();
 		await vi.waitFor(() => expect(f.publish).toHaveBeenLastCalledWith('idle'));
 		expect(confirmDiscard).not.toHaveBeenCalled();
 		expect(f.handle.resume).toHaveBeenCalledExactlyOnceWith(4);
@@ -314,6 +318,9 @@ describe('verification-only Close/Cancel', () => {
 		await vi.waitFor(() => expect(f.publish).toHaveBeenCalledWith('preparing'));
 		f.cancel();
 		f.advance();
+		await vi.waitFor(() => expect(f.operations).toHaveLength(4));
+		expect(f.handle.observeForResume).not.toHaveBeenCalled();
+		f.settled.resolve();
 		await vi.waitFor(() => expect(f.publish).toHaveBeenCalledWith('idle'));
 		expect(f.prepare).toHaveBeenCalledTimes(1);
 		expect(f.handle.observeForResume).toHaveBeenCalledTimes(2);

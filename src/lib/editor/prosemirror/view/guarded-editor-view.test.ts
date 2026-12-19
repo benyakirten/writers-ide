@@ -135,6 +135,32 @@ describe('GuardedEditorView', () => {
 		gate.assertHealthy();
 	});
 
+	it('skips gate subscription and dispatch setup when a plugin destroys the view during construction', () => {
+		const gate = new EditorMutationGate();
+		const subscribe = vi.spyOn(gate, 'subscribe');
+		const mount = document.createElement('div');
+		const teardown = vi.fn((view: GuardedEditorView) => {
+			const dispatch = view.dispatch;
+			view.destroy();
+			expect(view.isDestroyed).toBe(true);
+			return dispatch;
+		});
+		const plugin = new Plugin({
+			view(view) {
+				teardown(view as GuardedEditorView);
+				return {};
+			},
+		});
+		const view = new GuardedEditorView(mount, { state: createState([plugin]) }, gate);
+		expect(teardown).toHaveBeenCalledExactlyOnceWith(view);
+		expect(view.isDestroyed).toBe(true);
+		expect(view.dispatch).toBe(teardown.mock.results[0].value);
+		expect(subscribe).not.toHaveBeenCalled();
+		expect(mount.childNodes).toHaveLength(0);
+		gate.confirm();
+		gate.assertHealthy();
+	});
+
 	it('leaves ordinary dispatch, direct updates and props editable behavior intact before cutoff', () => {
 		const { view, gate } = fixture();
 		view.dispatch(view.state.tr.insertText('X', 2));

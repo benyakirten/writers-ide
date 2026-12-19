@@ -85,7 +85,7 @@ export class GuardedEditorView extends EditorView {
 		}
 		return this.gate;
 	}
-	private unsubscribe: () => void;
+	private unsubscribe?: () => void;
 
 	constructor(
 		place: ConstructorParameters<typeof EditorView>[0],
@@ -123,6 +123,9 @@ export class GuardedEditorView extends EditorView {
 		super(place, guardedProps({ ...props, dispatchTransaction: dispatch }, gate));
 		this.gate = gate;
 		this.baselinePlugins = props.state.plugins;
+		if (this.isDestroyed) {
+			return;
+		}
 		const dispatchToView = this.dispatch;
 		this.dispatch = (transaction) => {
 			if (!gate.confirmed) {
@@ -175,7 +178,7 @@ export class GuardedEditorView extends EditorView {
 	}
 
 	override destroy(): void {
-		this.unsubscribe();
+		this.unsubscribe?.();
 		super.destroy();
 	}
 
