@@ -45,9 +45,14 @@ test('opens the real bar dropdown with the keyboard and restores focus on Escape
 	await expect(app.editor).toBeVisible();
 	// Both the bar and its formatting item have position menus; exercise the first bar menu.
 	const trigger = page.getByRole('button', { name: 'Position item', exact: true }).first();
+	await trigger.hover();
+	const tooltip = page.getByRole('tooltip');
+	await expect(tooltip).toHaveText('Position item');
+	await expect(trigger).toHaveAccessibleDescription('Position item');
 	await trigger.focus();
 	await page.keyboard.press('ArrowDown');
 	await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+	await expect(tooltip).toBeHidden();
 	const menu = page.getByRole('menu');
 	await expect(menu).toBeVisible();
 	const firstPosition = menu.getByRole('menuitemradio', {

@@ -12,6 +12,7 @@ export type StoryArgs = {
 		initialSelection?: number;
 		readonly?: boolean;
 		custom?: boolean;
+		disableSecond?: boolean;
 	};
 	'Components/Dropdown menu/Bar settings': { atBottom?: boolean };
 	'Components/Tooltip composition/Shared provider': {
@@ -44,7 +45,7 @@ export const stories = {
 	},
 	'Components/Select/Projects': {
 		id: 'components-select--projects',
-		args: ['count', 'initialSelection', 'readonly', 'custom'],
+		args: ['count', 'initialSelection', 'readonly', 'custom', 'disableSecond'],
 	},
 	'Components/Dropdown menu/Bar settings': {
 		id: 'components-dropdown-menu--bar-settings',

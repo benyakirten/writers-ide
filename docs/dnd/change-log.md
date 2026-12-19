@@ -6,7 +6,7 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ### `bh/write-wide-combobox` — replace the bar position menu
 
-**In progress / unmerged.** The bar now uses the shared menu for placement and directional moves. The bar still owns its placement state, move availability, and shortcuts. The real-app dropdown smoke test passed in Chromium and WebKit. See the [component change log](../components/change-log.md) for menu behavior and browser validation.
+**In progress / unmerged.** The bar now uses the shared menu for placement and directional moves. The bar still owns its placement state, move availability, and shortcuts. The position button shows a localized tooltip through the existing manager, so drag suppression covers it too. The real-app dropdown and tooltip smoke test passed in Chromium and WebKit. The owner reported expected menu behavior in the macOS debug package before the tooltip change. See the [component change log](../components/change-log.md) for menu behavior and browser validation.
 
 ## Merged PRs
 

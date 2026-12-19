@@ -13,6 +13,7 @@ for (const story of stories) {
 		const next = page.getByRole('textbox', { name: 'Next field' });
 		await picker.press('ArrowDown');
 		await picker.press('ArrowDown');
+		await picker.press('ArrowDown');
 		await expect(list).toHaveAttribute('aria-multiselectable', 'true');
 		const featured = list.getByRole('option', { name: /Project 3\s*\(featured\)/ });
 		await picker.press('Enter');
@@ -31,6 +32,7 @@ for (const story of stories) {
 		await expect(chip).toBeVisible();
 		await picker.press('ArrowLeft');
 		await expect(chip).toBeFocused();
+		await expect(picker).not.toHaveAttribute('aria-activedescendant');
 		await chip.press('ArrowLeft');
 		const firstChip = page.getByRole('button', { name: 'Remove Project 1' });
 		await expect(firstChip).toBeFocused();

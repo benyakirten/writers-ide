@@ -19,6 +19,7 @@
 	import { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
 	import { DropdownMenu, type DropdownMenuGroup } from '@writers-ide/components';
 	import Shortcuts from '$lib/services/shortcuts.svelte';
+	import TooltipManager from '$lib/services/tooltip.svelte';
 
 	let {
 		onrelocate,
@@ -88,7 +89,12 @@
 	});
 </script>
 
-<DropdownMenu label={m.position_item()} {groups} bind:open>
+<DropdownMenu
+	label={m.position_item()}
+	{groups}
+	bind:open
+	tooltip={{ text: m.position_item(), direction: 'vertical', manager: TooltipManager }}
+>
 	{#snippet triggerContent()}
 		<Icon src={DotsThree} size="16px" />
 	{/snippet}

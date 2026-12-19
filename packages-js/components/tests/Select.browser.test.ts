@@ -6,7 +6,7 @@ const story = 'Components/Select/Projects';
 test('reaches virtual options without moving focus or committing selection early', async ({
 	page,
 }) => {
-	await page.visit(story);
+	await page.visit(story, { disableSecond: true });
 	const select = page.getByRole('combobox', { name: 'Project' });
 	const selection = page.getByText(/^Selection:/);
 	await select.press('ArrowDown');
@@ -62,7 +62,8 @@ test('clears the ARIA reference when scrolling unmounts an option and supports p
 	const select = page.getByRole('combobox', { name: 'Project' });
 	const list = page.getByRole('listbox', { name: 'Project' });
 	await select.press('Enter');
-	await expect(select).toHaveAttribute('aria-activedescendant', /-option-999$/);
+	const last = list.getByRole('option', { name: 'Project 1000', exact: true });
+	await expect(select).toHaveAttribute('aria-activedescendant', (await last.getAttribute('id'))!);
 	await list.evaluate((element) => {
 		element.scrollTop = 0;
 	});
@@ -82,7 +83,7 @@ test('read-only select allows inspection but never commits a new value', async (
 	const list = page.getByRole('listbox', { name: 'Project' });
 	await expect(list).toHaveAttribute('aria-readonly', 'true');
 	await select.press('ArrowDown');
-	const other = list.getByRole('option', { name: 'Project 3', exact: true });
+	const other = list.getByRole('option', { name: 'Project 2', exact: true });
 	await expect(select).toHaveAttribute(
 		'aria-activedescendant',
 		(await other.getAttribute('id')) ?? 'missing-id',
@@ -108,7 +109,7 @@ test('renders a custom selected label while keeping the picker accessible name',
 	await select.press('ArrowDown');
 	await select.press('ArrowDown');
 	await select.press('Enter');
-	await expect(select.locator('strong')).toHaveText('Project 3');
+	await expect(select.locator('strong')).toHaveText('Project 2');
 });
 
 test('handles empty options without publishing an active descendant', async ({ page }) => {

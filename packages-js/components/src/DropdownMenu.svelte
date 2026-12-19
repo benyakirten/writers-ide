@@ -2,6 +2,8 @@
 	import type { DropdownMenuGroup, Entry } from './dropdown-menu-types';
 	import { tick, type Snippet } from 'svelte';
 	import { anchorPopup } from './anchored-popup';
+	import Tooltip from './Tooltip.svelte';
+	import type { TooltipData, TooltipState } from './tooltip-state.svelte';
 
 	let {
 		label,
@@ -10,6 +12,7 @@
 		highlightedId,
 		triggerContent,
 		itemContent,
+		tooltip,
 	}: {
 		label: string;
 		groups: readonly DropdownMenuGroup[];
@@ -17,10 +20,15 @@
 		highlightedId?: string;
 		triggerContent?: Snippet;
 		itemContent?: Snippet<[Entry]>;
+		tooltip?: {
+			text: TooltipData['data'];
+			direction: TooltipData['calibrateFor'];
+			manager?: TooltipState;
+		};
 	} = $props();
 
 	const id = $props.id();
-	let trigger: HTMLButtonElement;
+	let trigger = $state<HTMLButtonElement>();
 	let popup: HTMLDivElement | undefined = $state();
 	let prefix = '';
 	let lastType = 0;
@@ -41,7 +49,7 @@
 		open = false;
 		prefix = '';
 		if (restoreFocus) {
-			trigger.focus();
+			trigger?.focus();
 		}
 	}
 
@@ -116,13 +124,13 @@
 			return;
 		}
 		const path = event.composedPath();
-		if (!path.includes(trigger) && (!popup || !path.includes(popup))) {
+		if ((!trigger || !path.includes(trigger)) && (!popup || !path.includes(popup))) {
 			close(false);
 		}
 	}
 
 	$effect(() => {
-		if (popup) {
+		if (popup && trigger) {
 			return anchorPopup(popup, trigger);
 		}
 	});
@@ -130,20 +138,35 @@
 
 <svelte:document onpointerdown={dismissOutside} onfocusin={dismissOutside} />
 
-<button
-	type="button"
-	bind:this={trigger}
-	id={`${id}-trigger`}
-	class="trigger"
-	aria-label={label}
-	aria-haspopup="menu"
-	aria-expanded={open}
-	aria-controls={open ? id : undefined}
-	onclick={() => (open ? close(true) : void show())}
-	onkeydown={triggerKey}
->
-	{#if triggerContent}{@render triggerContent()}{:else}{label}{/if}
-</button>
+{#snippet menuButton()}
+	<button
+		type="button"
+		bind:this={trigger}
+		id={`${id}-trigger`}
+		class="trigger"
+		aria-label={label}
+		aria-haspopup="menu"
+		aria-expanded={open}
+		aria-controls={open ? id : undefined}
+		onclick={() => (open ? close(true) : void show())}
+		onkeydown={triggerKey}
+	>
+		{#if triggerContent}{@render triggerContent()}{:else}{label}{/if}
+	</button>
+{/snippet}
+
+{#if tooltip}
+	<Tooltip
+		manager={tooltip.manager}
+		target={trigger}
+		tooltip={tooltip.text}
+		calibrateFor={tooltip.direction}
+	>
+		{@render menuButton()}
+	</Tooltip>
+{:else}
+	{@render menuButton()}
+{/if}
 
 {#if open}
 	<div

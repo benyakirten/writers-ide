@@ -6,6 +6,7 @@ export function anchorPopup(
 	popup: HTMLElement,
 	anchor: HTMLElement,
 	maxHeight = Infinity,
+	keepMounted = false,
 ): () => void {
 	const document = popup.ownerDocument;
 	const view = document.defaultView;
@@ -14,6 +15,8 @@ export function anchorPopup(
 	}
 
 	const topLayer = typeof popup.showPopover === 'function';
+	const parent = popup.parentNode;
+	const nextSibling = popup.nextSibling;
 	if (topLayer) {
 		popup.setAttribute('popover', 'manual');
 		popup.showPopover();
@@ -54,6 +57,8 @@ export function anchorPopup(
 		view.cancelAnimationFrame(frame);
 		if (topLayer) {
 			popup.hidePopover();
+		} else if (keepMounted && parent?.isConnected && popup.isConnected) {
+			parent.insertBefore(popup, nextSibling?.parentNode === parent ? nextSibling : null);
 		} else {
 			popup.remove();
 		}

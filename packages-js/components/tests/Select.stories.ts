@@ -5,12 +5,13 @@ const meta = {
 	title: 'Components/Select',
 	id: 'components-select',
 	component: SelectFixture,
-	args: { count: 1000, initialSelection: 1, readonly: false },
+	args: { count: 1000, initialSelection: 1, readonly: false, disableSecond: false },
 	argTypes: {
 		count: { type: 'number' },
 		initialSelection: { type: 'number' },
 		readonly: { type: 'boolean' },
 		custom: { type: 'boolean' },
+		disableSecond: { type: 'boolean' },
 	},
 } satisfies Meta<{
 	count?: number;
@@ -18,6 +19,7 @@ const meta = {
 	readonly?: boolean;
 	multiple?: boolean;
 	custom?: boolean;
+	disableSecond?: boolean;
 }>;
 
 export default meta;

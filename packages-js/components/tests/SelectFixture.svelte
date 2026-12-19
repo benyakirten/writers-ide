@@ -14,6 +14,7 @@
 		searchable = false,
 		multiple = false,
 		custom = false,
+		disableSecond = false,
 	}: {
 		count?: number;
 		initialSelection?: number;
@@ -21,13 +22,18 @@
 		searchable?: boolean;
 		multiple?: boolean;
 		custom?: boolean;
+		disableSecond?: boolean;
 	} = $props();
 	let changed = $state<string>();
 	let multipleValues = $state<string[]>();
 	const options = $derived(
 		Array.from({ length: count }, (_, index) => {
 			const number = index + 1;
-			return { id: `project-${number}`, label: `Project ${number}`, disabled: number === 2 };
+			return {
+				id: `project-${number}`,
+				label: `Project ${number}`,
+				disabled: disableSecond && number === 2,
+			};
 		}),
 	);
 	const Control = $derived(searchable ? Combobox : Select);

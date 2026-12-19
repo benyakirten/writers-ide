@@ -25,7 +25,9 @@
 	let query = $state('');
 	let list: HTMLDivElement | undefined = $state();
 	let open = $state(false);
+	let triggerFocused = $state(false);
 	let activeId = $state<string>();
+	let mountedActiveOption = $state<string>();
 	let scrollTop = $state(0);
 	let viewportHeight = $state(maxHeight);
 	let prefix = '';
@@ -64,11 +66,23 @@
 	const activeIndex = $derived(matches.findIndex((option) => option.id === activeId));
 	const window = $derived(optionWindow(matches.length, scrollTop, viewportHeight));
 	const rows = $derived(matches.slice(window.start, window.end));
-	const activeOption = $derived(
-		open && activeIndex >= window.start && activeIndex < window.end
-			? `${id}-option-${activeIndex}`
+	const activeCandidate = $derived(
+		open &&
+			triggerFocused &&
+			activeId !== undefined &&
+			activeIndex >= window.start &&
+			activeIndex < window.end
+			? optionElementId(activeId)
 			: undefined,
 	);
+	const activeOption = $derived(
+		activeCandidate === mountedActiveOption ? activeCandidate : undefined,
+	);
+
+	function optionElementId(optionId: string) {
+		const codePoints = Array.from(optionId, (character) => character.codePointAt(0)!.toString(16));
+		return `${id}-option-${codePoints.join('-')}`;
+	}
 
 	function findEnabled(start: number, step: number) {
 		for (let index = start; index >= 0 && index < matches.length; index += step) {
@@ -123,10 +137,18 @@
 		prefix = '';
 	}
 
+	function focusTrigger(event: FocusEvent) {
+		triggerFocused = true;
+		if (!open && !readonly && event.currentTarget instanceof HTMLInputElement) {
+			event.currentTarget.select();
+		}
+	}
+
 	function choose(option: SelectOption | undefined) {
 		if (readonly || !option || option.disabled) {
 			return;
 		}
+		trigger?.focus();
 		if (props.multiple) {
 			const next = selection.has(option.id)
 				? props.value.filter((value) => value !== option.id)
@@ -315,8 +337,8 @@
 	}
 
 	$effect(() => {
-		if (list && trigger) {
-			const detach = anchorPopup(list, props.multiple ? root : trigger, maxHeight);
+		if (open && list && trigger) {
+			const detach = anchorPopup(list, props.multiple ? root : trigger, maxHeight, true);
 			const observer = new ResizeObserver(readViewport);
 			observer.observe(list);
 			readViewport();
@@ -325,6 +347,12 @@
 				detach();
 			};
 		}
+	});
+
+	$effect(() => {
+		// Publish focus only after the virtual row exists in the controlled listbox.
+		const row = activeCandidate && list?.ownerDocument.getElementById(activeCandidate);
+		mountedActiveOption = row && list?.contains(row) ? activeCandidate : undefined;
 	});
 </script>
 
@@ -371,11 +399,12 @@
 			aria-readonly={readonly || undefined}
 			aria-labelledby={`${id}-label`}
 			aria-describedby={props.multiple && chipsInOrder.length > 0 ? `${id}-summary` : undefined}
-			aria-controls={open ? `${id}-list` : undefined}
+			aria-controls={`${id}-list`}
 			aria-activedescendant={activeOption}
 			oninput={search}
 			onkeydown={keydown}
-			onfocus={(event) => event.currentTarget.select()}
+			onfocus={focusTrigger}
+			onblur={() => (triggerFocused = false)}
 			onclick={() => {
 				if (!open) {
 					void show(initial());
@@ -393,10 +422,12 @@
 			aria-haspopup="listbox"
 			aria-labelledby={`${id}-label`}
 			aria-describedby={props.multiple && chipsInOrder.length > 0 ? `${id}-summary` : undefined}
-			aria-controls={open ? `${id}-list` : undefined}
+			aria-controls={`${id}-list`}
 			aria-activedescendant={activeOption}
 			onkeydown={keydown}
 			onclick={toggle}
+			onfocus={focusTrigger}
+			onblur={() => (triggerFocused = false)}
 		>
 			<span
 				>{#if !props.multiple && selected && props.selectedContent}{@render props.selectedContent({
@@ -406,10 +437,9 @@
 			<span aria-hidden="true">▾</span>
 		</div>
 	{/if}
-</div>
 
-{#if open}
 	<div
+		hidden={!open}
 		bind:this={list}
 		id={`${id}-list`}
 		class="list"
@@ -419,52 +449,54 @@
 		aria-labelledby={`${id}-label`}
 		onscroll={readViewport}
 	>
-		{#if matches.length === 0}
-			<div class="empty" role="option" aria-disabled="true" aria-selected="false">
-				{#if emptyContent}{@render emptyContent({
-						label: emptyLabel,
-						query,
-					})}{:else}{emptyLabel}{/if}
-			</div>
-		{:else}
-			<div
-				class="track"
-				role="presentation"
-				style:block-size={`${matches.length * optionHeight}px`}
-			>
-				{#each rows as option, offset (option.id)}
-					{@const index = window.start + offset}
-					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus (keyboard focus and activation stay on the combobox) -->
-					<div
-						id={`${id}-option-${index}`}
-						class="option"
-						class:active={activeId === option.id}
-						class:highlighted={highlightedId === option.id}
-						style:inset-block-start={`${index * optionHeight}px`}
-						style:block-size={`${optionHeight}px`}
-						role="option"
-						aria-selected={selection.has(option.id)}
-						aria-disabled={option.disabled || undefined}
-						aria-posinset={index + 1}
-						aria-setsize={matches.length}
-						onmousedown={(event) => event.preventDefault()}
-						onclick={() => choose(option)}
-					>
-						<span
-							>{#if optionContent}{@render optionContent({
-									option,
-									selected: selection.has(option.id),
-									active: activeId === option.id,
-									highlighted: highlightedId === option.id,
-								})}{:else}{option.label}{/if}</span
+		{#if open}
+			{#if matches.length === 0}
+				<div class="empty" role="option" aria-disabled="true" aria-selected="false">
+					{#if emptyContent}{@render emptyContent({
+							label: emptyLabel,
+							query,
+						})}{:else}{emptyLabel}{/if}
+				</div>
+			{:else}
+				<div
+					class="track"
+					role="presentation"
+					style:block-size={`${matches.length * optionHeight}px`}
+				>
+					{#each rows as option, offset (option.id)}
+						{@const index = window.start + offset}
+						<!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus (keyboard focus and activation stay on the combobox) -->
+						<div
+							id={optionElementId(option.id)}
+							class="option"
+							class:active={activeId === option.id}
+							class:highlighted={highlightedId === option.id}
+							style:inset-block-start={`${index * optionHeight}px`}
+							style:block-size={`${optionHeight}px`}
+							role="option"
+							aria-selected={selection.has(option.id)}
+							aria-disabled={option.disabled || undefined}
+							aria-posinset={index + 1}
+							aria-setsize={matches.length}
+							onmousedown={(event) => event.preventDefault()}
+							onclick={() => choose(option)}
 						>
-						{#if selection.has(option.id)}<span aria-hidden="true">✓</span>{/if}
-					</div>
-				{/each}
-			</div>
+							<span
+								>{#if optionContent}{@render optionContent({
+										option,
+										selected: selection.has(option.id),
+										active: activeId === option.id,
+										highlighted: highlightedId === option.id,
+									})}{:else}{option.label}{/if}</span
+							>
+							{#if selection.has(option.id)}<span aria-hidden="true">✓</span>{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
 		{/if}
 	</div>
-{/if}
+</div>
 
 <style>
 	.picker.multiple,
