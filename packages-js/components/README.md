@@ -91,7 +91,17 @@ Authors can replace the snippet's markup with their own Svelte components. A cus
 
 ## Planned shared controls
 
-The library is intended to grow beyond buttons and tooltips. Selects, comboboxes and virtual lists are approved future-work direction, not implemented exports or Part 4 prerequisites. Their APIs, accessibility, keyboard/focus behavior and data contracts need review before implementation. Virtual lists also need bounded rendering and real-browser validation. Shared controls remain optional; plugin authors may use their own components.
+The approved controls below are not implemented exports yet. Shared controls remain optional. Plugin authors may use their own components.
+
+- A dropdown menu runs actions. It follows the [ARIA menu button pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/) and supports the item variants used by the app.
+- A select and a searchable combobox choose values. Each supports single and multiple selection. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
+- The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
+- Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.
+- A caller can visually highlight an item by ID. This does not change focus, selection, scroll position, or the item Enter activates.
+- The list renders a window of fixed-height rows. Keyboard navigation scrolls the active option into the rendered window. Typed Svelte snippets can customize option content, selected values, and empty states. The control keeps ownership of roles, IDs, and events.
+- An internal helper positions popups next to their triggers and keeps them within the viewport. Controls use plain CSS and do not need a separate positioning library.
+
+See [component context](../../docs/components/context.md) for Storybook and browser test requirements.
 
 ## System design and lifetime
 

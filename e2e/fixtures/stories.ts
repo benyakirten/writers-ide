@@ -3,6 +3,11 @@ import type { PaginationSearchArgs } from '../../src/stories/performance/Paginat
 
 /** Explicit IDs keep display-title changes from breaking automation. */
 export type StoryArgs = {
+	'Components/Tooltip composition/Shared provider': {
+		disabled?: boolean;
+		showFirst?: boolean;
+		showSecond?: boolean;
+	};
 	'Performance/Pagination search/Paragraph': PaginationSearchArgs;
 	'Performance/Harness arguments/Echo': ArgumentsArgs;
 };
@@ -10,6 +15,10 @@ export type StoryArgs = {
 export type StoryName = keyof StoryArgs;
 
 export const stories = {
+	'Components/Tooltip composition/Shared provider': {
+		id: 'components-tooltip-composition--shared-provider',
+		args: ['disabled', 'showFirst', 'showSecond'],
+	},
 	'Performance/Harness arguments/Echo': {
 		id: 'performance-harness-arguments--echo',
 		args: ['label', 'enabled', 'amount', 'optional'],

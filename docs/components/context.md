@@ -1,0 +1,15 @@
+# Shared UI components
+
+`@writers-ide/components` is a Svelte source package for reusable controls. It does not depend on app services. Editor-specific components stay in the app. See the [package README](../../packages-js/components/README.md) for current exports and approved picker behavior.
+
+## Stories and browser tests
+
+Every production component in the package must appear in a Storybook story. A composition story can cover components that are not useful on their own, such as a tooltip renderer and its provider. Keep stories with the package. Register each tested story and its allowed arguments in the [story catalog](../../e2e/fixtures/stories.ts). Tests use `page.visit(name, args)` to load `iframe.html` without the Storybook shell. See the [fixture guide](../browser-performance/context.md#adding-a-fixture-story-and-test) for argument restrictions.
+
+Run `pnpm exec playwright install chromium webkit` once, then run `pnpm test:components` from the repository root. The suite builds static Storybook and serves it on port 6007. It writes to `storybook-static`, so do not run it at the same time as the performance suite.
+
+The test targets are Chromium and WebKit. Use axe for automated accessibility checks. Also assert keyboard navigation, focus, selection and dismissal directly. Axe does not verify keyboard behavior or screen reader announcements.
+
+## Approved migration
+
+Replace Bits UI and Tailwind in one PR. Keep the existing drag-and-drop and icon libraries. Shared controls use plain CSS. Menus and pickers will share internal popup positioning but not interaction semantics. Implement only menu variants the app uses. Async picker loading is later work.

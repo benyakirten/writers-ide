@@ -36,6 +36,7 @@ Write the explanation before merge. Do not use changelogs as session transcripts
 | Pagination, footnotes, page geometry or shared scheduling | [Pagination context](pagination/context.md) and [change log](pagination/change-log.md)                                              |
 | Plugins, public APIs or reusable packages                 | [Plugin context](plugins/context.md), [implementation plan](plugins/implementation-plan.md) and [change log](plugins/change-log.md) |
 | Browser benchmarks or Storybook test fixtures             | [Browser-performance context](browser-performance/context.md) and [change log](browser-performance/change-log.md)                   |
+| Shared UI components or component accessibility           | [Components context](components/context.md) and [change log](components/change-log.md)                                              |
 | Toolchain upgrades or dependency checks                   | [Dependency guide](dependencies.md)                                                                                                 |
 | Persistence, history, collaboration or conversion         | The sections below. Most of this work is still planned.                                                                             |
 

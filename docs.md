@@ -14,6 +14,7 @@ Start with the guide that matches your goal:
 | Pagination, footnotes, and shared scheduling  | [Context](docs/pagination/context.md)          | [Change log](docs/pagination/change-log.md)          |
 | Browser performance tests                     | [Context](docs/browser-performance/context.md) | [Change log](docs/browser-performance/change-log.md) |
 | Plugins, libraries, and core responsibilities | [Context](docs/plugins/context.md)             | [Change log](docs/plugins/change-log.md)             |
+| Shared UI components                          | [Context](docs/components/context.md)          | [Change log](docs/components/change-log.md)          |
 | Dependency maintenance                        | [Guide](docs/dependencies.md)                  | Kept in the standalone guide                         |
 
 A topic's `context.md` explains its current design, rules, reasons, and limitations. It links to the relevant source and tests. Its `change-log.md` records what each pull request changed and how it was checked.
