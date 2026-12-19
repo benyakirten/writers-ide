@@ -51,6 +51,11 @@ STATUS_CREATION_FAILURE_EXPECTED = STATUS_SHOW_FAILURE_EXPECTED[:6] + (
     b"injected-status-creation-failed-before-registration",
     STATUS_SHOW_FAILURE_EXPECTED[-1],
 )
+STATUS_UNCERTAIN_CREATION_EXPECTED = STATUS_SHOW_FAILURE_EXPECTED[:6] + (
+    b"injected-status-creation-uncertain-before-connect",
+    STATUS_SHOW_FAILURE_EXPECTED[-1],
+)
+STATUS_UNCERTAIN_CREATION_TITLE = "Verification: injected uncertain status creation"
 STATUS_SHOW_FAILURE_TITLE = "Verification: injected status show failure"
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
@@ -148,7 +153,7 @@ def require_hidden(pid, window_id, *, role="original workspace"):
 
 
 def require_status_show_fallback(
-    pid, workspace_id, status_id, *, status_not_created=False
+    pid, workspace_id, status_id, *, status_not_created=False, status_title=STATUS_SHOW_FAILURE_TITLE
 ):
     """Check fallback X11 lifetimes without sending a Close."""
     from Xlib import X, Xatom, display, error
@@ -193,7 +198,7 @@ def require_status_show_fallback(
         candidates = [
             window
             for window in owned.values()
-            if window.get_wm_name() == STATUS_SHOW_FAILURE_TITLE
+            if window.get_wm_name() == status_title
         ]
         if len(candidates) != 1:
             raise ValueError("exact injected X11 status window not observable")

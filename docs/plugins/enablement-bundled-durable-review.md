@@ -615,7 +615,13 @@ The driver shows the same original workspace through the existing fallback. It w
 
 The supervisor checks that the original X11 workspace remains viewable and that there is no second app-owned X11 window. It excludes only the unmapped GTK client-leader window that the workspace references and that identifies itself as the client leader. It sends no further Close during fallback. The driver has a 16-second bound from acceptance, and the supervisor has a 30-second evidence deadline. After the fallback evidence and one second of observation while the app stays alive, the supervisor must verify SIGKILL and that the owned process group stopped. `expected-incomplete-supervisor-sigkill-not-graceful` records incomplete cleanup, not a graceful exit or an application Force quit.
 
-This case does not simulate a GTK constructor error or test recovery from uncertain partial creation. It leaves the [status show failure case](#ubuntu-injected-status-show-failure-verification) separate. Ordinary startup and permissions are unchanged. The opt-in executable passed this case on Ubuntu ARM64 in a local VM. The GitHub workflow has not been run for this case.
+This case does not simulate a GTK constructor error or test recovery from uncertain partial creation. It leaves the [status show failure case](#ubuntu-injected-status-show-failure-verification) separate. Ordinary startup and permissions are unchanged. The opt-in executable passed this case on Ubuntu ARM64 in a local VM. See the [validation record](change-log.md#durable-bundled-plugin-planning) for the GitHub run and its evidence limits.
+
+#### Ubuntu uncertain status creation verification
+
+Run `--case status-uncertain-creation` with the [local Ubuntu VM runner](../../CONTRIBUTING.md#run-selected-close-safety-cases-in-an-ubuntu-vm). The runner selects the case in the opt-in Linux executable. The driver reserves the status incarnation and constructs a hidden native window. It reports an uncertain result before signaling the status page to connect. Core revokes authorization and retains the exact incarnation for retirement. The original workspace returns behind its read-only fence with the existing failure banner. The driver holds the real lease and does not authorize normal exit.
+
+The supervisor requires the original X11 workspace to remain visible and the same injected status window to remain unmapped. It then verifies external SIGKILL and that the owned process group stopped. A pass means cleanup remained incomplete. This fixture does not force GTK to return a constructor error or verify eventual retirement. It is separate from the known non-creation and status show failure cases.
 
 #### Standalone Ubuntu status readiness check
 

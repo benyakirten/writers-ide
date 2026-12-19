@@ -559,6 +559,40 @@ impl StatusView {
         Ok(effects)
     }
 
+    pub(super) fn report_uncertain_creation<C: Clock>(
+        &self,
+        core: &mut Core<C>,
+        presentation: &Presentation,
+    ) -> Result<Vec<Effect>, ProtocolError> {
+        let native = self.exact_toplevel().ok_or(ProtocolError::Unavailable)?;
+        // Realize the fixture window for X11 inspection without mapping it.
+        native.realize();
+        let effects = core.status_presented(presentation, &self.binding, false)?;
+        revoke(&self.state);
+        if !self.retained_hidden_after_uncertain_creation(core) {
+            return Err(ProtocolError::Unavailable);
+        }
+        Ok(effects)
+    }
+
+    pub(super) fn retained_hidden_after_uncertain_creation<C: Clock>(
+        &self,
+        core: &Core<C>,
+    ) -> bool {
+        let state = self.state.lock().expect("status registration");
+        let Some(native) = self.exact_toplevel() else {
+            return false;
+        };
+        state.load.failed()
+            && !state.load.requested()
+            && !state.destroyed
+            && !self.destroy_requested
+            && core.matches_live_status(Some(&self.binding))
+            && native.is_realized()
+            && !native.is_visible()
+            && !native.is_mapped()
+    }
+
     pub(super) fn retained_hidden_after_show_failure<C: Clock>(&self, core: &Core<C>) -> bool {
         let state = self.state.lock().expect("status registration");
         let Some(native) = self.exact_toplevel() else {

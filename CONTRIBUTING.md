@@ -280,7 +280,7 @@ The portable checks cover the close Core transition, the fixed banner checks and
 
 Run the [VM runner](tooling/session-close-safety/run_ubuntu_vm.py) from the repository root on the host. The host needs Python 3, Git, SSH and rsync. The guest needs rsync, the [Ubuntu build dependencies](.github/workflows/session_startup_build.yml), Node 26 through nvm, the pinned pnpm and Rust toolchains, and system Python with `Xlib`. Set up SSH first. Verify the guest's host key and confirm that the selected identity works in a noninteractive SSH session. The runner does not change SSH or prompt for passwords.
 
-Use your own SSH host alias and identity path in this example. Repeat `--case` to build once and run both cases:
+Use your own SSH host alias and identity path in this example. Repeat `--case` to build once and run multiple cases. The runner also accepts `--case status-uncertain-creation` for the [uncertain creation fixture](docs/plugins/enablement-bundled-durable-review.md#ubuntu-uncertain-status-creation-verification).
 
 ```sh
 python3 -B tooling/session-close-safety/run_ubuntu_vm.py \
@@ -288,7 +288,7 @@ python3 -B tooling/session-close-safety/run_ubuntu_vm.py \
   --case status-creation-failure --case status-show-failure
 ```
 
-The runner sends tracked files and non-ignored untracked files from the working tree. Use a trusted guest and avoid editing files during that copy. Each run uses a new guest directory. It shares downloaded dependencies, but does not reuse compiled output or alter existing checkouts. Each case runs under Xvfb and private D-Bus with an isolated home directory. The batch is limited to 35 minutes, with a separate 45-second timeout per case. Both cases run even if the first verifier fails.
+The runner sends tracked files and non-ignored untracked files from the working tree. Use a trusted guest and avoid editing files during that copy. Each run uses a new guest directory. It shares downloaded dependencies, but does not reuse compiled output or alter existing checkouts. Each case runs under Xvfb and private D-Bus with an isolated home directory. The batch is limited to 35 minutes, with a separate 45-second timeout per case. The batch continues to the next selected case if a verifier fails.
 
 The runner streams progress and writes `run.log`, `summary.json` and available case evidence to the printed directory under `test-results/`. It attempts to retrieve evidence even when a build or case fails. Guest snapshots, build output and scratch directories are retained for inspection. Remove the printed guest run directory when you no longer need it to reclaim disk space. A local ARM64 pass is not an x86-64 GitHub workflow result.
 

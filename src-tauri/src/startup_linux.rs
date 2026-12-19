@@ -1199,13 +1199,16 @@ enum StatusCheck {
     InjectedFailure,
     InjectedShowFailure,
     InjectedCreationFailure,
+    InjectedUncertainCreation,
 }
 
 impl StatusCheck {
     fn uses_fallback(self) -> bool {
         matches!(
             self,
-            Self::InjectedShowFailure | Self::InjectedCreationFailure
+            Self::InjectedShowFailure
+                | Self::InjectedCreationFailure
+                | Self::InjectedUncertainCreation
         )
     }
 }
@@ -1378,7 +1381,8 @@ fn advance_status_check(
             let effects = match check {
                 StatusCheck::Slow
                 | StatusCheck::InjectedShowFailure
-                | StatusCheck::InjectedCreationFailure => {
+                | StatusCheck::InjectedCreationFailure
+                | StatusCheck::InjectedUncertainCreation => {
                     if elapsed < SLOW_STATUS_DELAY {
                         return Ok(false);
                     }
@@ -1402,6 +1406,13 @@ fn advance_status_check(
                 return Err(ProtocolError::Stale);
             }
             let title = match check {
+                StatusCheck::InjectedUncertainCreation => {
+                    eprintln!(
+                        "session-close-verification:v1:status-requested-ms:{}",
+                        elapsed.as_millis()
+                    );
+                    "Verification: injected uncertain status creation"
+                }
                 StatusCheck::Slow | StatusCheck::InjectedShowFailure => {
                     eprintln!(
                         "session-close-verification:v1:status-requested-ms:{}",
@@ -1456,6 +1467,20 @@ fn advance_status_check(
                 document,
                 title,
             )?);
+            if check == StatusCheck::InjectedUncertainCreation {
+                let created = status.as_ref().ok_or(ProtocolError::Unavailable)?;
+                let effects = created.report_uncertain_creation(core, &presentation)?;
+                let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
+                if !matches!(core.dispatch(effect)?, NativeAction::ShowReadOnlyFallback { tag: issued } if &issued == tag)
+                    || hidden_close.is_some()
+                {
+                    return Err(ProtocolError::Stale);
+                }
+                close_stage("injected-status-creation-uncertain-before-connect");
+                drop(state);
+                *phase = show_fallback(&native);
+                return Ok(false);
+            }
             *phase = StatusPhase::Loading(presentation);
         }
         StatusPhase::Loading(presentation) => {
@@ -1504,6 +1529,9 @@ fn advance_status_check(
                 StatusCheck::InjectedCreationFailure => {
                     status.is_none() && status_never_created(app, core)
                 }
+                StatusCheck::InjectedUncertainCreation => status
+                    .as_ref()
+                    .is_some_and(|status| status.retained_hidden_after_uncertain_creation(core)),
                 StatusCheck::InjectedShowFailure => status
                     .as_ref()
                     .is_some_and(|status| status.retained_hidden_after_show_failure(core)),
@@ -2163,6 +2191,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && !discard
         && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_CREATION_FAILURE").as_deref()
             == Some("1".as_ref());
+    let uncertain_creation = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_CREATION").as_deref()
+            == Some("1".as_ref());
     let status_check = if slow_status {
         Some(StatusCheck::Slow)
     } else if failed_status {
@@ -2171,6 +2205,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Some(StatusCheck::InjectedShowFailure)
     } else if creation_failure {
         Some(StatusCheck::InjectedCreationFailure)
+    } else if uncertain_creation {
+        Some(StatusCheck::InjectedUncertainCreation)
     } else {
         None
     };

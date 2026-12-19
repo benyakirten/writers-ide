@@ -223,6 +223,30 @@ class CloseEvidenceTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse(invalid)
 
+    def test_uncertain_creation_requires_its_own_pre_connect_marker(self):
+        expected = close_x11.STATUS_UNCERTAIN_CREATION_EXPECTED
+        bounds = {
+            b"read-1-ms": b":42",
+            b"read-2-ms": b":143",
+            b"status-requested-ms": b":5000",
+        }
+
+        def parse(stages):
+            raw = b"".join(
+                close_x11.PREFIX + stage + bounds.get(stage, b"") + b"\n"
+                for stage in stages
+            )
+            return close_x11.evidence(raw, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(expected), expected)
+        for other in (
+            close_x11.STATUS_CREATION_FAILURE_EXPECTED,
+            close_x11.STATUS_SHOW_FAILURE_EXPECTED,
+        ):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                parse(other)
+        self.assertNotEqual(parse(expected[:-1]), expected)
+
 
 class FallbackInventoryTest(unittest.TestCase):
     def test_known_non_creation_requires_only_the_original_viewable_app_window(self):

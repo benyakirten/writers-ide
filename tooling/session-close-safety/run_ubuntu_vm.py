@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES = ("status-creation-failure", "status-show-failure")
+CASES = ("status-creation-failure", "status-show-failure", "status-uncertain-creation")
 REMOTE_RUN = r"""
 set -euo pipefail
 umask 077
