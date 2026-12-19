@@ -161,6 +161,7 @@
 		target={trigger}
 		tooltip={tooltip.text}
 		calibrateFor={tooltip.direction}
+		disabled={open}
 	>
 		{@render menuButton()}
 	</Tooltip>

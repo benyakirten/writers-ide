@@ -67,6 +67,24 @@ test('opens the real bar dropdown with the keyboard and restores focus on Escape
 	await expect(trigger).toBeFocused();
 });
 
+test('clears the visible position tooltip when clicking the bar menu', async ({ page, app }) => {
+	await expect(app.editor).toBeVisible();
+	await page.clock.install();
+	const trigger = page.getByRole('button', { name: 'Position item', exact: true }).first();
+	await trigger.hover();
+	await expect(trigger).toHaveAccessibleDescription('Position item');
+	await trigger.click();
+	await expect(page.getByRole('menu')).toBeVisible();
+	expect(await trigger.getAttribute('aria-describedby')).toBeNull();
+	await page.mouse.move(0, 0);
+	await trigger.hover();
+	await page.clock.runFor(250);
+	await expect(page.getByRole('tooltip')).toBeHidden();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('menu')).toBeHidden();
+	await expect(trigger).toBeFocused();
+});
+
 test('scrolls the document and paginates visible pages without losing sample markers', async ({
 	page,
 	app,

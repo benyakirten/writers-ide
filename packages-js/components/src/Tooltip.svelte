@@ -9,19 +9,23 @@
 		calibrateFor,
 		manager,
 		target,
+		disabled = false,
 	}: {
 		children: Snippet;
 		tooltip: Snippet | string;
 		calibrateFor: TooltipData['calibrateFor'];
 		manager?: TooltipState;
 		target?: HTMLElement;
+		disabled?: boolean;
 	} = $props();
 
 	const service = untrack(() => manager) ?? getTooltipManager();
 	let el: HTMLDivElement;
 
 	function showTooltip() {
-		service.set(tooltip, calibrateFor, target ?? el);
+		if (!disabled) {
+			service.set(tooltip, calibrateFor, target ?? el);
+		}
 	}
 
 	function hideTooltip() {
@@ -30,14 +34,20 @@
 		}
 	}
 
-	onMount(() => {
-		return () => {
-			// A relocated/unmounted sibling must not dismiss another trigger's tooltip.
-			if (service.tooltip?.target === (target ?? el)) {
-				service.clear();
-			}
-		};
+	function clearOwnTooltip() {
+		// A disabled or unmounted sibling must not dismiss another trigger's tooltip.
+		if (service.tooltip?.target === (target ?? el)) {
+			service.clear();
+		}
+	}
+
+	$effect(() => {
+		if (disabled) {
+			untrack(clearOwnTooltip);
+		}
 	});
+
+	onMount(() => clearOwnTooltip);
 </script>
 
 <div

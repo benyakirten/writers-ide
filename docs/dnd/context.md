@@ -22,7 +22,7 @@ Every bar has **three logical capacity units**. A unit is a declared share of ca
 
 A **floating bar**, or floater, is an overlay inside the app. It is not a native operating-system window. It can use either orientation. Detaching a bar keeps its source orientation.
 
-The bar position button uses the shared [dropdown menu](../../packages-js/components/README.md#dropdown-menu) and the app's shared tooltip manager. Its radio items show the current placement. Its action items move the bar within the current placement. Application shortcuts remain owned by the bar while its menu is open.
+The bar position button uses the shared [dropdown menu](../../packages-js/components/README.md#dropdown-menu) and the app's shared tooltip manager. Opening the menu clears the button's tooltip and prevents it from reopening while the menu is open. Its radio items show the current placement. Its action items move the bar within the current placement. Application shortcuts remain owned by the bar while its menu is open.
 
 Whole bars and individual items have separate drag handles. Using a feature control, editing a title or resizing a bar must not start a drag.
 

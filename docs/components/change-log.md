@@ -2,7 +2,7 @@
 
 ## In progress
 
-### `bh/write-wide-combobox` — replace external UI primitives
+### [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — replace external UI primitives
 
 **In progress / unmerged.** The app and component package use plain CSS. The bar position menu uses the shared dropdown for action and radio items. The dropdown keeps keyboard focus separate from caller-supplied visual highlights. A private positioning helper keeps open popups near their anchors. The ShadCN wrappers, Bits UI, Tailwind tooling, and unused styling helpers are removed. The app retains its theme variables, drag-and-drop library, and Phosphor icon library. See the [docking change log](../dnd/change-log.md) for the bar integration.
 
@@ -17,6 +17,10 @@ Every package component appears in at least one Storybook story. The typed ifram
 **Packaged macOS launch:** The unsigned debug `.app` built with locked, offline Cargo dependencies on arm64 macOS 27.0.1. Launch Services started the bundled executable. The window server reported an on-screen 1200 × 800 window owned by that process. This confirms a packaged launch and native window creation, not frontend rendering or menu behavior. Accessibility automation and screen capture were unavailable without additional desktop permissions. The owner reported that the toolbar menu behaved as expected in that package. The position button now also shows a localized tooltip through the app's shared tooltip manager. The Chromium and WebKit app smoke test verifies hover, the trigger's accessible description, tooltip dismissal on opening, and keyboard focus restoration. The 38 Storybook tests also passed after the tooltip change. The owner checked the package before the tooltip was added. Testing the minimum supported macOS version and other native runtimes remains open.
 
 **VoiceOver follow-up:** Manual Storybook testing reported missing option announcements and a VoiceOver outline that sometimes remained after dismissal. The second option was disabled in the fixture. It is now enabled by default, with disabled behavior tested separately. Both pickers retain one hidden listbox shell, use stable option DOM IDs, and publish an active-descendant reference only after the row mounts and while the trigger has focus. Tests cover keyboard and pointer selection of the second option, focus moving to chips, filtering, closing, and fallback positioning without Popover API support. All 46 Storybook tests passed across Chromium and WebKit, along with repository lint and whitespace checks. The owner retested through the direct `iframe.html` links and reported that the announcement, selection, and cursor issues were resolved. This is manual Storybook evidence, not packaged WKWebView or cross-screen-reader qualification.
+
+The unsigned macOS debug bundle at `3a90d366` built and launched after the tooltip and picker changes. The tooltip still needs a visual check in that bundle. GitHub showed no Actions run for that revision when checked. The PR was still a draft.
+
+The owner reported that the position tooltip could remain visible after opening the menu in the macOS bundle. The open menu now clears its own tooltip and blocks new hover or focus requests from its trigger until dismissal. This does not suppress other controls' tooltips. Four real-app mouse and keyboard tests and eight focused Storybook tests passed across Chromium and WebKit. The native tooltip fix still needs a visual retest.
 
 ## Merged PRs
 
