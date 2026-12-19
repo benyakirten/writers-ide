@@ -135,6 +135,7 @@ Use text or non-interactive markup in the snippets. Keep option and chip labels 
 ## Accessibility and scope
 
 The implemented controls use these accessibility and scope rules:
+
 - The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
 - Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.
 - A caller can visually highlight an item by ID. This does not change focus, selection, scroll position, or the item Enter activates.
