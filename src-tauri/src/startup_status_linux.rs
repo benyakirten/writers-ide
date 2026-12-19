@@ -524,6 +524,7 @@ impl StatusView {
         &self,
         core: &mut Core<C>,
         presentation: &Presentation,
+        inject_failure: bool,
     ) -> Result<Vec<Effect>, ProtocolError> {
         let _view = self.checked_view(core)?;
         self.state
@@ -533,6 +534,16 @@ impl StatusView {
             .check_read()?;
         core.check_status_presentation(presentation, &self.binding)?;
         let native = self.exact_toplevel().ok_or(ProtocolError::Unavailable)?;
+        if inject_failure {
+            // Give the supervisor an observable native window without mapping it.
+            native.realize();
+            if !native.is_realized() || native.is_visible() || native.is_mapped() {
+                return Err(ProtocolError::Unavailable);
+            }
+            let effects = core.status_presented(presentation, &self.binding, false)?;
+            revoke(&self.state);
+            return Ok(effects);
+        }
         native.show();
         if !native.is_visible() || !native.is_mapped() {
             revoke(&self.state);
@@ -546,6 +557,22 @@ impl StatusView {
             .close
             .presented();
         Ok(effects)
+    }
+
+    pub(super) fn retained_hidden_after_show_failure<C: Clock>(&self, core: &Core<C>) -> bool {
+        let state = self.state.lock().expect("status registration");
+        let Some(native) = self.exact_toplevel() else {
+            return false;
+        };
+        let view = state.view.as_ref().and_then(|view| view.upgrade());
+        state.load.failed()
+            && !state.destroyed
+            && !self.destroy_requested
+            && core.matches_live_status(Some(&self.binding))
+            && native.is_realized()
+            && !native.is_visible()
+            && !native.is_mapped()
+            && view.is_some_and(|view| exact_document(&view, &native))
     }
 
     // Evidence only. Close never releases the workspace cleanup gate.

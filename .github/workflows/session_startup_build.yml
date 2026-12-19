@@ -46,6 +46,11 @@ on:
         type: boolean
         default: false
 
+      verify_status_show_failure:
+        description: Verify injected status show failure, visible fenced workspace fallback and expected incomplete termination
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -86,13 +91,13 @@ jobs:
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
       - name: Install isolated desktop dependencies
-        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure
         shell: bash
         run: |
           sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" \
             -o 'Dir::Etc::sourceparts=-' install -y xvfb xauth dbus-daemon
       - name: Install X11 Close verifier dependency
-        if: inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status
+        if: inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure
         run: |
           sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" -o 'Dir::Etc::sourceparts=-' install -y python3-xlib
       - name: Install JavaScript dependencies
@@ -108,13 +113,16 @@ jobs:
           cmp tooling/session-close-safety/startup-bootstrap.html build-close-safety/startup-bootstrap.html
           readelf -h src-tauri/target/release/writers-ide
       - name: Test startup evidence verifier
-        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status
-        run: python3 -B -m unittest discover -s tooling/session-close-safety -v
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure
+        run: |
+          python3 -B -m unittest discover -s tooling/session-close-safety -v
+          node --test tooling/session-close-safety/*.test.mjs
       - name: Verify selected packaged opt-in cases
-        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure
         id: verify-startup
         shell: bash
         env:
+          VERIFY_STATUS_SHOW_FAILURE: ${{ inputs.verify_status_show_failure }}
           VERIFY_FAILED_STATUS: ${{ inputs.verify_failed_status }}
           VERIFY_SLOW_STATUS: ${{ inputs.verify_slow_status }}
           VERIFY_NATIVE_EXIT: ${{ inputs.verify_native_exit }}
@@ -137,7 +145,7 @@ jobs:
             mkdir "$scratch"/{home,config,data,cache,state,runtime,tmp} || exit 1
             status=0
             python=python3
-            if [[ "${1:-}" == --close-cancel || "${1:-}" == --discard || "${1:-}" == --native-exit || "${1:-}" == --slow-status || "${1:-}" == --failed-status ]]; then python=/usr/bin/python3; fi
+            if [[ "${1:-}" == --close-cancel || "${1:-}" == --discard || "${1:-}" == --native-exit || "${1:-}" == --slow-status || "${1:-}" == --failed-status || "${1:-}" == --status-show-failure ]]; then python=/usr/bin/python3; fi
             env -i PATH="$PATH" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" \
               XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache" \
               XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/runtime" \
@@ -182,6 +190,9 @@ jobs:
           fi
           if [[ "$VERIFY_FAILED_STATUS" == true ]]; then
             verify_case "$evidence_root/failed-status" --failed-status || status=$?
+          fi
+          if [[ "$VERIFY_STATUS_SHOW_FAILURE" == true ]]; then
+            verify_case "$evidence_root/status-show-failure" --status-show-failure || status=$?
           fi
           exit "$status"
       - name: Retain startup verification evidence

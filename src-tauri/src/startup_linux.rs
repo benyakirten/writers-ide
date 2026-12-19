@@ -53,6 +53,7 @@ const VERIFY_ATTACH: &str = r#"{"version":1,"operation":{"kind":"attach"}}"#;
 pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const HIDE_OBSERVATION_LIMIT: Duration = Duration::from_millis(750);
 const SLOW_STATUS_DELAY: Duration = Duration::from_secs(5);
+const FALLBACK_OBSERVATION: Duration = Duration::from_secs(1);
 const SLOW_STATUS_WINDOW: Duration = Duration::from_secs(16);
 const HIDE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
@@ -1195,6 +1196,7 @@ fn complete_hide(
 enum StatusCheck {
     Slow,
     InjectedFailure,
+    InjectedShowFailure,
 }
 
 #[derive(Debug)]
@@ -1204,6 +1206,11 @@ enum StatusPhase {
     Connecting(Presentation),
     Presented,
     Hidden,
+    Fallback {
+        observation: oneshot::Receiver<bool>,
+        visible_since: Option<Instant>,
+        reported: bool,
+    },
 }
 
 fn drive_status_check(
@@ -1231,6 +1238,9 @@ fn drive_status_check(
         }
         if let Err(error) = &result {
             eprintln!("session-close-diagnostic:v1:status-check:{phase:?}:{error:?}");
+            if check == StatusCheck::InjectedShowFailure {
+                close_stage("status-show-fallback-verification-failed");
+            }
             // The held caller reports failure. Revoke before settling its reply.
             locked(&app).evidence.revoke();
         }
@@ -1263,26 +1273,31 @@ fn advance_status_check(
         .gtk_window()
         .map_err(|_| ProtocolError::Unavailable)?;
     let view = state.view.as_ref().and_then(|view| view.upgrade());
-    if native.is_visible()
-        || native.is_mapped()
-        || !view.is_some_and(|view| {
-            view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(&view, &native)
-        })
-    {
+    let Some(view) = view.filter(|view| {
+        view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(view, &native)
+    }) else {
+        return Err(ProtocolError::Unavailable);
+    };
+    let fallback = matches!(phase, StatusPhase::Fallback { .. });
+    if native.is_visible() != fallback || native.is_mapped() != fallback {
         return Err(ProtocolError::Unavailable);
     }
     let snapshot = state.core.state();
-    if !snapshot.close.is_some_and(|close| {
-        &close.tag == tag
-            && close.outcome == CloseOutcome::Accepted
-            && close.drain == Barrier::NotRequested
-            && !close.destroyed
-            && if check == StatusCheck::InjectedFailure && !matches!(phase, StatusPhase::Waiting) {
-                close.host == Barrier::Failed && close.failure == Some(Failure::HostCleanup)
-            } else {
-                close.host == Barrier::Pending && close.failure.is_none()
-            }
-    }) {
+    if (check == StatusCheck::InjectedShowFailure && !snapshot.fenced)
+        || !snapshot.close.is_some_and(|close| {
+            &close.tag == tag
+                && close.outcome == CloseOutcome::Accepted
+                && close.drain == Barrier::NotRequested
+                && !close.destroyed
+                && if check == StatusCheck::InjectedFailure
+                    && !matches!(phase, StatusPhase::Waiting)
+                {
+                    close.host == Barrier::Failed && close.failure == Some(Failure::HostCleanup)
+                } else {
+                    close.host == Barrier::Pending && close.failure.is_none()
+                }
+        })
+    {
         return Err(ProtocolError::Stale);
     }
     let Startup {
@@ -1294,7 +1309,7 @@ fn advance_status_check(
     match phase {
         StatusPhase::Waiting => {
             let effects = match check {
-                StatusCheck::Slow => {
+                StatusCheck::Slow | StatusCheck::InjectedShowFailure => {
                     if elapsed < SLOW_STATUS_DELAY {
                         return Ok(false);
                     }
@@ -1318,12 +1333,16 @@ fn advance_status_check(
                 return Err(ProtocolError::Stale);
             }
             let title = match check {
-                StatusCheck::Slow => {
+                StatusCheck::Slow | StatusCheck::InjectedShowFailure => {
                     eprintln!(
                         "session-close-verification:v1:status-requested-ms:{}",
                         elapsed.as_millis()
                     );
-                    "Cleanup status"
+                    if check == StatusCheck::InjectedShowFailure {
+                        "Verification: injected status show failure"
+                    } else {
+                        "Cleanup status"
+                    }
                 }
                 StatusCheck::InjectedFailure => {
                     let failed = core.state().close.is_some_and(|close| {
@@ -1357,7 +1376,27 @@ fn advance_status_check(
         }
         StatusPhase::Connecting(presentation) => {
             let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
-            if !status.show(core, presentation)?.is_empty() {
+            let inject = check == StatusCheck::InjectedShowFailure;
+            let effects = status.show(core, presentation, inject)?;
+            if inject {
+                let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
+                if !matches!(core.dispatch(effect)?, NativeAction::ShowReadOnlyFallback { tag: issued } if &issued == tag)
+                    || hidden_close.is_some()
+                    || !status.retained_hidden_after_show_failure(core)
+                {
+                    return Err(ProtocolError::Stale);
+                }
+                close_stage("injected-status-show-failed-registered-reads-revoked");
+                drop(state);
+                native.show();
+                *phase = StatusPhase::Fallback {
+                    observation: observe_fallback(&view, true),
+                    visible_since: None,
+                    reported: false,
+                };
+                return Ok(false);
+            }
+            if !effects.is_empty() {
                 return Err(ProtocolError::Unavailable);
             }
             close_stage("status-presented");
@@ -1376,6 +1415,32 @@ fn advance_status_check(
                 *phase = StatusPhase::Hidden;
             }
         }
+        StatusPhase::Fallback {
+            observation,
+            visible_since,
+            reported,
+        } => {
+            if hidden_close.is_some()
+                || !status
+                    .as_ref()
+                    .is_some_and(|status| status.retained_hidden_after_show_failure(core))
+            {
+                return Err(ProtocolError::Stale);
+            }
+            match observation.try_recv() {
+                Ok(true) => {
+                    let started = visible_since.get_or_insert_with(Instant::now);
+                    if !*reported && started.elapsed() >= FALLBACK_OBSERVATION {
+                        close_stage("same-fenced-workspace-visible-with-failure-banner");
+                        *reported = true;
+                    }
+                    drop(state);
+                    *observation = observe_fallback(&view, false);
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                _ => return Err(ProtocolError::Unavailable),
+            }
+        }
         StatusPhase::Hidden => {
             let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
             if hidden_close.is_some() || !status.hidden_by_native_close(core)? {
@@ -1384,6 +1449,25 @@ fn advance_status_check(
         }
     }
     Ok(false)
+}
+
+fn observe_fallback(view: &WebView, install: bool) -> oneshot::Receiver<bool> {
+    let (send, receive) = oneshot::channel();
+    let check = include_str!("../../tooling/session-close-safety/verify-status-fallback.js");
+    let script = format!(
+        "(() => {{ {check}
+return verifyStatusFallback({install}); }})()"
+    );
+    view.evaluate_javascript(
+        &script,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let _ = send.send(result.is_ok_and(|value| value.to_string() == "true"));
+        },
+    );
+    receive
 }
 
 thread_local! {
@@ -1902,10 +1986,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && !discard
         && !slow_status
         && std::env::var_os("WRITERS_IDE_VERIFY_FAILED_STATUS").as_deref() == Some("1".as_ref());
+    let show_failure = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_SHOW_FAILURE").as_deref()
+            == Some("1".as_ref());
     let status_check = if slow_status {
         Some(StatusCheck::Slow)
     } else if failed_status {
         Some(StatusCheck::InjectedFailure)
+    } else if show_failure {
+        Some(StatusCheck::InjectedShowFailure)
     } else {
         None
     };

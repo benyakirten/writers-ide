@@ -707,6 +707,50 @@ fn force_expiry_and_confirmation_use_native_warning_and_leave_workspace_unfinish
 }
 
 #[test]
+fn registered_show_failure_revokes_connected_reads_and_retains_both_obligations() {
+    let mut driver = Driver::new(Platform::Linux);
+    let tag = driver.accept();
+    driver
+        .core
+        .complete(ModelCompletion::Hidden {
+            tag: tag.clone(),
+            success: true,
+        })
+        .unwrap();
+    let (status, presentation) = driver.present();
+    driver
+        .status(&status, StatusOperation::Connect, None)
+        .unwrap();
+    let read = StatusOperation::Read { tag: tag.clone() };
+    driver.status(&status, read.clone(), None).unwrap();
+    let mut effects = driver
+        .core
+        .status_presented(&presentation, &status, false)
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    let action = driver.core.dispatch(effects.pop().unwrap()).unwrap();
+    assert!(matches!(action, NativeAction::ShowReadOnlyFallback { tag: issued } if issued == tag));
+    assert!(matches!(
+        driver.status(&status, read, None),
+        Err(ProtocolError::Unavailable)
+    ));
+    assert!(driver.core.matches_live_status(Some(&status)));
+    assert!(driver.core.tick().is_empty());
+    let state = driver.core.state();
+    assert!(state.fenced);
+    let close = state.close.unwrap();
+    assert_eq!(close.host, Barrier::Pending);
+    assert_eq!(close.drain, Barrier::NotRequested);
+    assert!(!close.destroyed);
+    for unfinished_cleanup in [false, true] {
+        assert!(!driver.core.consume_exit_permit(&ExitPermit {
+            tag: tag.clone(),
+            unfinished_cleanup
+        }));
+    }
+}
+
+#[test]
 fn uncertain_status_creation_falls_back_without_erasing_retirement_obligation() {
     let mut driver = Driver::new(Platform::MacOs);
     let tag = driver.accept();

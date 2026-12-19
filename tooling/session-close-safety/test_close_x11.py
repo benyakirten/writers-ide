@@ -139,3 +139,20 @@ class CloseEvidenceTest(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse(invalid)
+
+    def test_show_failure_requires_banner_and_rejects_cleanup_or_late_failure(self):
+        expected = close_x11.STATUS_SHOW_FAILURE_EXPECTED
+        stages = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused",
+                  b"accepted-hidden", b"status-requested-ms:5000") + expected[6:]
+
+        def parse(trace):
+            raw = b"".join(close_x11.PREFIX + stage + b"\n" for stage in trace)
+            return close_x11.evidence(raw, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(stages), expected)
+        self.assertNotEqual(parse(stages[:-1]), expected)
+        for stage in (b"status-presented", b"host-release-authorized",
+                      b"workspace-destroyed", b"status-destroyed", b"exit-permit-consumed",
+                      b"status-show-fallback-verification-failed"):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                parse(stages + (stage,))

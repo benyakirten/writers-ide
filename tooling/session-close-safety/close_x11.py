@@ -36,6 +36,12 @@ FAILED_STATUS_EXPECTED = ACCEPTED_EXPECTED[:5] + (
     b"status-native-close-hidden",
     b"injected-host-cleanup-failure-retained",
 )
+STATUS_SHOW_FAILURE_EXPECTED = ACCEPTED_EXPECTED[:5] + (
+    b"status-requested-ms",
+    b"injected-status-show-failed-registered-reads-revoked",
+    b"same-fenced-workspace-visible-with-failure-banner",
+)
+STATUS_SHOW_FAILURE_TITLE = "Verification: injected status show failure"
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
 
@@ -117,5 +123,38 @@ def require_hidden(pid, window_id, *, role="original workspace"):
             raise ValueError(f"expected {role} X11 window to remain present and unmapped")
     except error.XError as exc:
         raise ValueError(f"{role} X11 window no longer observable") from exc
+    finally:
+        connection.close()
+
+
+def require_status_show_fallback(pid, workspace_id, status_id):
+    """Check the two distinct X11 lifetimes without sending either a Close."""
+    from Xlib import X, Xatom, display, error
+
+    connection = display.Display()
+    try:
+        pid_atom = connection.intern_atom("_NET_WM_PID")
+        owned = {}
+        for window in connection.screen().root.query_tree().children:
+            try:
+                prop = window.get_full_property(pid_atom, Xatom.CARDINAL)
+                if prop is not None and list(prop.value) == [pid]:
+                    owned[window.id] = window
+            except error.BadWindow:
+                continue
+        workspace = owned.pop(workspace_id, None)
+        if workspace is None or workspace.get_attributes().map_state != X.IsViewable:
+            raise ValueError("original X11 workspace missing or not viewable in fallback")
+        candidates = [window for window in owned.values()
+                      if window.get_wm_name() == STATUS_SHOW_FAILURE_TITLE]
+        if len(candidates) != 1:
+            raise ValueError("exact injected X11 status window not observable")
+        status = candidates[0]
+        if (status_id is not None and status.id != status_id
+                or status.get_attributes().map_state != X.IsUnmapped):
+            raise ValueError("injected X11 status window replaced or mapped")
+        return status.id
+    except error.XError as exc:
+        raise ValueError("fallback X11 window no longer observable") from exc
     finally:
         connection.close()

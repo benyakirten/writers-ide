@@ -266,6 +266,16 @@ pnpm test:word-processing e2e/word-processing-discard-fence.test.ts
 
 The browser command uses the dedicated word-processing fixture, with four cases in each engine. Synthetic composition is not OS IME qualification. The browser fixture samples exact baseline plugin identities as soon as session shutdown fulfills, before `tick()` or later inspection. Its test requires `cleanupAtShutdown: true`, not just eventual removal. The `word-processing-fence.svelte.test.ts` unit suite also uses the real manager and private cleanup promise. It holds the gate to verify that shutdown waits for physical behavior/renderer removal, preserves model/history/mount state, and retains an actual `updateState` failure that prevents lease replacement. Session unit tests cover failure retention across disable/reactivation, failure notification and subscription capacity. Retained preparation handles also recheck session availability; a regression verifies that delayed cleanup failure permits neither preparation release nor automatic restart. These checks do not establish native close wiring. Ordinary startup does not invoke confirmation. For the separate Ubuntu verification mode and its limits, see [pre-acceptance Discard verification](docs/plugins/enablement-bundled-durable-review.md#ubuntu-pre-acceptance-discard-verification). Read the [fixture scope](e2e/fixtures/word-processing/README.md#workspace-discard-fence) before interpreting its results.
 
+For the [Ubuntu status show failure case](docs/plugins/enablement-bundled-durable-review.md#ubuntu-injected-status-show-failure-verification), run these portable checks from the repository root. They do not launch the app:
+
+```sh
+python3 -B -m unittest discover -s tooling/session-close-safety -v
+node --test tooling/session-close-safety/*.test.mjs
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_management::session_close
+```
+
+The portable checks cover the close Core transition, the fixed banner checks and the supervisor's evidence rules. Actual GTK and X11 window observations require the separate Ubuntu workflow option.
+
 ### Bundled native planner checks
 
 The internal management owner is tested by the `plugin_management` command below. It joins the planner and bookkeeping models to a real disposable registry. Native callers supply an already-ready configured registry session, a running Tokio runtime and native identity/clock inputs. Read [owner setup and limitations](docs/plugins/enablement-bundled-protocol-review.md#internal-management-owner) before using it. Its attachment replies include the initial renewal challenge. Full status/result reads share one protected reply slot. The owner adds no production startup or window hooks.

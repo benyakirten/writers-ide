@@ -335,6 +335,58 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(outcome["groupStopped"])
         kill.assert_not_called()
 
+    def test_show_failure_requires_original_visible_and_same_retained_status(self):
+        expected = runner.close_x11.STATUS_SHOW_FAILURE_EXPECTED
+        startup = records(*runner.EXPECTED)
+        values = {b"read-1-ms": b":40", b"read-2-ms": b":142", b"status-requested-ms": b":5000"}
+
+        def trace(count):
+            return startup + b"".join(
+                runner.close_x11.PREFIX + stage + values.get(stage, b"") + b"\n"
+                for stage in expected[:count]
+            )
+
+        for failure in (None, "workspace hidden", "status replaced"):
+            with self.subTest(failure=failure):
+                self.logs[1].write_bytes(startup)
+                outcome = {}
+                requests = []
+
+                def request(pid, *, expected_window=None):
+                    self.assertEqual(pid, 1234)
+                    requests.append(expected_window)
+                    self.logs[1].write_bytes(trace(3 if len(requests) == 1 else len(expected)))
+                    return 123
+
+                with (
+                    patch.object(runner.os, "waitid", create=True, return_value=None),
+                    patch.object(runner.close_x11, "request_close", side_effect=request),
+                    patch.object(runner.close_x11, "require_status_show_fallback",
+                                 side_effect=[456, 456 if failure is None else ValueError(failure)]) as check,
+                    patch.object(runner.time, "sleep"),
+                    patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 0, 0, 1]),
+                ):
+                    if failure is None:
+                        runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+                        self.assertTrue(outcome["originalX11WindowViewable"])
+                        self.assertTrue(outcome["statusX11WindowUnmapped"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, failure):
+                            runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+                        self.assertNotIn("failureObservedWhileAlive", outcome)
+                self.assertEqual(requests, [None, 123])
+                self.assertEqual([call.args for call in check.call_args_list],
+                                 [(1234, 123, None), (1234, 123, 456)])
+
+    def test_show_failure_completion_requires_visible_workspace_and_verified_sigkill(self):
+        valid = dict(failureObservedWhileAlive=True, originalX11WindowViewable=True,
+                     statusX11WindowUnmapped=True, sentSigkill=True, groupStopped=True,
+                     applicationReturnCode=-signal.SIGKILL)
+        runner.require_expected_incomplete(valid, require_visible_workspace=True)
+        for field in valid:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                runner.require_expected_incomplete({**valid, field: 0}, require_visible_workspace=True)
+
     def test_native_exit_rejects_incomplete_evidence_wrong_code_and_signal(self):
         with patch.object(runner.os, "CLD_EXITED", 1, create=True):
             for complete, kind, status in ((False, 1, 0), (True, 1, 2), (True, 2, 9)):
