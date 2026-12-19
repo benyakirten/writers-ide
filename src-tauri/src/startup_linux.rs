@@ -1200,6 +1200,7 @@ enum StatusCheck {
     InjectedShowFailure,
     InjectedCreationFailure,
     InjectedUncertainCreation,
+    RetireUncertainCreation,
 }
 
 impl StatusCheck {
@@ -1209,6 +1210,7 @@ impl StatusCheck {
             Self::InjectedShowFailure
                 | Self::InjectedCreationFailure
                 | Self::InjectedUncertainCreation
+                | Self::RetireUncertainCreation
         )
     }
 }
@@ -1229,11 +1231,12 @@ enum StatusPhase {
 #[derive(Debug)]
 enum FallbackProgress {
     Mapping,
+    Rehiding,
     Installing(oneshot::Receiver<FallbackSample>),
     Observing {
         observation: oneshot::Receiver<FallbackSample>,
         visible_since: Instant,
-        reported: bool,
+        reported_at: Option<Instant>,
     },
 }
 
@@ -1316,6 +1319,7 @@ fn advance_status_check(
         if let StatusPhase::Fallback { progress, .. } = phase {
             let reason = match progress {
                 FallbackProgress::Mapping => "native-map-deadline",
+                FallbackProgress::Rehiding => "native-rehide-deadline",
                 FallbackProgress::Installing(_) => "js-install-deadline",
                 FallbackProgress::Observing { .. } => "js-observation-deadline",
             };
@@ -1382,7 +1386,8 @@ fn advance_status_check(
                 StatusCheck::Slow
                 | StatusCheck::InjectedShowFailure
                 | StatusCheck::InjectedCreationFailure
-                | StatusCheck::InjectedUncertainCreation => {
+                | StatusCheck::InjectedUncertainCreation
+                | StatusCheck::RetireUncertainCreation => {
                     if elapsed < SLOW_STATUS_DELAY {
                         return Ok(false);
                     }
@@ -1406,7 +1411,7 @@ fn advance_status_check(
                 return Err(ProtocolError::Stale);
             }
             let title = match check {
-                StatusCheck::InjectedUncertainCreation => {
+                StatusCheck::InjectedUncertainCreation | StatusCheck::RetireUncertainCreation => {
                     eprintln!(
                         "session-close-verification:v1:status-requested-ms:{}",
                         elapsed.as_millis()
@@ -1467,7 +1472,10 @@ fn advance_status_check(
                 document,
                 title,
             )?);
-            if check == StatusCheck::InjectedUncertainCreation {
+            if matches!(
+                check,
+                StatusCheck::InjectedUncertainCreation | StatusCheck::RetireUncertainCreation
+            ) {
                 let created = status.as_ref().ok_or(ProtocolError::Unavailable)?;
                 let effects = created.report_uncertain_creation(core, &presentation)?;
                 let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
@@ -1529,9 +1537,11 @@ fn advance_status_check(
                 StatusCheck::InjectedCreationFailure => {
                     status.is_none() && status_never_created(app, core)
                 }
-                StatusCheck::InjectedUncertainCreation => status
-                    .as_ref()
-                    .is_some_and(|status| status.retained_hidden_after_uncertain_creation(core)),
+                StatusCheck::InjectedUncertainCreation | StatusCheck::RetireUncertainCreation => {
+                    status
+                        .as_ref()
+                        .is_some_and(|status| status.retained_hidden_after_uncertain_creation(core))
+                }
                 StatusCheck::InjectedShowFailure => status
                     .as_ref()
                     .is_some_and(|status| status.retained_hidden_after_show_failure(core)),
@@ -1546,6 +1556,15 @@ fn advance_status_check(
                 fallback_diagnostic(reason);
                 return Err(ProtocolError::Stale);
             }
+            if matches!(progress, FallbackProgress::Rehiding) {
+                if visible || mapped {
+                    return Ok(false);
+                }
+                *hidden_close = Some(tag.clone());
+                close_stage("fallback-workspace-rehidden");
+                close_stage("host-release-authorized");
+                return Ok(true);
+            }
             let confirmed = !matches!(progress, FallbackProgress::Mapping);
             match fallback_map(confirmed, visible, mapped) {
                 FallbackMap::Pending => return Ok(false),
@@ -1557,6 +1576,7 @@ fn advance_status_check(
             }
             drop(state);
             match progress {
+                FallbackProgress::Rehiding => unreachable!(),
                 FallbackProgress::Mapping => {
                     fallback_diagnostic("native-map-confirmed");
                     *progress = FallbackProgress::Installing(observe_fallback(&view, true));
@@ -1571,7 +1591,7 @@ fn advance_status_check(
                             *progress = FallbackProgress::Observing {
                                 observation: observe_fallback(&view, false),
                                 visible_since: Instant::now(),
-                                reported: false,
+                                reported_at: None,
                             };
                         }
                         _ => {}
@@ -1580,14 +1600,23 @@ fn advance_status_check(
                 FallbackProgress::Observing {
                     observation,
                     visible_since,
-                    reported,
+                    reported_at,
                 } => match receive_fallback_sample(observation)? {
                     Some(FallbackSample::Visible) => {
-                        if !*reported && visible_since.elapsed() >= FALLBACK_OBSERVATION {
+                        if reported_at.is_none() && visible_since.elapsed() >= FALLBACK_OBSERVATION
+                        {
                             close_stage("same-fenced-workspace-visible-with-failure-banner");
-                            *reported = true;
+                            *reported_at = Some(Instant::now());
                         }
-                        *observation = observe_fallback(&view, false);
+                        if check == StatusCheck::RetireUncertainCreation
+                            && reported_at.is_some_and(|at| at.elapsed() >= FALLBACK_OBSERVATION)
+                        {
+                            close_stage("fallback-workspace-rehide-requested");
+                            native.hide();
+                            *progress = FallbackProgress::Rehiding;
+                        } else {
+                            *observation = observe_fallback(&view, false);
+                        }
                     }
                     None => {}
                     _ => return Err(ProtocolError::Unavailable),
@@ -2197,6 +2226,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && !discard
         && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_CREATION").as_deref()
             == Some("1".as_ref());
+    let retire_uncertain_creation = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_RETIREMENT").as_deref()
+            == Some("1".as_ref());
     let status_check = if slow_status {
         Some(StatusCheck::Slow)
     } else if failed_status {
@@ -2207,6 +2242,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Some(StatusCheck::InjectedCreationFailure)
     } else if uncertain_creation {
         Some(StatusCheck::InjectedUncertainCreation)
+    } else if retire_uncertain_creation {
+        Some(StatusCheck::RetireUncertainCreation)
     } else {
         None
     };

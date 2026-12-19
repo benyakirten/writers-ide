@@ -247,6 +247,32 @@ class CloseEvidenceTest(unittest.TestCase):
                 parse(other)
         self.assertNotEqual(parse(expected[:-1]), expected)
 
+    def test_uncertain_retirement_requires_status_destruction_before_exit_permit(self):
+        expected = close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
+        bounds = {
+            b"read-1-ms": b":42",
+            b"read-2-ms": b":143",
+            b"status-requested-ms": b":5000",
+        }
+
+        def parse(stages):
+            raw = b"".join(
+                close_x11.PREFIX + stage + bounds.get(stage, b"") + b"\n"
+                for stage in stages
+            )
+            return close_x11.evidence(raw, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(expected), expected)
+        destroyed = expected.index(b"status-destroyed")
+        with self.assertRaises(ValueError):
+            parse(expected[:destroyed] + expected[destroyed + 1 :])
+        with self.assertRaises(ValueError):
+            parse(
+                expected[:destroyed]
+                + expected[destroyed : destroyed + 2][::-1]
+                + expected[destroyed + 2 :]
+            )
+
 
 class FallbackInventoryTest(unittest.TestCase):
     def test_known_non_creation_requires_only_the_original_viewable_app_window(self):

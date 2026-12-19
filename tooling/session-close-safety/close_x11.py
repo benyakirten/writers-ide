@@ -55,6 +55,14 @@ STATUS_UNCERTAIN_CREATION_EXPECTED = STATUS_SHOW_FAILURE_EXPECTED[:6] + (
     b"injected-status-creation-uncertain-before-connect",
     STATUS_SHOW_FAILURE_EXPECTED[-1],
 )
+STATUS_UNCERTAIN_RETIREMENT_EXPECTED = STATUS_UNCERTAIN_CREATION_EXPECTED + (
+    b"fallback-workspace-rehide-requested",
+    b"fallback-workspace-rehidden",
+    b"host-release-authorized",
+) + NATIVE_EXIT_EXPECTED[5:-3] + (
+    b"status-destroy-requested",
+    b"status-destroyed",
+) + NATIVE_EXIT_EXPECTED[-3:]
 STATUS_UNCERTAIN_CREATION_TITLE = "Verification: injected uncertain status creation"
 STATUS_SHOW_FAILURE_TITLE = "Verification: injected status show failure"
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
@@ -212,5 +220,21 @@ def require_status_show_fallback(
         return status.id
     except error.XError as exc:
         raise ValueError("fallback X11 window no longer observable") from exc
+    finally:
+        connection.close()
+
+
+def require_destroyed(window_id):
+    """Require the exact previously observed X11 ID to no longer exist."""
+    from Xlib import display, error
+
+    connection = display.Display()
+    try:
+        window = connection.create_resource_object("window", window_id)
+        try:
+            window.get_attributes()
+        except error.BadWindow:
+            return
+        raise ValueError("retained status X11 window still exists after normal exit")
     finally:
         connection.close()

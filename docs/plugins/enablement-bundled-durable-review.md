@@ -619,9 +619,19 @@ This case does not simulate a GTK constructor error or test recovery from uncert
 
 #### Ubuntu uncertain status creation verification
 
-Run `--case status-uncertain-creation` with the [local Ubuntu VM runner](../../CONTRIBUTING.md#run-selected-close-safety-cases-in-an-ubuntu-vm). The runner selects the case in the opt-in Linux executable. The driver reserves the status incarnation and constructs a hidden native window. It reports an uncertain result before signaling the status page to connect. Core revokes authorization and retains the exact incarnation for retirement. The original workspace returns behind its read-only fence with the existing failure banner. The driver holds the real lease and does not authorize normal exit.
+Run `--case status-uncertain-creation` with the [local Ubuntu VM runner](../../CONTRIBUTING.md#run-selected-close-safety-cases-in-an-ubuntu-vm). To run it on GitHub instead, select only `verify_status_uncertain_creation` in [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml). The input is off by default. GitHub stores the case evidence under `status-uncertain-creation/` in `linux-session-startup-evidence`.
+
+Both routes select the same case in the opt-in Linux executable. The driver reserves the status incarnation and constructs a hidden native window. It reports an uncertain result before signaling the status page to connect. Core revokes authorization and retains the exact incarnation for retirement. The original workspace returns behind its read-only fence with the existing failure banner. The driver holds the real lease and does not authorize normal exit.
 
 The supervisor requires the original X11 workspace to remain visible and the same injected status window to remain unmapped. It then verifies external SIGKILL and that the owned process group stopped. A pass means cleanup remained incomplete. This fixture does not force GTK to return a constructor error or verify eventual retirement. It is separate from the known non-creation and status show failure cases.
+
+#### Ubuntu uncertain status retirement verification
+
+Run `--case status-uncertain-retirement` with the [local Ubuntu VM runner](../../CONTRIBUTING.md#run-selected-close-safety-cases-in-an-ubuntu-vm), or select only `verify_status_uncertain_retirement` in [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml). The workflow input is off by default. GitHub stores the evidence under `status-uncertain-retirement/` in `linux-session-startup-evidence`.
+
+This separate case starts with the same uncertain creation and read-only fallback. The supervisor records the original visible workspace and the exact unmapped X11 status window. The driver then re-hides the workspace and waits for GTK to confirm it is hidden before releasing the held cleanup. The existing close path must complete host cleanup and native drain, destroy the workspace, and confirm destruction of the registered status incarnation before dispatching the normal-exit permit.
+
+The supervisor requires the complete ordered trace, exit code zero, a stopped process group without SIGKILL, and the recorded X11 status ID to no longer exist after exit. This verifies retirement when cleanup succeeds. It does not force GTK to return a constructor error or change how the incomplete-termination fixture behaves.
 
 #### Standalone Ubuntu status readiness check
 

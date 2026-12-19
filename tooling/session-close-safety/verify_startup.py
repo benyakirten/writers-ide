@@ -61,7 +61,8 @@ def observe(
     uncertain_creation = close_expected == close_x11.STATUS_UNCERTAIN_CREATION_EXPECTED
     fallback = show_failure or creation_failure or uncertain_creation
     slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
-    native_exit = slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
+    uncertain_retirement = close_expected == close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
+    native_exit = uncertain_retirement or slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
     status_window = None
     complete_at = None
     while time.monotonic() < deadline:
@@ -116,13 +117,26 @@ def observe(
                     process.pid, excluded_window=close_window
                 )
                 outcome["statusX11Window"] = status_window
+            if (uncertain_retirement and exited is None and complete and close_sent == 2
+                    and b"same-fenced-workspace-visible-with-failure-banner" in close
+                    and b"fallback-workspace-rehide-requested" not in close):
+                status_window = close_x11.require_status_show_fallback(
+                    process.pid, close_window, status_window,
+                    status_title=close_x11.STATUS_UNCERTAIN_CREATION_TITLE,
+                )
+                outcome["originalX11WindowViewable"] = True
+                outcome["statusX11Window"] = status_window
+                outcome["statusX11WindowUnmapped"] = True
             complete = complete and close_sent == 2 and close == close_expected
-            if slow_status or failed_status:
+            if slow_status or failed_status or uncertain_retirement:
                 complete = complete and status_window is not None
         if native_exit:
             if exited is not None:
                 require_normal_exit(exited, complete)
                 if not group_has_live_members(process.pid):
+                    if uncertain_retirement:
+                        close_x11.require_destroyed(status_window)
+                        outcome["statusX11WindowDestroyed"] = True
                     outcome["groupStopped"] = True
                     return
             time.sleep(0.05)
@@ -231,11 +245,13 @@ def verify(
     uncertain_creation = close_expected == close_x11.STATUS_UNCERTAIN_CREATION_EXPECTED
     fallback = show_failure or creation_failure or uncertain_creation
     slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
-    native_exit = slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
+    uncertain_retirement = close_expected == close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
+    native_exit = uncertain_retirement or slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
     env["WRITERS_IDE_VERIFY_NATIVE_EXIT"] = (
         "1" if native_exit and not slow_status else "0"
     )
     env["WRITERS_IDE_VERIFY_STATUS_CREATION_FAILURE"] = "1" if creation_failure else "0"
+    env["WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_RETIREMENT"] = "1" if uncertain_retirement else "0"
     env["WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_CREATION"] = "1" if uncertain_creation else "0"
     env["WRITERS_IDE_VERIFY_STATUS_SHOW_FAILURE"] = "1" if show_failure else "0"
     env["WRITERS_IDE_VERIFY_FAILED_STATUS"] = "1" if failed_status else "0"
@@ -353,6 +369,7 @@ def main(
     status_show_failure=False,
     status_creation_failure=False,
     status_uncertain_creation=False,
+    status_uncertain_retirement=False,
 ):
     outcome = {
         "passed": False,
@@ -364,7 +381,11 @@ def main(
     }
     expected = EXPECTED
     close_expected = None
-    if status_uncertain_creation:
+    if status_uncertain_retirement:
+        outcome["case"] = "injected-status-uncertain-retirement"
+        outcome["termination"] = "native-exit-unverified"
+        close_expected = close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
+    elif status_uncertain_creation:
         outcome["case"] = "injected-status-uncertain-creation"
         outcome["termination"] = "expected-incomplete-unverified"
         close_expected = close_x11.STATUS_UNCERTAIN_CREATION_EXPECTED
@@ -446,4 +467,5 @@ if __name__ == "__main__":
     cases.add_argument("--status-show-failure", action="store_true")
     cases.add_argument("--status-creation-failure", action="store_true")
     cases.add_argument("--status-uncertain-creation", action="store_true")
+    cases.add_argument("--status-uncertain-retirement", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))
