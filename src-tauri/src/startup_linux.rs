@@ -36,7 +36,8 @@ use crate::{
         ServiceId,
     },
     startup_evidence::{
-        hide_observation, withhold_host_release, Evidence, HideObservation, Step, WORKSPACE_URL,
+        fallback_map, hide_observation, withhold_host_release, Evidence, FallbackMap,
+        HideObservation, Step, WORKSPACE_URL,
     },
     startup_exit::{dispatch_exit, exact_inventory, one_effect},
     startup_mode::BOOTSTRAP,
@@ -1207,10 +1208,31 @@ enum StatusPhase {
     Presented,
     Hidden,
     Fallback {
-        observation: oneshot::Receiver<bool>,
-        visible_since: Option<Instant>,
+        native: glib::WeakRef<gtk::ApplicationWindow>,
+        progress: FallbackProgress,
+    },
+}
+
+#[derive(Debug)]
+enum FallbackProgress {
+    Mapping,
+    Installing(oneshot::Receiver<FallbackSample>),
+    Observing {
+        observation: oneshot::Receiver<FallbackSample>,
+        visible_since: Instant,
         reported: bool,
     },
+}
+
+#[derive(Debug)]
+enum FallbackSample {
+    PageHidden,
+    Visible,
+    Failed(&'static str),
+}
+
+fn fallback_diagnostic(reason: &str) {
+    eprintln!("session-close-diagnostic:v1:status-fallback:{reason}");
 }
 
 fn drive_status_check(
@@ -1237,7 +1259,9 @@ fn drive_status_check(
             return glib::ControlFlow::Continue;
         }
         if let Err(error) = &result {
-            eprintln!("session-close-diagnostic:v1:status-check:{phase:?}:{error:?}");
+            if !matches!(phase, StatusPhase::Fallback { .. }) {
+                eprintln!("session-close-diagnostic:v1:status-check:{phase:?}:{error:?}");
+            }
             if check == StatusCheck::InjectedShowFailure {
                 close_stage("status-show-fallback-verification-failed");
             }
@@ -1266,20 +1290,47 @@ fn advance_status_check(
 ) -> Result<bool, ProtocolError> {
     let elapsed = accepted.elapsed();
     let mut state = locked(app);
-    if state.evidence.failed() || elapsed >= SLOW_STATUS_WINDOW {
+    if state.evidence.failed() {
+        if matches!(phase, StatusPhase::Fallback { .. }) {
+            fallback_diagnostic("evidence-revoked");
+        }
         return Err(ProtocolError::Unavailable);
     }
-    let native = window
-        .gtk_window()
-        .map_err(|_| ProtocolError::Unavailable)?;
-    let view = state.view.as_ref().and_then(|view| view.upgrade());
-    let Some(view) = view.filter(|view| {
-        view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(view, &native)
-    }) else {
+    if elapsed >= SLOW_STATUS_WINDOW {
+        if let StatusPhase::Fallback { progress, .. } = phase {
+            let reason = match progress {
+                FallbackProgress::Mapping => "native-map-deadline",
+                FallbackProgress::Installing(_) => "js-install-deadline",
+                FallbackProgress::Observing { .. } => "js-observation-deadline",
+            };
+            fallback_diagnostic(reason);
+        }
         return Err(ProtocolError::Unavailable);
+    }
+    let target_unavailable = || {
+        if matches!(phase, StatusPhase::Fallback { .. }) {
+            fallback_diagnostic("native-target-unavailable");
+        }
+        ProtocolError::Unavailable
     };
-    let fallback = matches!(phase, StatusPhase::Fallback { .. });
-    if native.is_visible() != fallback || native.is_mapped() != fallback {
+    let native = window.gtk_window().map_err(|_| target_unavailable())?;
+    let view = state.view.as_ref().and_then(|view| view.upgrade());
+    let view = view
+        .filter(|view| {
+            view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(view, &native)
+        })
+        .ok_or_else(target_unavailable)?;
+    let visible = native.is_visible();
+    let mapped = native.is_mapped();
+    if let StatusPhase::Fallback {
+        native: requested, ..
+    } = phase
+    {
+        if requested.upgrade().as_ref() != Some(&native) {
+            fallback_diagnostic("native-target-changed");
+            return Err(ProtocolError::Unavailable);
+        }
+    } else if visible || mapped {
         return Err(ProtocolError::Unavailable);
     }
     let snapshot = state.core.state();
@@ -1298,6 +1349,9 @@ fn advance_status_check(
                 }
         })
     {
+        if matches!(phase, StatusPhase::Fallback { .. }) {
+            fallback_diagnostic("close-state-changed");
+        }
         return Err(ProtocolError::Stale);
     }
     let Startup {
@@ -1388,12 +1442,12 @@ fn advance_status_check(
                 }
                 close_stage("injected-status-show-failed-registered-reads-revoked");
                 drop(state);
-                native.show();
                 *phase = StatusPhase::Fallback {
-                    observation: observe_fallback(&view, true),
-                    visible_since: None,
-                    reported: false,
+                    native: native.downgrade(),
+                    progress: FallbackProgress::Mapping,
                 };
+                native.show();
+                fallback_diagnostic("native-show-requested");
                 return Ok(false);
             }
             if !effects.is_empty() {
@@ -1415,30 +1469,61 @@ fn advance_status_check(
                 *phase = StatusPhase::Hidden;
             }
         }
-        StatusPhase::Fallback {
-            observation,
-            visible_since,
-            reported,
-        } => {
+        StatusPhase::Fallback { progress, .. } => {
             if hidden_close.is_some()
                 || !status
                     .as_ref()
                     .is_some_and(|status| status.retained_hidden_after_show_failure(core))
             {
+                fallback_diagnostic("status-retention-lost");
                 return Err(ProtocolError::Stale);
             }
-            match observation.try_recv() {
-                Ok(true) => {
-                    let started = visible_since.get_or_insert_with(Instant::now);
-                    if !*reported && started.elapsed() >= FALLBACK_OBSERVATION {
-                        close_stage("same-fenced-workspace-visible-with-failure-banner");
-                        *reported = true;
-                    }
-                    drop(state);
-                    *observation = observe_fallback(&view, false);
+            let confirmed = !matches!(progress, FallbackProgress::Mapping);
+            match fallback_map(confirmed, visible, mapped) {
+                FallbackMap::Pending => return Ok(false),
+                FallbackMap::Lost => {
+                    fallback_diagnostic("native-map-lost");
+                    return Err(ProtocolError::Unavailable);
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {}
-                _ => return Err(ProtocolError::Unavailable),
+                FallbackMap::Visible => {}
+            }
+            drop(state);
+            match progress {
+                FallbackProgress::Mapping => {
+                    fallback_diagnostic("native-map-confirmed");
+                    *progress = FallbackProgress::Installing(observe_fallback(&view, true));
+                }
+                FallbackProgress::Installing(observation) => {
+                    match receive_fallback_sample(observation)? {
+                        Some(FallbackSample::PageHidden) => {
+                            *observation = observe_fallback(&view, true);
+                        }
+                        Some(FallbackSample::Visible) => {
+                            fallback_diagnostic("js-banner-installed");
+                            *progress = FallbackProgress::Observing {
+                                observation: observe_fallback(&view, false),
+                                visible_since: Instant::now(),
+                                reported: false,
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+                FallbackProgress::Observing {
+                    observation,
+                    visible_since,
+                    reported,
+                } => match receive_fallback_sample(observation)? {
+                    Some(FallbackSample::Visible) => {
+                        if !*reported && visible_since.elapsed() >= FALLBACK_OBSERVATION {
+                            close_stage("same-fenced-workspace-visible-with-failure-banner");
+                            *reported = true;
+                        }
+                        *observation = observe_fallback(&view, false);
+                    }
+                    None => {}
+                    _ => return Err(ProtocolError::Unavailable),
+                },
             }
         }
         StatusPhase::Hidden => {
@@ -1451,7 +1536,20 @@ fn advance_status_check(
     Ok(false)
 }
 
-fn observe_fallback(view: &WebView, install: bool) -> oneshot::Receiver<bool> {
+fn receive_fallback_sample(
+    observation: &mut oneshot::Receiver<FallbackSample>,
+) -> Result<Option<FallbackSample>, ProtocolError> {
+    let reason = match observation.try_recv() {
+        Ok(FallbackSample::Failed(reason)) => reason,
+        Ok(sample) => return Ok(Some(sample)),
+        Err(oneshot::error::TryRecvError::Empty) => return Ok(None),
+        Err(oneshot::error::TryRecvError::Closed) => "js-callback-closed",
+    };
+    fallback_diagnostic(reason);
+    Err(ProtocolError::Unavailable)
+}
+
+fn observe_fallback(view: &WebView, install: bool) -> oneshot::Receiver<FallbackSample> {
     let (send, receive) = oneshot::channel();
     let check = include_str!("../../tooling/session-close-safety/verify-status-fallback.js");
     let script = format!(
@@ -1464,7 +1562,18 @@ return verifyStatusFallback({install}); }})()"
         None,
         None::<&gio::Cancellable>,
         move |result| {
-            let _ = send.send(result.is_ok_and(|value| value.to_string() == "true"));
+            let sample = match result {
+                Ok(value) => match value.to_string().as_str() {
+                    "page-hidden" if install => FallbackSample::PageHidden,
+                    "page-hidden" => FallbackSample::Failed("js-page-hidden-after-install"),
+                    "visible" => FallbackSample::Visible,
+                    "workspace-invalid" => FallbackSample::Failed("js-workspace-invalid"),
+                    "banner-invalid" => FallbackSample::Failed("js-banner-invalid"),
+                    _ => FallbackSample::Failed("js-unexpected-result"),
+                },
+                Err(_) => FallbackSample::Failed("js-evaluation-failed"),
+            };
+            let _ = send.send(sample);
         },
     );
     receive

@@ -32,6 +32,36 @@ pub(super) fn hide_observation(
 }
 
 #[cfg(any(test, target_os = "linux"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FallbackMap {
+    Pending,
+    Visible,
+    Lost,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn fallback_map(confirmed: bool, visible: bool, mapped: bool) -> FallbackMap {
+    if visible && mapped {
+        FallbackMap::Visible
+    } else if confirmed {
+        FallbackMap::Lost
+    } else {
+        FallbackMap::Pending
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fallback_waits_for_both_native_flags_but_fails_on_loss_after_confirmation() {
+    for (visible, mapped) in [(false, false), (true, false), (false, true)] {
+        assert_eq!(fallback_map(false, visible, mapped), FallbackMap::Pending);
+        assert_eq!(fallback_map(true, visible, mapped), FallbackMap::Lost);
+    }
+    assert_eq!(fallback_map(false, true, true), FallbackMap::Visible);
+    assert_eq!(fallback_map(true, true, true), FallbackMap::Visible);
+}
+
+#[cfg(any(test, target_os = "linux"))]
 #[derive(Default)]
 pub(super) enum StatusClose {
     #[default]

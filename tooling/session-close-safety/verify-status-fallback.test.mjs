@@ -40,19 +40,43 @@ verifyStatusFallback`,
 
 test('installs a labeled banner once and verifies the original frozen editor', () => {
 	const { check, banner } = fixture();
-	assert.equal(check(true), true);
+	assert.equal(check(true), 'visible');
 	assert.equal(
 		banner.textContent,
 		'Verification: cleanup could not finish. The app did not close.',
 	);
-	assert.equal(check(false), true);
-	assert.equal(check(true), false);
+	assert.equal(check(false), 'visible');
+	assert.equal(check(true), 'banner-invalid');
 });
 
-test('refuses a missing, covered or invisible banner, changed editor, or close action', () => {
+test('waits for document visibility without installing, then installs only once', () => {
+	const { check, document, panel } = fixture();
+	document.visibilityState = 'hidden';
+	assert.equal(check(true), 'page-hidden');
+	assert.equal(check(true), 'page-hidden');
+	assert.equal(panel.previousElementSibling, undefined);
+	document.visibilityState = 'visible';
+	assert.equal(check(true), 'visible');
+	assert.equal(check(true), 'banner-invalid');
+	document.visibilityState = 'hidden';
+	assert.equal(check(false), 'page-hidden');
+});
+
+test('fails a changed editor even while waiting for document visibility', () => {
+	const { check, document, state, panel } = fixture();
+	document.visibilityState = 'hidden';
+	state.sameEditor = false;
+	assert.equal(check(true), 'workspace-invalid');
+	assert.equal(panel.previousElementSibling, undefined);
+});
+
+test('refuses a missing, altered, covered or invisible banner, changed editor, or close action', () => {
 	const changes = [
 		({ panel }) => {
 			panel.previousElementSibling = null;
+		},
+		({ banner }) => {
+			banner.textContent = 'Different failure message';
 		},
 		({ state }) => {
 			state.hit = false;
@@ -63,17 +87,15 @@ test('refuses a missing, covered or invisible banner, changed editor, or close a
 		({ state }) => {
 			state.sameEditor = false;
 		},
-		({ document }) => {
-			document.visibilityState = 'hidden';
-		},
+
 		({ state }) => {
 			state.action = {};
 		},
 	];
 	for (const change of changes) {
 		const testFixture = fixture();
-		assert.equal(testFixture.check(true), true);
+		assert.equal(testFixture.check(true), 'visible');
 		change(testFixture);
-		assert.equal(testFixture.check(false), false);
+		assert.match(testFixture.check(false), /^(banner|workspace)-invalid$/);
 	}
 });
