@@ -603,7 +603,19 @@ During observation the driver continues to check the window, status registration
 
 The supervisor requires the original X11 workspace to stay viewable and the distinct, exact status window to remain present and unmapped. It sends no Close to either window during fallback. After the evidence and a one-second observation with the application still alive, it sends SIGKILL to the owned process group. To pass, the application must exit by SIGKILL and the group must stop. The app's observation is bounded to 16 seconds from acceptance. The supervisor has a 30-second evidence deadline. The verdict `expected-incomplete-supervisor-sigkill-not-graceful` means that cleanup remained incomplete. It is not an application Force quit or successful cleanup.
 
-This case changes no startup default, CSP or permission. It does not establish general recovery, Wayland behavior or physical window-manager interaction. The reported Ubuntu run reached status read revocation but did not observe the banner. Packaged confirmation of the timing fix is pending.
+This case changes no startup default, CSP or permission. It does not establish general recovery, Wayland behavior or physical window-manager interaction. The owner reported that the packaged Ubuntu rerun passed. Its artifact has not been independently reviewed.
+
+#### Ubuntu injected status creation failure verification
+
+Select only `verify_status_creation_failure` in [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml) to run this case by itself. The checkbox is off by default. The supervisor uses `--status-creation-failure` and sets `WRITERS_IDE_VERIFY_STATUS_CREATION_FAILURE=1` alongside `WRITERS_IDE_VERIFY_STARTUP=1`. Evidence goes under `status-creation-failure/` in `linux-session-startup-evidence`.
+
+The driver confirms Discard, hides the original workspace and holds the Accept reply so the frontend keeps the real lease. At least five seconds after acceptance, Core requests status. The driver records `injected-status-creation-failed-before-registration` after Core accepts known non-creation. This injection runs before status registration and before any native status constructor call. No status binding or destruction obligation exists. An error after registration or an uncertain native creation is not known non-creation and must not use this result.
+
+The driver shows the same original workspace through the existing fallback. It waits for the exact GTK window to map and the original page to become visible. It checks that the original editor remains read-only behind the discard fence and that the existing banner reads **Verification: cleanup could not finish. The app did not close.** It adds no Retry, Force or other close action. The adapter checks that only the workspace is registered. It does not release the lease, start native drain, destroy the workspace or authorize normal exit.
+
+The supervisor checks that the original X11 workspace remains viewable and that there is no second app-owned X11 window. It excludes only the unmapped GTK client-leader window that the workspace references and that identifies itself as the client leader. It sends no further Close during fallback. The driver has a 16-second bound from acceptance, and the supervisor has a 30-second evidence deadline. After the fallback evidence and one second of observation while the app stays alive, the supervisor must verify SIGKILL and that the owned process group stopped. `expected-incomplete-supervisor-sigkill-not-graceful` records incomplete cleanup, not a graceful exit or an application Force quit.
+
+This case does not simulate a GTK constructor error or test recovery from uncertain partial creation. It leaves the [status show failure case](#ubuntu-injected-status-show-failure-verification) separate. Ordinary startup and permissions are unchanged. The opt-in executable passed this case on Ubuntu ARM64 in a local VM. The GitHub workflow has not been run for this case.
 
 #### Standalone Ubuntu status readiness check
 

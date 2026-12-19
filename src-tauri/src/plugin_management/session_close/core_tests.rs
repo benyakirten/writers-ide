@@ -755,6 +755,11 @@ fn uncertain_status_creation_falls_back_without_erasing_retirement_obligation() 
     let mut driver = Driver::new(Platform::MacOs);
     let tag = driver.accept();
     let (status, presentation) = driver.present();
+    assert!(matches!(
+        driver.core.status_not_created(&presentation),
+        Err(ProtocolError::Busy)
+    ));
+    assert!(driver.core.matches_live_status(Some(&status)));
     assert!(
         matches!(driver.core.status_presented(&presentation, &status, false).unwrap().as_slice(), [Effect { action: NativeAction::ShowReadOnlyFallback { tag: captured }, .. }] if captured == &tag)
     );
@@ -982,6 +987,21 @@ fn status_preflight_failure_falls_back_without_inventing_a_destruction_obligatio
         Err(ProtocolError::Stale)
     ));
     assert!(driver.core.tick().is_empty());
+    assert!(driver.core.matches_live_status(None));
+    assert!(driver
+        .core
+        .native_close(&driver.workspace, tag.clone())
+        .unwrap()
+        .is_empty());
+    let state = driver.core.state();
+    assert!(state.fenced);
+    let close = state.close.unwrap();
+    assert_eq!(close.host, Barrier::Pending);
+    assert_eq!(close.drain, Barrier::NotRequested);
+    assert!(!driver.core.consume_exit_permit(&ExitPermit {
+        tag: tag.clone(),
+        unfinished_cleanup: false,
+    }));
     driver
         .workspace(WorkspaceOperation::HostComplete {
             tag: tag.clone(),

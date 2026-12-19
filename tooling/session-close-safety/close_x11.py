@@ -21,15 +21,21 @@ NATIVE_EXIT_EXPECTED = ACCEPTED_EXPECTED + (
     b"exit-permit-consumed",
     b"native-event-loop-exit",
 )
-SLOW_STATUS_EXPECTED = NATIVE_EXIT_EXPECTED[:5] + (
-    b"status-requested-ms",
-    b"status-presented",
-    b"status-native-close-hidden",
-    b"host-release-authorized",
-) + NATIVE_EXIT_EXPECTED[5:-3] + (
-    b"status-destroy-requested",
-    b"status-destroyed",
-) + NATIVE_EXIT_EXPECTED[-3:]
+SLOW_STATUS_EXPECTED = (
+    NATIVE_EXIT_EXPECTED[:5]
+    + (
+        b"status-requested-ms",
+        b"status-presented",
+        b"status-native-close-hidden",
+        b"host-release-authorized",
+    )
+    + NATIVE_EXIT_EXPECTED[5:-3]
+    + (
+        b"status-destroy-requested",
+        b"status-destroyed",
+    )
+    + NATIVE_EXIT_EXPECTED[-3:]
+)
 FAILED_STATUS_EXPECTED = ACCEPTED_EXPECTED[:5] + (
     b"injected-host-cleanup-failed-status-requested",
     b"status-presented",
@@ -40,6 +46,10 @@ STATUS_SHOW_FAILURE_EXPECTED = ACCEPTED_EXPECTED[:5] + (
     b"status-requested-ms",
     b"injected-status-show-failed-registered-reads-revoked",
     b"same-fenced-workspace-visible-with-failure-banner",
+)
+STATUS_CREATION_FAILURE_EXPECTED = STATUS_SHOW_FAILURE_EXPECTED[:6] + (
+    b"injected-status-creation-failed-before-registration",
+    STATUS_SHOW_FAILURE_EXPECTED[-1],
 )
 STATUS_SHOW_FAILURE_TITLE = "Verification: injected status show failure"
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
@@ -61,7 +71,9 @@ def evidence(raw, *, final=False, expected=EXPECTED):
             bounds.append(int(value))
         elif stage == b"status-requested-ms":
             if not re.fullmatch(rb"[0-9]{1,5}", value) or int(value) < 5000:
-                raise ValueError("status requested before the five-second acceptance threshold")
+                raise ValueError(
+                    "status requested before the five-second acceptance threshold"
+                )
         elif separator:
             raise ValueError("unexpected close evidence value")
     if tuple(stages) != expected[: len(stages)] or bounds != sorted(bounds):
@@ -118,17 +130,27 @@ def require_hidden(pid, window_id, *, role="original workspace"):
     connection = display.Display()
     try:
         window = connection.create_resource_object("window", window_id)
-        prop = window.get_full_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL)
-        if prop is None or list(prop.value) != [pid] or window.get_attributes().map_state != X.IsUnmapped:
-            raise ValueError(f"expected {role} X11 window to remain present and unmapped")
+        prop = window.get_full_property(
+            connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL
+        )
+        if (
+            prop is None
+            or list(prop.value) != [pid]
+            or window.get_attributes().map_state != X.IsUnmapped
+        ):
+            raise ValueError(
+                f"expected {role} X11 window to remain present and unmapped"
+            )
     except error.XError as exc:
         raise ValueError(f"{role} X11 window no longer observable") from exc
     finally:
         connection.close()
 
 
-def require_status_show_fallback(pid, workspace_id, status_id):
-    """Check the two distinct X11 lifetimes without sending either a Close."""
+def require_status_show_fallback(
+    pid, workspace_id, status_id, *, status_not_created=False
+):
+    """Check fallback X11 lifetimes without sending a Close."""
     from Xlib import X, Xatom, display, error
 
     connection = display.Display()
@@ -144,14 +166,43 @@ def require_status_show_fallback(pid, workspace_id, status_id):
                 continue
         workspace = owned.pop(workspace_id, None)
         if workspace is None or workspace.get_attributes().map_state != X.IsViewable:
-            raise ValueError("original X11 workspace missing or not viewable in fallback")
-        candidates = [window for window in owned.values()
-                      if window.get_wm_name() == STATUS_SHOW_FAILURE_TITLE]
+            raise ValueError(
+                "original X11 workspace missing or not viewable in fallback"
+            )
+        if status_not_created:
+            # GTK can give its unmapped X11 client leader the same PID as the workspace.
+            leader_atom = connection.intern_atom("WM_CLIENT_LEADER")
+            reference = workspace.get_full_property(leader_atom, Xatom.WINDOW)
+            if reference is not None and len(reference.value) == 1:
+                leader_id = reference.value[0]
+                leader = owned.get(leader_id)
+                if (
+                    leader is not None
+                    and leader.get_attributes().map_state == X.IsUnmapped
+                ):
+                    own_reference = leader.get_full_property(leader_atom, Xatom.WINDOW)
+                    if own_reference is not None and list(own_reference.value) == [
+                        leader_id
+                    ]:
+                        owned.pop(leader_id)
+            if owned or status_id is not None:
+                raise ValueError(
+                    "unexpected second X11 window after known status non-creation"
+                )
+            return None
+        candidates = [
+            window
+            for window in owned.values()
+            if window.get_wm_name() == STATUS_SHOW_FAILURE_TITLE
+        ]
         if len(candidates) != 1:
             raise ValueError("exact injected X11 status window not observable")
         status = candidates[0]
-        if (status_id is not None and status.id != status_id
-                or status.get_attributes().map_state != X.IsUnmapped):
+        if (
+            status_id is not None
+            and status.id != status_id
+            or status.get_attributes().map_state != X.IsUnmapped
+        ):
             raise ValueError("injected X11 status window replaced or mapped")
         return status.id
     except error.XError as exc:

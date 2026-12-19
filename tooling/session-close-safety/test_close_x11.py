@@ -1,4 +1,7 @@
+import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import close_x11
 
@@ -58,9 +61,13 @@ class CloseEvidenceTest(unittest.TestCase):
             b"session-close-diagnostic:v1:frontend-snapshot:capture-completed\n"
             b"session-close-diagnostic:v1:native:HideConfirmed\n"
         )
-        self.assertEqual(close_x11.evidence(raw, final=True, expected=expected)[0], expected[:4])
+        self.assertEqual(
+            close_x11.evidence(raw, final=True, expected=expected)[0], expected[:4]
+        )
         raw += b"".join(close_x11.PREFIX + record + b"\n" for record in expected[4:])
-        self.assertEqual(close_x11.evidence(raw, final=True, expected=expected)[0], expected)
+        self.assertEqual(
+            close_x11.evidence(raw, final=True, expected=expected)[0], expected
+        )
 
     def test_accepted_close_checks_hiding_and_pending_drain_in_order(self):
         def trace(records):
@@ -68,10 +75,17 @@ class CloseEvidenceTest(unittest.TestCase):
 
         expected = close_x11.ACCEPTED_EXPECTED
         prefix = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused")
-        self.assertEqual(close_x11.evidence(trace(prefix + expected[4:]), final=True,
-                                            expected=expected)[0], expected)
-        for tail in (expected[4:][::-1], (b"host-cleanup-failed",),
-                     expected[4:] + (b"drain-complete",)):
+        self.assertEqual(
+            close_x11.evidence(
+                trace(prefix + expected[4:]), final=True, expected=expected
+            )[0],
+            expected,
+        )
+        for tail in (
+            expected[4:][::-1],
+            (b"host-cleanup-failed",),
+            expected[4:] + (b"drain-complete",),
+        ):
             with self.subTest(tail=tail), self.assertRaises(ValueError):
                 close_x11.evidence(trace(prefix + tail), final=True, expected=expected)
 
@@ -86,7 +100,9 @@ class CloseEvidenceTest(unittest.TestCase):
 
         self.assertEqual(parse(stages), expected)
         self.assertNotEqual(parse(stages[:-1]), expected)
-        without_destroyed = tuple(record for record in stages if record != b"workspace-destroyed")
+        without_destroyed = tuple(
+            record for record in stages if record != b"workspace-destroyed"
+        )
         for invalid in (without_destroyed, stages + (b"exit-permit-consumed",)):
             with self.assertRaises(ValueError):
                 parse(invalid)
@@ -107,8 +123,12 @@ class CloseEvidenceTest(unittest.TestCase):
             return close_x11.evidence(log, final=True, expected=expected)[0]
 
         self.assertEqual(parse(expected), expected)
-        for omitted in (b"status-presented", b"status-native-close-hidden",
-                        b"workspace-destroyed", b"status-destroyed"):
+        for omitted in (
+            b"status-presented",
+            b"status-native-close-hidden",
+            b"workspace-destroyed",
+            b"status-destroyed",
+        ):
             with self.subTest(omitted=omitted), self.assertRaises(ValueError):
                 parse(tuple(stage for stage in expected if stage != omitted))
         values[b"status-requested-ms"] = b":4999"
@@ -131,19 +151,32 @@ class CloseEvidenceTest(unittest.TestCase):
             stages[:5] + (b"host-cleanup-failed",) + stages[6:],
             stages[:6] + stages[7:],
             stages + (stages[-1],),
-            *(stages + (stage,) for stage in (
-                b"host-release-authorized", b"host-complete-drain-pending",
-                b"native-drain-dispatched", b"workspace-destroyed", b"status-destroyed",
-                b"exit-permit-consumed", b"native-event-loop-exit",
-            )),
+            *(
+                stages + (stage,)
+                for stage in (
+                    b"host-release-authorized",
+                    b"host-complete-drain-pending",
+                    b"native-drain-dispatched",
+                    b"workspace-destroyed",
+                    b"status-destroyed",
+                    b"exit-permit-consumed",
+                    b"native-event-loop-exit",
+                )
+            ),
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse(invalid)
 
     def test_show_failure_requires_banner_and_rejects_cleanup_or_late_failure(self):
         expected = close_x11.STATUS_SHOW_FAILURE_EXPECTED
-        stages = (b"retained", b"read-1-ms:42", b"read-2-ms:143", b"reused",
-                  b"accepted-hidden", b"status-requested-ms:5000") + expected[6:]
+        stages = (
+            b"retained",
+            b"read-1-ms:42",
+            b"read-2-ms:143",
+            b"reused",
+            b"accepted-hidden",
+            b"status-requested-ms:5000",
+        ) + expected[6:]
 
         def parse(trace):
             raw = b"".join(close_x11.PREFIX + stage + b"\n" for stage in trace)
@@ -151,8 +184,97 @@ class CloseEvidenceTest(unittest.TestCase):
 
         self.assertEqual(parse(stages), expected)
         self.assertNotEqual(parse(stages[:-1]), expected)
-        for stage in (b"status-presented", b"host-release-authorized",
-                      b"workspace-destroyed", b"status-destroyed", b"exit-permit-consumed",
-                      b"status-show-fallback-verification-failed"):
+        for stage in (
+            b"status-presented",
+            b"host-release-authorized",
+            b"workspace-destroyed",
+            b"status-destroyed",
+            b"exit-permit-consumed",
+            b"status-show-fallback-verification-failed",
+        ):
             with self.subTest(stage=stage), self.assertRaises(ValueError):
                 parse(stages + (stage,))
+
+    def test_creation_failure_requires_positive_pre_registration_evidence(self):
+        expected = close_x11.STATUS_CREATION_FAILURE_EXPECTED
+        stages = (
+            b"retained",
+            b"read-1-ms:42",
+            b"read-2-ms:143",
+            b"reused",
+            b"accepted-hidden",
+            b"status-requested-ms:5000",
+        ) + expected[6:]
+
+        def parse(trace):
+            raw = b"".join(close_x11.PREFIX + stage + b"\n" for stage in trace)
+            return close_x11.evidence(raw, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(stages), expected)
+        self.assertNotEqual(parse(stages[:-1]), expected)
+        for invalid in (
+            stages[:6] + stages[7:],
+            stages[:6] + close_x11.STATUS_SHOW_FAILURE_EXPECTED[6:],
+            stages + (b"status-destroyed",),
+            stages + (b"host-release-authorized",),
+            stages + (b"exit-permit-consumed",),
+            stages + (b"status-creation-fallback-verification-failed",),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse(invalid)
+
+
+class FallbackInventoryTest(unittest.TestCase):
+    def test_known_non_creation_requires_only_the_original_viewable_app_window(self):
+        class XError(Exception):
+            pass
+
+        def window(window_id, pid, map_state, leader_id=None):
+            def get_property(_atom, property_type):
+                value = pid if property_type == 1 else leader_id
+                return None if value is None else SimpleNamespace(value=[value])
+
+            return SimpleNamespace(
+                id=window_id,
+                get_full_property=get_property,
+                get_attributes=lambda: SimpleNamespace(map_state=map_state),
+            )
+
+        connection = Mock()
+        root = connection.screen.return_value.root
+        xlib = SimpleNamespace(
+            X=SimpleNamespace(IsViewable=2, IsUnmapped=0),
+            Xatom=SimpleNamespace(CARDINAL=1, WINDOW=2),
+            display=SimpleNamespace(Display=lambda: connection),
+            error=SimpleNamespace(XError=XError, BadWindow=XError),
+        )
+        original = window(123, 42, 2, leader_id=345)
+        leader = window(345, 42, 0, leader_id=345)
+        foreign = window(456, 33, 0)
+        with patch.dict(sys.modules, Xlib=xlib):
+            root.query_tree.return_value.children = [original, leader, foreign]
+            self.assertIsNone(
+                close_x11.require_status_show_fallback(
+                    42, 123, None, status_not_created=True
+                )
+            )
+            for extra in (window(789, 42, 0), window(789, 42, 2)):
+                root.query_tree.return_value.children = [original, leader, extra]
+                with self.assertRaisesRegex(ValueError, "unexpected second X11 window"):
+                    close_x11.require_status_show_fallback(
+                        42, 123, None, status_not_created=True
+                    )
+            for wrong_leader in (window(345, 42, 2, leader_id=345), window(345, 42, 0)):
+                root.query_tree.return_value.children = [original, wrong_leader]
+                with self.assertRaisesRegex(ValueError, "unexpected second X11 window"):
+                    close_x11.require_status_show_fallback(
+                        42, 123, None, status_not_created=True
+                    )
+            for wrong in (window(789, 42, 2), window(123, 42, 0)):
+                root.query_tree.return_value.children = [wrong]
+                with self.assertRaisesRegex(
+                    ValueError, "original X11 workspace missing or not viewable"
+                ):
+                    close_x11.require_status_show_fallback(
+                        42, 123, None, status_not_created=True
+                    )

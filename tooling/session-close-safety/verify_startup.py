@@ -55,6 +55,8 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expect
     accepted = close_expected == close_x11.ACCEPTED_EXPECTED
     failed_status = close_expected == close_x11.FAILED_STATUS_EXPECTED
     show_failure = close_expected == close_x11.STATUS_SHOW_FAILURE_EXPECTED
+    creation_failure = close_expected == close_x11.STATUS_CREATION_FAILURE_EXPECTED
+    fallback = show_failure or creation_failure
     slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
     native_exit = slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
     status_window = None
@@ -84,7 +86,7 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expect
             outcome["vetoToReadMs"] = bounds
             send_close = close_sent == 0 or (close_sent == 1 and len(bounds) == 2)
             if exited is None and complete and send_close:
-                if accepted or native_exit or failed_status or show_failure:
+                if accepted or native_exit or failed_status or fallback:
                     close_window = close_x11.request_close(process.pid, expected_window=close_window)
                 else:
                     close_x11.request_close(process.pid)
@@ -115,17 +117,25 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expect
         if accepted and complete:
             close_x11.require_hidden(process.pid, close_window)
             outcome["originalX11WindowUnmapped"] = True
-        if show_failure and complete:
-            status_window = close_x11.require_status_show_fallback(
-                process.pid, close_window, status_window
-            )
+        if fallback and complete:
+            if creation_failure:
+                close_x11.require_status_show_fallback(
+                    process.pid, close_window, None, status_not_created=True
+                )
+            else:
+                status_window = close_x11.require_status_show_fallback(
+                    process.pid, close_window, status_window
+                )
             now = time.monotonic()
             if complete_at is None:
                 complete_at = now
             elif now >= complete_at + FAILED_STATUS_QUIET_SECONDS:
                 outcome["originalX11WindowViewable"] = True
-                outcome["statusX11Window"] = status_window
-                outcome["statusX11WindowUnmapped"] = True
+                if creation_failure:
+                    outcome["statusX11WindowAbsent"] = True
+                else:
+                    outcome["statusX11Window"] = status_window
+                    outcome["statusX11WindowUnmapped"] = True
                 outcome["failureObservedWhileAlive"] = True
                 return
         elif failed_status and complete:
@@ -197,9 +207,12 @@ def verify(
     accepted = close_expected == close_x11.ACCEPTED_EXPECTED
     failed_status = close_expected == close_x11.FAILED_STATUS_EXPECTED
     show_failure = close_expected == close_x11.STATUS_SHOW_FAILURE_EXPECTED
+    creation_failure = close_expected == close_x11.STATUS_CREATION_FAILURE_EXPECTED
+    fallback = show_failure or creation_failure
     slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
     native_exit = slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
     env["WRITERS_IDE_VERIFY_NATIVE_EXIT"] = "1" if native_exit and not slow_status else "0"
+    env["WRITERS_IDE_VERIFY_STATUS_CREATION_FAILURE"] = "1" if creation_failure else "0"
     env["WRITERS_IDE_VERIFY_STATUS_SHOW_FAILURE"] = "1" if show_failure else "0"
     env["WRITERS_IDE_VERIFY_FAILED_STATUS"] = "1" if failed_status else "0"
     env["WRITERS_IDE_VERIFY_SLOW_STATUS"] = "1" if slow_status else "0"
@@ -225,7 +238,7 @@ def verify(
                 process,
                 logs,
                 outcome,
-                time.monotonic() + (30 if slow_status or failed_status or show_failure else 25),
+                time.monotonic() + (30 if slow_status or failed_status or fallback else 25),
                 expected=expected,
                 close_expected=close_expected,
             )
@@ -259,8 +272,10 @@ def verify(
             or outcome["applicationReturnCode"] != 0
         ):
             raise ValueError("expected normal exit and a stopped, unsignaled process group")
-    elif failed_status or show_failure:
-        require_expected_incomplete(outcome, require_visible_workspace=show_failure)
+    elif failed_status or fallback:
+        require_expected_incomplete(
+            outcome, require_visible_workspace=fallback, status_not_created=creation_failure
+        )
         outcome["termination"] = "expected-incomplete-supervisor-sigkill-not-graceful"
     elif (
         not outcome["groupStopped"]
@@ -271,10 +286,18 @@ def verify(
         )
 
 
-def require_expected_incomplete(outcome, *, require_visible_workspace=False):
+def require_expected_incomplete(outcome, *, require_visible_workspace=False, status_not_created=False):
+    if status_not_created:
+        status_confirmed = (
+            outcome.get("statusX11WindowAbsent")
+            and "statusX11Window" not in outcome
+            and "statusX11WindowUnmapped" not in outcome
+        )
+    else:
+        status_confirmed = outcome.get("statusX11WindowUnmapped")
     if (
         not outcome.get("failureObservedWhileAlive")
-        or not outcome.get("statusX11WindowUnmapped")
+        or not status_confirmed
         or (require_visible_workspace and not outcome.get("originalX11WindowViewable"))
         or not outcome["sentSigkill"]
         or not outcome["groupStopped"]
@@ -297,6 +320,7 @@ def main(
     slow_status=False,
     failed_status=False,
     status_show_failure=False,
+    status_creation_failure=False,
 ):
     outcome = {
         "passed": False,
@@ -308,7 +332,11 @@ def main(
     }
     expected = EXPECTED
     close_expected = None
-    if status_show_failure:
+    if status_creation_failure:
+        outcome["case"] = "injected-status-creation-failure"
+        outcome["termination"] = "expected-incomplete-unverified"
+        close_expected = close_x11.STATUS_CREATION_FAILURE_EXPECTED
+    elif status_show_failure:
         outcome["case"] = "injected-status-show-failure"
         outcome["termination"] = "expected-incomplete-unverified"
         close_expected = close_x11.STATUS_SHOW_FAILURE_EXPECTED
@@ -380,4 +408,5 @@ if __name__ == "__main__":
     cases.add_argument("--slow-status", action="store_true")
     cases.add_argument("--failed-status", action="store_true")
     cases.add_argument("--status-show-failure", action="store_true")
+    cases.add_argument("--status-creation-failure", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))

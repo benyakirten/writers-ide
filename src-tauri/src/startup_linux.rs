@@ -1198,6 +1198,16 @@ enum StatusCheck {
     Slow,
     InjectedFailure,
     InjectedShowFailure,
+    InjectedCreationFailure,
+}
+
+impl StatusCheck {
+    fn uses_fallback(self) -> bool {
+        matches!(
+            self,
+            Self::InjectedShowFailure | Self::InjectedCreationFailure
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -1264,6 +1274,9 @@ fn drive_status_check(
             }
             if check == StatusCheck::InjectedShowFailure {
                 close_stage("status-show-fallback-verification-failed");
+            }
+            if check == StatusCheck::InjectedCreationFailure {
+                close_stage("status-creation-fallback-verification-failed");
             }
             // The held caller reports failure. Revoke before settling its reply.
             locked(&app).evidence.revoke();
@@ -1334,7 +1347,7 @@ fn advance_status_check(
         return Err(ProtocolError::Unavailable);
     }
     let snapshot = state.core.state();
-    if (check == StatusCheck::InjectedShowFailure && !snapshot.fenced)
+    if (check.uses_fallback() && !snapshot.fenced)
         || !snapshot.close.is_some_and(|close| {
             &close.tag == tag
                 && close.outcome == CloseOutcome::Accepted
@@ -1363,7 +1376,9 @@ fn advance_status_check(
     match phase {
         StatusPhase::Waiting => {
             let effects = match check {
-                StatusCheck::Slow | StatusCheck::InjectedShowFailure => {
+                StatusCheck::Slow
+                | StatusCheck::InjectedShowFailure
+                | StatusCheck::InjectedCreationFailure => {
                     if elapsed < SLOW_STATUS_DELAY {
                         return Ok(false);
                     }
@@ -1411,6 +1426,26 @@ fn advance_status_check(
                     close_stage("injected-host-cleanup-failed-status-requested");
                     "Verification: injected host cleanup failure"
                 }
+                StatusCheck::InjectedCreationFailure => {
+                    if hidden_close.is_some() || !status_never_created(app, core) {
+                        return Err(ProtocolError::Stale);
+                    }
+                    eprintln!(
+                        "session-close-verification:v1:status-requested-ms:{}",
+                        elapsed.as_millis()
+                    );
+                    // No registration or native constructor has been attempted on this path.
+                    let effects = core.status_not_created(&presentation)?;
+                    let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
+                    if !matches!(core.dispatch(effect)?, NativeAction::ShowReadOnlyFallback { tag: issued } if &issued == tag)
+                    {
+                        return Err(ProtocolError::Stale);
+                    }
+                    close_stage("injected-status-creation-failed-before-registration");
+                    drop(state);
+                    *phase = show_fallback(&native);
+                    return Ok(false);
+                }
             };
             let id = random_id().map_err(|_| ProtocolError::Unavailable)?;
             let document = DocumentId::parse(&id).map_err(|_| ProtocolError::Unavailable)?;
@@ -1442,12 +1477,7 @@ fn advance_status_check(
                 }
                 close_stage("injected-status-show-failed-registered-reads-revoked");
                 drop(state);
-                *phase = StatusPhase::Fallback {
-                    native: native.downgrade(),
-                    progress: FallbackProgress::Mapping,
-                };
-                native.show();
-                fallback_diagnostic("native-show-requested");
+                *phase = show_fallback(&native);
                 return Ok(false);
             }
             if !effects.is_empty() {
@@ -1470,12 +1500,22 @@ fn advance_status_check(
             }
         }
         StatusPhase::Fallback { progress, .. } => {
-            if hidden_close.is_some()
-                || !status
+            let status_confirmed = match check {
+                StatusCheck::InjectedCreationFailure => {
+                    status.is_none() && status_never_created(app, core)
+                }
+                StatusCheck::InjectedShowFailure => status
                     .as_ref()
-                    .is_some_and(|status| status.retained_hidden_after_show_failure(core))
-            {
-                fallback_diagnostic("status-retention-lost");
+                    .is_some_and(|status| status.retained_hidden_after_show_failure(core)),
+                _ => false,
+            };
+            if hidden_close.is_some() || !status_confirmed {
+                let reason = if check == StatusCheck::InjectedCreationFailure {
+                    "status-non-creation-unconfirmed"
+                } else {
+                    "status-retention-lost"
+                };
+                fallback_diagnostic(reason);
                 return Err(ProtocolError::Stale);
             }
             let confirmed = !matches!(progress, FallbackProgress::Mapping);
@@ -1534,6 +1574,22 @@ fn advance_status_check(
         }
     }
     Ok(false)
+}
+
+fn status_never_created(app: &tauri::AppHandle, core: &Core<Monotonic>) -> bool {
+    let windows = app.webview_windows();
+    core.matches_live_status(None)
+        && exact_inventory(windows.keys().map(String::as_str), LABEL, None)
+}
+
+fn show_fallback(native: &gtk::ApplicationWindow) -> StatusPhase {
+    let phase = StatusPhase::Fallback {
+        native: native.downgrade(),
+        progress: FallbackProgress::Mapping,
+    };
+    native.show();
+    fallback_diagnostic("native-show-requested");
+    phase
 }
 
 fn receive_fallback_sample(
@@ -2101,12 +2157,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && !discard
         && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_SHOW_FAILURE").as_deref()
             == Some("1".as_ref());
+    let creation_failure = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_CREATION_FAILURE").as_deref()
+            == Some("1".as_ref());
     let status_check = if slow_status {
         Some(StatusCheck::Slow)
     } else if failed_status {
         Some(StatusCheck::InjectedFailure)
     } else if show_failure {
         Some(StatusCheck::InjectedShowFailure)
+    } else if creation_failure {
+        Some(StatusCheck::InjectedCreationFailure)
     } else {
         None
     };

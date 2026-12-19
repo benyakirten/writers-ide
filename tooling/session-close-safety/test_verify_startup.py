@@ -378,6 +378,66 @@ class SupervisorTests(unittest.TestCase):
                 self.assertEqual([call.args for call in check.call_args_list],
                                  [(1234, 123, None), (1234, 123, 456)])
 
+    def test_creation_failure_observes_no_second_window_and_sends_no_third_close(self):
+        expected = runner.close_x11.STATUS_CREATION_FAILURE_EXPECTED
+        startup = records(*runner.EXPECTED)
+        values = {b"read-1-ms": b":40", b"read-2-ms": b":142", b"status-requested-ms": b":5000"}
+
+        for failure in (None, "unexpected second window", "original workspace missing"):
+            with self.subTest(failure=failure):
+                self.logs[1].write_bytes(startup)
+                requests = []
+                outcome = {}
+
+                def request(_pid, *, expected_window):
+                    requests.append(expected_window)
+                    count = 3 if len(requests) == 1 else len(expected)
+                    trace = b"".join(runner.close_x11.PREFIX + stage + values.get(stage, b"") + b"\n"
+                                     for stage in expected[:count])
+                    self.logs[1].write_bytes(startup + trace)
+                    return 123
+
+                with (
+                    patch.object(runner.os, "waitid", create=True, return_value=None),
+                    patch.object(runner.close_x11, "request_close", side_effect=request),
+                    patch.object(runner.close_x11, "require_status_show_fallback",
+                                 side_effect=[None, ValueError(failure) if failure else None]) as check,
+                    patch.object(runner.time, "sleep"),
+                    patch.object(runner.time, "monotonic", side_effect=[0, 0, 0, 0, 0, 1]),
+                ):
+                    if failure:
+                        with self.assertRaisesRegex(ValueError, failure):
+                            runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+                        self.assertNotIn("failureObservedWhileAlive", outcome)
+                    else:
+                        runner.observe(self.process, self.logs, outcome, 2, close_expected=expected)
+                        self.assertTrue(outcome["originalX11WindowViewable"])
+                        self.assertTrue(outcome["statusX11WindowAbsent"])
+                        self.assertTrue(outcome["failureObservedWhileAlive"])
+                        self.assertNotIn("statusX11Window", outcome)
+                self.assertEqual(requests, [None, 123])
+                for call in check.call_args_list:
+                    self.assertEqual(call.args, (1234, 123, None))
+                    self.assertEqual(call.kwargs, {"status_not_created": True})
+                self.assertEqual(check.call_count, 2)
+
+    def test_creation_failure_completion_rejects_retained_window_or_graceful_exit(self):
+        valid = dict(failureObservedWhileAlive=True, originalX11WindowViewable=True,
+                     statusX11WindowAbsent=True, sentSigkill=True, groupStopped=True,
+                     applicationReturnCode=-signal.SIGKILL)
+
+        def check(outcome):
+            runner.require_expected_incomplete(outcome, require_visible_workspace=True,
+                                               status_not_created=True)
+
+        check(valid)
+        for change in ({field: 0} for field in valid):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check({**valid, **change})
+        for phantom in (dict(statusX11Window=456), dict(statusX11WindowUnmapped=True)):
+            with self.subTest(phantom=phantom), self.assertRaises(ValueError):
+                check({**valid, **phantom})
+
     def test_show_failure_completion_requires_visible_workspace_and_verified_sigkill(self):
         valid = dict(failureObservedWhileAlive=True, originalX11WindowViewable=True,
                      statusX11WindowUnmapped=True, sentSigkill=True, groupStopped=True,
