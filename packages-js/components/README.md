@@ -89,11 +89,18 @@ Authors can replace the snippet's markup with their own Svelte components. A cus
 
 `IconButton` already includes tooltip wiring to its own button. Its optional `tooltip` prop accepts a string or named snippet. Without custom content it uses the accessible `label`. Rich visual content is supported; interactive buttons, links and forms need a popover with deliberate focus and dismissal behavior, not an ordinary tooltip.
 
+## Dropdown menu
+
+Use `DropdownMenu` for actions, not value entry. Pass a `label` for the trigger and `groups` of items. Each item has a stable `id`, a `label`, and an `onselect` callback. The menu calls `onselect` on activation and closes. Set `checked` on every item in a radio group and update those booleans when the caller's state changes. Use `disabled` to prevent activation while keeping the item readable in keyboard navigation. Supply `shortcut` to display a shortcut. The caller registers the actual shortcut.
+
+Use `triggerContent` to replace the trigger's visible text, or `itemContent(item)` to replace an item's visible label. Keep the label in custom visible content and do not add interactive controls inside these snippets. `highlightedId` draws attention to an item without moving focus or changing its checked state. Bind `open` if the caller needs to know when the menu is open, as the bar does for its shortcuts.
+
+The menu follows the [ARIA menu button pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/). Use arrow keys, Home, End, or type ahead to move among items. Escape restores focus to the trigger. Tab leaves the menu. An outside click closes it. The internal positioning helper places the menu below the trigger or above it when there is more room there. It tracks movement while the popup is open. See the [bar settings story](tests/DropdownMenu.stories.ts) for a working example with radio and action groups.
+
 ## Planned shared controls
 
 The approved controls below are not implemented exports yet. Shared controls remain optional. Plugin authors may use their own components.
 
-- A dropdown menu runs actions. It follows the [ARIA menu button pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/) and supports the item variants used by the app.
 - A select and a searchable combobox choose values. Each supports single and multiple selection. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
 - The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
 - Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.

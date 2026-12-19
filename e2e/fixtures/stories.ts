@@ -3,6 +3,7 @@ import type { PaginationSearchArgs } from '../../src/stories/performance/Paginat
 
 /** Explicit IDs keep display-title changes from breaking automation. */
 export type StoryArgs = {
+	'Components/Dropdown menu/Bar settings': { atBottom?: boolean };
 	'Components/Tooltip composition/Shared provider': {
 		disabled?: boolean;
 		showFirst?: boolean;
@@ -15,6 +16,10 @@ export type StoryArgs = {
 export type StoryName = keyof StoryArgs;
 
 export const stories = {
+	'Components/Dropdown menu/Bar settings': {
+		id: 'components-dropdown-menu--bar-settings',
+		args: ['atBottom'],
+	},
 	'Components/Tooltip composition/Shared provider': {
 		id: 'components-tooltip-composition--shared-provider',
 		args: ['disabled', 'showFirst', 'showSecond'],

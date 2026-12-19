@@ -12,4 +12,4 @@ The test targets are Chromium and WebKit. Use axe for automated accessibility ch
 
 ## Approved migration
 
-Replace Bits UI and Tailwind in one PR. Keep the existing drag-and-drop and icon libraries. Shared controls use plain CSS. Menus and pickers will share internal popup positioning but not interaction semantics. Implement only menu variants the app uses. Async picker loading is later work.
+Replace Bits UI and Tailwind in one PR. Keep the existing drag-and-drop and icon libraries. Shared controls use plain CSS. The bar position menu now uses the shared dropdown. It uses an internal helper that tracks its anchor while open. The helper uses the browser top layer when available and mounts under the document body otherwise. It only handles viewport boundaries, not arbitrary clipping boundaries. The dropdown owns keyboard focus. Pickers will reuse positioning but retain their own interaction semantics. Async picker loading is later work.
