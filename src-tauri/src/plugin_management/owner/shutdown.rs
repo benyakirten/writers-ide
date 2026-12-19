@@ -97,6 +97,29 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
         ))
     }
 
+    pub(super) fn service_retirement_ready(&self) -> bool {
+        !self.invalidated || self.service_cleanup_outcome == Some(wire::CleanupOutcome::Complete)
+    }
+
+    pub(super) fn acknowledge_service_cleanup(
+        &mut self,
+        outcome: wire::CleanupOutcome,
+    ) -> Result<Vec<lifecycle::Effect>, ProtocolError> {
+        if let Some(retained) = &self.service_cleanup_outcome {
+            return if retained == &outcome {
+                Ok(Vec::new())
+            } else {
+                Err(ProtocolError::Stale)
+            };
+        }
+        let complete = outcome == wire::CleanupOutcome::Complete;
+        self.service_cleanup_outcome = Some(outcome);
+        if complete {
+            return self.lifecycle.complete_service_retirement();
+        }
+        Ok(Vec::new())
+    }
+
     pub(super) fn request_service_cleanup(&mut self) -> Result<(), ProtocolError> {
         if self.service_cleanup.is_some() {
             return Ok(());

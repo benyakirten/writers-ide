@@ -1288,9 +1288,141 @@ fn expired_prepare_never_admits_and_invalidated_service_requests_cleanup_only() 
         }
         assert!(retire);
         assert!(owner.invalidated);
-        assert!(!owner.service_cleanup_complete);
+        assert!(owner.service_cleanup_outcome.is_none());
         assert_eq!(owner.lifecycle.phase(), lifecycle::Phase::Open);
         assert!(owner.driver.is_some());
+    });
+}
+
+fn service_cleanup_ack(
+    tag: &lifecycle::CloseTag,
+    outcome: wire::CleanupOutcome,
+) -> wire::Operation {
+    wire::Operation::CleanupAck {
+        attempt: tag.attempt.clone(),
+        fence: tag.fence.clone(),
+        document_generation: tag.generation,
+        outcome,
+        diagnostic: wire::Nullable(None),
+    }
+}
+
+#[test]
+fn invalidated_service_drain_requires_the_first_successful_cleanup_ack() {
+    run(async {
+        for first in [wire::CleanupOutcome::Complete, wire::CleanupOutcome::Failed] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = owner(&dir.path().join("db")).await;
+            let caller = attached(&mut owner).await;
+            owner
+                .native_evidence(lifecycle::NativeEvidence::RegistryInvalidated {
+                    owner: owner.native_owner(),
+                    generation: Counter::ZERO,
+                })
+                .unwrap();
+            let tag = owner.service_cleanup.clone().unwrap();
+            assert!(owner.shutdown_registry().await.is_err());
+            assert!(owner.driver.is_some());
+            let mut wrong = tag.clone();
+            wrong.generation = Counter::new(1).unwrap();
+            let stale = raw(&owner, service_cleanup_ack(&wrong, first.clone()));
+            assert!(matches!(
+                owner.request(&caller, &stale),
+                Err(ProtocolError::Stale)
+            ));
+            assert!(owner.service_cleanup_outcome.is_none());
+
+            let ack = raw(&owner, service_cleanup_ack(&tag, first.clone()));
+            for _ in 0..2 {
+                let (reply, effects) = owner.request(&caller, &ack).unwrap();
+                let reply: wire::Reply = serde_json::from_slice(&reply.unwrap().bytes).unwrap();
+                assert!(matches!(reply.body, wire::ReplyBody::Acknowledged {}));
+                assert!(effects.is_empty());
+            }
+            let conflict = match first {
+                wire::CleanupOutcome::Complete => wire::CleanupOutcome::Failed,
+                wire::CleanupOutcome::Failed => wire::CleanupOutcome::Complete,
+            };
+            let conflict = raw(&owner, service_cleanup_ack(&tag, conflict));
+            assert!(matches!(
+                owner.request(&caller, &conflict),
+                Err(ProtocolError::Stale)
+            ));
+            assert_eq!(owner.service_cleanup_outcome, Some(first.clone()));
+            if first == wire::CleanupOutcome::Complete {
+                owner.shutdown_registry().await.unwrap();
+                owner.shutdown_registry().await.unwrap();
+                assert!(owner.registry_drained);
+            } else {
+                assert!(owner.shutdown_registry().await.is_err());
+                assert!(owner.driver.is_some());
+                assert!(!owner.registry_drained);
+            }
+            assert_eq!(owner.lifecycle.phase(), lifecycle::Phase::Open);
+            assert!(owner.lifecycle.owner().is_some());
+            assert!(!owner.lifecycle.starts_allowed());
+        }
+    });
+}
+
+#[test]
+fn late_service_invalidation_blocks_normal_finalization_after_registry_drain() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = owner(&dir.path().join("db")).await;
+        let caller = attached(&mut owner).await;
+        owner.native_close(true).unwrap();
+        let tag = owner.close_tag.clone().unwrap();
+        let accept = raw(
+            &owner,
+            wire::Operation::CloseDecision(wire::CloseDecision::Accept {
+                request: tag.request.clone(),
+                document_generation: tag.generation,
+            }),
+        );
+        owner.request(&caller, &accept).unwrap();
+        owner
+            .native_complete(lifecycle::Completion::HostCleanup {
+                tag: tag.clone(),
+                success: true,
+            })
+            .unwrap();
+        owner.shutdown_registry().await.unwrap();
+        let drain = lifecycle::Completion::NativeDrain {
+            tag: tag.clone(),
+            success: true,
+        };
+        assert!(matches!(
+            owner.native_complete(drain).unwrap().as_slice(),
+            [lifecycle::Effect::Destroy { .. }]
+        ));
+        owner
+            .native_evidence(lifecycle::NativeEvidence::RegistryInvalidated {
+                owner: tag.owner.clone(),
+                generation: tag.generation,
+            })
+            .unwrap();
+        assert!(owner.shutdown_registry().await.is_err());
+        assert!(matches!(
+            owner.native_complete(lifecycle::Completion::NativeDrain {
+                tag: tag.clone(),
+                success: true,
+            }),
+            Err(ProtocolError::Busy)
+        ));
+        let service_tag = owner.service_cleanup.clone().unwrap();
+        let failed = raw(
+            &owner,
+            service_cleanup_ack(&service_tag, wire::CleanupOutcome::Failed),
+        );
+        owner.request(&caller, &failed).unwrap();
+        let effects = owner
+            .native_evidence(lifecycle::NativeEvidence::Destroyed { owner: tag.owner })
+            .unwrap();
+        assert!(effects.is_empty());
+        assert!(owner.lifecycle.owner().is_some());
+        assert_ne!(owner.lifecycle.phase(), lifecycle::Phase::Exiting);
+        assert!(owner.shutdown_registry().await.is_err());
     });
 }
 

@@ -23,19 +23,30 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
     /// Errors are shared so every waiter observes the same original native error.
     pub(crate) async fn shutdown_registry(&mut self) -> Result<(), Arc<RegistryError>> {
         self.poll_registry_drain();
+        if !self.service_retirement_ready() {
+            return Err(Arc::new(RegistryError::Unavailable(
+                "invalidated service cleanup is not complete".into(),
+            )));
+        }
         if let Some(result) = &self.drain_result {
             return result.clone();
         }
         if self.drain.is_none() {
-            if self.drain_requested.is_none() || self.reading.is_some() || self.writing.is_some() {
+            if self.reading.is_some() || self.writing.is_some() {
                 return Err(Arc::new(RegistryError::Unavailable(
                     "management tasks must finish before registry drain".into(),
                 )));
             }
             let tag = self
                 .drain_requested
-                .clone()
-                .expect("requested registry drain");
+                .as_ref()
+                .or(self.service_cleanup.as_ref())
+                .cloned()
+                .ok_or_else(|| {
+                    Arc::new(RegistryError::Unavailable(
+                        "registry drain was not requested".into(),
+                    ))
+                })?;
             let driver = self.driver.take().ok_or_else(|| {
                 Arc::new(RegistryError::Unavailable(
                     "registry drain owner is unavailable".into(),
@@ -83,9 +94,9 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
 
     fn retain_registry_drain(&mut self, output: Option<DrainOutput>) {
         let drain = self.drain.take().expect("owned registry drain completion");
-        let result = if self.drain_requested.as_ref() != Some(&drain.tag)
-            || drain.tag.owner != self.native_owner()
-        {
+        let matches_request = self.drain_requested.as_ref() == Some(&drain.tag)
+            || self.service_cleanup.as_ref() == Some(&drain.tag);
+        let result = if !matches_request || drain.tag.owner != self.native_owner() {
             Err(RegistryError::Unavailable(
                 "stale registry drain completion".into(),
             ))

@@ -22,6 +22,7 @@ pub(crate) struct Lifecycle<C> {
     starts_allowed: bool,
     invalidated: bool,
     native_destroyed: bool,
+    service_retirement_pending: bool,
     pending_failure: Option<Failure>,
     replacement_ready: bool,
     replacement: Option<Replacement>,
@@ -48,6 +49,7 @@ impl<C: Clock> Lifecycle<C> {
             starts_allowed: true,
             invalidated: false,
             native_destroyed: false,
+            service_retirement_pending: false,
             pending_failure: None,
             replacement_ready: false,
             replacement: None,
@@ -569,7 +571,28 @@ impl<C: Clock> Lifecycle<C> {
         }]
     }
 
+    pub(crate) fn hold_service_retirement(&mut self) {
+        self.service_retirement_pending = true;
+    }
+
+    pub(crate) fn complete_service_retirement(&mut self) -> Result<Vec<Effect>> {
+        self.service_retirement_pending = false;
+        if self.owner.is_some()
+            && self.phase != Phase::Exiting
+            && self
+                .close
+                .as_ref()
+                .is_some_and(|record| record.outcome == CloseOutcome::Accepted)
+        {
+            return self.advance_finalization();
+        }
+        Ok(Vec::new())
+    }
+
     fn advance_finalization(&mut self) -> Result<Vec<Effect>> {
+        if self.service_retirement_pending {
+            return Ok(Vec::new());
+        }
         let record = self.close.as_mut().ok_or(ProtocolError::Unavailable)?;
         if record.host != Barrier::Complete || record.drain != Barrier::Complete {
             return Ok(Vec::new());

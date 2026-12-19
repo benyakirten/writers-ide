@@ -58,7 +58,7 @@ pub(crate) struct Owner<C: Clock + Clone, I: IdSource> {
     lease_deadline: Option<u64>,
     force_warning: Option<lifecycle::ForceWarning>,
     service_cleanup: Option<lifecycle::CloseTag>,
-    service_cleanup_complete: bool,
+    service_cleanup_outcome: Option<wire::CleanupOutcome>,
 }
 
 impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
@@ -156,7 +156,7 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
             lease_deadline: None,
             force_warning: None,
             service_cleanup: None,
-            service_cleanup_complete: false,
+            service_cleanup_outcome: None,
         })
     }
 
@@ -250,6 +250,7 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
                 .is_some_and(|driver| !driver.is_valid())
         {
             self.invalidated = true;
+            self.lifecycle.hold_service_retirement();
             self.suspend()?;
             self.request_service_cleanup()?;
             self.emit(wire::EventBody::ServiceUnavailable {
@@ -646,7 +647,7 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
         if matches!(
             completion,
             lifecycle::Completion::NativeDrain { success: true, .. }
-        ) && !self.registry_drained
+        ) && (!self.registry_drained || !self.service_retirement_ready())
         {
             return Err(ProtocolError::Busy);
         }
@@ -671,9 +672,14 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
             lifecycle::NativeEvidence::RegistryInvalidated { .. }
         );
         let effects = self.lifecycle.native_evidence(evidence)?;
-        self.suspend()?;
         if registry_invalidated {
             self.invalidated = true;
+            if !self.service_retirement_ready() {
+                self.lifecycle.hold_service_retirement();
+            }
+        }
+        self.suspend()?;
+        if registry_invalidated {
             self.request_service_cleanup()?;
         }
         Ok(effects)

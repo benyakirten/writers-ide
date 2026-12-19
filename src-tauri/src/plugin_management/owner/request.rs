@@ -158,7 +158,7 @@ impl<C: Clock + Clone, I: IdSource> Owner<C, I> {
                     if tag.fence != fence || tag.generation != document_generation {
                         return Err(ProtocolError::Stale);
                     }
-                    self.service_cleanup_complete = outcome == wire::CleanupOutcome::Complete;
+                    effects = self.acknowledge_service_cleanup(outcome)?;
                 } else {
                     let tag = self.close_tag.clone().ok_or(ProtocolError::Stale)?;
                     if tag.attempt != attempt
