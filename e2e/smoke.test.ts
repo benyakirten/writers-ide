@@ -45,9 +45,14 @@ test('opens the real bar dropdown with the keyboard and restores focus on Escape
 	await expect(app.editor).toBeVisible();
 	// Both the bar and its formatting item have position menus; exercise the first bar menu.
 	const trigger = page.getByRole('button', { name: 'Position item', exact: true }).first();
+	await trigger.hover();
+	const tooltip = page.getByRole('tooltip');
+	await expect(tooltip).toHaveText('Position item');
+	await expect(trigger).toHaveAccessibleDescription('Position item');
 	await trigger.focus();
 	await page.keyboard.press('ArrowDown');
 	await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+	await expect(tooltip).toBeHidden();
 	const menu = page.getByRole('menu');
 	await expect(menu).toBeVisible();
 	const firstPosition = menu.getByRole('menuitemradio', {
@@ -59,6 +64,24 @@ test('opens the real bar dropdown with the keyboard and restores focus on Escape
 	await page.keyboard.press('Escape');
 	await expect(menu).toBeHidden();
 	await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+	await expect(trigger).toBeFocused();
+});
+
+test('clears the visible position tooltip when clicking the bar menu', async ({ page, app }) => {
+	await expect(app.editor).toBeVisible();
+	await page.clock.install();
+	const trigger = page.getByRole('button', { name: 'Position item', exact: true }).first();
+	await trigger.hover();
+	await expect(trigger).toHaveAccessibleDescription('Position item');
+	await trigger.click();
+	await expect(page.getByRole('menu')).toBeVisible();
+	expect(await trigger.getAttribute('aria-describedby')).toBeNull();
+	await page.mouse.move(0, 0);
+	await trigger.hover();
+	await page.clock.runFor(250);
+	await expect(page.getByRole('tooltip')).toBeHidden();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('menu')).toBeHidden();
 	await expect(trigger).toBeFocused();
 });
 

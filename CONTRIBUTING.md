@@ -32,11 +32,8 @@ cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
 
 This setup step may access the Rust package registry. Test generation is offline and locked. `pnpm test:manifest-runtime:build` runs its Rust and Node tooling checks; `pnpm test:manifest-runtime` runs the two-page Chromium/WebKit integration fixture. These tests do not enable production plugins or native services.
 
-The frontend uses SvelteKit 3, Vite 8 and Tailwind CSS 4.
+The frontend uses SvelteKit 3, Vite 8, and plain CSS.
 SvelteKit configuration lives in `vite.config.ts`, not `svelte.config.js`.
-
-Tailwind 4 requires Safari 16.4+, Chrome 111+ or Firefox 128+.
-The desktop application's browser engine must meet those requirements.
 The macOS minimum is 13.3 Ventura, as set in `src-tauri/tauri.conf.json`.
 Firefox is not part of the Tauri test matrix described below.
 
@@ -163,7 +160,7 @@ for (const job of jobs) {
 ### Formatting and linting
 
 Use the existing Oxfmt and Oxlint configuration.
-Oxfmt formats code, including Svelte components and Tailwind classes.
+Oxfmt formats code, including Svelte components and CSS.
 Oxlint checks code rules. Formatting does not replace those checks.
 
 ```sh
@@ -222,7 +219,7 @@ pnpm test:e2e
 pnpm build
 ```
 
-`pnpm check`, `pnpm check:watch` and `pnpm check:performance` run `pnpm build:locales` before SvelteKit sync and typechecking. This compiles `messages/` and `project.inlang/settings.json` into real modules under `src/lib/paraglide/`. A clean checkout does not need an earlier Vite build. Run `pnpm build:locales` separately when you need only generated locale modules. The watch command generates locales once at startup; rerun generation after editing translation sources if no Vite server is running.
+`pnpm check`, `pnpm check:watch`, and `pnpm check:performance` run `pnpm build:locales` before SvelteKit sync and typechecking. Both Storybook commands run the same preparation before starting or building Storybook. This compiles `messages/` and `project.inlang/settings.json` into real modules under `src/lib/paraglide/`. A clean checkout does not need an earlier Vite build. Run `pnpm build:locales` separately when you need only generated locale modules. The watch command generates locales once at startup; rerun generation after editing translation sources if no Vite server is running.
 
 `pnpm test:locales` checks the performance typecheck from an owned temporary source copy without generated locales, SvelteKit output or cached `$app` aliases. It reuses installed third-party dependencies and links workspace packages to the copy. It does not delete generated files in your checkout. Browser Performance CI runs this regression before its normal typecheck and browser suite.
 
@@ -452,6 +449,7 @@ Browser tests use Chromium and WebKit. Run these commands from the repository ro
 ```sh
 pnpm test:smoke
 pnpm test:smoke --project=webkit
+pnpm test:components
 pnpm test:tasks
 pnpm test:plugins
 pnpm test:plugin-profile
@@ -466,6 +464,7 @@ The suites have different purposes:
 | Command                | Coverage                                                                                                                                  |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `test:smoke`           | Startup, fonts, typing, selection, formatting, undo, menus, focus, visible page geometry, locale fallback and plugin management           |
+| `test:components`      | Shared UI stories, keyboard and pointer interactions, and axe in Chromium and WebKit                                                      |
 | `test:tasks`           | Shared task ownership, emitted worker modules, buffer transfers, cancellation and worker errors                                           |
 | `test:plugins`         | Provider dependencies, removal/consent, presentation lifetimes and opt-in application assembly with project-filtered production bars/tabs |
 | `test:plugin-profile`  | Independent fixture and portable SDK sample against shared runtime artifacts, CSS/assets, cancellation and verified-byte Blob workers     |
@@ -479,7 +478,7 @@ The suite replaced the old starter `<h1>` test.
 The task, plugin, runtime-profile and word-processing suites each build a separate small test application.
 The main app e2e configuration excludes their test files.
 Run their dedicated commands alongside app tests.
-Browser Smoke CI runs each dedicated suite, including `test:plugin-profile`, for its selected engine. The [runtime profile guide](docs/plugins/runtime-profile.md) explains generated artifacts, the immutable fixture server and the limits of browser prefetch verification. Both independently built plugins use ordinary `context.tasks.worker({ module: URL, ... })` requests. The trusted fixture host supplies snapshot-bound verified-byte sources. Browser cases cover URL ownership, cancellation during loading, posting/transfer timing and Blob Worker cleanup. Production native byte-source and profile integration remain pending.
+Browser Smoke CI runs the shared component Storybook suite and each dedicated suite for its selected engine. See the [shared component context](docs/components/context.md) for the story fixture and accessibility checks. The [runtime profile guide](docs/plugins/runtime-profile.md) explains generated artifacts, the immutable fixture server and the limits of browser prefetch verification. Both independently built plugins use ordinary `context.tasks.worker({ module: URL, ... })` requests. The trusted fixture host supplies snapshot-bound verified-byte sources. Browser cases cover URL ownership, cancellation during loading, posting/transfer timing and Blob Worker cleanup. Production native byte-source and profile integration remain pending.
 
 Tests check that content fits and is preserved.
 They do not require identical page breaks across browser engines.

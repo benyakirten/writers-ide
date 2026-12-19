@@ -6,7 +6,9 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 ## In progress
 
-None.
+### [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts
+
+**In progress / unmerged.** Both Storybook commands generate locales and run SvelteKit sync before compiling stories. The static performance configuration still includes only the benchmark stories. All 13 browser performance tests passed after the preparation change. See the [component entry](../components/change-log.md) for the clean-checkout failure and component suite validation.
 
 ## Merged PRs
 

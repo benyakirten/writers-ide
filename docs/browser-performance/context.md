@@ -17,7 +17,7 @@ pnpm check:performance
 pnpm test:performance
 ```
 
-`pnpm check:performance` first runs `pnpm build:locales`, then SvelteKit sync and the performance typecheck. The locale command compiles `messages/` and `project.inlang/settings.json` into `src/lib/paraglide/`. It uses the same locale strategy and message-module output as the application's Vite plugin. SvelteKit sync alone does not generate these modules. The performance harness reaches application locale imports through its source dependencies, so a clean checkout needs this generation even though the benchmark does not measure localization. No earlier application or Storybook build is required.
+`pnpm check:performance` first runs `pnpm build:locales`, then SvelteKit sync and the performance typecheck. The locale command compiles `messages/` and `project.inlang/settings.json` into `src/lib/paraglide/`. It uses the same locale strategy and message-module output as the application's Vite plugin. SvelteKit sync alone does not generate these modules. The performance harness reaches application locale imports through its source dependencies, so a clean checkout needs this generation even though the benchmark does not measure localization. The Storybook build also generates locales and runs SvelteKit sync before compiling stories. No earlier application or Storybook build is required.
 
 Run `pnpm test:locales` to check this setup from an owned temporary source copy. The test omits generated locales, `.svelte-kit`, and cached `node_modules/$app` aliases. It reuses installed third-party dependencies and links workspace packages to copied source. It runs the real `check:performance` command and checks both zero diagnostics and generated message/runtime modules. Cleanup removes only its temporary copy.
 

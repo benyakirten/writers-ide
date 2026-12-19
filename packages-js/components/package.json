@@ -3,7 +3,7 @@
 	"version": "0.1.0",
 	"private": true,
 	"type": "module",
-	"description": "Optional Svelte 5 icon buttons and explicitly scoped tooltip services",
+	"description": "Reusable Svelte 5 controls and explicitly scoped tooltip services",
 	"license": "MIT",
 	"exports": {
 		".": {

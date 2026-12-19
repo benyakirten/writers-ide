@@ -10,6 +10,7 @@ export default defineConfig({
 		'plugin-application-host.test.ts',
 		'plugin-enablement-live.test.ts',
 		'plugin-runtime-profile.test.ts',
+		'plugin-manifest-runtime.test.ts',
 		'**/fixtures/runtime-profile/*.test.mjs',
 		'word-processing.test.ts',
 		'word-processing-behaviors.test.ts',
