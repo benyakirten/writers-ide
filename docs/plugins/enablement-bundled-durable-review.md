@@ -625,6 +625,8 @@ Both routes select the same case in the opt-in Linux executable. The driver rese
 
 The supervisor requires the original X11 workspace to remain visible and the same injected status window to remain unmapped. It then verifies external SIGKILL and that the owned process group stopped. A pass means cleanup remained incomplete. This fixture does not force GTK to return a constructor error or verify eventual retirement. It is separate from the known non-creation and status show failure cases.
 
+If Tauri returns an error after registration, the Linux adapter reports uncertainty to Core and attempts the same read-only workspace fallback. It does not have a status window handle on this path. Core revokes status authorization and retains the exact incarnation as an unresolved retirement obligation. The adapter does not release the held cleanup or authorize normal exit. An empty Tauri window inventory is not destruction evidence. The fixture above does not exercise this actual constructor-error path.
+
 #### Ubuntu uncertain status retirement verification
 
 Run `--case status-uncertain-retirement` with the [local Ubuntu VM runner](../../CONTRIBUTING.md#run-selected-close-safety-cases-in-an-ubuntu-vm), or select only `verify_status_uncertain_retirement` in [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml). The workflow input is off by default. GitHub stores the evidence under `status-uncertain-retirement/` in `linux-session-startup-evidence`.

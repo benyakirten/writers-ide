@@ -221,6 +221,14 @@ pub(super) struct StatusView {
     destruction_reported: bool,
 }
 
+pub(super) enum StatusCreation {
+    Ready(StatusView),
+    Uncertain {
+        binding: NativeBinding,
+        effects: Vec<Effect>,
+    },
+}
+
 impl StatusView {
     pub(super) fn create<C: Clock>(
         app: &AppHandle,
@@ -228,7 +236,7 @@ impl StatusView {
         presentation: &Presentation,
         document: DocumentId,
         title: &str,
-    ) -> Result<Self, ProtocolError> {
+    ) -> Result<StatusCreation, ProtocolError> {
         let assets = app.asset_resolver();
         if tauri::is_dev()
             || app.config().build.dev_url.is_some()
@@ -277,9 +285,11 @@ impl StatusView {
             .on_page_load(move |window, payload| bootstrap_loaded(window, payload, &load))
             .build();
         let Ok(window) = window else {
+            // Wry can fail after allocating the GTK window but before storing it.
+            // No Tauri handle or Destroyed event proves what happened to that window.
             revoke(&state);
-            core.revoke_status(&binding)?;
-            return Err(ProtocolError::Unavailable);
+            let effects = core.status_presented(presentation, &binding, false)?;
+            return Ok(StatusCreation::Uncertain { binding, effects });
         };
 
         let native = window
@@ -328,14 +338,14 @@ impl StatusView {
                 });
             },
         );
-        Ok(Self {
+        Ok(StatusCreation::Ready(Self {
             window,
             native,
             state,
             binding,
             destroy_requested: false,
             destruction_reported: false,
-        })
+        }))
     }
 
     pub(super) fn binding(&self) -> &NativeBinding {

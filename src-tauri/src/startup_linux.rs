@@ -41,7 +41,7 @@ use crate::{
     },
     startup_exit::{dispatch_exit, exact_inventory, one_effect},
     startup_mode::BOOTSTRAP,
-    startup_status_linux::{StatusRead, StatusView, LABEL as STATUS_LABEL},
+    startup_status_linux::{StatusCreation, StatusRead, StatusView, LABEL as STATUS_LABEL},
     startup_work::WorkGate,
 };
 
@@ -1225,6 +1225,7 @@ enum StatusPhase {
     Fallback {
         native: glib::WeakRef<gtk::ApplicationWindow>,
         progress: FallbackProgress,
+        unresolved_status: Option<NativeBinding>,
     },
 }
 
@@ -1354,7 +1355,8 @@ fn advance_status_check(
         return Err(ProtocolError::Unavailable);
     }
     let snapshot = state.core.state();
-    if (check.uses_fallback() && !snapshot.fenced)
+    if ((check.uses_fallback() || matches!(phase, StatusPhase::Fallback { .. }))
+        && !snapshot.fenced)
         || !snapshot.close.is_some_and(|close| {
             &close.tag == tag
                 && close.outcome == CloseOutcome::Accepted
@@ -1459,19 +1461,30 @@ fn advance_status_check(
                     }
                     close_stage("injected-status-creation-failed-before-registration");
                     drop(state);
-                    *phase = show_fallback(&native);
+                    *phase = show_fallback(&native, None);
                     return Ok(false);
                 }
             };
             let id = random_id().map_err(|_| ProtocolError::Unavailable)?;
             let document = DocumentId::parse(&id).map_err(|_| ProtocolError::Unavailable)?;
-            *status = Some(StatusView::create(
-                app,
-                core,
-                &presentation,
-                document,
-                title,
-            )?);
+            match StatusView::create(app, core, &presentation, document, title)? {
+                StatusCreation::Ready(created) => *status = Some(created),
+                StatusCreation::Uncertain { binding, effects } => {
+                    let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
+                    if !matches!(core.dispatch(effect)?, NativeAction::ShowReadOnlyFallback { tag: issued } if &issued == tag)
+                        || !snapshot.fenced
+                        || hidden_close.is_some()
+                        || status.is_some()
+                        || !core.matches_live_status(Some(&binding))
+                    {
+                        return Err(ProtocolError::Stale);
+                    }
+                    fallback_diagnostic("constructor-error-retirement-unresolved");
+                    drop(state);
+                    *phase = show_fallback(&native, Some(binding));
+                    return Ok(false);
+                }
+            }
             if matches!(
                 check,
                 StatusCheck::InjectedUncertainCreation | StatusCheck::RetireUncertainCreation
@@ -1486,7 +1499,7 @@ fn advance_status_check(
                 }
                 close_stage("injected-status-creation-uncertain-before-connect");
                 drop(state);
-                *phase = show_fallback(&native);
+                *phase = show_fallback(&native, None);
                 return Ok(false);
             }
             *phase = StatusPhase::Loading(presentation);
@@ -1510,7 +1523,7 @@ fn advance_status_check(
                 }
                 close_stage("injected-status-show-failed-registered-reads-revoked");
                 drop(state);
-                *phase = show_fallback(&native);
+                *phase = show_fallback(&native, None);
                 return Ok(false);
             }
             if !effects.is_empty() {
@@ -1532,20 +1545,29 @@ fn advance_status_check(
                 *phase = StatusPhase::Hidden;
             }
         }
-        StatusPhase::Fallback { progress, .. } => {
-            let status_confirmed = match check {
-                StatusCheck::InjectedCreationFailure => {
-                    status.is_none() && status_never_created(app, core)
-                }
-                StatusCheck::InjectedUncertainCreation | StatusCheck::RetireUncertainCreation => {
-                    status
+        StatusPhase::Fallback {
+            progress,
+            unresolved_status,
+            ..
+        } => {
+            let status_confirmed = if let Some(binding) = unresolved_status {
+                status.is_none() && core.matches_live_status(Some(binding))
+            } else {
+                match check {
+                    StatusCheck::InjectedCreationFailure => {
+                        status.is_none() && status_never_created(app, core)
+                    }
+                    StatusCheck::InjectedUncertainCreation
+                    | StatusCheck::RetireUncertainCreation => {
+                        status.as_ref().is_some_and(|status| {
+                            status.retained_hidden_after_uncertain_creation(core)
+                        })
+                    }
+                    StatusCheck::InjectedShowFailure => status
                         .as_ref()
-                        .is_some_and(|status| status.retained_hidden_after_uncertain_creation(core))
+                        .is_some_and(|status| status.retained_hidden_after_show_failure(core)),
+                    _ => false,
                 }
-                StatusCheck::InjectedShowFailure => status
-                    .as_ref()
-                    .is_some_and(|status| status.retained_hidden_after_show_failure(core)),
-                _ => false,
             };
             if hidden_close.is_some() || !status_confirmed {
                 let reason = if check == StatusCheck::InjectedCreationFailure {
@@ -1557,6 +1579,9 @@ fn advance_status_check(
                 return Err(ProtocolError::Stale);
             }
             if matches!(progress, FallbackProgress::Rehiding) {
+                if unresolved_status.is_some() {
+                    return Err(ProtocolError::Stale);
+                }
                 if visible || mapped {
                     return Ok(false);
                 }
@@ -1609,6 +1634,7 @@ fn advance_status_check(
                             *reported_at = Some(Instant::now());
                         }
                         if check == StatusCheck::RetireUncertainCreation
+                            && unresolved_status.is_none()
                             && reported_at.is_some_and(|at| at.elapsed() >= FALLBACK_OBSERVATION)
                         {
                             close_stage("fallback-workspace-rehide-requested");
@@ -1639,10 +1665,14 @@ fn status_never_created(app: &tauri::AppHandle, core: &Core<Monotonic>) -> bool 
         && exact_inventory(windows.keys().map(String::as_str), LABEL, None)
 }
 
-fn show_fallback(native: &gtk::ApplicationWindow) -> StatusPhase {
+fn show_fallback(
+    native: &gtk::ApplicationWindow,
+    unresolved_status: Option<NativeBinding>,
+) -> StatusPhase {
     let phase = StatusPhase::Fallback {
         native: native.downgrade(),
         progress: FallbackProgress::Mapping,
+        unresolved_status,
     };
     native.show();
     fallback_diagnostic("native-show-requested");
