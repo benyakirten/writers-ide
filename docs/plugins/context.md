@@ -74,6 +74,8 @@ The separate [Ubuntu native drain and exit mode](enablement-bundled-durable-revi
 
 The [isolated Ubuntu status owner](enablement-bundled-durable-review.md#planned-ubuntu-slow-and-injected-failure-status-verification) reserves an exact native registration and checks the fixed packaged status load. The page waits for an explicit one-shot signal from the owner. A failed or revoked evaluation leaves the local gate closed. This notification carries no secret and does not authenticate a document. Its Close callback hides that window. Retirement requires observed destruction, not request success. No startup route uses the owner, and no status IPC or capability is active. Portable checks do not qualify the GTK callbacks or establish the identity of an invoking document.
 
+The [standalone Ubuntu readiness check](enablement-bundled-durable-review.md#standalone-ubuntu-status-readiness-check) records whether the fixture connect request reaches Rust before or after the WebKitGTK evaluation callback. It requires evidence of zero attempts before readiness and one acknowledged attempt after it. The Ubuntu run is pending. This case does not exercise the application owner or activate status IPC.
+
 The [slow and injected-failure status cases](enablement-bundled-durable-review.md#planned-ubuntu-slow-and-injected-failure-status-verification) are not wired into the adapter or workflow. The opt-in frontend includes a plugin-free status asset. Internal helpers implement read-only transport and GTK window operations. They are not reachable from startup. Portable tests cover read-only admission, the status threshold, immediate failure status and the exact destruction barriers. They do not cover native status presentation or hide-on-close.
 
 ## The distinction

@@ -179,6 +179,10 @@ fn report(case: &str, evidence: &Evidence, failure: Option<&str>) -> ! {
 
 #[tauri::command]
 fn observe_document(webview: Webview, stage: &str, marker: String) -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    if let Some(probe) = webview.try_state::<linux_policy::StatusProbe>() {
+        return probe.observe(&webview, stage, &marker);
+    }
     if let Some(probe) = webview.try_state::<Arc<enrollment::Probe>>() {
         return probe.observe(&webview, stage, marker);
     }
@@ -474,7 +478,7 @@ fn main() {
     }
     let Some(case) = Case::select(std::env::args_os().skip(1)) else {
         eprintln!(
-            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement|--case=enrollment-startup|--case=enrollment-early|--case=enrollment-duplicate|--case=enrollment-replacement|--case=linux-policy-installation|--case=linux-policy-installation-denial"
+            "usage: document-navigation-probe --case=same-url-reload|--case=same-url-replace|--case=initial-redirect|--case=child-frame|--case=child-frame-csp|--case=popup-denial|--case=popup-denial-click|--case=continuity-original|--case=continuity-replacement|--case=enrollment-startup|--case=enrollment-early|--case=enrollment-duplicate|--case=enrollment-replacement|--case=linux-policy-installation|--case=linux-policy-installation-denial|--case=linux-status-readiness"
         );
         process::exit(2);
     };

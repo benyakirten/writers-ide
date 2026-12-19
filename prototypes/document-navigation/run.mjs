@@ -16,6 +16,7 @@ const popupClickDriver = new URL('./popup-click-x11.sh', import.meta.url);
 const popupDenialCase = 'popup-denial';
 const continuityOriginal = 'continuity-original';
 const continuityReplacement = 'continuity-replacement';
+const linuxStatusCase = 'linux-status-readiness';
 const linuxPolicyCase = 'linux-policy-installation';
 const linuxPolicyDenialCase = 'linux-policy-installation-denial';
 // Match the native report in linux_policy/native.rs and the trace in linux_policy.rs.
@@ -25,6 +26,14 @@ const linuxPolicyPassRecord =
 const linuxPolicyDenialPassRecord =
 	`case=${linuxPolicyDenialCase} order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, ` +
 	'UnexpectedEntryRequested, DirectUnexpectedNavigation, DirectIgnoreApplied, ObservationComplete] verdict=Ok(())';
+const statusPassRecords = [
+	'EvaluationCompleted, ConnectReceived',
+	'ConnectReceived, EvaluationCompleted',
+].map(
+	(order) =>
+		`case=${linuxStatusCase} order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, WorkspaceRequested, ` +
+		`DirectNavigation, DirectMainResource, WorkspaceCommitted, WorkspaceFinished, WaitingWithZeroAttempts, SignalRequested, ${order}, ObservationComplete] verdict=Ok(())`,
+);
 const enrollmentOrders = new Map([
 	[
 		'enrollment-startup',
@@ -56,6 +65,7 @@ const allowedCases = [
 	...enrollmentOrders.keys(),
 	linuxPolicyCase,
 	linuxPolicyDenialCase,
+	linuxStatusCase,
 ];
 const continuityOriginalPassRecord =
 	'case=continuity-original challenge_accepted=true challenge_refused=false load_starts=1 load_finishes=1 ' +
@@ -95,6 +105,9 @@ function popupClickPassRecord(clickAndDenial) {
 }
 
 function matchesPassRecord(record, selectedCase, platform) {
+	if (selectedCase === linuxStatusCase) {
+		return platform === 'linux' && statusPassRecords.includes(record);
+	}
 	if (selectedCase === linuxPolicyCase) {
 		return platform === 'linux' && record === linuxPolicyPassRecord;
 	}
@@ -210,8 +223,8 @@ export function runProbe({
 		if (!allowedCases.includes(selectedCase)) {
 			throw new Error(`Expected a probe case from: ${allowedCases.join(', ')}`);
 		}
-		const linuxPolicy = selectedCase === linuxPolicyCase || selectedCase === linuxPolicyDenialCase;
-		if (linuxPolicy && platform !== 'linux') {
+		const linuxOnly = [linuxPolicyCase, linuxPolicyDenialCase, linuxStatusCase];
+		if (linuxOnly.includes(selectedCase) && platform !== 'linux') {
 			throw new Error(`${selectedCase} requires Linux with WebKitGTK`);
 		}
 		const useClick = selectedCase === popupClickCase;
@@ -256,11 +269,11 @@ export function runProbe({
 			return { ...result, status: 'probe-failed', exitCode: child.status };
 		}
 		const lines = child.stdout.split(/\r?\n/);
-		const strictDenial = selectedCase === linuxPolicyDenialCase;
+		const strictRecord = selectedCase === linuxPolicyDenialCase || selectedCase === linuxStatusCase;
 		const records = lines.filter((line) =>
-			(strictDenial ? line.trimStart() : line).startsWith('case='),
+			(strictRecord ? line.trimStart() : line).startsWith('case='),
 		);
-		const stderrHasRecord = strictDenial && /^\s*case=/m.test(child.stderr);
+		const stderrHasRecord = strictRecord && /^\s*case=/m.test(child.stderr);
 		if (
 			stderrHasRecord ||
 			records.length !== 1 ||

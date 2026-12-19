@@ -2,6 +2,7 @@
 pub enum Case {
     Installation,
     InstallationDenial,
+    StatusReadiness,
 }
 
 impl Case {
@@ -9,6 +10,7 @@ impl Case {
         match self {
             Self::Installation => "linux-policy-installation",
             Self::InstallationDenial => "linux-policy-installation-denial",
+            Self::StatusReadiness => "linux-status-readiness",
         }
     }
 }
@@ -21,6 +23,7 @@ pub fn selected(mut args: impl Iterator<Item = impl AsRef<std::ffi::OsStr>>) -> 
     match first.as_ref().to_str()? {
         "--case=linux-policy-installation" => Some(Case::Installation),
         "--case=linux-policy-installation-denial" => Some(Case::InstallationDenial),
+        "--case=linux-status-readiness" => Some(Case::StatusReadiness),
         _ => None,
     }
 }
@@ -36,6 +39,8 @@ pub fn run(case: Case) -> ! {
 
 #[cfg(target_os = "linux")]
 pub use native::run;
+#[cfg(target_os = "linux")]
+pub(crate) use native::StatusProbe;
 
 #[cfg(any(target_os = "linux", test))]
 mod proof {
@@ -54,6 +59,10 @@ mod proof {
         UnexpectedEntryRequested,
         DirectUnexpectedNavigation,
         DirectIgnoreApplied,
+        WaitingWithZeroAttempts,
+        SignalRequested,
+        EvaluationCompleted,
+        ConnectReceived,
         ObservationComplete,
     }
     use Event::*;
@@ -80,9 +89,31 @@ mod proof {
         ObservationComplete,
     ];
 
+    const STATUS_EXPECTED: [Event; 13] = [
+        BootstrapCommitted,
+        BootstrapFinished,
+        PolicyInstalled,
+        WorkspaceRequested,
+        DirectNavigation,
+        DirectMainResource,
+        WorkspaceCommitted,
+        WorkspaceFinished,
+        WaitingWithZeroAttempts,
+        SignalRequested,
+        EvaluationCompleted,
+        ConnectReceived,
+        ObservationComplete,
+    ];
+    const STATUS_REQUEST_FIRST: [Event; 13] = {
+        let mut order = STATUS_EXPECTED;
+        order[10] = ConnectReceived;
+        order[11] = EvaluationCompleted;
+        order
+    };
+
     pub struct Proof {
         expected: &'static [Event],
-        next: usize,
+        trace: Vec<Event>,
         started: bool,
         failure: Option<&'static str>,
     }
@@ -92,10 +123,11 @@ mod proof {
             let expected: &'static [Event] = match case {
                 Case::Installation => &EXPECTED,
                 Case::InstallationDenial => &DENIAL_EXPECTED,
+                Case::StatusReadiness => &STATUS_EXPECTED,
             };
             Self {
                 expected,
-                next: 0,
+                trace: Vec::new(),
                 started: false,
                 failure: None,
             }
@@ -110,13 +142,19 @@ mod proof {
             if self.failure.is_some() {
                 return false;
             }
+            if self.expected == STATUS_EXPECTED
+                && event == ConnectReceived
+                && self.trace.len() == 10
+            {
+                self.expected = &STATUS_REQUEST_FIRST;
+            }
             if !exact
-                || self.expected.get(self.next) != Some(&event)
+                || self.expected.get(self.trace.len()) != Some(&event)
                 || (event == WorkspaceCommitted && !self.started)
             {
                 return self.fail("unexpected or ambiguous evidence");
             }
-            self.next += 1;
+            self.trace.push(event);
             true
         }
 
@@ -135,13 +173,13 @@ mod proof {
         }
 
         pub fn trace(&self) -> &[Event] {
-            &self.expected[..self.next]
+            &self.trace
         }
 
         pub fn verdict(&self) -> Result<(), &'static str> {
             if let Some(reason) = self.failure {
                 Err(reason)
-            } else if self.next != self.expected.len() {
+            } else if self.trace.len() != self.expected.len() {
                 Err("incomplete evidence")
             } else {
                 Ok(())
@@ -152,6 +190,53 @@ mod proof {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn status_requires_both_observations_in_either_order() {
+            for order in [STATUS_EXPECTED, STATUS_REQUEST_FIRST] {
+                let mut proof = Proof::new(Case::StatusReadiness);
+                for event in order {
+                    assert!(proof.verdict().is_err());
+                    assert!(proof.record(event, true));
+                    if event == WorkspaceRequested {
+                        proof.start();
+                    }
+                }
+                assert_eq!(proof.trace(), order);
+                assert_eq!(proof.verdict(), Ok(()));
+            }
+        }
+
+        #[test]
+        fn status_rejects_early_missing_mismatched_and_duplicate_observations() {
+            for order in [STATUS_EXPECTED, STATUS_REQUEST_FIRST] {
+                for index in 8..order.len() {
+                    for invalid in [
+                        None,
+                        Some((order[index], false)),
+                        Some((order[index - 1], true)),
+                    ] {
+                        let mut proof = Proof::new(Case::StatusReadiness);
+                        for (i, event) in order.into_iter().enumerate() {
+                            if i == index {
+                                if let Some((event, exact)) = invalid {
+                                    assert!(!proof.record(event, exact));
+                                }
+                            } else {
+                                proof.record(event, true);
+                            }
+                            if event == WorkspaceRequested {
+                                proof.start();
+                            }
+                        }
+                        assert!(proof.verdict().is_err());
+                    }
+                }
+            }
+            let mut proof = Proof::new(Case::StatusReadiness);
+            assert!(!proof.record(ConnectReceived, true));
+            assert!(!proof.record(BootstrapCommitted, true));
+        }
 
         #[test]
         fn only_complete_direct_evidence_passes() {
@@ -260,9 +345,17 @@ fn linux_policy_selector_is_exact_and_exclusive() {
         selected([deny].into_iter()),
         Some(Case::InstallationDenial)
     ));
+    let status = "--case=linux-status-readiness";
+    assert!(matches!(
+        selected([status].into_iter()),
+        Some(Case::StatusReadiness)
+    ));
     for args in [
         &[][..],
         &[allow, "extra"],
+        &[status, "extra"],
+        &["linux-status-readiness"],
+        &["--case=linux-status-readiness-extra"],
         &[deny, allow],
         &["--case=linux-policy-installation-denial-extra"],
         &["linux-policy-installation-denial"],

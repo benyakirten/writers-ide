@@ -823,3 +823,38 @@ test('Linux policy installation requires both direct decisions and an exact isol
 		assert.deepEqual(unsupported.calls, []);
 	}
 });
+
+test('Linux status requires positive waiting evidence, one connect and a successful callback', () => {
+	const selectedCase = 'linux-status-readiness';
+	const preflight = processResult({ stdout: 'name of display:    :99\n' });
+	const runStatus = (child) => runCase('linux', selectedCase, preflight, processResult(child));
+	for (const order of [
+		'EvaluationCompleted, ConnectReceived',
+		'ConnectReceived, EvaluationCompleted',
+	]) {
+		const record =
+			`case=${selectedCase} order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, WorkspaceRequested, ` +
+			`DirectNavigation, DirectMainResource, WorkspaceCommitted, WorkspaceFinished, WaitingWithZeroAttempts, SignalRequested, ${order}, ObservationComplete] verdict=Ok(())`;
+		const { result, calls } = runStatus({ stdout: record });
+		assert.equal(result.status, 'passed');
+		assert.deepEqual(calls[1].args, ['--case=linux-status-readiness']);
+		for (const stdout of [
+			'',
+			`${record}\n ${record}`,
+			record.replace('WaitingWithZeroAttempts, ', ''),
+			record.replace(`SignalRequested, ${order}`, `${order}, SignalRequested`),
+			record.replace('ConnectReceived', 'ConnectReceived, ConnectReceived'),
+			record.replace('EvaluationCompleted', 'EvaluationFailed'),
+			record.replace(', ObservationComplete', ''),
+		]) {
+			assert.equal(runStatus({ stdout }).result.status, 'invalid-evidence');
+		}
+		assert.equal(runStatus({ stdout: record, stderr: record }).result.status, 'invalid-evidence');
+		assert.equal(runStatus({ stdout: record, status: 1 }).result.status, 'probe-failed');
+	}
+	for (const platform of ['darwin', 'win32']) {
+		const unsupported = runCase(platform, selectedCase);
+		assert.match(unsupported.result.reason, /requires Linux with WebKitGTK/);
+		assert.deepEqual(unsupported.calls, []);
+	}
+});

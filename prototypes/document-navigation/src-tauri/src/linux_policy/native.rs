@@ -10,9 +10,10 @@ use std::{
 };
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    RunEvent, WebviewUrl, WebviewWindowBuilder,
+    RunEvent, Webview, WebviewUrl, WebviewWindowBuilder,
 };
 use webkit2gtk::{
+    gio,
     glib::{self, prelude::*, subclass::SignalId, translate::IntoGlib},
     LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
     PolicyDecision, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
@@ -23,7 +24,84 @@ const BOOTSTRAP: &str = "probe-linux-policy-bootstrap.html";
 const BOOTSTRAP_URL: &str = "tauri://localhost/probe-linux-policy-bootstrap.html";
 const WORKSPACE_URL: &str = "tauri://localhost/probe-linux-policy-workspace.html";
 const UNEXPECTED_URL: &str = "tauri://localhost/probe-linux-policy-unexpected.html";
+const STATUS_URL: &str = "tauri://localhost/probe-linux-status.html";
+const WAITING: &str = "globalThis.__probeStatusSnapshot?.() === 'waiting:0'";
+const SIGNAL: &str = "globalThis.__writersIdeCloseStatusReady?.() === true";
+const CONNECTED: &str = "globalThis.__probeStatusSnapshot?.() === 'observed:1'";
 type State = Arc<Mutex<Proof>>;
+
+pub(crate) struct StatusProbe(State);
+
+impl StatusProbe {
+    pub(crate) fn observe(
+        &self,
+        caller: &Webview,
+        stage: &str,
+        marker: &str,
+    ) -> Result<(), &'static str> {
+        let exact = caller.label() == LABEL
+            && caller.url().is_ok_and(|url| url.as_str() == STATUS_URL)
+            && stage == "status-connect"
+            && marker == "fixture-only";
+        // This acknowledges observation only. It never reads or returns cleanup status.
+        record(&self.0, Event::ConnectReceived, exact)
+            .then_some(())
+            .ok_or("unexpected status connect evidence")
+    }
+}
+
+fn record(state: &State, event: Event, exact: bool) -> bool {
+    state
+        .lock()
+        .expect("policy proof lock")
+        .record(event, exact)
+}
+
+fn evaluate(view: &WebView, script: &'static str, complete: impl FnOnce(bool) + 'static) {
+    if !exact_status_target(view) {
+        complete(false);
+        return;
+    }
+    let target = view.downgrade();
+    view.evaluate_javascript(
+        script,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            let exact = target.upgrade().as_ref().is_some_and(exact_status_target);
+            // The fixed scripts are boolean expressions, not page-supplied source.
+            complete(exact && result.is_ok_and(|value| value.to_string() == "true"));
+        },
+    );
+}
+
+fn exact_status_target(view: &WebView) -> bool {
+    !view.is_loading() && view.uri().as_deref() == Some(STATUS_URL)
+}
+
+fn observe_status_handoff(state: State, view: WebView) {
+    let target = view.clone();
+    evaluate(&view, WAITING, move |waiting| {
+        if !record(&state, Event::WaitingWithZeroAttempts, waiting)
+            || !record(&state, Event::SignalRequested, true)
+        {
+            report(&state, Case::StatusReadiness);
+        }
+        let observed = target.clone();
+        evaluate(&target, SIGNAL, move |accepted| {
+            if !record(&state, Event::EvaluationCompleted, accepted) {
+                report(&state, Case::StatusReadiness);
+            }
+            glib::timeout_add_local_once(OBSERVATION, move || {
+                evaluate(&observed, CONNECTED, move |connected| {
+                    record(&state, Event::ObservationComplete, connected);
+                    report(&state, Case::StatusReadiness);
+                });
+            });
+        });
+    });
+}
 
 fn fail(state: &State, reason: &'static str) {
     state.lock().expect("policy proof lock").fail(reason);
@@ -82,7 +160,7 @@ fn exact_action(decision: &PolicyDecision, expected_uri: &str) -> bool {
         && action.frame_name().is_none()
 }
 
-fn exact_main_resource(decision: &PolicyDecision) -> bool {
+fn exact_main_resource(decision: &PolicyDecision, expected_uri: &str) -> bool {
     let Some(policy) = decision.dynamic_cast_ref::<ResponsePolicyDecision>() else {
         return false;
     };
@@ -90,25 +168,25 @@ fn exact_main_resource(decision: &PolicyDecision) -> bool {
     let Some(response) = policy.response() else {
         return false;
     };
-    request_uri.as_deref() == Some(WORKSPACE_URL)
-        && response.uri().as_deref() == Some(WORKSPACE_URL)
+    request_uri.as_deref() == Some(expected_uri)
+        && response.uri().as_deref() == Some(expected_uri)
         && response.status_code() == 200
         && response.mime_type().as_deref() == Some("text/html")
         && policy.is_mime_type_supported()
         && policy.is_main_frame_main_resource()
 }
 
-fn decide(state: &State, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
+fn decide(state: &State, decision: &PolicyDecision, kind: PolicyDecisionType, uri: &str) -> bool {
     let allowed = {
         let mut proof = state.lock().expect("policy proof lock");
         match kind {
-            PolicyDecisionType::NavigationAction => proof.record(
-                Event::DirectNavigation,
-                exact_action(decision, WORKSPACE_URL),
-            ),
-            PolicyDecisionType::Response => {
-                proof.record(Event::DirectMainResource, exact_main_resource(decision))
+            PolicyDecisionType::NavigationAction => {
+                proof.record(Event::DirectNavigation, exact_action(decision, uri))
             }
+            PolicyDecisionType::Response => proof.record(
+                Event::DirectMainResource,
+                exact_main_resource(decision, uri),
+            ),
             _ => proof.fail("unexpected policy decision type"),
         }
     };
@@ -158,8 +236,8 @@ fn observe_settled(state: &State, view: &WebView, case: Case, expected_uri: &'st
     });
 }
 
-fn observe_load(state: &State, view: &WebView, event: LoadEvent) {
-    let exact = view.uri().as_deref() == Some(WORKSPACE_URL);
+fn observe_load(state: &State, view: &WebView, event: LoadEvent, case: Case, uri: &'static str) {
+    let exact = view.uri().as_deref() == Some(uri);
     let finished = {
         let mut proof = state.lock().expect("policy proof lock");
         match event {
@@ -176,7 +254,13 @@ fn observe_load(state: &State, view: &WebView, event: LoadEvent) {
         }
     };
     if finished {
-        observe_settled(state, view, Case::Installation, WORKSPACE_URL);
+        if matches!(case, Case::StatusReadiness) {
+            let state = state.clone();
+            let view = view.clone();
+            glib::idle_add_local_once(move || observe_status_handoff(state, view));
+        } else {
+            observe_settled(state, view, case, uri);
+        }
     }
 }
 
@@ -189,19 +273,24 @@ fn install_and_request(view: WebView, state: State, case: Case) {
         fail(&state, "missing WebKitGTK settings");
         return;
     };
-    settings.set_enable_javascript(false);
+    settings.set_enable_javascript(matches!(case, Case::StatusReadiness));
     if !remove_constructor_policy_handler(&view) {
         fail(&state, "expected exactly one constructor policy handler");
         return;
     }
+    let (requested, uri) = match case {
+        Case::Installation => (Event::WorkspaceRequested, WORKSPACE_URL),
+        Case::InstallationDenial => (Event::UnexpectedEntryRequested, UNEXPECTED_URL),
+        Case::StatusReadiness => (Event::WorkspaceRequested, STATUS_URL),
+    };
     let policy = Arc::clone(&state);
     view.connect_decide_policy(move |view, decision, kind| match case {
-        Case::Installation => decide(&policy, decision, kind),
+        Case::Installation | Case::StatusReadiness => decide(&policy, decision, kind, uri),
         Case::InstallationDenial => observe_denial(&policy, view, decision, kind),
     });
     let load = Arc::clone(&state);
     view.connect_load_changed(move |view, event| match case {
-        Case::Installation => observe_load(&load, view, event),
+        Case::Installation | Case::StatusReadiness => observe_load(&load, view, event, case, uri),
         Case::InstallationDenial => fail(&load, "unexpected load event after bootstrap"),
     });
     let failed = Arc::clone(&state);
@@ -211,10 +300,17 @@ fn install_and_request(view: WebView, state: State, case: Case) {
     });
     let terminated = Arc::clone(&state);
     view.connect_web_process_terminated(move |_, _| fail(&terminated, "web process terminated"));
-    let (requested, uri) = match case {
-        Case::Installation => (Event::WorkspaceRequested, WORKSPACE_URL),
-        Case::InstallationDenial => (Event::UnexpectedEntryRequested, UNEXPECTED_URL),
-    };
+    if matches!(case, Case::StatusReadiness) {
+        let status = state.clone();
+        view.connect_uri_notify(move |view| {
+            let mut proof = status.lock().expect("policy proof lock");
+            if proof.trace().contains(&Event::WorkspaceFinished)
+                && view.uri().as_deref() != Some(STATUS_URL)
+            {
+                proof.fail("status URI changed after load");
+            }
+        });
+    }
     let request = {
         let mut proof = state.lock().expect("policy proof lock");
         proof.record(Event::PolicyInstalled, true) && proof.record(requested, true)
@@ -243,8 +339,13 @@ pub fn run(case: Case) -> ! {
         process::exit(1);
     });
     let setup = Arc::clone(&state);
-    let app = tauri::Builder::default()
-        // This branch does not register even the standalone evidence command.
+    let mut builder = tauri::Builder::default();
+    if matches!(case, Case::StatusReadiness) {
+        builder = builder
+            .manage(StatusProbe(state.clone()))
+            .invoke_handler(tauri::generate_handler![crate::observe_document]);
+    }
+    let app = builder
         .setup(move |app| {
             let load = Arc::clone(&setup);
             let bootstrap_policy = Arc::clone(&setup);

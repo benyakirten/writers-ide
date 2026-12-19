@@ -21,6 +21,7 @@ Rust accepts exactly one selector. It opens a fixed embedded page for that case.
 | `--case=enrollment-replacement`           | `probe-enrollment.html`             | Replace the source before enrollment. The fixed replacement page attempts enrollment and confirms its refusal.       |
 | `--case=linux-policy-installation`        | `probe-linux-policy-bootstrap.html` | On Linux, Rust installs the direct policy hook after bootstrap and requests `probe-linux-policy-workspace.html`.     |
 | `--case=linux-policy-installation-denial` | `probe-linux-policy-bootstrap.html` | On Linux, Rust installs the same direct hook and checks that it denies `probe-linux-policy-unexpected.html`.         |
+| `--case=linux-status-readiness`           | `probe-linux-policy-bootstrap.html` | On Linux, Rust signals the fixed status fixture and records the callback and connect arrival order.                  |
 
 Reload and replacement use distinct JavaScript entry points after Rust acknowledges the arm report. A browser engine may handle them through the same internal navigation path. The initial redirect case uses the embedded page instead of a JavaScript navigation call.
 
@@ -183,9 +184,27 @@ case=linux-policy-installation-denial order=[BootstrapCommitted, BootstrapFinish
 
 The portable tests check the evidence rules and runner. On macOS they do not compile the Linux adapter or exercise WebKitGTK signals. The owner reported an Ubuntu pass for the positive case. Its artifact has not been independently reviewed. The negative case does not yet have Linux build or desktop evidence. Neither case identifies the sender of an IPC message or shows that every possible navigation reaches the hook. Both depend on the locked Tauri/Wry handler layout for this isolated WebView. Neither is a production adapter.
 
+## Ubuntu status readiness handoff
+
+In **Document Navigation Probe**, select the manual workflow input `case: linux-status-readiness`. This case runs only on Ubuntu 24.04. The runner takes the bare name `linux-status-readiness`; the executable takes `--case=linux-status-readiness`.
+
+The probe starts on the inert bootstrap and installs the direct WebKitGTK policy hook. It then loads the fixed status fixture instead of the inert workspace page. The `Workspace*` labels refer to that destination load in this case. Before sending readiness, Rust evaluates a snapshot that must confirm the receiver is installed in the loaded page and reports `waiting:0`. A connect received before the native signal fails the case.
+
+Rust then evaluates the same one-shot readiness expression used by the application status owner. The fixture attempts one connect through the probe’s existing `observe_document` command. Rust records when it receives the request and when WebKitGTK reports successful evaluation. Either arrival order is valid. The command acknowledges observation only and returns no cleanup state. After one second of observation, a second snapshot must confirm one attempt and a received reply. Missing evidence, errors, mismatch and duplicate evidence fail the case. The native deadline is ten seconds.
+
+The runner requires exit `0` and one exact native record. For example:
+
+```text
+case=linux-status-readiness order=[BootstrapCommitted, BootstrapFinished, PolicyInstalled, WorkspaceRequested, DirectNavigation, DirectMainResource, WorkspaceCommitted, WorkspaceFinished, WaitingWithZeroAttempts, SignalRequested, ConnectReceived, EvaluationCompleted, ObservationComplete] verdict=Ok(())
+```
+
+The only other passing order swaps `ConnectReceived` and `EvaluationCompleted`. The artifact's `result.json` reports `case: linux-status-readiness`, `status: passed` and `exitCode: 0`. The native stdout log records the actual order.
+
+This fixture does not instantiate the application status owner or run its page. It does not test Core admission, authenticate a caller document, enable production status IPC or perform cleanup.
+
 ## Manual Ubuntu and Windows workflow
 
-The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity, enrollment and Linux policy cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
+The **Document Navigation Probe** workflow is manual. It has no push or pull-request trigger. Each dispatch builds the embedded-assets probe and runs one selected case per job. The trusted-click, continuity, enrollment, Linux policy and status readiness cases run only on Ubuntu 24.04. All other cases run on Ubuntu 24.04 and Windows. It does not start Writer’s IDE or the application-integration campaign.
 
 The workflow file must already exist on the default branch. To run an authorized test from a branch, the updated workflow must be present on that remote branch. With the GitHub CLI, run this from the repository and replace `YOUR_BRANCH` with the remote branch name:
 
