@@ -1,0 +1,593 @@
+{
+	"schema": "writers-ide.bundled-lifecycle-catalog/1",
+	"variants": [
+		{
+			"id": "l01-cancel",
+			"family": "L01",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"cancel-preserves-document",
+				"separate-graceful-barriers"
+			]
+		},
+		{
+			"id": "l01-stale",
+			"family": "L01",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"stale-acceptance-rejected",
+				"separate-graceful-barriers"
+			]
+		},
+		{
+			"id": "l01-window-control",
+			"family": "L01",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": true,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"cancel-preserves-document",
+				"separate-graceful-barriers"
+			]
+		},
+		{
+			"id": "l02-lost-reply",
+			"family": "L02",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"retained-acceptance-status",
+				"one-cleanup-attempt",
+				"duplicate-accept-idempotent-and-late-cancel-refused",
+				"mutation-fence-retained"
+			]
+		},
+		{
+			"id": "l03-fast",
+			"family": "L03",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"hidden-consumer-before-provider",
+				"separate-graceful-barriers",
+				"no-status-before-fast-completion"
+			]
+		},
+		{
+			"id": "l04-hidden",
+			"family": "L04",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"sixty-second-hidden-interval",
+				"passive-timer-progress",
+				"awaited-ipc-progress",
+				"native-five-second-status",
+				"no-workspace-wake-probes"
+			]
+		},
+		{
+			"id": "l04-other-application",
+			"family": "L04",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": true,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"operator-switched-application",
+				"sixty-second-hidden-interval",
+				"passive-timer-progress",
+				"awaited-ipc-progress",
+				"native-five-second-status",
+				"no-workspace-wake-probes"
+			]
+		},
+		{
+			"id": "l05-failure",
+			"family": "L05",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"failure-requests-status-immediately",
+				"independent-status-keep-waiting",
+				"missing-barrier-retains-owner"
+			]
+		},
+		{
+			"id": "l05-pending",
+			"family": "L05",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"native-five-second-status",
+				"independent-status-keep-waiting",
+				"missing-barrier-retains-owner"
+			]
+		},
+		{
+			"id": "l05-stall",
+			"family": "L05",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": true,
+			"implemented": true,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"native-five-second-status",
+				"keep-waiting-during-workspace-stall",
+				"missing-barrier-retains-owner"
+			]
+		},
+		{
+			"id": "l06-front",
+			"family": "L06",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"held-barrier-blocks-next-stage",
+				"separate-graceful-barriers"
+			]
+		},
+		{
+			"id": "l06-native",
+			"family": "L06",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"held-barrier-blocks-next-stage",
+				"separate-graceful-barriers"
+			]
+		},
+		{
+			"id": "l06-destroy",
+			"family": "L06",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"synchronous-close-veto",
+				"visible-decision",
+				"held-barrier-blocks-next-stage",
+				"separate-graceful-barriers"
+			]
+		},
+		{
+			"id": "l06-old-incarnation-replay",
+			"family": "L06",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": ["replay-labelled-as-injection", "old-destroy-cannot-release-current-owner"]
+		},
+		{
+			"id": "l07-creation-refusal",
+			"family": "L07",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"registered-before-create",
+				"actual-native-creation-refusal",
+				"uncertain-ownership-retained",
+				"no-replacement-or-admission"
+			]
+		},
+		{
+			"id": "l07-completion-loss",
+			"family": "L07",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"registered-before-create",
+				"real-hidden-window-built",
+				"creation-delivery-suppressed",
+				"uncertain-ownership-retained",
+				"no-replacement-or-admission"
+			]
+		},
+		{
+			"id": "l07-destroy-during-create",
+			"family": "L07",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"registered-before-create",
+				"exact-destruction-during-create-retained",
+				"no-replacement-or-admission"
+			]
+		},
+		{
+			"id": "l08-reopen-frontend",
+			"family": "L08",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"native-reopen-during-frontend-barrier",
+				"one-pending-reopen",
+				"immediate-status",
+				"no-overlapping-workspace",
+				"replacement-after-all-barriers"
+			]
+		},
+		{
+			"id": "l08-reopen-native",
+			"family": "L08",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"native-reopen-during-native-barrier",
+				"one-pending-reopen",
+				"immediate-status",
+				"no-overlapping-workspace",
+				"replacement-after-all-barriers"
+			]
+		},
+		{
+			"id": "l09-before-create",
+			"family": "L09",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": ["explicit-before-create-barrier", "native-quit-wins", "no-managed-start"]
+		},
+		{
+			"id": "l09-during-create",
+			"family": "L09",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"explicit-during-create-barrier",
+				"native-quit-wins",
+				"created-owner-retained-until-destroyed",
+				"no-managed-start"
+			]
+		},
+		{
+			"id": "l09-before-admit",
+			"family": "L09",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": ["explicit-before-admit-barrier", "native-quit-wins", "no-managed-start"]
+		},
+		{
+			"id": "l09-before-show",
+			"family": "L09",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"explicit-before-show-barrier",
+				"native-quit-wins",
+				"unshown-replacement-not-started"
+			]
+		},
+		{
+			"id": "l09-show-success",
+			"family": "L09",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"quit-during-show-barrier",
+				"actual-show-observed",
+				"fresh-visible-loss-decision",
+				"predecessor-consent-not-reused"
+			]
+		},
+		{
+			"id": "l09-show-uncertain",
+			"family": "L09",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"quit-during-show-barrier",
+				"uncertain-show-retains-owner",
+				"no-second-replacement"
+			]
+		},
+		{
+			"id": "l10-last-window",
+			"family": "L10",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"last-workspace-cleanup-complete",
+				"platform-idle-or-exit",
+				"exact-one-shot-exit-permit"
+			]
+		},
+		{
+			"id": "l10-fixture-quit",
+			"family": "L10",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": true,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"fixture-native-quit-intent",
+				"explicit-quit-exits",
+				"exact-one-shot-exit-permit"
+			]
+		},
+		{
+			"id": "l10-application-quit",
+			"family": "L10",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": true,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"actual-platform-native-quit-route",
+				"explicit-quit-exits",
+				"exact-one-shot-exit-permit"
+			]
+		},
+		{
+			"id": "l10-dock-quit",
+			"family": "L10",
+			"platforms": ["darwin"],
+			"manual": true,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": ["actual-dock-quit", "explicit-quit-exits", "exact-one-shot-exit-permit"]
+		},
+		{
+			"id": "l10-dock-reopen-hidden",
+			"family": "L10",
+			"platforms": ["darwin"],
+			"manual": true,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"actual-dock-reopen-during-cleanup",
+				"one-pending-reopen",
+				"replacement-after-all-barriers"
+			]
+		},
+		{
+			"id": "l10-dock-reopen-idle",
+			"family": "L10",
+			"platforms": ["darwin"],
+			"manual": true,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"process-alive-after-idle",
+				"actual-dock-reopen-from-idle",
+				"one-fresh-workspace"
+			]
+		},
+		{
+			"id": "l11-reload-before-attach",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"only-controlled-initial-document-attaches",
+				"reload-before-attach-preserves-document"
+			]
+		},
+		{
+			"id": "l11-reload-after-attach",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["reload-after-attach-preserves-document", "no-fresh-authority"]
+		},
+		{
+			"id": "l11-same-url-replacement",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["same-url-replacement-preserves-document", "no-fresh-authority"]
+		},
+		{
+			"id": "l11-redirect",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["redirect-preserves-document", "no-fresh-authority"]
+		},
+		{
+			"id": "l11-history-restoration",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["history-restoration-preserves-document", "no-fresh-authority"]
+		},
+		{
+			"id": "l11-iframe",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"frame-navigation-distinguished",
+				"workspace-text-and-instance-survive",
+				"no-frame-authority"
+			]
+		},
+		{
+			"id": "l11-popup",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": ["popup-refused", "workspace-text-and-instance-survive", "no-popup-authority"]
+		},
+		{
+			"id": "l11-same-document",
+			"family": "L11",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": [
+				"fragment-and-history-change",
+				"workspace-text-and-instance-survive",
+				"no-new-lifetime"
+			]
+		},
+		{
+			"id": "l12-unexpected-destroy",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"actual-unexpected-workspace-destruction",
+				"missing-obligations-retained",
+				"normal-replacement-blocked"
+			]
+		},
+		{
+			"id": "l12-force-before-accept",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "graceful",
+			"assertions": ["force-refused-before-loss-acceptance"]
+		},
+		{
+			"id": "l12-force-foreign-caller",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["foreign-force-caller-refused", "missing-obligations-retained"]
+		},
+		{
+			"id": "l12-force-cancel",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"warning-cancelled",
+				"cancelled-force-token-refused",
+				"missing-obligations-retained"
+			]
+		},
+		{
+			"id": "l12-force-expiry",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"thirty-native-second-force-expiry",
+				"expired-force-token-refused",
+				"missing-obligations-retained"
+			]
+		},
+		{
+			"id": "l12-force-stale",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["stale-attempt-force-refused", "missing-obligations-retained"]
+		},
+		{
+			"id": "l12-force-confirm",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": true,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": ["live-warning-confirmed-by-status", "incomplete-termination-not-rollback"]
+		},
+		{
+			"id": "l12-renderer-crash",
+			"family": "L12",
+			"platforms": ["darwin", "win32", "linux"],
+			"manual": false,
+			"implemented": false,
+			"expectedDisposition": "expected-incomplete",
+			"assertions": [
+				"approved-owned-renderer-crash-trigger",
+				"actual-renderer-loss-signal",
+				"missing-obligations-retained",
+				"normal-replacement-blocked"
+			]
+		}
+	]
+}

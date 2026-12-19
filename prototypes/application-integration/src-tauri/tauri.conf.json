@@ -12,7 +12,9 @@
         { "identifier": "manager", "windows": ["manager"], "permissions": ["shell", "manager", "enablement"] },
         { "identifier": "workspaces", "windows": ["workspace-a", "workspace-b"], "permissions": ["shell", "workspace", "enablement"] },
         { "identifier": "probe", "windows": ["probe"], "permissions": ["shell", "enablement"] },
-        { "identifier": "shutdown", "windows": ["shutdown"], "permissions": ["shutdown"] }
+        { "identifier": "shutdown", "windows": ["shutdown"], "permissions": ["shutdown"] },
+        { "identifier": "lifecycle-workspace", "windows": ["lifecycle-workspace-*"], "permissions": ["lifecycle-workspace"] },
+        { "identifier": "lifecycle-status", "windows": ["lifecycle-status-*"], "permissions": ["lifecycle-status"] }
       ]
     }
   },

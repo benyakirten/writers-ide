@@ -3,6 +3,7 @@ import PageLayout from '$lib/editor/state/page-layout.svelte';
 import { PageObserver } from '$lib/editor/state/page-observer.svelte';
 import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 import { workQueue, type WorkHandle } from '$lib/editor/state/work-queue.svelte';
+import { EditorMutationGate, editorMutationGate } from '$lib/editor/state/editor-mutation-gate';
 
 type PaginationJob = {
 	viewId: string;
@@ -19,6 +20,17 @@ export class PaginationQueue {
 	private owners = 0;
 	private handles = new Set<WorkHandle>();
 	private stop?: () => void;
+
+	constructor(private readonly gate: EditorMutationGate = editorMutationGate) {}
+
+	private cancelOwnedWork() {
+		const handles = [...this.handles];
+		this.handles.clear();
+		this.jobs = [];
+		for (const handle of handles) {
+			handle.cancel();
+		}
+	}
 
 	get catchUp() {
 		return this.jobs.find((job) => {
@@ -38,8 +50,11 @@ export class PaginationQueue {
 	}
 
 	start(): () => void {
-		if (this.owners++ === 0) {
+		const firstOwner = this.owners === 0;
+		this.owners++;
+		if (firstOwner) {
 			const stopWork = workQueue.start();
+			const unsubscribe = this.gate.subscribe(() => this.cancelOwnedWork());
 			const dispose = $effect.root(() => {
 				$effect(() => {
 					const requests = Object.values(PageObserver.map).map((data) => ({
@@ -58,23 +73,33 @@ export class PaginationQueue {
 			this.stop = () => {
 				dispose();
 				clearInterval(timer);
-				for (const handle of this.handles) handle.cancel();
-				this.handles.clear();
-				this.jobs = [];
+				unsubscribe();
+				this.cancelOwnedWork();
 				stopWork();
 			};
 		}
 		let stopped = false;
 		return () => {
-			if (stopped) return;
+			if (stopped) {
+				return;
+			}
 			stopped = true;
-			if (--this.owners === 0) this.stop?.();
+			this.owners--;
+			if (this.owners === 0) {
+				this.stop?.();
+				this.stop = undefined;
+			}
 		};
 	}
 
 	private sync(requests: { viewId: string; revision: number; from: number; to: number }[]) {
+		if (this.gate.confirmed) {
+			return;
+		}
 		for (const handle of this.handles) {
-			if (['completed', 'cancelled', 'failed'].includes(handle.status)) this.handles.delete(handle);
+			if (['completed', 'cancelled', 'failed'].includes(handle.status)) {
+				this.handles.delete(handle);
+			}
 		}
 		for (const job of this.jobs) {
 			const request = requests.find((item) => item.viewId === job.viewId);
@@ -82,18 +107,26 @@ export class PaginationQueue {
 				!request ||
 				request.revision !== job.revision ||
 				(request.from >= request.to && job.handle.status === 'paused')
-			)
+			) {
 				job.handle.cancel();
+			}
 		}
 		this.jobs = this.jobs.filter((job) => {
 			const request = requests.find((item) => item.viewId === job.viewId);
 			return request && request.revision === job.revision && request.from < request.to;
 		});
 		for (const request of requests) {
-			if (request.from >= request.to || this.jobs.some((job) => job.viewId === request.viewId))
+			if (request.from >= request.to || this.jobs.some((job) => job.viewId === request.viewId)) {
 				continue;
+			}
 			const editor = Editors.getView(request.viewId);
-			if (!editor) continue;
+			if (!editor) {
+				continue;
+			}
+			const gate = this.gate;
+			if (gate.confirmed) {
+				return;
+			}
 
 			const handle = workQueue.enqueue({
 				key: `pagination:${request.viewId}`,
@@ -102,11 +135,15 @@ export class PaginationQueue {
 				label: `Paginating ${editor.name}`,
 				priority: 'interactive',
 				create: function* ({ signal }) {
-					while (!signal.aborted) {
+					while (!signal.aborted && !gate.confirmed) {
 						const data = PageObserver.map[request.viewId];
-						if (!data || data.revision !== request.revision) return;
+						if (!data || data.revision !== request.revision) {
+							return;
+						}
 						const target = PageObserver.target(data);
-						if (data.paginatedTo >= target) return;
+						if (data.paginatedTo >= target) {
+							return;
+						}
 						if (editor.view.composing) {
 							yield;
 							continue;
@@ -121,10 +158,19 @@ export class PaginationQueue {
 							signal,
 						);
 						try {
-							for (const end of iter) {
-								if (signal.aborted || data.revision !== request.revision) return;
-								data.paginatedTo = end;
-								yield { completed: end, total: PageObserver.target(data) };
+							// Check before next(): resuming the page iterator can dispatch transactions.
+							while (!signal.aborted && !gate.confirmed && data.revision === request.revision) {
+								const step = iter.next();
+								if (
+									step.done ||
+									signal.aborted ||
+									gate.confirmed ||
+									data.revision !== request.revision
+								) {
+									break;
+								}
+								data.paginatedTo = step.value;
+								yield { completed: step.value, total: PageObserver.target(data) };
 							}
 						} finally {
 							iter.return(from);
@@ -133,6 +179,10 @@ export class PaginationQueue {
 				},
 			});
 
+			if (gate.confirmed) {
+				handle.cancel();
+				return;
+			}
 			this.handles.add(handle);
 			this.jobs = [
 				...this.jobs,

@@ -11,6 +11,8 @@ import {
 	wordProcessingApi,
 	type WordProcessingSources,
 } from '@writers-ide/word-processing';
+import { createFencedWordProcessingService } from '../../../../packages-js/word-processing/src/service.svelte';
+import { editorMutationGate } from '../state/editor-mutation-gate';
 import Editors from './prose-mirror-editor.svelte';
 import { PageObserver } from '../state/page-observer.svelte';
 import { normalizePageIndexes } from './view/page-indexes';
@@ -40,13 +42,47 @@ export const defaultWordProcessingSources: WordProcessingSources = {
 function activateWordProcessing(
 	context: SvelteFrontendContext | SveltePluginContext,
 	sources: WordProcessingSources,
+	ownCleanup?: (cleanup: Promise<void>) => void,
 ): void {
-	const service = createWordProcessingService({
+	const editorSources: WordProcessingSources = {
 		...sources,
 		prepareTransaction: (transaction) =>
 			normalizePageIndexes(sources.prepareTransaction?.(transaction) ?? transaction),
-	});
-	context.own(() => service.dispose());
+	};
+	const fenced =
+		sources === defaultWordProcessingSources
+			? createFencedWordProcessingService(editorSources, editorMutationGate)
+			: null;
+	const service = fenced?.service ?? createWordProcessingService(editorSources);
+	function dispose(): void {
+		if (!fenced || !ownCleanup) {
+			service.dispose();
+			return;
+		}
+		let disposalFailed = false;
+		let disposalFailure: unknown;
+		try {
+			service.dispose();
+		} catch (error) {
+			disposalFailed = true;
+			disposalFailure = error;
+		}
+		async function finishCleanup(): Promise<void> {
+			try {
+				await fenced!.whenCleanupSettled();
+			} catch (error) {
+				if (disposalFailed) {
+					throw new AggregateError([disposalFailure, error], 'Word-processing cleanup failed');
+				}
+				throw error;
+			}
+			if (disposalFailed) {
+				throw disposalFailure;
+			}
+		}
+		ownCleanup(finishCleanup());
+	}
+	context.own(dispose);
 	context.apis.provide(wordProcessingApi, (connection) =>
 		createWordProcessingConnection(service, connection),
 	);
@@ -54,8 +90,9 @@ function activateWordProcessing(
 
 export function createWordProcessingFrontendEntry(
 	sources: WordProcessingSources = defaultWordProcessingSources,
+	ownCleanup?: (cleanup: Promise<void>) => void,
 ): SvelteFrontendEntry {
-	return { activate: (context) => activateWordProcessing(context, sources) };
+	return { activate: (context) => activateWordProcessing(context, sources, ownCleanup) };
 }
 
 /** Owns API resources, not the existing editor views, schema, history or pagination. */

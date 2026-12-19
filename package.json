@@ -11,6 +11,7 @@
 		"dev": "vite dev",
 		"dev:tauri": "tauri dev",
 		"build": "vite build",
+		"build:close-safety": "vite build --mode session-close-safety && node tooling/session-close-safety/stamp.mjs",
 		"preview": "vite preview",
 		"build:locales": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide --strategy preferredLanguage baseLocale --output-structure message-modules",
 		"check": "pnpm build:locales && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

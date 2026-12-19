@@ -387,3 +387,6 @@ mod tests;
 
 #[cfg(test)]
 mod command_settings_tests;
+
+#[cfg(test)]
+mod bundled_backup_tests;

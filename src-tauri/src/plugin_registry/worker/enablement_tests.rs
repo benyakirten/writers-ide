@@ -14,6 +14,9 @@ use std::{
 #[path = "fault_tests.rs"]
 mod fault_adapter_tests;
 
+#[path = "bundled_tests.rs"]
+mod bundled_tests;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn limits() -> RegistryLimits {

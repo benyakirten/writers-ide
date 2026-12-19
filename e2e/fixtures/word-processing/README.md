@@ -21,9 +21,23 @@ pnpm test:word-processing --project=webkit e2e/word-processing-renderers.test.ts
 
 [`playwright.word-processing.config.ts`](../../../playwright.word-processing.config.ts) builds this fixture with Vite, then serves the production build on port 4177. It selects Chromium and WebKit. The main app e2e suite excludes these tests. Test references here describe coverage, not a recorded pass result. See the [plugin changelog](../../../docs/plugins/change-log.md) for verified outcomes.
 
+## Workspace discard fence
+
+Open `/?case=discard-fence` on the dedicated fixture server to mount [`DiscardFence.svelte`](DiscardFence.svelte) instead of the ordinary examples. It initializes the shortcut service and uses production `MainView`, two mounted editor buffers, the real bundled session, guarded editor views and pagination. Its controls prepare/cancel session admission, confirm the private workspace fence, remove presentation metadata and shut down the session. These are test controls, not the normal route's Close dialog or native consent.
+
+Run the focused suite from the repository root:
+
+```sh
+pnpm test:word-processing e2e/word-processing-discard-fence.test.ts
+```
+
+[`word-processing-discard-fence.test.ts`](../../word-processing-discard-fence.test.ts) defines four cases per engine. They cover live preconfirmation typing/formatting and Cancel, both-view capture with the same promise, queued-root rejection before handlers/appends, pagination-job removal, synthetic composition ordering, pinned mounts after metadata removal and state/history preservation during actual session cleanup. The fixture uses the app's explicit `Meta+B` binding on every platform. Synthetic composition events are not OS IME qualification or a supported input-settlement acknowledgement.
+
+Immediately when `session.shutdown()` fulfills, the fixture compares each view's plugin list with the exact baseline plugin identities. It records `cleanupAtShutdown` before `tick()` or later inspection. The browser test requires this value to be true, so eventual removal alone cannot satisfy the assertion. The application adapter now forwards the real private `whenCleanupSettled()` result to session-owned cleanup. Separate real-manager integration tests in [`word-processing-fence.svelte.test.ts`](../../../src/lib/testing/word-processing-fence.svelte.test.ts) prove that a held gate delays `BundledApplicationSession.shutdown()` until physical behavior/renderer removal. They also verify model/history/mount preservation and an actual `updateState` failure that prevents lease replacement. The held-gate tests complement the browser assertion at shutdown completion. Native wiring and normal-route confirmation invocation remain absent. See the [implemented contract](../../../docs/plugins/enablement-bundled-durable-review.md#approved-and-implemented-exact-fence-contract) and [cumulative validation record](../../../docs/plugins/change-log.md#durable-bundled-plugin-planning).
+
 ## Choose a scenario
 
-[`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.
+Without `?case=discard-fence`, [`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.
 
 Additional scenarios are opt-in:
 

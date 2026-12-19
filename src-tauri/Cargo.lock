@@ -4912,6 +4912,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "getrandom 0.4.3",
+ "gtk",
  "libc",
  "rusqlite",
  "semver",
@@ -4924,6 +4925,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
+ "webkit2gtk",
  "windows-sys 0.61.2",
 ]
 

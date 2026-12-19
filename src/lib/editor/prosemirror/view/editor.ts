@@ -16,6 +16,8 @@ import { schema } from './schema';
 import Editors from '../prose-mirror-editor.svelte';
 import { normalizePageIndexes } from './page-indexes';
 import { backspaceKeymap } from './backspace';
+import { GuardedEditorView } from './guarded-editor-view';
+import { editorMutationGate } from '../../state/editor-mutation-gate';
 
 function createProseMirrorState(id: string, initialState: ProseMirrorNode) {
 	const plugins = ProseMirrorPlugins.pluginRegistryFunctions.map((fn) => fn(id));
@@ -43,24 +45,33 @@ export function createView(
 	el: HTMLElement,
 	viewport: HTMLElement = el,
 ): () => void {
+	if (editorMutationGate.confirmed) {
+		throw new Error('Editor view creation rejected after discard confirmation');
+	}
 	let state = createProseMirrorState(id, initialState);
 	const indexed = normalizePageIndexes(state.tr);
-	if (indexed.docChanged) state = state.apply(indexed);
-	const view = new EditorView(el, {
-		state,
-		dispatchTransaction: (transaction) => handleTransaction(id, view, transaction),
-	});
+	if (indexed.docChanged) {
+		state = state.apply(indexed);
+	}
+	const view = new GuardedEditorView(el, { state }, editorMutationGate, (view, transaction) =>
+		handleTransaction(id, view, transaction),
+	);
 
-	const obsId = crypto.randomUUID();
-	const deregister = Editors.register(id, fileName, view, obsId, viewport);
-	return () => deregister();
+	try {
+		const obsId = crypto.randomUUID();
+		const deregister = Editors.register(id, fileName, view, obsId, viewport);
+		return () => deregister();
+	} catch (error) {
+		view.destroy();
+		throw error;
+	}
 }
 
 export const TransactionHandlerRegistry = new Registry<
 	(view: EditorView, tr: Transaction) => Transaction
 >();
 
-function handleTransaction(id: string, view: EditorView, transaction: Transaction) {
+function handleTransaction(id: string, view: GuardedEditorView, transaction: Transaction) {
 	for (const handler of TransactionHandlerRegistry.values()) {
 		transaction = handler(view, transaction);
 	}
@@ -80,5 +91,5 @@ function handleTransaction(id: string, view: EditorView, transaction: Transactio
 			event: { type: ProseMirrorEventBusEventType.PreUpdate, view, tr: accepted },
 		});
 	}
-	view.updateState(applied.state);
+	return applied.state;
 }

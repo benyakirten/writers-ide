@@ -1,0 +1,51 @@
+{
+	"catalogId": "writers-ide.bundled/1",
+	"supportedProfiles": ["bundled"],
+	"packages": [
+		{ "packageId": "@writers-ide/word-processing", "version": "0.1.0" },
+		{ "packageId": "@writers-ide/basic-menu", "version": "0.1.0" }
+	],
+	"components": [
+		{
+			"packageId": "@writers-ide/word-processing",
+			"componentId": "editor",
+			"scope": "application",
+			"entry": "bundled-word-processing",
+			"styles": [],
+			"runtimeProfile": "bundled",
+			"defaultEnabled": true,
+			"capabilities": [],
+			"permissions": [],
+			"provides": [{ "id": "writers-ide.word-processing", "major": 1 }],
+			"commands": [],
+			"dependencies": []
+		},
+		{
+			"packageId": "@writers-ide/basic-menu",
+			"componentId": "toolbar",
+			"scope": "application",
+			"entry": "bundled-basic-menu",
+			"styles": [],
+			"runtimeProfile": "bundled",
+			"defaultEnabled": true,
+			"capabilities": ["contributions.toolbar"],
+			"permissions": [],
+			"provides": [],
+			"commands": [],
+			"dependencies": [
+				{
+					"alias": "editor",
+					"provider": {
+						"packageId": "@writers-ide/word-processing",
+						"componentId": "editor"
+					},
+					"version": ">=0.1.0 <1.0.0",
+					"optional": false,
+					"binding": "instance",
+					"apis": [{ "id": "writers-ide.word-processing", "major": 1 }],
+					"commands": []
+				}
+			]
+		}
+	]
+}

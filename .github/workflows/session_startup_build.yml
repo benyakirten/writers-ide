@@ -2,6 +2,74 @@ name: Linux Session Startup Build
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_startup:
+        description: Verify opt-in startup under Xvfb and D-Bus before the ordinary build
+        type: boolean
+        default: false
+      verify_reload_refusal:
+        description: Verify same-URL reload refusal after the opt-in editor mounts
+        type: boolean
+        default: false
+
+      verify_revoked_binding_refusal:
+        description: Verify reload denial and explicit attach and read refusals for the revoked binding
+        type: boolean
+        default: false
+      verify_close_cancel:
+        description: Verify native X11 Close and Cancel in the packaged opt-in editor
+        type: boolean
+        default: false
+
+      verify_discard:
+        description: Verify native X11 Close and pre-acceptance Discard in the packaged opt-in editor
+        type: boolean
+        default: false
+
+      verify_accepted_close:
+        description: Verify accepted X11 close, native hiding and the host cleanup barrier without draining
+        type: boolean
+        default: false
+
+      verify_native_exit:
+        description: Verify accepted Close, native drain, workspace destruction and normal Linux exit
+        type: boolean
+        default: false
+
+      verify_slow_status:
+        description: Verify slow cleanup status, native Close, two window destructions and normal Linux exit
+        type: boolean
+        default: false
+
+      verify_failed_status:
+        description: Verify injected host cleanup failure, native status Close and expected incomplete termination
+        type: boolean
+        default: false
+
+      verify_status_show_failure:
+        description: Verify injected status show failure, visible fenced workspace fallback and expected incomplete termination
+        type: boolean
+        default: false
+
+      verify_status_creation_failure:
+        description: Verify injected status creation failure before registration, fenced workspace fallback and expected incomplete termination
+        type: boolean
+        default: false
+
+      verify_status_uncertain_creation:
+        description: Verify uncertain status creation before connect, retained hidden status and expected incomplete termination
+        type: boolean
+        default: false
+
+      verify_status_uncertain_retirement:
+        description: Verify exact uncertain status retirement before normal native exit
+        type: boolean
+        default: false
+
+      verify_status_constructor_error:
+        description: Verify injected status constructor error with unresolved retirement and expected incomplete termination
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,18 +110,136 @@ jobs:
           apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: Install isolated desktop dependencies
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure || inputs.verify_status_creation_failure || inputs.verify_status_uncertain_creation || inputs.verify_status_uncertain_retirement || inputs.verify_status_constructor_error
+        shell: bash
+        run: |
+          sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" \
+            -o 'Dir::Etc::sourceparts=-' install -y xvfb xauth dbus-daemon
+      - name: Install X11 Close verifier dependency
+        if: inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure || inputs.verify_status_creation_failure || inputs.verify_status_uncertain_creation || inputs.verify_status_uncertain_retirement || inputs.verify_status_constructor_error
+        run: |
+          sudo apt-get -o "Dir::Etc::sourcelist=$RUNNER_TEMP/session-startup-ubuntu.sources" -o 'Dir::Etc::sourceparts=-' install -y python3-xlib
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
       - name: Fetch native dependencies
         run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Build Linux opt-in executable with embedded frontend
+        id: opt-in-build
         shell: bash
         run: |
           pnpm tauri build --config src-tauri/tauri.close-safety.conf.json --no-bundle --ci -- --locked
           test -s build-close-safety/index.html
           cmp tooling/session-close-safety/startup-bootstrap.html build-close-safety/startup-bootstrap.html
           readelf -h src-tauri/target/release/writers-ide
+      - name: Test startup evidence verifier
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure || inputs.verify_status_creation_failure || inputs.verify_status_uncertain_creation || inputs.verify_status_uncertain_retirement || inputs.verify_status_constructor_error
+        run: |
+          python3 -B -m unittest discover -s tooling/session-close-safety -v
+          node --test tooling/session-close-safety/*.test.mjs
+      - name: Verify selected packaged opt-in cases
+        if: inputs.verify_startup || inputs.verify_reload_refusal || inputs.verify_revoked_binding_refusal || inputs.verify_close_cancel || inputs.verify_discard || inputs.verify_accepted_close || inputs.verify_native_exit || inputs.verify_slow_status || inputs.verify_failed_status || inputs.verify_status_show_failure || inputs.verify_status_creation_failure || inputs.verify_status_uncertain_creation || inputs.verify_status_uncertain_retirement || inputs.verify_status_constructor_error
+        id: verify-startup
+        shell: bash
+        env:
+          VERIFY_STATUS_SHOW_FAILURE: ${{ inputs.verify_status_show_failure }}
+          VERIFY_STATUS_CONSTRUCTOR_ERROR: ${{ inputs.verify_status_constructor_error }}
+          VERIFY_STATUS_UNCERTAIN_RETIREMENT: ${{ inputs.verify_status_uncertain_retirement }}
+          VERIFY_STATUS_UNCERTAIN_CREATION: ${{ inputs.verify_status_uncertain_creation }}
+          VERIFY_STATUS_CREATION_FAILURE: ${{ inputs.verify_status_creation_failure }}
+          VERIFY_FAILED_STATUS: ${{ inputs.verify_failed_status }}
+          VERIFY_SLOW_STATUS: ${{ inputs.verify_slow_status }}
+          VERIFY_NATIVE_EXIT: ${{ inputs.verify_native_exit }}
+          VERIFY_ACCEPTED_CLOSE: ${{ inputs.verify_accepted_close }}
+          VERIFY_DISCARD: ${{ inputs.verify_discard }}
+          VERIFY_CLOSE_CANCEL: ${{ inputs.verify_close_cancel }}
+          VERIFY_STARTUP: ${{ inputs.verify_startup }}
+          VERIFY_RELOAD_REFUSAL: ${{ inputs.verify_reload_refusal }}
+          VERIFY_REVOKED_BINDING_REFUSAL: ${{ inputs.verify_revoked_binding_refusal }}
+        run: |
+          umask 077
+          evidence_root="$RUNNER_TEMP/session-startup-evidence"
+          mkdir "$evidence_root"
+          verify_case() (
+            artifacts="$1"
+            shift
+            mkdir -p "$artifacts" || exit 1
+            sha256sum src-tauri/target/release/writers-ide > "$artifacts/executable.sha256" || exit 1
+            scratch=$(mktemp -d "$RUNNER_TEMP/session-startup.XXXXXXXX") || exit 1
+            mkdir "$scratch"/{home,config,data,cache,state,runtime,tmp} || exit 1
+            status=0
+            python=python3
+            if [[ "${1:-}" == --close-cancel || "${1:-}" == --discard || "${1:-}" == --native-exit || "${1:-}" == --slow-status || "${1:-}" == --failed-status || "${1:-}" == --status-show-failure || "${1:-}" == --status-creation-failure || "${1:-}" == --status-uncertain-creation || "${1:-}" == --status-uncertain-retirement || "${1:-}" == --status-constructor-error ]]; then python=/usr/bin/python3; fi
+            env -i PATH="$PATH" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" \
+              XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache" \
+              XDG_STATE_HOME="$scratch/state" XDG_RUNTIME_DIR="$scratch/runtime" \
+              TMPDIR="$scratch/tmp" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+              timeout --kill-after=5s 45s xvfb-run -a -e "$artifacts/xvfb.log" dbus-run-session -- \
+              "$python" -B tooling/session-close-safety/verify_startup.py \
+              src-tauri/target/release/writers-ide "$scratch" "$artifacts" "$@" \
+              > "$artifacts/session.log" 2>&1 || status=$?
+            if [[ ! -s "$artifacts/outcome.json" ]]; then
+              printf '{"passed":false,"sessionExitCode":%d,"error":"No verifier outcome"}\n' \
+                "$status" > "$artifacts/outcome.json" || exit 1
+              if [[ "$status" == 0 ]]; then status=1; fi
+            fi
+            printf '%d\n' "$status" > "$artifacts/session-exit-code.txt" || exit 1
+            cat "$artifacts/outcome.json" || exit 1
+            exit "$status"
+          )
+          status=0
+          if [[ "$VERIFY_STARTUP" == true ]]; then
+            verify_case "$evidence_root" || status=$?
+          fi
+          if [[ "$VERIFY_RELOAD_REFUSAL" == true ]]; then
+            verify_case "$evidence_root/reload-refusal" --reload-refusal || status=$?
+          fi
+          if [[ "$VERIFY_REVOKED_BINDING_REFUSAL" == true ]]; then
+            verify_case "$evidence_root/revoked-binding-refusal" --revoked-binding-refusal || status=$?
+          fi
+          if [[ "$VERIFY_CLOSE_CANCEL" == true ]]; then
+            verify_case "$evidence_root/close-cancel" --close-cancel || status=$?
+          fi
+          if [[ "$VERIFY_DISCARD" == true ]]; then
+            verify_case "$evidence_root/discard" --discard || status=$?
+          fi
+          if [[ "$VERIFY_ACCEPTED_CLOSE" == true ]]; then
+            verify_case "$evidence_root/accepted-close" --accepted-close || status=$?
+          fi
+          if [[ "$VERIFY_NATIVE_EXIT" == true ]]; then
+            verify_case "$evidence_root/native-exit" --native-exit || status=$?
+          fi
+          if [[ "$VERIFY_SLOW_STATUS" == true ]]; then
+            verify_case "$evidence_root/slow-status" --slow-status || status=$?
+          fi
+          if [[ "$VERIFY_FAILED_STATUS" == true ]]; then
+            verify_case "$evidence_root/failed-status" --failed-status || status=$?
+          fi
+          if [[ "$VERIFY_STATUS_SHOW_FAILURE" == true ]]; then
+            verify_case "$evidence_root/status-show-failure" --status-show-failure || status=$?
+          fi
+          if [[ "$VERIFY_STATUS_CREATION_FAILURE" == true ]]; then
+            verify_case "$evidence_root/status-creation-failure" --status-creation-failure || status=$?
+          fi
+          if [[ "$VERIFY_STATUS_UNCERTAIN_CREATION" == true ]]; then
+            verify_case "$evidence_root/status-uncertain-creation" --status-uncertain-creation || status=$?
+          fi
+          if [[ "$VERIFY_STATUS_UNCERTAIN_RETIREMENT" == true ]]; then
+            verify_case "$evidence_root/status-uncertain-retirement" --status-uncertain-retirement || status=$?
+          fi
+          if [[ "$VERIFY_STATUS_CONSTRUCTOR_ERROR" == true ]]; then
+            verify_case "$evidence_root/status-constructor-error" --status-constructor-error || status=$?
+          fi
+          exit "$status"
+      - name: Retain startup verification evidence
+        if: ${{ !cancelled() && (steps.verify-startup.outcome == 'success' || steps.verify-startup.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-session-startup-evidence
+          path: ${{ runner.temp }}/session-startup-evidence
+          if-no-files-found: error
       - name: Build ordinary Linux executable with embedded frontend
+        if: ${{ !cancelled() && steps.opt-in-build.outcome == 'success' }}
         shell: bash
         run: |
           rm src-tauri/target/release/writers-ide

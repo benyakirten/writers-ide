@@ -103,7 +103,7 @@ pub(super) fn advance_revision(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
-fn policy(c: &Connection) -> Result<BlockedActivationPolicy> {
+pub(super) fn policy(c: &Connection) -> Result<BlockedActivationPolicy> {
     c.query_row(
         "SELECT blocked_activation_policy FROM host_settings WHERE singleton=1",
         [],
@@ -196,6 +196,7 @@ impl Store {
 }
 
 fn validate_edit(c: &Connection, edit: &EnablementEdit, limits: &RegistryLimits) -> Result<()> {
+    bundled::reject_reserved_package(c, edit.package)?;
     let scope = c.query_row("SELECT ac.activation_scope FROM package_installation_state s JOIN accepted_artifacts a ON a.id=s.selected_artifact_id AND a.package_id=s.package_id JOIN artifact_components ac ON ac.artifact_id=a.id JOIN components component ON component.id=ac.component_id AND component.package_id=a.package_id WHERE s.package_id=?1 AND a.id=?2 AND component.id=?3", params![edit.package.0, edit.target.0.as_slice(), edit.component.0], |row| {
         Ok(bounded_text(row, 0, limits.max_text_bytes).and_then(parse_scope))
     }).optional()?.ok_or_else(|| RegistryError::Conflict("enablement target is not an exact selected declaration".into()))??;

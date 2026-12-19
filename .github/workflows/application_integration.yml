@@ -70,7 +70,7 @@ jobs:
       - name: Build native enablement planner probe
         run: cargo build --offline --locked --manifest-path prototypes/application-integration/src-tauri/Cargo.toml --bin enablement_planner_probe
       - name: Enablement runner evidence and cross-language planner parity tests
-        run: node --test prototypes/application-integration/enablement-runner.test.mjs prototypes/application-integration/enablement-parity.test.mjs
+        run: node --test prototypes/application-integration/enablement-runner.test.mjs prototypes/application-integration/enablement-parity.test.mjs prototypes/application-integration/bundled-planner-parity.test.mjs
       - name: Diagnose Windows fixture test loader failure
         timeout-minutes: 3
         if: failure() && runner.os == 'Windows' && steps.fixture-tests.outcome == 'failure'

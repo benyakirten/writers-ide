@@ -1,4 +1,14 @@
 [[permission]]
+identifier = "lifecycle-workspace"
+description = "Only bounded application reports from the actual disposable lifecycle workspace."
+commands.allow = ["lifecycle_workspace"]
+
+[[permission]]
+identifier = "lifecycle-status"
+description = "Only bounded status interaction from the independent lifecycle status document."
+commands.allow = ["lifecycle_status"]
+
+[[permission]]
 identifier = "shutdown"
 description = "Only progress and confirmed force termination for the native shutdown document."
 commands.allow = ["shutdown_connect", "shutdown_prepare_force_quit", "shutdown_cancel_force_quit", "shutdown_confirm_force_quit"]

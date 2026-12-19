@@ -2,19 +2,42 @@ name: Document Navigation Probe
 
 on:
   workflow_dispatch:
+    inputs:
+      case:
+        description: Document navigation case to run
+        type: choice
+        required: true
+        default: same-url-reload
+        options:
+          - same-url-reload
+          - same-url-replace
+          - initial-redirect
+          - child-frame
+          - child-frame-csp
+          - popup-denial
+          - popup-denial-click
+          - continuity-original
+          - continuity-replacement
+          - enrollment-startup
+          - enrollment-early
+          - enrollment-duplicate
+          - enrollment-replacement
+          - linux-policy-installation
+          - linux-policy-installation-denial
+          - linux-status-readiness
 
 permissions:
   contents: read
 
 jobs:
   same-url-reload:
-    name: Same-URL reload on ${{ matrix.os }}
+    name: ${{ inputs.case }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: ${{ fromJSON((inputs.case == 'popup-denial-click' || startsWith(inputs.case, 'continuity-') || startsWith(inputs.case, 'enrollment-') || inputs.case == 'linux-policy-installation' || inputs.case == 'linux-policy-installation-denial' || inputs.case == 'linux-status-readiness') && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,11 +48,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Ubuntu Tauri and X11 session dependencies
         if: runner.os == 'Linux'
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev xvfb xauth x11-utils dbus-x11 fonts-dejavu-core libgl1-mesa-dri libegl-mesa0
+          # The probe needs only Ubuntu packages. Do not query runner vendor feeds.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$ubuntu_sources" ]]; then
+            echo "::error::Expected Ubuntu APT sources at $ubuntu_sources"
+            exit 1
+          fi
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev xvfb xauth x11-utils dbus-x11 fonts-dejavu-core libgl1-mesa-dri libegl-mesa0
+      - name: Install trusted-click stimulus
+        if: runner.os == 'Linux' && inputs.case == 'popup-denial-click'
+        shell: bash
+        run: sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y xdotool
       - name: Check probe and runner JavaScript without a desktop
-        run: node --test prototypes/document-navigation/frontend.test.mjs prototypes/document-navigation/run.test.mjs
+        run: node --test prototypes/document-navigation/frontend.test.mjs prototypes/document-navigation/run.test.mjs prototypes/document-navigation/continuity.test.mjs prototypes/document-navigation/enrollment.test.mjs prototypes/document-navigation/status.test.mjs
       # The probe enables tauri/custom-protocol in Cargo.toml. No frontend build or bundling.
       - name: Build the embedded-assets probe
         shell: bash
@@ -42,10 +77,11 @@ jobs:
           printf '%s\n' "$status" > "$reports/build.exit-code.log"
           cat "$reports/build.stdout.log" "$reports/build.stderr.log"
           exit "$status"
-      - name: Run only same-url-reload and retain invocation logs
+      - name: Run the selected case and retain invocation logs
         timeout-minutes: 3
         shell: bash
         env:
+          PROBE_CASE: ${{ inputs.case }}
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
@@ -55,9 +91,9 @@ jobs:
           mkdir -p "$reports"
           status=0
           if [[ "$RUNNER_OS" == Linux ]]; then
-            timeout --kill-after=5s 75s xvfb-run -a -e "$reports/xvfb.log" dbus-run-session -- node "$probe/run.mjs" "$reports" "$executable" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
+            timeout --kill-after=5s 75s xvfb-run -a -e "$reports/xvfb.log" dbus-run-session -- env NAVIGATION_PROBE_OWNED_XVFB=1 node "$probe/run.mjs" "$reports" "$executable" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
           else
-            node "$probe/run.mjs" "$reports" "$executable.exe" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
+            node "$probe/run.mjs" "$reports" "$executable.exe" "$PROBE_CASE" > "$reports/invocation.stdout.log" 2> "$reports/invocation.stderr.log" || status=$?
           fi
           printf '%s\n' "$status" > "$reports/invocation.exit-code.log"
           cat "$reports/invocation.stdout.log" "$reports/invocation.stderr.log"
@@ -70,7 +106,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: document-navigation-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: document-navigation-${{ inputs.case }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: prototypes/document-navigation/src-tauri/target/navigation-evidence/
           retention-days: 7
           if-no-files-found: warn

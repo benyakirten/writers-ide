@@ -1,5 +1,7 @@
 //! Internal persistent plugin records. No Tauri commands, installation or native authority.
 mod bootstrap;
+mod bundled_catalog;
+mod bundled_model;
 pub(crate) mod command_resource_settings;
 mod enablement_model;
 mod error;
@@ -29,6 +31,7 @@ pub(crate) use worker::{EnablementWriteKind, RegistryWorkerFault, RegistryWorker
 #[allow(unused_imports)]
 pub(crate) use self::{
     bootstrap::{BootstrapFailure, SelectedRegistry, SelectedRegistryOpening},
+    bundled_model::*,
     error::{OutcomeUncertainty, RegistryError, Result},
     location::{LocationAcquireError, LocationLease},
     model::*,

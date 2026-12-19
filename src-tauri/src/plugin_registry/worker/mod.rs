@@ -11,6 +11,7 @@ use std::{
 use tokio::sync::{oneshot, watch};
 
 use super::{
+    bundled_model::*,
     error::{RegistryError, Result},
     model::*,
     preparation::*,
@@ -790,6 +791,32 @@ impl RegistryHandle {
         self.submit(false, move |s| {
             s.set_command_resource_settings(expected_revision, settings)
         })
+        .await
+    }
+    pub(crate) async fn ensure_bundled_configuration(&self) -> Result<BundledConfigurationResult> {
+        self.submit(false, Store::ensure_bundled_configuration)
+            .await
+    }
+    pub(crate) async fn read_bundled_choices(&self) -> Result<Option<BundledChoicesSnapshot>> {
+        self.submit(true, Store::read_bundled_choices).await
+    }
+    pub(crate) async fn read_bundled_management(&self) -> Result<Option<BundledManagementRead>> {
+        self.submit(true, Store::read_bundled_management).await
+    }
+    pub(crate) async fn apply_bundled_choice_batch(
+        &self,
+        stamp: EnablementStamp,
+        edits: Vec<BundledChoiceEdit>,
+    ) -> Result<BundledChoiceBatchResult> {
+        validate_bundled_choice_batch(&edits)?;
+        #[cfg(any(test, feature = "registry-worker-faults"))]
+        let target = Some((EnablementWriteKind::BundledBatch, stamp.clone()));
+        self.submit_targeted(
+            false,
+            move |store| store.apply_bundled_choice_batch(stamp, edits),
+            #[cfg(any(test, feature = "registry-worker-faults"))]
+            target,
+        )
         .await
     }
     pub(crate) async fn read_enablement(&self) -> Result<EnablementSnapshot> {

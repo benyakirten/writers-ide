@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
+import * as wordProcessing from '../../../packages-js/word-processing/src/service.svelte';
 import { BarItemRegistry } from '../editor/state/bar-item-registry.svelte';
 import { TabStateRegistry } from '../editor/state/tab-state-registry.svelte';
 import { workQueue } from '../editor/state/work-queue.svelte';
@@ -9,6 +10,7 @@ import {
 	createBundledSessionOwner,
 } from './bundled-application-session';
 import type { BundledManagementSnapshot } from './bundled-management';
+import { EnablementCoreCoordinator } from './enablement-core';
 import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
@@ -20,6 +22,48 @@ type SessionOptions = NonNullable<ConstructorParameters<typeof BundledApplicatio
 type AssemblyOptions = Parameters<NonNullable<SessionOptions['createAssembly']>>[0];
 type FixtureOptions = { failRegistration?: boolean; failDispose?: boolean };
 const cleanups: (() => Promise<void>)[] = [];
+const cleanupGates: (() => void)[] = [];
+
+function deferredPhysicalCleanup() {
+	let resolve!: () => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<void>((finish, fail) => {
+		resolve = finish;
+		reject = fail;
+	});
+	// Keep intentional failures observed even on a runtime that discards the private handle.
+	void promise.catch(() => {});
+	cleanupGates.push(resolve);
+	return { promise, resolve, reject };
+}
+
+function controlPhysicalCleanup() {
+	const create = wordProcessing.createFencedWordProcessingService;
+	const handles: {
+		gate: ReturnType<typeof deferredPhysicalCleanup>;
+		dispose: ReturnType<typeof vi.spyOn>;
+		disposeService: () => void;
+		whenCleanupSettled: ReturnType<typeof vi.fn<() => Promise<void>>>;
+	}[] = [];
+	vi.spyOn(wordProcessing, 'createFencedWordProcessingService').mockImplementation(
+		(sources, fence) => {
+			const handle = create(sources, fence);
+			const gate = deferredPhysicalCleanup();
+			const disposeService = handle.service.dispose.bind(handle.service);
+			const dispose = vi.spyOn(handle.service, 'dispose');
+			const whenCleanupSettled = vi.fn(() => gate.promise);
+			handles.push({ gate, dispose, disposeService, whenCleanupSettled });
+			return { ...handle, whenCleanupSettled };
+		},
+	);
+	return handles;
+}
+
+function observeSettlement(promise: Promise<unknown>) {
+	const settled = vi.fn();
+	void promise.then(settled, settled);
+	return settled;
+}
 
 async function settle(): Promise<void> {
 	for (let index = 0; index < 12; index++) {
@@ -71,6 +115,9 @@ function choice(snapshot: BundledManagementSnapshot, packageId: string) {
 }
 
 afterEach(async () => {
+	for (const resolve of cleanupGates.splice(0)) {
+		resolve();
+	}
 	for (const cleanup of cleanups.splice(0).reverse()) {
 		await cleanup();
 	}
@@ -127,9 +174,135 @@ describe('bundled application session', () => {
 			'admit',
 			'setPolicy',
 			'shutdown',
+			'prepareClose',
+			'resume',
 		]) {
 			expect(f.management).not.toHaveProperty(name);
 		}
+	});
+
+	it('prepares the real bundled host without disposing features or releasing session ownership', async () => {
+		const f = fixture();
+		const create = vi.fn(() => f.session);
+		const acquire = createBundledSessionOwner(create);
+		const lease = await acquire();
+		await settle();
+		const before = f.management.snapshot();
+		const presentations = f.bars.items[placement];
+		const review = f.management.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		const preparation = f.session.prepareClose();
+		expect(Object.isFrozen(preparation)).toBe(true);
+		expect(f.session.prepareClose()).toBe(preparation);
+		expect(() => f.management.review({ kind: 'recheck' })).toThrow();
+		expect(() => f.management.confirm(review, { consent: true })).toThrow();
+		await preparation.settled;
+		await settle();
+		expect(f.session.prepareClose()).toBe(preparation);
+		expect(f.management.snapshot()).toMatchObject({
+			closed: false,
+			unavailable: false,
+			pending: false,
+		});
+		expect(f.management.snapshot().planning.instances).toEqual(before.planning.instances);
+		expect(f.management.snapshot().planning.applications).toEqual(before.planning.applications);
+		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
+		expect(f.bars.items[placement]).toBe(presentations);
+		expect(f.dispose).not.toHaveBeenCalled();
+		await expect(acquire()).rejects.toThrow('already owns');
+		preparation.resume();
+		expect(() => f.management.confirm(review, { consent: true })).toThrow();
+		const fresh = f.management.review({
+			kind: 'application-choice',
+			component: consumer,
+			choice: 'disabled',
+		});
+		expect((await f.management.confirm(fresh, { consent: true })).write).toBe('saved-to-memory');
+		expect(choice(f.management.snapshot(), consumer.packageId)).toBe('disabled');
+		expect(f.bars.items[placement]).toBeUndefined();
+		expect(f.createAssembly).toHaveBeenCalledOnce();
+		expect(create).toHaveBeenCalledOnce();
+		expect(f.dispose).not.toHaveBeenCalled();
+		await lease.release();
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('holds actual bundled startup until preparation resumes without replacing the assembly', async () => {
+		const f = fixture();
+		const preparation = f.session.prepareClose();
+		await preparation.settled;
+		await settle();
+		expect(f.assembly.host.list().every((row) => row.status !== 'active')).toBe(true);
+		expect(Object.keys(f.bars.items)).toEqual([]);
+		expect(f.dispose).not.toHaveBeenCalled();
+		preparation.resume();
+		await settle();
+		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
+		expect(Object.keys(f.bars.items)).toEqual([placement]);
+		expect(f.createAssembly).toHaveBeenCalledOnce();
+		expect(f.management.snapshot().unavailable).toBe(false);
+	});
+
+	it('keeps stale session preparations from releasing a later close attempt', async () => {
+		const f = fixture();
+		await settle();
+		const first = f.session.prepareClose();
+		await first.settled;
+		first.resume();
+		const second = f.session.prepareClose();
+		expect(second).not.toBe(first);
+		expect(() => first.resume()).toThrow(/stale/i);
+		expect(f.session.prepareClose()).toBe(second);
+		expect(() => f.management.review({ kind: 'recheck' })).toThrow();
+		await second.settled;
+		second.resume();
+		expect(() => second.resume()).toThrow(/stale/i);
+		const fresh = f.management.review({ kind: 'recheck' });
+		await f.management.confirm(fresh, { consent: true });
+		expect(f.dispose).not.toHaveBeenCalled();
+	});
+
+	it('cannot resume a session once shutdown starts, even before preparation settles', async () => {
+		const f = fixture();
+		await settle();
+		const preparation = f.session.prepareClose();
+		const rejected = expect(preparation.settled).rejects.toThrow();
+		const shutdown = f.session.shutdown();
+		expect(() => preparation.resume()).toThrow();
+		await rejected;
+		await shutdown;
+		expect(() => preparation.resume()).toThrow();
+		await expect(Promise.resolve().then(() => f.session.prepareClose().settled)).rejects.toThrow();
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(f.management.snapshot().closed).toBe(true);
+	});
+
+	it('retains failed session teardown and never treats resume as cleanup recovery', async () => {
+		const f = fixture({ failDispose: true });
+		await settle();
+		const preparation = f.session.prepareClose();
+		await preparation.settled;
+		const shutdown = f.session.shutdown();
+		await expect(shutdown).rejects.toThrow('Injected assembly cleanup failure');
+		expect(() => preparation.resume()).toThrow();
+		expect(f.session.shutdown()).toBe(shutdown);
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+		expect(f.management.snapshot().planning.windows).toHaveLength(1);
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('refuses preparation after failed structural initialization without claiming successful disposal', async () => {
+		const f = fixture({ failRegistration: true });
+		await settle();
+		expect(f.management.snapshot().unavailable).toBe(true);
+		await expect(Promise.resolve().then(() => f.session.prepareClose().settled)).rejects.toThrow();
+		expect(f.management.snapshot().unavailable).toBe(true);
+		expect(f.createAssembly).toHaveBeenCalledOnce();
+		await f.session.shutdown();
+		expect(f.dispose).toHaveBeenCalledOnce();
 	});
 
 	it('reviews cascade stops without mutation, preserves menu intent and restores both features', async () => {
@@ -274,7 +447,423 @@ describe('bundled application session', () => {
 				{ placementId: 'workspace', message: 'Injected assembly construction failure' },
 			],
 		});
+		await expect(Promise.resolve().then(() => session.prepareClose().settled)).rejects.toThrow();
 		await session.shutdown();
+	});
+});
+
+describe('private deferred physical cleanup ownership', () => {
+	it('keeps a retained close preparation fenced after prior physical cleanup rejects', async () => {
+		const handles = controlPhysicalCleanup();
+		const prepareClose = vi.spyOn(EnablementCoreCoordinator.prototype, 'prepareClose');
+		const f = fixture();
+		await settle();
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
+		const preparation = f.session.prepareClose();
+		expect(Object.isFrozen(preparation)).toBe(true);
+		expect(f.session.prepareClose()).toBe(preparation);
+		const corePreparation = prepareClose.mock.results[0].value;
+		const coordinator = prepareClose.mock.contexts[0] as InstanceType<
+			typeof EnablementCoreCoordinator
+		>;
+		expect(preparation.settled).toBe(corePreparation.settled);
+		await preparation.settled;
+		await settle();
+		const before = f.management.snapshot();
+		const hostBefore = f.assembly.host.list();
+		expect(before).toMatchObject({ closed: false, pending: false, unavailable: false });
+		expect(hostBefore.every((row) => row.status !== 'active')).toBe(true);
+		const failure = new Error('Retired cleanup failed during close preparation');
+		handles[0].gate.reject(failure);
+		await settle();
+		expect(() => preparation.resume()).toThrow('Plugin session unavailable');
+		// Preparation is not a snapshot field. Core handle identity proves it was not released.
+		expect(coordinator.prepareClose()).toBe(corePreparation);
+		await settle();
+		expect(f.management.snapshot()).toMatchObject({
+			closed: false,
+			pending: false,
+			unavailable: true,
+			planning: before.planning,
+			adapterErrors: [{ placementId: 'workspace', message: failure.message }],
+		});
+		expect(f.assembly.host.list()).toEqual(hostBefore);
+		expect(handles).toHaveLength(1);
+		expect(Object.keys(f.bars.items)).toEqual([]);
+		expect(f.dispose).not.toHaveBeenCalled();
+		const shutdown = f.session.shutdown();
+		await expect(shutdown).rejects.toBe(failure);
+		expect(f.session.shutdown()).toBe(shutdown);
+		expect(() => preparation.resume()).toThrow('Plugin session unavailable');
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+		expect(f.assembly.host.list().every((row) => row.status !== 'active')).toBe(true);
+		expect(handles).toHaveLength(1);
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('notifies management of a previous activation cleanup failure without a snapshot read or action', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		const listener = vi.fn<(snapshot: BundledManagementSnapshot) => void>();
+		const release = f.management.subscribe(listener);
+		expect(listener).toHaveBeenCalledOnce();
+		expect(listener.mock.calls[0][0]).toMatchObject({ unavailable: false, adapterErrors: [] });
+		expect(() => f.management.subscribe(() => {})).toThrow();
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		const enable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'enabled',
+		});
+		await f.management.confirm(enable, { consent: true });
+		await settle();
+		listener.mockClear();
+		const failure = new Error('Retired activation cleanup notification');
+		handles[0].gate.reject(failure);
+		await settle();
+		expect(listener).toHaveBeenCalledOnce();
+		expect(listener.mock.calls[0][0]).toMatchObject({
+			closed: false,
+			unavailable: true,
+			adapterErrors: [{ placementId: 'workspace', message: failure.message }],
+		});
+		release();
+		handles[1].gate.resolve();
+		await expect(f.session.shutdown()).rejects.toBe(failure);
+	});
+
+	it('does not notify an unsubscribed manager when retired physical cleanup fails', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		const listener = vi.fn();
+		const release = f.management.subscribe(listener);
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		await settle();
+		release();
+		release();
+		listener.mockClear();
+		const failure = new Error('Cleanup failure after unsubscribe');
+		handles[0].gate.reject(failure);
+		await settle();
+		expect(listener).not.toHaveBeenCalled();
+		await expect(f.session.shutdown()).rejects.toBe(failure);
+	});
+
+	it('releases a throwing failure listener and retains the physical error through shutdown', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		const listenerFailure = new Error('Management listener failed');
+		const listener = vi.fn((snapshot: BundledManagementSnapshot) => {
+			if (snapshot.unavailable) {
+				throw listenerFailure;
+			}
+		});
+		const release = f.management.subscribe(listener);
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		await settle();
+		listener.mockClear();
+		const failure = new Error('Physical failure survives throwing observer');
+		handles[0].gate.reject(failure);
+		await settle();
+		expect(listener).toHaveBeenCalledOnce();
+		expect(listener.mock.calls[0][0]).toMatchObject({
+			unavailable: true,
+			adapterErrors: [{ placementId: 'workspace', message: failure.message }],
+		});
+		const fresh = vi.fn();
+		const releaseFresh = f.management.subscribe(fresh);
+		expect(fresh).toHaveBeenCalledOnce();
+		expect(fresh.mock.calls[0][0]).toMatchObject({ unavailable: true });
+		release();
+		expect(() => f.management.subscribe(() => {})).toThrow();
+		fresh.mockClear();
+		const shutdown = f.session.shutdown();
+		await expect(shutdown).rejects.toBe(failure);
+		expect(f.session.shutdown()).toBe(shutdown);
+		expect(fresh).not.toHaveBeenCalled();
+		expect(listener).toHaveBeenCalledOnce();
+		releaseFresh();
+	});
+
+	it('releases subscription capacity when immediate management delivery throws', async () => {
+		const f = fixture();
+		await settle();
+		const failure = new Error('Initial management listener failed');
+		expect(() =>
+			f.management.subscribe(() => {
+				throw failure;
+			}),
+		).toThrow('Status delivery failed');
+		const listener = vi.fn();
+		const release = f.management.subscribe(listener);
+		expect(listener).toHaveBeenCalledOnce();
+		expect(() => f.management.subscribe(() => {})).toThrow();
+		release();
+		await f.session.shutdown();
+	});
+
+	it('keeps one shutdown pending until physical cleanup settles and disposes only once', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		expect(handles).toHaveLength(1);
+		const shutdown = f.session.shutdown();
+		const settled = observeSettlement(shutdown);
+		expect(f.session.shutdown()).toBe(shutdown);
+		await settle();
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
+		expect(handles[0].whenCleanupSettled).toHaveBeenCalledOnce();
+		expect(settled).not.toHaveBeenCalled();
+		handles[0].gate.resolve();
+		await shutdown;
+		expect(f.session.shutdown()).toBe(shutdown);
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
+		expect(f.management.snapshot()).toMatchObject({ closed: true, adapterErrors: [] });
+	});
+
+	it('retains pending removal from a disabled activation after the provider is reenabled', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		const enable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'enabled',
+		});
+		await f.management.confirm(enable, { consent: true });
+		expect(handles).toHaveLength(2);
+		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
+		const shutdown = f.session.shutdown();
+		const settled = observeSettlement(shutdown);
+		handles[1].gate.resolve();
+		await settle();
+		expect(settled).not.toHaveBeenCalled();
+		handles[0].gate.resolve();
+		await shutdown;
+		for (const handle of handles) {
+			expect(handle.dispose).toHaveBeenCalledOnce();
+			expect(handle.whenCleanupSettled).toHaveBeenCalledOnce();
+		}
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('retains the first physical failure from a previous disable across reactivation and shutdown', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		const enable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'enabled',
+		});
+		await f.management.confirm(enable, { consent: true });
+		expect(handles).toHaveLength(2);
+		const outstanding = f.management.review({ kind: 'recheck' });
+		const failure = new Error('Previous activation physical cleanup failed');
+		handles[0].gate.reject(failure);
+		await settle();
+		expect(f.management.snapshot().unavailable).toBe(true);
+		expect(f.management.snapshot().adapterErrors).toContainEqual({
+			placementId: 'workspace',
+			message: failure.message,
+		});
+		expect(() => f.management.review({ kind: 'recheck' })).toThrow('Plugin session unavailable');
+		expect(() => f.management.confirm(outstanding, { consent: true })).toThrow(
+			'Plugin session unavailable',
+		);
+		expect(() => f.session.prepareClose()).toThrow('Plugin session unavailable');
+		const shutdown = f.session.shutdown();
+		const settled = observeSettlement(shutdown);
+		await settle();
+		expect(settled).not.toHaveBeenCalled();
+		handles[1].gate.reject(new Error('Later activation physical cleanup failed'));
+		await expect(shutdown).rejects.toBe(failure);
+		expect(f.session.shutdown()).toBe(shutdown);
+		await expect(f.session.shutdown()).rejects.toBe(failure);
+		expect(f.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('waits for already-owned physical cleanup even when assembly disposal fails', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture({ failDispose: true });
+		await settle();
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		const shutdown = f.session.shutdown();
+		const settled = observeSettlement(shutdown);
+		await settle();
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(settled).not.toHaveBeenCalled();
+		handles[0].gate.resolve();
+		await expect(shutdown).rejects.toThrow('Injected assembly cleanup failure');
+		expect(f.session.shutdown()).toBe(shutdown);
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+	});
+
+	it('drains all physical cleanup before retaining combined host and physical failures', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture({ failDispose: true });
+		await settle();
+		const disable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'disabled',
+		});
+		await f.management.confirm(disable, { consent: true });
+		const enable = f.management.review({
+			kind: 'application-choice',
+			component: provider,
+			choice: 'enabled',
+		});
+		await f.management.confirm(enable, { consent: true });
+		expect(handles).toHaveLength(2);
+		const shutdown = f.session.shutdown();
+		const settled = observeSettlement(shutdown);
+		const physicalFailure = new Error('Physical cleanup also failed');
+		handles[0].gate.reject(physicalFailure);
+		await settle();
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(settled).not.toHaveBeenCalled();
+		handles[1].gate.resolve();
+		const failure = await shutdown.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(AggregateError);
+		expect(failure).toMatchObject({
+			errors: [
+				expect.objectContaining({ message: 'Injected assembly cleanup failure' }),
+				physicalFailure,
+			],
+		});
+		expect(f.session.shutdown()).toBe(shutdown);
+		await expect(f.session.shutdown()).rejects.toBe(failure);
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+		for (const handle of handles) {
+			expect(handle.dispose).toHaveBeenCalledOnce();
+			expect(handle.whenCleanupSettled).toHaveBeenCalledOnce();
+		}
+	});
+
+	it('retains a synchronous service disposal failure while waiting for physical cleanup', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		await settle();
+		const failure = new Error('Synchronous service disposal failed');
+		handles[0].dispose.mockImplementationOnce(() => {
+			handles[0].disposeService();
+			throw failure;
+		});
+		const shutdown = f.session.shutdown();
+		const settled = observeSettlement(shutdown);
+		await settle();
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
+		expect(handles[0].whenCleanupSettled).toHaveBeenCalledOnce();
+		expect(settled).not.toHaveBeenCalled();
+		handles[0].gate.resolve();
+		await expect(shutdown).rejects.toBe(failure);
+		expect(f.session.shutdown()).toBe(shutdown);
+		await expect(f.session.shutdown()).rejects.toBe(failure);
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+		expect(f.management.snapshot().adapterErrors).toContainEqual({
+			placementId: 'workspace',
+			message: failure.message,
+		});
+	});
+
+	it('blocks replacement leases until real-session physical cleanup resolves', async () => {
+		const handles = controlPhysicalCleanup();
+		const create = vi.fn(() => fixture().session);
+		const acquire = createBundledSessionOwner(create);
+		const lease = await acquire();
+		await settle();
+		const release = lease.release();
+		const replacement = acquire();
+		const settled = observeSettlement(replacement);
+		await settle();
+		expect(create).toHaveBeenCalledOnce();
+		expect(settled).not.toHaveBeenCalled();
+		expect(lease.release()).toBe(release);
+		handles[0].gate.resolve();
+		await release;
+		const next = await replacement;
+		await settle();
+		expect(create).toHaveBeenCalledTimes(2);
+		expect(next.session).not.toBe(lease.session);
+		handles[1].gate.resolve();
+		await next.release();
+	});
+
+	it('poisons the lease on physical cleanup failure and rejects waiting and future replacements', async () => {
+		const handles = controlPhysicalCleanup();
+		const f = fixture();
+		const create = vi.fn(() => f.session);
+		const acquire = createBundledSessionOwner(create);
+		const lease = await acquire();
+		await settle();
+		const release = lease.release();
+		const replacement = acquire();
+		const releaseSettled = observeSettlement(release);
+		const replacementSettled = observeSettlement(replacement);
+		await settle();
+		expect(releaseSettled).not.toHaveBeenCalled();
+		expect(replacementSettled).not.toHaveBeenCalled();
+		const failure = new Error('Physical cleanup prevents replacement');
+		handles[0].gate.reject(failure);
+		await expect(release).rejects.toBe(failure);
+		await expect(replacement).rejects.toBe(failure);
+		expect(lease.release()).toBe(release);
+		await expect(acquire()).rejects.toBe(failure);
+		await expect(acquire()).rejects.toBe(failure);
+		expect(f.management.snapshot()).toMatchObject({ closed: true, unavailable: true });
+		expect(f.management.snapshot().adapterErrors).toContainEqual({
+			placementId: 'workspace',
+			message: failure.message,
+		});
+		expect(create).toHaveBeenCalledOnce();
+		expect(f.dispose).toHaveBeenCalledOnce();
+		expect(handles[0].dispose).toHaveBeenCalledOnce();
 	});
 });
 

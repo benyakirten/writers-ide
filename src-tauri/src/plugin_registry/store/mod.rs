@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 
+mod bundled;
 mod command_settings;
 mod decisions;
 mod enablement;
@@ -104,9 +105,17 @@ impl Store {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        // Identify existing storage before changing its journal configuration.
-        validation::preflight(&connection, &limits)?;
-        super::schema::validate_supported_with_limits(&connection, &limits)?;
+        // Pin complete upgrade-source validation before persistent journal changes.
+        {
+            let snapshot = connection.transaction()?;
+            if backup.is_some() || bounded.is_some() {
+                validate_supported_snapshot(&snapshot, &limits)?;
+            } else {
+                validation::preflight(&snapshot, &limits)?;
+                super::schema::validate_with_limits(&snapshot, &limits)?;
+            }
+            snapshot.commit()?;
+        }
         // Bounded refusal precedes even journal reconfiguration of the source.
         if let Some(bounded) = bounded {
             connection.busy_timeout(std::time::Duration::ZERO)?;
@@ -272,6 +281,7 @@ impl Store {
         // new package/history reservations when any later validation fails.
         let existing = match &expected {
             InstallationExpectation::Existing(expected) => {
+                bundled::reject_reserved_package(tx, expected.package)?;
                 check_installation(tx, expected)?;
                 Some(expected.clone())
             }
@@ -424,6 +434,7 @@ impl Store {
     }
     pub(crate) fn save_permission_review(&mut self, review: PermissionReview) -> Result<()> {
         self.mutate(|tx, limits| {
+            bundled::reject_reserved_package(tx, review.installation.package)?;
             decisions::save_review(tx, review, limits)?;
             validation::bounds(tx, limits)?;
             Ok(())
@@ -431,6 +442,7 @@ impl Store {
     }
     pub(crate) fn acknowledge_scope(&mut self, review: ScopeReview) -> Result<()> {
         self.mutate(|tx, limits| {
+            bundled::reject_reserved_package(tx, review.installation.package)?;
             decisions::acknowledge(tx, review, limits)?;
             validation::bounds(tx, limits)?;
             Ok(())
@@ -438,6 +450,7 @@ impl Store {
     }
     pub(crate) fn set_enablement(&mut self, change: EnablementChange) -> Result<()> {
         self.mutate(|tx, limits| {
+            bundled::reject_reserved_package(tx, change.installation.package)?;
             decisions::set_enablement(tx, change)?;
             validation::bounds(tx, limits)?;
             Ok(())
@@ -504,7 +517,8 @@ impl Store {
     ) -> Result<()> {
         unused.check(artifact)?;
         self.mutate(|tx, _limits| {
-        artifact_facts(tx, artifact)?;
+        let facts = artifact_facts(tx, artifact)?;
+        bundled::reject_reserved_package(tx, facts.package)?;
         let referenced: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM package_installation_state WHERE selected_artifact_id=?1 OR staged_artifact_id=?1 OR previous_artifact_id=?1 OR pending_repair_artifact_id=?1)", [artifact.0.as_slice()], |r| r.get(0))?;
         if referenced {
             return Err(RegistryError::Conflict(
@@ -778,6 +792,11 @@ fn accept(
     let manifest = prepared.manifest();
     let p = &manifest.package;
     let canonical = p.canonical_id();
+    if bundled::reserved_name(&canonical) {
+        return Err(RegistryError::Conflict(
+            "package identity is reserved for bundled code".into(),
+        ));
+    }
     let version = p.version.to_string();
     c.execute(
         "INSERT INTO packages(namespace,name) VALUES(?1,?2) ON CONFLICT(canonical_id) DO NOTHING",

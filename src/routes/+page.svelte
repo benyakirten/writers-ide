@@ -15,6 +15,13 @@
 	import tabState from '$lib/editor/state/tab-state.svelte';
 	import { builtInShortcuts } from './shortcuts';
 
+	import type { CloseVerificationPhase } from '$lib/plugins/session-close-verification';
+
+	const managedStartup = import.meta.env.MODE === 'session-close-safety';
+	let closePhase = $state<CloseVerificationPhase>('idle');
+	let cancelClose = $state<(() => void) | undefined>();
+	let confirmDiscard = $state<(() => void) | undefined>();
+
 	let lease = $state.raw<BundledSessionLease | null>(null);
 	let startupError = $state('');
 
@@ -26,7 +33,63 @@
 	onMount(() => {
 		let mounted = true;
 		let owned: BundledSessionLease | null = null;
-		void acquireBundledApplicationSession()
+		const startup = new AbortController();
+		let discardFence:
+			| import('$lib/editor/state/workspace-discard-fence.svelte').WorkspaceDiscardFence
+			| undefined;
+		async function acquire() {
+			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
+			document.documentElement.setAttribute('data-managed-startup-client', '');
+			const owner = await requireManagedWorkspace(window, startup.signal);
+			const verifyAccepted = Reflect.get(window, '__writersIdeVerifyAcceptedClose') === true;
+			const verifyDiscard =
+				verifyAccepted || Reflect.get(window, '__writersIdeVerifyDiscard') === true;
+			const verify = verifyDiscard || Reflect.get(window, '__writersIdeVerifyCloseCancel') === true;
+			if (verifyDiscard) {
+				const workspace = await import('$lib/editor/state/workspace-discard-fence.svelte');
+				discardFence = workspace.workspaceDiscardFence;
+			}
+			const verification = verify ? await import('$lib/plugins/session-close-verification') : null;
+			const ipc = verify ? await import('@tauri-apps/api/core') : null;
+			startup.signal.throwIfAborted();
+			const acquired = await acquireBundledApplicationSession();
+			if (verification && ipc && !startup.signal.aborted) {
+				const controls = verification.startCloseVerification({
+					owner,
+					invoke: (raw) => ipc.invoke('session_close_workspace', { raw }),
+					prepare: () => acquired.session.prepareClose(),
+					discardFence,
+					releaseAccepted: verifyAccepted ? () => acquired.release() : undefined,
+					diagnose: verifyAccepted
+						? (stage) => document.documentElement.setAttribute(`data-close-diagnostic-${stage}`, '')
+						: undefined,
+					publish: (phase) => {
+						closePhase = phase;
+					},
+					signal: startup.signal,
+					wait: () => new Promise((resolve) => window.setTimeout(resolve, 100)),
+				});
+				cancelClose = controls.cancel;
+				confirmDiscard = verifyDiscard ? controls.confirmDiscard : undefined;
+			}
+			return acquired;
+		}
+		const nativeManaged = Reflect.get(window, '__writersIdeManagedStartup') === true;
+		if (managedStartup || nativeManaged) {
+			document.documentElement.setAttribute('data-managed-startup-route', '');
+			console.info(
+				managedStartup === nativeManaged
+					? 'session-startup-diagnostic:v1:frontend:entry:managed'
+					: 'session-startup-diagnostic:v1:frontend:entry:mode-mismatch',
+			);
+		}
+		const pending =
+			managedStartup !== nativeManaged
+				? Promise.reject(new Error('Workspace startup build mode does not match native mode'))
+				: managedStartup
+					? acquire()
+					: acquireBundledApplicationSession();
+		void pending
 			.then((acquired) => {
 				owned = acquired;
 				if (!mounted) {
@@ -40,10 +103,20 @@
 				}
 				lease = acquired;
 			})
-			.catch(reportFailure);
+			.catch((error: unknown) => {
+				if (mounted) {
+					if (managedStartup || nativeManaged) {
+						startupError = 'Managed workspace startup refused';
+						console.info('session-startup-diagnostic:v1:frontend:entry:failed');
+					} else {
+						reportFailure(error);
+					}
+				}
+			});
 		return () => {
 			mounted = false;
-			if (owned) {
+			startup.abort();
+			if (owned && !discardFence?.confirmed) {
 				void owned.release().catch(reportFailure);
 			}
 		};
@@ -63,9 +136,43 @@
 </script>
 
 {#if startupError}
-	<p role="alert">Plugin session unavailable: {startupError}. Reload the application to retry.</p>
+	<p role="alert">
+		Plugin session unavailable: {startupError}.
+		{managedStartup ? 'No workspace session was started.' : 'Reload the application to retry.'}
+	</p>
 {:else if lease}
 	<TooltipProvider manager={TooltipManager} renderPointer={false}>
+		{#if cancelClose}
+			<aside aria-label="Close verification" data-close-verification={closePhase}>
+				{#if closePhase !== 'idle'}
+					<p aria-live="polite">
+						{closePhase === 'preparing'
+							? 'Preparing to close…'
+							: closePhase === 'ready'
+								? confirmDiscard
+									? 'Discard the whole workspace? Writing is not saved, and this cannot be undone.'
+									: 'Close requested (verification only).'
+								: closePhase === 'cancelling'
+									? 'Cancelling close…'
+									: closePhase === 'confirming-discard'
+										? 'Verifying the discard cutoff…'
+										: closePhase === 'fenced-awaiting'
+											? 'Discard cutoff verified. The workspace remains open and frozen.'
+											: closePhase === 'host-complete'
+												? 'Host cleanup verified. Native drain has not run.'
+												: 'Close verification unavailable.'}
+					</p>
+					{#if closePhase === 'preparing' || closePhase === 'ready'}
+						<button type="button" onclick={cancelClose}>Cancel close</button>
+					{/if}
+					{#if confirmDiscard && closePhase === 'ready'}
+						<button type="button" data-confirm-discard onclick={confirmDiscard}
+							>Confirm Discard</button
+						>
+					{/if}
+				{/if}
+			</aside>
+		{/if}
 		<Editor onplugins={openPluginManager} />
 	</TooltipProvider>
 {:else}

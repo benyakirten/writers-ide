@@ -18,7 +18,11 @@ export type {
 	EnablementPreview,
 	EnablementRequest,
 } from './enablement-planner-model';
-export type { EnablementLiveResult, EnablementLiveSnapshot } from './enablement-live';
+export type {
+	EnablementClosePreparation,
+	EnablementLiveResult,
+	EnablementLiveSnapshot,
+} from './enablement-live';
 
 export class BundledEnablementPlanner extends EnablementPlanner<BundledPlanningSnapshot> {
 	constructor(input: unknown) {
