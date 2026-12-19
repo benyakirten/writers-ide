@@ -4,11 +4,15 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ## In progress
 
-### [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — replace the bar position menu
-
-**In progress / unmerged.** The bar now uses the shared menu for placement and directional moves. The bar still owns its placement state, move availability, and shortcuts. The position button shows a localized tooltip through the existing manager, so drag suppression covers it too. Opening the menu clears its tooltip and blocks it while open, including when the pointer stays over the button. The real-app mouse and keyboard smoke tests passed in Chromium and WebKit. The owner reported expected menu behavior in the macOS debug package before the tooltip change. See the [component change log](../components/change-log.md) for menu behavior and browser validation.
+None.
 
 ## Merged PRs
+
+### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — replace the bar position menu
+
+**Status: Merged 2026-12-19.** The [GitHub PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/90) reports `merged_at: 2026-12-19T19:52:44Z` and merge commit `45e890e48329eb527b8119b131eeb16688609361`.
+
+The bar now uses the shared menu for placement and directional moves. The bar still owns its placement state, move availability, and shortcuts. The position button shows a localized tooltip through the existing manager, so drag suppression covers it too. Opening the menu clears its tooltip and blocks it while open, including when the pointer stays over the button. The real-app mouse and keyboard smoke tests passed in Chromium and WebKit. The owner reported expected menu behavior in the macOS debug package before the tooltip change. See the [component change log](../components/change-log.md) for menu behavior and browser validation.
 
 ### 2026-11-29 — [#81: Stage 2 reusable layout and tooltip integration](https://github.com/benyakirten/writers-ide/pull/81)
 
