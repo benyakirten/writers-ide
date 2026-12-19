@@ -6,11 +6,15 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 ## In progress
 
-### [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts
-
-**In progress / unmerged.** Both Storybook commands generate locales and run SvelteKit sync before compiling stories. The static performance configuration still includes only the benchmark stories. All 13 browser performance tests passed after the preparation change. See the [component entry](../components/change-log.md) for the clean-checkout failure and component suite validation.
+None.
 
 ## Merged PRs
+
+### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts
+
+**Status: Merged 2026-12-19.** The [GitHub PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/90) reports `merged_at: 2026-12-19T19:52:44Z` and merge commit `45e890e48329eb527b8119b131eeb16688609361`.
+
+Both Storybook commands generate locales and run SvelteKit sync before compiling stories. The static performance configuration still includes only the benchmark stories. All 13 browser performance tests passed after the preparation change. See the [component entry](../components/change-log.md) for the clean-checkout failure and component suite validation.
 
 ### 2026-11-29 — [#81: Declaration conventions and clean-checkout validation](https://github.com/benyakirten/writers-ide/pull/81)
 

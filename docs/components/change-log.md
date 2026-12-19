@@ -2,9 +2,15 @@
 
 ## In progress
 
-### [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — replace external UI primitives
+None.
 
-**In progress / unmerged.** The app and component package use plain CSS. The bar position menu uses the shared dropdown for action and radio items. The dropdown keeps keyboard focus separate from caller-supplied visual highlights. A private positioning helper keeps open popups near their anchors. The ShadCN wrappers, Bits UI, Tailwind tooling, and unused styling helpers are removed. The app retains its theme variables, drag-and-drop library, and Phosphor icon library. See the [docking change log](../dnd/change-log.md) for the bar integration.
+## Merged PRs
+
+### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — replace external UI primitives
+
+**Status: Merged 2026-12-19.** The [GitHub PR record](https://api.github.com/repos/benyakirten/writers-ide/pulls/90) reports `merged_at: 2026-12-19T19:52:44Z` and merge commit `45e890e48329eb527b8119b131eeb16688609361`.
+
+The app and component package use plain CSS. The bar position menu uses the shared dropdown for action and radio items. The dropdown keeps keyboard focus separate from caller-supplied visual highlights. A private positioning helper keeps open popups near their anchors. The ShadCN wrappers, Bits UI, Tailwind tooling, and unused styling helpers are removed. The app retains its theme variables, drag-and-drop library, and Phosphor icon library. See the [docking change log](../dnd/change-log.md) for the bar integration.
 
 `Select` and `Combobox` support single and multiple selection over local options. The caller owns selected IDs. Search text and keyboard navigation do not commit a value. Multiple selection keeps the popup open and exposes removable chips without adding Tab stops. Read-only mode blocks changes without preventing inspection. The list mounts a fixed-height window of rows and only points `aria-activedescendant` at a mounted option. Typed snippets customize content without taking ownership of roles, focus, or event handlers. Async loading is deferred.
 
@@ -23,7 +29,3 @@ The unsigned macOS debug bundle at `3a90d366` built and launched after the toolt
 The owner reported that the position tooltip could remain visible after opening the menu in the macOS bundle. The open menu now clears its own tooltip and blocks new hover or focus requests from its trigger until dismissal. This does not suppress other controls' tooltips. Four real-app mouse and keyboard tests and eight focused Storybook tests passed across Chromium and WebKit. The native tooltip fix still needs a visual retest.
 
 **Clean-checkout CI startup:** [Browser Smoke run 50525570248](https://github.com/benyakirten/writers-ide/actions/runs/50525570248) stopped in the shared Storybook step on all three runners. The attached report contained no test cases and only the web-server exit error. A local clean-source reproduction exposed the missing generated `$app/tsconfig`. Storybook now generates locales and runs SvelteKit sync before serving or building stories. Component Playwright runs also print build output so a startup failure leaves a useful CI log. All 46 component tests passed from a clean source copy without generated locales, SvelteKit output, or app artifacts. All 48 app smoke tests and 13 performance browser tests passed locally. The next Ubuntu report confirmed the suite now starts. Six component tests then failed axe contrast checks. Ubuntu WebKit used white text on the system highlight `#3484e4`, a 3.77:1 ratio. Menu and picker rows now default to white on `#1e40af` and retain system highlights in forced-colors mode. Tests assert the default pair and still run axe. All 46 component tests and lint passed locally after the contrast fix. The next Ubuntu run no longer showed the menu and picker contrast failures. One tooltip case failed because axe sampled its colors during the fade-in. The tooltip test now waits for full opacity before running axe. All 46 component tests passed twice locally across Chromium and WebKit. The tooltip timing fix still needs an Ubuntu CI rerun.
-
-## Merged PRs
-
-None recorded.
