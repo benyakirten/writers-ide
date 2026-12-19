@@ -3,6 +3,7 @@ import type { PaginationSearchArgs } from '../../src/stories/performance/Paginat
 
 /** Explicit IDs keep display-title changes from breaking automation. */
 export type StoryArgs = {
+	'Components/Combobox/Projects': { count?: number; initialSelection?: number; readonly?: boolean };
 	'Components/Select/Projects': { count?: number; initialSelection?: number; readonly?: boolean };
 	'Components/Dropdown menu/Bar settings': { atBottom?: boolean };
 	'Components/Tooltip composition/Shared provider': {
@@ -17,6 +18,10 @@ export type StoryArgs = {
 export type StoryName = keyof StoryArgs;
 
 export const stories = {
+	'Components/Combobox/Projects': {
+		id: 'components-combobox--projects',
+		args: ['count', 'initialSelection', 'readonly'],
+	},
 	'Components/Select/Projects': {
 		id: 'components-select--projects',
 		args: ['count', 'initialSelection', 'readonly'],

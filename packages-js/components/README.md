@@ -105,11 +105,17 @@ Arrow keys, Home, End, and typing move the active option without committing it. 
 
 Rows are 32 CSS pixels high. The list mounts only the visible rows and a few neighbors. Keyboard navigation scrolls the active option into that window. DOM focus stays on the combobox. When a scroll moves the active row out of the mounted window, the combobox removes its `aria-activedescendant` reference rather than referencing a missing row.
 
+## Searchable single-select combobox
+
+Use `Combobox` instead of `Select` when users need to filter local options. It accepts the same props. The input displays the selected label when closed. Typing opens the list and filters labels by case-insensitive substring. Typing alone never changes the selected ID. Use Arrow Down or Arrow Up to navigate results and Enter to commit the active option. Home, End, and Space retain their normal text-editing behavior in the input. Escape, Tab, and outside clicks discard the search text and restore the selected label without committing. In `readonly` mode, users can inspect options but cannot edit the search text or change the selection.
+
+The [projects story](tests/Combobox.stories.ts) uses the same option fixture as `Select`. Both controls share pointer and keyboard selection rules and the fixed-height list window. Neither control loads options asynchronously.
+
 ## Planned shared controls
 
 The approved controls below are not implemented exports yet. Shared controls remain optional. Plugin authors may use their own components.
 
-- The searchable combobox and multiple selection are planned. Both the select and searchable combobox will support single and multiple selection. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
+- Multiple selection is planned for the select and searchable combobox. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
 - The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
 - Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.
 - A caller can visually highlight an item by ID. This does not change focus, selection, scroll position, or the item Enter activates.

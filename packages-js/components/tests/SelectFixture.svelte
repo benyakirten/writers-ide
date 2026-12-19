@@ -1,11 +1,17 @@
 <script lang="ts">
-	import { Select } from '../index';
+	import { Combobox, Select } from '../index';
 
 	let {
 		count = 1000,
 		initialSelection = 1,
 		readonly = false,
-	}: { count?: number; initialSelection?: number; readonly?: boolean } = $props();
+		searchable = false,
+	}: {
+		count?: number;
+		initialSelection?: number;
+		readonly?: boolean;
+		searchable?: boolean;
+	} = $props();
 	let changed = $state<string>();
 	const options = $derived(
 		Array.from({ length: count }, (_, index) => {
@@ -13,10 +19,11 @@
 			return { id: `project-${number}`, label: `Project ${number}`, disabled: number === 2 };
 		}),
 	);
+	const Control = $derived(searchable ? Combobox : Select);
 	const value = $derived(changed ?? (initialSelection > 0 ? `project-${initialSelection}` : null));
 </script>
 
-<Select
+<Control
 	label="Project"
 	{options}
 	{value}
