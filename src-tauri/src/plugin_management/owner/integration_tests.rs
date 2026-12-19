@@ -1325,14 +1325,14 @@ fn invalidated_service_drain_requires_the_first_successful_cleanup_ack() {
             assert!(owner.driver.is_some());
             let mut wrong = tag.clone();
             wrong.generation = Counter::new(1).unwrap();
-            let stale = raw(&owner, service_cleanup_ack(&wrong, first.clone()));
+            let stale = raw(&owner, service_cleanup_ack(&wrong, first));
             assert!(matches!(
                 owner.request(&caller, &stale),
                 Err(ProtocolError::Stale)
             ));
             assert!(owner.service_cleanup_outcome.is_none());
 
-            let ack = raw(&owner, service_cleanup_ack(&tag, first.clone()));
+            let ack = raw(&owner, service_cleanup_ack(&tag, first));
             for _ in 0..2 {
                 let (reply, effects) = owner.request(&caller, &ack).unwrap();
                 let reply: wire::Reply = serde_json::from_slice(&reply.unwrap().bytes).unwrap();
@@ -1348,7 +1348,7 @@ fn invalidated_service_drain_requires_the_first_successful_cleanup_ack() {
                 owner.request(&caller, &conflict),
                 Err(ProtocolError::Stale)
             ));
-            assert_eq!(owner.service_cleanup_outcome, Some(first.clone()));
+            assert_eq!(owner.service_cleanup_outcome, Some(first));
             if first == wire::CleanupOutcome::Complete {
                 owner.shutdown_registry().await.unwrap();
                 owner.shutdown_registry().await.unwrap();
