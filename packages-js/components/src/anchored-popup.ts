@@ -2,7 +2,11 @@ const inset = 8;
 const gap = 4;
 
 /** Position an open popup even when its anchor moves without a resize or scroll event. */
-export function anchorPopup(popup: HTMLElement, anchor: HTMLElement): () => void {
+export function anchorPopup(
+	popup: HTMLElement,
+	anchor: HTMLElement,
+	maxHeight = Infinity,
+): () => void {
 	const document = popup.ownerDocument;
 	const view = document.defaultView;
 	if (!view) {
@@ -25,14 +29,15 @@ export function anchorPopup(popup: HTMLElement, anchor: HTMLElement): () => void
 		const width = document.documentElement.clientWidth;
 		const height = document.documentElement.clientHeight;
 		const popupWidth = popup.offsetWidth;
-		const popupHeight = popup.scrollHeight + popup.offsetHeight - popup.clientHeight;
+		const contentHeight = popup.scrollHeight + popup.offsetHeight - popup.clientHeight;
+		const popupHeight = Math.min(contentHeight, maxHeight);
 		const geometry = `${bounds.left},${bounds.top},${bounds.bottom},${width},${height},${popupWidth},${popupHeight}`;
 		if (geometry !== signature) {
 			signature = geometry;
 			const below = Math.max(0, height - inset - bounds.bottom - gap);
 			const above = Math.max(0, bounds.top - inset - gap);
 			const flip = popupHeight > below && above > below;
-			const available = flip ? above : below;
+			const available = Math.min(maxHeight, flip ? above : below);
 			const renderedHeight = Math.min(available, popupHeight);
 			const top = flip ? bounds.top - gap - renderedHeight : bounds.bottom + gap;
 			const left = Math.min(bounds.left, width - inset - popupWidth);

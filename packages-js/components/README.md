@@ -97,11 +97,19 @@ Use `triggerContent` to replace the trigger's visible text, or `itemContent(item
 
 The menu follows the [ARIA menu button pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/). Use arrow keys, Home, End, or type ahead to move among items. Escape restores focus to the trigger. Tab leaves the menu. An outside click closes it. The internal positioning helper places the menu below the trigger or above it when there is more room there. It tracks movement while the popup is open. See the [bar settings story](tests/DropdownMenu.stories.ts) for a working example with radio and action groups.
 
+## Single select
+
+Use `Select` to choose one value from a local list without typing into a search field. Pass `options` with unique, stable string IDs, labels, and optional `disabled` flags. The caller owns `value`, which is a selected ID or `null`. `onValueChange(id)` runs when the user commits an enabled option. Update `value` in that callback to accept the change. An absent or unknown ID displays `placeholder`. Pass `label`, `placeholder`, and `emptyLabel` in the caller's language. See the [projects story fixture](tests/SelectFixture.svelte) for an example.
+
+Arrow keys, Home, End, and typing move the active option without committing it. Enter or Space commits an active option. Escape, Tab, and outside clicks close without selecting. Disabled options cannot be selected. Set `readonly` to let users focus the control and inspect options without changing the selection. Keyboard and pointer activation do not call `onValueChange` in read-only mode. The caller can still update `value`. `highlightedId` only changes appearance. It is separate from the active and selected IDs.
+
+Rows are 32 CSS pixels high. The list mounts only the visible rows and a few neighbors. Keyboard navigation scrolls the active option into that window. DOM focus stays on the combobox. When a scroll moves the active row out of the mounted window, the combobox removes its `aria-activedescendant` reference rather than referencing a missing row.
+
 ## Planned shared controls
 
 The approved controls below are not implemented exports yet. Shared controls remain optional. Plugin authors may use their own components.
 
-- A select and a searchable combobox choose values. Each supports single and multiple selection. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
+- The searchable combobox and multiple selection are planned. Both the select and searchable combobox will support single and multiple selection. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
 - The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
 - Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.
 - A caller can visually highlight an item by ID. This does not change focus, selection, scroll position, or the item Enter activates.
