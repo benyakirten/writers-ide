@@ -3,7 +3,7 @@ import { EditorState, Plugin, TextSelection } from 'prosemirror-state';
 import { schema } from 'prosemirror-schema-basic';
 import { EditorView, type DirectEditorProps } from 'prosemirror-view';
 import { ProseMirrorEditors } from '../prosemirror/prose-mirror-editor.svelte';
-import { GuardedEditorView } from '../prosemirror/view/guarded-editor-view';
+import { GuardedEditorView, type OwnedDispatch } from '../prosemirror/view/guarded-editor-view';
 import ProseMirrorView from '../prosemirror/view/ProseMirrorView.svelte';
 import { EditorMutationGate, editorMutationGate } from './editor-mutation-gate';
 import { PageObserver } from './page-observer.svelte';
@@ -43,10 +43,19 @@ function createState(plugins: Plugin[] = []) {
 	return EditorState.create({ doc: schema.node('doc', null, paragraph), plugins });
 }
 
-function createView(gate: EditorMutationGate, props: Partial<DirectEditorProps> = {}) {
+function createView(
+	gate: EditorMutationGate,
+	props: Partial<DirectEditorProps> = {},
+	applyOwnedDispatch?: OwnedDispatch,
+) {
 	const mount = document.createElement('div');
 	document.body.append(mount);
-	const view = new GuardedEditorView(mount, { state: createState(), ...props }, gate);
+	const view = new GuardedEditorView(
+		mount,
+		{ state: createState(), ...props },
+		gate,
+		applyOwnedDispatch,
+	);
 	cleanups.push(() => view.destroy());
 	return view;
 }
@@ -125,19 +134,14 @@ describe('workspace discard fence', () => {
 		const state = createState([
 			new Plugin({ filterTransaction: filter, appendTransaction: append }),
 		]);
-		const dispatch = vi.fn(function (this: GuardedEditorView, transaction) {
-			const exit = gate.admit()!;
-			try {
-				const applied = this.state.applyTransaction(transaction);
-				expect(this.state).toBe(state);
-				this.dispatch(this.state.tr.insertText('nested', 1));
-				this.installDispatchedState(applied.state);
-				expect(completed).not.toHaveBeenCalled();
-			} finally {
-				exit();
-			}
+		const dispatch = vi.fn<OwnedDispatch>((view, transaction) => {
+			const applied = view.state.applyTransaction(transaction);
+			expect(view.state).toBe(state);
+			view.dispatch(view.state.tr.insertText('nested', 1));
+			expect(completed).not.toHaveBeenCalled();
+			return applied.state;
 		});
-		const view = createView(gate, { state, dispatchTransaction: dispatch });
+		const view = createView(gate, { state }, dispatch);
 		addView('document', 'view', view);
 		view.dispatch(view.state.tr.insertText('root', 1));
 		expect(view.state.doc.textContent).toBe('appendroothello');

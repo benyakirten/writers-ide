@@ -53,10 +53,9 @@ export function createView(
 	if (indexed.docChanged) {
 		state = state.apply(indexed);
 	}
-	const view = new GuardedEditorView(el, {
-		state,
-		dispatchTransaction: (transaction) => handleTransaction(id, view, transaction),
-	});
+	const view = new GuardedEditorView(el, { state }, editorMutationGate, (view, transaction) =>
+		handleTransaction(id, view, transaction),
+	);
 
 	try {
 		const obsId = crypto.randomUUID();
@@ -73,35 +72,24 @@ export const TransactionHandlerRegistry = new Registry<
 >();
 
 function handleTransaction(id: string, view: GuardedEditorView, transaction: Transaction) {
-	const exit = view.mutationGate.admit();
-	if (!exit) {
+	for (const handler of TransactionHandlerRegistry.values()) {
+		transaction = handler(view, transaction);
+	}
+
+	if (transaction.docChanged) {
+		normalizePageIndexes(transaction);
+	}
+	const applied = view.state.applyTransaction(transaction);
+	if (applied.transactions.length === 0) {
 		return;
 	}
-	try {
-		for (const handler of TransactionHandlerRegistry.values()) {
-			transaction = handler(view, transaction);
-		}
-
-		if (transaction.docChanged) {
-			normalizePageIndexes(transaction);
-		}
-		const applied = view.state.applyTransaction(transaction);
-		if (applied.transactions.length === 0) {
-			return;
-		}
-		// Appended transactions have their own before/doc coordinates. Notify for each
-		// accepted transaction while the old DOM is still available to invalidation.
-		for (const accepted of applied.transactions) {
-			proseMirrorEventBus.update({
-				id,
-				event: { type: ProseMirrorEventBusEventType.PreUpdate, view, tr: accepted },
-			});
-		}
-		view.installDispatchedState(applied.state);
-	} catch (error) {
-		view.mutationGate.fail(error);
-		throw error;
-	} finally {
-		exit();
+	// Appended transactions have their own before/doc coordinates. Notify for each
+	// accepted transaction while the old DOM is still available to invalidation.
+	for (const accepted of applied.transactions) {
+		proseMirrorEventBus.update({
+			id,
+			event: { type: ProseMirrorEventBusEventType.PreUpdate, view, tr: accepted },
+		});
 	}
+	return applied.state;
 }

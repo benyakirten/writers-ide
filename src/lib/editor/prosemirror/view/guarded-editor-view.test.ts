@@ -250,6 +250,7 @@ describe('GuardedEditorView', () => {
 		expect(service.snapshot().views[0].editable).toBe(true);
 		gate.confirm();
 		const target = service.snapshot().views[0];
+		expect(Reflect.has(view, 'installDispatchedState')).toBe(false);
 		expect(target.editable).toBe(false);
 		const edit = vi.fn();
 		expect(service.edit(target, edit)).toEqual({ ok: false, reason: 'readonly' });

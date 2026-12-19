@@ -57,6 +57,24 @@ function guardedProps(props: DirectEditorProps, gate: EditorMutationGate): Direc
 	return guarded;
 }
 
+export type OwnedDispatch = (
+	view: GuardedEditorView,
+	transaction: Transaction,
+) => EditorState | undefined;
+
+function installState(view: GuardedEditorView, state: EditorState): void {
+	const exit = view.mutationGate.track();
+	try {
+		// Only this install bypasses the override. Callbacks still see the guarded view.
+		EditorView.prototype.updateState.call(view, state);
+	} catch (error) {
+		view.mutationGate.fail(error);
+		throw error;
+	} finally {
+		exit();
+	}
+}
+
 export class GuardedEditorView extends EditorView {
 	declare private gate: EditorMutationGate | undefined;
 	private readonly baselinePlugins: readonly Plugin[];
@@ -73,13 +91,14 @@ export class GuardedEditorView extends EditorView {
 		place: ConstructorParameters<typeof EditorView>[0],
 		props: DirectEditorProps,
 		gate: EditorMutationGate = editorMutationGate,
+		applyOwnedDispatch?: OwnedDispatch,
 	) {
 		const dispatchTransaction = props.dispatchTransaction;
 		function dispatch(this: GuardedEditorView, transaction: Transaction): void {
-			if (gate.confirmed) {
+			if (this.mutationGate !== gate || gate.confirmed) {
 				return;
 			}
-			if (dispatchTransaction) {
+			if (dispatchTransaction && !applyOwnedDispatch) {
 				dispatchTransaction.call(this, transaction);
 				return;
 			}
@@ -88,8 +107,12 @@ export class GuardedEditorView extends EditorView {
 				return;
 			}
 			try {
-				const state = this.state.apply(transaction);
-				this.installDispatchedState(state);
+				const state = applyOwnedDispatch
+					? applyOwnedDispatch(this, transaction)
+					: this.state.apply(transaction);
+				if (state) {
+					installState(this, state);
+				}
 			} catch (error) {
 				gate.fail(error);
 				throw error;
@@ -124,7 +147,7 @@ export class GuardedEditorView extends EditorView {
 
 	override updateState(state: EditorState): void {
 		this.checkState(state);
-		this.installDispatchedState(state);
+		installState(this, state);
 	}
 
 	override update(props: DirectEditorProps): void {
@@ -149,20 +172,6 @@ export class GuardedEditorView extends EditorView {
 	// setProps delegates to the public update override, including its state/plugin checks.
 	override setProps(props: Partial<DirectEditorProps>): void {
 		super.setProps(props);
-	}
-
-	/** Only the dispatch owner may install the final state of an already-admitted root. */
-	installDispatchedState(state: EditorState): void {
-		const exit = this.mutationGate.track();
-		try {
-			// Bypass our admission check for this install only, not for callbacks it invokes.
-			super.updateState(state);
-		} catch (error) {
-			this.mutationGate.fail(error);
-			throw error;
-		} finally {
-			exit();
-		}
 	}
 
 	override destroy(): void {
