@@ -47,6 +47,8 @@ type Snapshot = {
 };
 const click = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click();
 const editors = (page: Page) => page.locator('.workspace .ProseMirror');
+// The fixture registers the app's Meta+B binding on every platform.
+const boldShortcut = 'Meta+b';
 async function inspect(page: Page): Promise<Snapshot> {
 	await click(page, 'Inspect discard fence');
 	await expect(page.getByTestId('discard-fence-error')).toBeEmpty();
@@ -133,7 +135,7 @@ test('preparation keeps typing, formatting and synthetic composition live; Cance
 		await page.keyboard.press('ArrowLeft');
 	}
 	await page.keyboard.up('Shift');
-	await page.keyboard.press('ControlOrMeta+b');
+	await page.keyboard.press(boldShortcut);
 	await modelContains(page, 0, 'before-cancel bold-marker');
 	const formatted = await inspect(page);
 	expect(JSON.stringify(formatted.views[0].doc).includes('"type":"bold"')).toBe(true);
@@ -201,7 +203,7 @@ test('confirmation captures both views once, removes pagination jobs and rejects
 		await expect(editors(page).nth(index)).toHaveAttribute('contenteditable', 'false');
 		await editors(page).nth(index).click();
 		await page.keyboard.type('REJECTED-KEYBOARD');
-		await page.keyboard.press('ControlOrMeta+b');
+		await page.keyboard.press(boldShortcut);
 	}
 	// Give browser input, source notifications and pagination frames a chance to run.
 	await page.evaluate(
@@ -256,7 +258,7 @@ test('metadata removal pins MainView mounts; actual session shutdown removes for
 		await page.keyboard.press('ArrowLeft');
 	}
 	await page.keyboard.up('Shift');
-	await page.keyboard.press('ControlOrMeta+b');
+	await page.keyboard.press(boldShortcut);
 	await modelContains(page, 0, 'retained-bold-writing');
 	await click(page, 'Focus first start');
 	await click(page, 'Set stored typing mark');

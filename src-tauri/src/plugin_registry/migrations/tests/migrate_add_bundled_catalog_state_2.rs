@@ -1,4 +1,5 @@
-use super::{tests::limits, *};
+use super::super::*;
+use super::{database, limits};
 
 fn schema1() -> Connection {
     let connection = Connection::open_in_memory().unwrap();
@@ -106,7 +107,7 @@ fn invalid_schema1_upgrade_open_preserves_delete_journal_before_any_backup() {
         let backup = directory.path().join("before.sqlite");
         let evidence = directory.path().join("evidence");
         let result = if bounded {
-            let policy = super::super::upgrade_backup::UpgradeBackupPolicy::new(
+            let policy = crate::plugin_registry::upgrade_backup::UpgradeBackupPolicy::new(
                 evidence.clone(),
                 1,
                 1024 * 1024,
@@ -186,7 +187,7 @@ fn recognized_schema1_requires_explicit_upgrade_and_preserves_backup() {
 fn current_restore_copy_preserves_catalog_and_all_choice_combinations() {
     for editor in [0, 1] {
         for menu in [0, 1] {
-            let connection = tests::database();
+            let connection = database();
             connection.execute_batch(
                 "INSERT INTO packages(namespace,name) VALUES ('writers-ide','word-processing'),('writers-ide','basic-menu');
                  INSERT INTO components(package_id,local_id) VALUES (1,'editor'),(2,'toolbar');
@@ -225,7 +226,7 @@ fn bounded_schema1_upgrade_retains_exact_source() {
     let mut connection = schema1();
     let directory = tempfile::tempdir().unwrap();
     let evidence = directory.path().join("evidence");
-    let policy = super::super::upgrade_backup::UpgradeBackupPolicy::new(
+    let policy = crate::plugin_registry::upgrade_backup::UpgradeBackupPolicy::new(
         evidence.clone(),
         1,
         1024 * 1024,
