@@ -1,6 +1,9 @@
 //! Ordered native evidence for a fixed packaged page load.
 use std::time::Instant;
 
+#[cfg(any(test, target_os = "linux"))]
+use crate::plugin_management::ProtocolError;
+
 use crate::plugin_management::{
     lifecycle::{Barrier, CloseOutcome, CloseTag},
     session_close::codec::Reply as WorkspaceReply,
@@ -25,6 +28,34 @@ pub(super) fn hide_observation(
         Some(_) if now >= deadline => HideObservation::TimedOut,
         Some((false, false)) => HideObservation::Hidden,
         Some(_) => HideObservation::Pending,
+    }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Default)]
+pub(super) enum StatusClose {
+    #[default]
+    NotPresented,
+    Presented,
+    HiddenByClose,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl StatusClose {
+    pub(super) fn presented(&mut self) {
+        if matches!(self, Self::NotPresented) {
+            *self = Self::Presented;
+        }
+    }
+
+    pub(super) fn closed(&mut self, visibility: Option<(bool, bool)>) {
+        if matches!(self, Self::Presented) && visibility == Some((false, false)) {
+            *self = Self::HiddenByClose;
+        }
+    }
+
+    pub(super) fn hidden(&self, visibility: Option<(bool, bool)>) -> bool {
+        matches!(self, Self::HiddenByClose) && visibility == Some((false, false))
     }
 }
 
@@ -74,6 +105,74 @@ enum StatusSignal {
     Waiting,
     Evaluating,
     Delivered,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Default)]
+pub(super) struct StatusConnect {
+    pending: bool,
+    connected: bool,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl StatusConnect {
+    // Ok(false) retains one decoded Connect, with no payload or model access.
+    pub(super) fn admit(
+        &mut self,
+        evidence: &Evidence,
+        exact: Result<(), ProtocolError>,
+    ) -> Result<bool, ProtocolError> {
+        exact?;
+        if evidence.failed() {
+            return Err(ProtocolError::Unavailable);
+        }
+        if self.pending || self.connected {
+            return Err(ProtocolError::Busy);
+        }
+        match evidence.status_signal {
+            StatusSignal::Waiting => Err(ProtocolError::Busy),
+            StatusSignal::Evaluating => {
+                self.pending = true;
+                Ok(false)
+            }
+            StatusSignal::Delivered => Ok(true),
+        }
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        evidence: &Evidence,
+        exact: Result<(), ProtocolError>,
+    ) -> Option<Result<(), ProtocolError>> {
+        if !self.pending {
+            return None;
+        }
+        let result = if evidence.failed() {
+            Err(ProtocolError::Unavailable)
+        } else {
+            exact
+        };
+        if result.is_ok() && !evidence.status_signaled() {
+            return None;
+        }
+        self.pending = false;
+        Some(result)
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub(super) fn connected(&mut self) {
+        self.connected = true;
+    }
+
+    pub(super) fn check_read(&self) -> Result<(), ProtocolError> {
+        if !self.connected {
+            return Err(ProtocolError::Busy);
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Evidence {
@@ -191,6 +290,32 @@ mod tests {
     use std::time::Duration;
 
     const ENROLL: &[u8] = br#"{"version":1,"operation":{"kind":"enroll","marker":"00000000000000000000000000000001"}}"#;
+
+    #[test]
+    fn status_close_requires_presentation_callback_and_live_hidden_observation() {
+        let hidden = Some((false, false));
+        let mut close = StatusClose::default();
+        close.closed(hidden);
+        close.presented();
+        assert!(!close.hidden(hidden));
+
+        for visibility in [
+            None,
+            Some((true, true)),
+            Some((true, false)),
+            Some((false, true)),
+        ] {
+            close.closed(visibility);
+            assert!(!close.hidden(hidden));
+        }
+
+        close.closed(hidden);
+        assert!(close.hidden(hidden));
+        assert!(!close.hidden(None));
+        assert!(!close.hidden(Some((true, true))));
+        assert!(!close.hidden(Some((false, true))));
+        assert!(!close.hidden(Some((true, false))));
+    }
 
     #[test]
     fn queued_hide_needs_live_invisible_and_unmapped_observation_before_deadline() {
@@ -324,6 +449,110 @@ mod tests {
             assert!(evidence.failed());
             assert!(!evidence.status_signaled());
             assert!(!evidence.begin_status_signal(now));
+        }
+    }
+
+    fn loaded_status(now: Instant, deadline: Instant) -> Evidence {
+        let mut evidence = Evidence::new(deadline);
+        for step in ORDER.iter().copied() {
+            if step == Step::Navigation {
+                assert!(evidence.start(now));
+            }
+            assert!(evidence.record(step, true, now));
+        }
+        evidence
+    }
+
+    #[test]
+    fn status_connect_admits_both_arrival_orders_without_early_reads() {
+        for connect_first in [true, false] {
+            let now = Instant::now();
+            let mut evidence = loaded_status(now, now + Duration::from_secs(1));
+            let mut connect = StatusConnect::default();
+            assert!(matches!(
+                connect.admit(&evidence, Ok(())),
+                Err(ProtocolError::Busy)
+            ));
+            assert!(evidence.begin_status_signal(now));
+            assert!(matches!(connect.check_read(), Err(ProtocolError::Busy)));
+            assert!(matches!(
+                connect.admit(&evidence, Err(ProtocolError::Unavailable)),
+                Err(ProtocolError::Unavailable)
+            ));
+            assert!(!connect.pending());
+            if connect_first {
+                assert!(!connect.admit(&evidence, Ok(())).unwrap());
+                assert!(connect.pending());
+                assert!(connect.settle(&evidence, Ok(())).is_none());
+                assert!(matches!(
+                    connect.admit(&evidence, Ok(())),
+                    Err(ProtocolError::Busy)
+                ));
+            }
+            assert!(evidence.finish_status_signal(true, now));
+            assert!(matches!(connect.check_read(), Err(ProtocolError::Busy)));
+            if connect_first {
+                assert!(matches!(
+                    connect.admit(&evidence, Ok(())),
+                    Err(ProtocolError::Busy)
+                ));
+                assert!(matches!(connect.settle(&evidence, Ok(())), Some(Ok(()))));
+                assert!(connect.settle(&evidence, Ok(())).is_none());
+            } else {
+                assert!(connect.admit(&evidence, Ok(())).unwrap());
+            }
+            connect.connected();
+            assert!(connect.check_read().is_ok());
+            assert!(matches!(
+                connect.admit(&evidence, Ok(())),
+                Err(ProtocolError::Busy)
+            ));
+        }
+    }
+
+    #[test]
+    fn status_pending_connect_refuses_failure_timeout_revocation_and_changed_identity() {
+        for failure in ["evaluation", "timeout", "revoke", "caller", "presentation"] {
+            let now = Instant::now();
+            let deadline = now + Duration::from_secs(1);
+            let mut evidence = loaded_status(now, deadline);
+            let mut connect = StatusConnect::default();
+            assert!(evidence.begin_status_signal(now));
+            assert!(!connect.admit(&evidence, Ok(())).unwrap());
+            let exact = match failure {
+                "evaluation" => {
+                    assert!(!evidence.finish_status_signal(false, now));
+                    Ok(())
+                }
+                "timeout" => {
+                    evidence.expire_status_signal(deadline);
+                    assert!(!evidence.finish_status_signal(true, deadline));
+                    Ok(())
+                }
+                "revoke" => {
+                    assert!(evidence.finish_status_signal(true, now));
+                    evidence.revoke();
+                    Ok(())
+                }
+                "caller" => {
+                    assert!(evidence.finish_status_signal(true, now));
+                    Err(ProtocolError::Unavailable)
+                }
+                "presentation" => {
+                    assert!(evidence.finish_status_signal(true, now));
+                    Err(ProtocolError::Stale)
+                }
+                _ => unreachable!(),
+            };
+            let result = connect.settle(&evidence, exact);
+            if failure == "presentation" {
+                assert!(matches!(result, Some(Err(ProtocolError::Stale))));
+            } else {
+                assert!(matches!(result, Some(Err(ProtocolError::Unavailable))));
+            }
+            assert!(!connect.pending());
+            assert!(connect.settle(&evidence, Ok(())).is_none());
+            assert!(matches!(connect.check_read(), Err(ProtocolError::Busy)));
         }
     }
 

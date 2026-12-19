@@ -409,6 +409,16 @@ impl<C: Clock> Core<C> {
         Ok(binding)
     }
 
+    pub(crate) fn matches_live_status(&self, binding: Option<&NativeBinding>) -> bool {
+        match (&self.status, binding) {
+            (None, None) => true,
+            (Some(status), Some(binding)) => {
+                !status.destroyed && status.binding.matches(binding, binding.document())
+            }
+            _ => false,
+        }
+    }
+
     fn registered_status(&mut self, binding: &NativeBinding) -> Result<&mut StatusRegistration> {
         self.status
             .as_mut()

@@ -419,6 +419,20 @@ fn verification_status_transport_only_connects_and_reads_the_exact_registration(
         .core
         .check_status_presentation(&presentation, &status)
         .unwrap();
+    let calls = ControlCalls::new(Capacity::default());
+    let connect = br#"{"version":1,"operation":{"kind":"connect"}}"#;
+    let imposter = NativeBinding::issue(status.document().clone());
+    assert!(matches!(
+        calls.read_only_status(&mut driver.core, &imposter, connect),
+        Err(ProtocolError::Unavailable)
+    ));
+    let request = StatusRequest {
+        document: None,
+        operation: StatusOperation::Connect,
+    };
+    let delivery = calls
+        .deliver_read_only_status(&mut driver.core, &status, request)
+        .unwrap();
     driver
         .core
         .status_presented(&presentation, &status, true)
@@ -427,17 +441,6 @@ fn verification_status_transport_only_connects_and_reads_the_exact_registration(
         .core
         .check_status_presentation(&presentation, &status)
         .is_err());
-
-    let calls = ControlCalls::new(Capacity::default());
-    let connect = br#"{"version":1,"operation":{"kind":"connect"}}"#;
-    let imposter = NativeBinding::issue(status.document().clone());
-    assert!(matches!(
-        calls.read_only_status(&mut driver.core, &imposter, connect),
-        Err(ProtocolError::Unavailable)
-    ));
-    let delivery = calls
-        .read_only_status(&mut driver.core, &status, connect)
-        .unwrap();
     let reply: serde_json::Value = serde_json::from_slice(delivery.bytes()).unwrap();
     assert_eq!(reply["body"]["kind"], "connected");
     let tag = &reply["body"]["state"]["close"]["tag"];
@@ -469,8 +472,14 @@ fn verification_status_transport_only_connects_and_reads_the_exact_registration(
 }
 
 #[test]
-fn graceful_terminal_effect_waits_for_exact_status_destruction_even_after_failed_request() {
-    for platform in [Platform::MacOs, Platform::Linux] {
+fn graceful_terminal_effect_waits_for_exact_status_destruction() {
+    use crate::{startup_evidence::StatusClose, startup_exit::dispatch_exit};
+
+    for (platform, requested) in [
+        (Platform::MacOs, false),
+        (Platform::Linux, false),
+        (Platform::Linux, true),
+    ] {
         let mut driver = Driver::new(platform);
         driver.clock.0.set(10_000);
         let tag = driver.accept();
@@ -536,12 +545,17 @@ fn graceful_terminal_effect_waits_for_exact_status_destruction_even_after_failed
             })
             .unwrap();
         assert!(!driver.core.state().close.unwrap().destroyed);
+        let mut hidden = StatusClose::default();
+        hidden.presented();
+        hidden.closed(Some((false, false)));
+        assert!(hidden.hidden(Some((false, false))));
+        assert!(driver.core.matches_live_status(Some(&status)));
+        assert!(!driver.core.matches_live_status(None));
+        let mut effects = driver.destroyed().unwrap();
+        assert_eq!(effects.len(), 1);
         assert!(matches!(
-            driver.destroyed().unwrap().as_slice(),
-            [Effect {
-                action: NativeAction::DestroyStatus { .. },
-                ..
-            }]
+            driver.core.dispatch(effects.pop().unwrap()),
+            Ok(NativeAction::DestroyStatus { binding }) if binding.matches(&status, status.document())
         ));
         assert!(driver.core.state().native_finalization_pending);
         assert_eq!(driver.core.state().close.unwrap().phase, Phase::Finalizing);
@@ -551,6 +565,7 @@ fn graceful_terminal_effect_waits_for_exact_status_destruction_even_after_failed
         };
         assert!(!driver.core.consume_exit_permit(&permit));
         let imposter = NativeBinding::issue(status.document().clone());
+        assert!(!driver.core.matches_live_status(Some(&imposter)));
         assert!(matches!(
             driver.core.status_destroyed(&imposter),
             Err(ProtocolError::Stale)
@@ -561,23 +576,27 @@ fn graceful_terminal_effect_waits_for_exact_status_destruction_even_after_failed
         ));
         driver
             .core
-            .status_destroy_requested(&status, false)
+            .status_destroy_requested(&status, requested)
             .unwrap();
         assert!(driver.core.state().native_finalization_pending);
-        let mut effects = driver.core.status_destroyed(&status).unwrap();
+        assert!(dispatch_exit(&mut driver.core, Vec::new(), &permit.tag).is_err());
         assert!(!driver.core.consume_exit_permit(&permit));
-        assert_eq!(effects.len(), 1);
-        match driver.core.dispatch(effects.pop().unwrap()).unwrap() {
-            NativeAction::Lifecycle(ModelEffect::EnterIdle { .. }) => {
-                assert_eq!(platform, Platform::MacOs)
-            }
-            NativeAction::Lifecycle(ModelEffect::Exit { permit: issued }) => {
-                assert_eq!(platform, Platform::Linux);
-                assert_eq!(issued, permit);
-                assert!(driver.core.consume_exit_permit(&issued));
-                assert!(!driver.core.consume_exit_permit(&issued));
-            }
-            _ => panic!("unexpected terminal action"),
+        let mut effects = driver.core.status_destroyed(&status).unwrap();
+        assert!(!driver.core.matches_live_status(Some(&status)));
+        assert!(!driver.core.consume_exit_permit(&permit));
+        if platform == Platform::Linux {
+            assert_eq!(
+                dispatch_exit(&mut driver.core, effects, &permit.tag),
+                Ok(permit.clone())
+            );
+            assert!(driver.core.consume_exit_permit(&permit));
+            assert!(!driver.core.consume_exit_permit(&permit));
+        } else {
+            assert_eq!(effects.len(), 1);
+            assert!(matches!(
+                driver.core.dispatch(effects.pop().unwrap()),
+                Ok(NativeAction::Lifecycle(ModelEffect::EnterIdle { .. }))
+            ));
         }
         assert!(!driver.core.state().native_finalization_pending);
         assert!(driver.core.status_destroyed(&status).unwrap().is_empty());
@@ -737,13 +756,13 @@ fn linux_without_status_requires_exact_destruction_before_consuming_exit() {
         Err(ProtocolError::Stale)
     ));
     assert!(!driver.core.state().close.unwrap().destroyed);
-    let mut effects = driver.destroyed().unwrap();
-    assert_eq!(effects.len(), 1);
+    assert!(driver.core.matches_live_status(None));
+    let effects = driver.destroyed().unwrap();
     assert!(!driver.core.consume_exit_permit(&expected));
-    assert!(matches!(
-        driver.core.dispatch(effects.pop().unwrap()),
-        Ok(NativeAction::Lifecycle(ModelEffect::Exit { permit })) if permit == expected
-    ));
+    assert_eq!(
+        crate::startup_exit::dispatch_exit(&mut driver.core, effects, &expected.tag),
+        Ok(expected.clone())
+    );
     assert!(driver.core.consume_exit_permit(&expected));
     assert!(!driver.core.consume_exit_permit(&expected));
     assert!(driver.destroyed().unwrap().is_empty());

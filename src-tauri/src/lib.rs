@@ -20,6 +20,8 @@ mod plugin_management;
 
 #[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
 mod startup_evidence;
+#[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
+mod startup_exit;
 #[cfg(all(feature = "session-close-safety", target_os = "linux"))]
 mod startup_linux;
 mod startup_mode;

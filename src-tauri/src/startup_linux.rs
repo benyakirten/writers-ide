@@ -35,7 +35,9 @@ use crate::{
     startup_evidence::{
         hide_observation, withhold_host_release, Evidence, HideObservation, Step, WORKSPACE_URL,
     },
+    startup_exit::{dispatch_exit, exact_inventory, one_effect},
     startup_mode::BOOTSTRAP,
+    startup_status_linux::{StatusView, LABEL as STATUS_LABEL},
     startup_work::WorkGate,
 };
 
@@ -174,12 +176,14 @@ struct Startup {
     hidden_close: Option<CloseTag>,
     deadline: Instant,
     exit_verification: Option<ExitVerification>,
+    status: Option<StatusView>,
 }
 
 #[derive(Default)]
 struct ExitVerification {
     work: WorkGate,
     destroy_requested: Option<CloseTag>,
+    awaiting_status: Option<CloseTag>,
     exit_permit: Option<ExitPermit>,
     exit_allowed: bool,
 }
@@ -1250,14 +1254,41 @@ fn drain_and_destroy(
         view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(&view, &native)
     }) || native.is_visible()
         || native.is_mapped()
-        || app.webview_windows().len() != 1
     {
         return Err(());
     }
+    let windows = app.webview_windows();
+    let managed_workspace = windows
+        .get(LABEL)
+        .and_then(|window| window.gtk_window().ok());
+    if managed_workspace.as_ref() != Some(&native) {
+        return Err(());
+    }
+    drop(managed_workspace);
     drop(native);
     {
         let mut state = locked(app);
         if state.evidence.failed() || state.hidden_close.as_ref() != Some(tag) {
+            return Err(());
+        }
+        let status = state.status.as_ref();
+        let status_mismatch = status.is_some_and(|status| {
+            let registered = status.exact_toplevel();
+            let managed = windows
+                .get(STATUS_LABEL)
+                .and_then(|window| window.gtk_window().ok());
+            registered.is_none() || registered != managed
+        });
+        if !state
+            .core
+            .matches_live_status(status.map(StatusView::binding))
+            || status_mismatch
+            || !exact_inventory(
+                windows.keys().map(String::as_str),
+                LABEL,
+                status.map(|_| STATUS_LABEL),
+            )
+        {
             return Err(());
         }
         let mut effects = state
@@ -1299,7 +1330,7 @@ fn workspace_destroyed(state: &mut Startup, binding: &NativeBinding) -> Result<(
     }
     let verification = state.exit_verification.as_mut().ok_or(())?;
     let tag = verification.destroy_requested.take().ok_or(())?;
-    let mut effects = state
+    let effects = state
         .core
         .native_evidence(
             binding,
@@ -1309,20 +1340,44 @@ fn workspace_destroyed(state: &mut Startup, binding: &NativeBinding) -> Result<(
         )
         .map_err(|_| ())?;
     close_stage("workspace-destroyed");
-    if effects.len() != 1 {
-        return Err(());
+    if let Some(status) = &mut state.status {
+        status
+            .retire(&mut state.core, one_effect(effects)?)
+            .map_err(|_| ())?;
+        verification.awaiting_status = Some(tag);
+        close_stage("status-destroy-requested");
+        return Ok(());
     }
-    let Ok(NativeAction::Lifecycle(ModelEffect::Exit { permit })) =
-        state.core.dispatch(effects.pop().unwrap())
-    else {
-        return Err(());
-    };
-    if permit.tag != tag || permit.unfinished_cleanup {
-        return Err(());
-    }
-    verification.exit_permit = Some(permit);
+    retain_exit_permit(state, effects, &tag)
+}
+
+fn retain_exit_permit(state: &mut Startup, effects: Vec<Effect>, tag: &CloseTag) -> Result<(), ()> {
+    let permit = dispatch_exit(&mut state.core, effects, tag)?;
+    state.exit_verification.as_mut().ok_or(())?.exit_permit = Some(permit);
     close_stage("exit-permit-dispatched");
     Ok(())
+}
+
+// Called only by the status window's per-incarnation Destroyed listener.
+pub(super) fn status_destroyed(app: &tauri::AppHandle, binding: &NativeBinding) {
+    let mut state = locked(app);
+    if state.evidence.failed() || state.status.is_none() {
+        return;
+    }
+    if finish_status_destruction(&mut state, binding).is_err() {
+        state.revoke();
+    }
+}
+
+fn finish_status_destruction(state: &mut Startup, binding: &NativeBinding) -> Result<(), ()> {
+    let verification = state.exit_verification.as_mut().ok_or(())?;
+    let tag = verification.awaiting_status.take().ok_or(())?;
+    let status = state.status.as_mut().ok_or(())?;
+    let effects = status
+        .settle_destruction(&mut state.core, binding)
+        .map_err(|_| ())?;
+    close_stage("status-destroyed");
+    retain_exit_permit(state, effects, &tag)
 }
 
 fn observe_exit(app: &tauri::AppHandle, event: RunEvent) {
@@ -1572,6 +1627,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         hidden_close: None,
         deadline,
         exit_verification: exit.then(ExitVerification::default),
+        status: None,
     }));
     let timeout = app.handle().clone();
     let work = admit_work(&timeout)?;

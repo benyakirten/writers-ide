@@ -6,7 +6,10 @@ use super::super::{
     Clock, DocumentId, ForceToken, ProtocolError,
 };
 use super::{
-    codec::{decode_status, decode_workspace, encode_reply, Refusal, Reply, StatusOperation},
+    codec::{
+        decode_status, decode_workspace, encode_reply, Refusal, Reply, StatusOperation,
+        StatusRequest,
+    },
     core::{Core, Effect, NativeBinding},
 };
 
@@ -108,6 +111,25 @@ impl ControlCalls {
     ) -> Result<Delivery, ProtocolError> {
         let call = self.reserve(false)?;
         let request = decode_status(raw)?;
+        Self::read_only_delivery(call, core, binding, request)
+    }
+
+    pub(crate) fn deliver_read_only_status<C: Clock>(
+        &self,
+        core: &mut Core<C>,
+        binding: &NativeBinding,
+        request: StatusRequest,
+    ) -> Result<Delivery, ProtocolError> {
+        let call = self.reserve(false)?;
+        Self::read_only_delivery(call, core, binding, request)
+    }
+
+    fn read_only_delivery<C: Clock>(
+        call: Call,
+        core: &mut Core<C>,
+        binding: &NativeBinding,
+        request: StatusRequest,
+    ) -> Result<Delivery, ProtocolError> {
         if !matches!(
             request.operation,
             StatusOperation::Connect | StatusOperation::Read { .. }
