@@ -12,6 +12,8 @@ test('navigates radio and disabled items without activating the external highlig
 	const top = page.getByRole('menuitemradio', { name: 'Top' });
 	const bottom = page.getByRole('menuitemradio', { name: 'Bottom' });
 	await expect(top).toBeFocused();
+	await expect(top).toHaveCSS('background-color', 'rgb(30, 64, 175)');
+	await expect(top).toHaveCSS('color', 'rgb(255, 255, 255)');
 	await expect(bottom).toHaveClass(/highlighted/);
 	await expect(bottom).toHaveAttribute('aria-checked', 'false');
 	const results = await new AxeBuilder({ page }).include('#storybook-root').analyze();

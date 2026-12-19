@@ -24,6 +24,8 @@ test('filters local options without committing typed text and keeps focus in the
 		(await match.getAttribute('id')) ?? 'missing-id',
 	);
 	await expect(input).toBeFocused();
+	await expect(match).toHaveCSS('background-color', 'rgb(30, 64, 175)');
+	await expect(match).toHaveCSS('color', 'rgb(255, 255, 255)');
 	const results = await new AxeBuilder({ page }).include('#storybook-root').analyze();
 	expect(results.violations).toEqual([]);
 	await input.press('Enter');

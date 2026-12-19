@@ -250,8 +250,16 @@
 	}
 	.popup button:focus,
 	.popup button:hover {
-		background: var(--menu-active-background, Highlight);
-		color: var(--menu-active-color, HighlightText);
+		background: var(--menu-active-background, #1e40af);
+		color: var(--menu-active-color, #fff);
+	}
+	@media (forced-colors: active) {
+		.popup button:focus,
+		.popup button:hover {
+			forced-color-adjust: none;
+			background: Highlight;
+			color: HighlightText;
+		}
 	}
 	.popup button.highlighted {
 		box-shadow: inset 0 0 0 2px currentColor;

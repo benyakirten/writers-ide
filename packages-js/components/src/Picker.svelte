@@ -588,8 +588,16 @@
 	}
 	.option.active,
 	.option:hover {
-		color: HighlightText;
-		background: Highlight;
+		color: #fff;
+		background: #1e40af;
+	}
+	@media (forced-colors: active) {
+		.option.active,
+		.option:hover {
+			forced-color-adjust: none;
+			color: HighlightText;
+			background: Highlight;
+		}
 	}
 	.option.highlighted {
 		box-shadow: inset 0 0 0 2px currentColor;

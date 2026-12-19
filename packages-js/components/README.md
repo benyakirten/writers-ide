@@ -205,6 +205,8 @@ Arbitrary scrolled or positioned containers are not supported by this arrangemen
 
 ## Styles and accessibility
 
+Menus and pickers use a high-contrast default for focused, active, and hovered rows. In forced-colors mode they use the system highlight colors. If you override `--menu-active-background` or `--menu-active-color`, set both together and check their contrast.
+
 Component-local plain CSS supplies the button reset, disabled opacity and cursor, inversion overlay, tooltip border and arrow, and fade animation. Icons keep their own sizing and styles. No stylesheet import or Tailwind scan is needed.
 
 The default tooltip background is pink. Customize `--tooltip-background` and `--tooltip-color` on an ancestor. `zIndex` controls the pointer's stacking level.
