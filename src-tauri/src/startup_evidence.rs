@@ -1,4 +1,4 @@
-//! Ordered native evidence for the first managed workspace load.
+//! Ordered native evidence for a fixed packaged page load.
 use std::time::Instant;
 
 use crate::plugin_management::{
@@ -69,11 +69,19 @@ const ORDER: &[Step] = &[
     Step::Finished,
 ];
 
+#[derive(PartialEq, Eq)]
+enum StatusSignal {
+    Waiting,
+    Evaluating,
+    Delivered,
+}
+
 pub(super) struct Evidence {
     next: usize,
     started: bool,
     failed: bool,
     deadline: Instant,
+    status_signal: StatusSignal,
     pub(super) gate: Gate,
 }
 
@@ -84,6 +92,7 @@ impl Evidence {
             started: false,
             failed: false,
             deadline,
+            status_signal: StatusSignal::Waiting,
             gate: Gate::new(deadline),
         }
     }
@@ -100,6 +109,54 @@ impl Evidence {
 
     pub(super) fn requested(&self) -> bool {
         self.next > 2
+    }
+
+    // Load evidence is not proof of the identity of an invoking document.
+    pub(super) fn load_finished(&self) -> bool {
+        !self.failed && self.next == ORDER.len()
+    }
+
+    pub(super) fn expire_unfinished(&mut self, now: Instant) {
+        if !self.load_finished() && now >= self.deadline {
+            self.revoke();
+        }
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) fn begin_status_signal(&mut self, now: Instant) -> bool {
+        if !self.load_finished() || self.status_signal != StatusSignal::Waiting {
+            return false;
+        }
+        if now >= self.deadline {
+            return self.revoke();
+        }
+        self.status_signal = StatusSignal::Evaluating;
+        true
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) fn finish_status_signal(&mut self, exact: bool, now: Instant) -> bool {
+        if !self.load_finished()
+            || self.status_signal != StatusSignal::Evaluating
+            || !exact
+            || now >= self.deadline
+        {
+            return self.revoke();
+        }
+        self.status_signal = StatusSignal::Delivered;
+        true
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) fn status_signaled(&self) -> bool {
+        self.load_finished() && self.status_signal == StatusSignal::Delivered
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) fn expire_status_signal(&mut self, now: Instant) {
+        if now >= self.deadline && !self.status_signaled() {
+            self.revoke();
+        }
     }
 
     pub(super) fn start(&mut self, now: Instant) -> bool {
@@ -187,6 +244,107 @@ mod tests {
             assert_eq!(evidence.gate.request(ENROLL, now), Reply::Enrolled);
             assert!(!evidence.record(Step::Navigation, true, now));
             assert!(evidence.gate.take_delivery(now).is_none());
+        }
+    }
+
+    #[test]
+    fn status_load_requires_all_native_checkpoints_and_loses_evidence_on_reload() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        let mut evidence = Evidence::new(deadline);
+        for step in ORDER.iter().copied() {
+            assert!(!evidence.load_finished());
+            if step == Step::Navigation {
+                assert!(evidence.start(now));
+            }
+            assert!(evidence.record(step, true, now));
+        }
+        evidence.expire_unfinished(deadline);
+        assert!(evidence.load_finished());
+        assert!(!evidence.record(Step::Navigation, true, deadline));
+        assert!(!evidence.load_finished());
+    }
+
+    #[test]
+    fn status_handoff_waits_for_exact_load_and_is_one_shot() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        let mut evidence = Evidence::new(deadline);
+        for step in ORDER.iter().copied() {
+            assert!(!evidence.begin_status_signal(now));
+            if step == Step::Navigation {
+                assert!(evidence.start(now));
+            }
+            assert!(evidence.record(step, true, now));
+        }
+        assert!(!evidence.status_signaled());
+        assert!(evidence.begin_status_signal(now));
+        assert!(!evidence.status_signaled());
+        assert!(!evidence.begin_status_signal(now));
+        assert!(evidence.finish_status_signal(true, now));
+        evidence.expire_status_signal(deadline);
+        assert!(evidence.status_signaled());
+        assert!(!evidence.begin_status_signal(now));
+        assert!(!evidence.record(Step::Navigation, true, now));
+        assert!(!evidence.status_signaled());
+    }
+
+    #[test]
+    fn status_handoff_failure_revocation_and_timeout_never_reopen_the_gate() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        let loaded = || {
+            let mut evidence = Evidence::new(deadline);
+            for step in ORDER.iter().copied() {
+                if step == Step::Navigation {
+                    assert!(evidence.start(now));
+                }
+                assert!(evidence.record(step, true, now));
+            }
+            evidence
+        };
+        let mut unsignaled = loaded();
+        assert!(!unsignaled.begin_status_signal(deadline));
+        assert!(unsignaled.failed());
+        for (exact, revoked, timed_out) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let mut evidence = loaded();
+            assert!(evidence.begin_status_signal(now));
+            if revoked {
+                evidence.revoke();
+            }
+            if timed_out {
+                evidence.expire_status_signal(deadline);
+            }
+            let completed_at = if timed_out { deadline } else { now };
+            assert!(!evidence.finish_status_signal(exact, completed_at));
+            assert!(evidence.failed());
+            assert!(!evidence.status_signaled());
+            assert!(!evidence.begin_status_signal(now));
+        }
+    }
+
+    #[test]
+    fn status_load_timeout_and_wrong_response_cannot_be_repaired_by_exact_finish() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        for wrong_response in [false, true] {
+            let mut evidence = Evidence::new(deadline);
+            for step in ORDER[..4].iter().copied() {
+                assert!(evidence.record(step, true, now));
+            }
+            assert!(evidence.start(now));
+            if wrong_response {
+                assert!(!evidence.record(Step::MainResource, false, now));
+            } else {
+                evidence.expire_unfinished(deadline);
+            }
+            assert!(evidence.failed());
+            assert!(!evidence.record(Step::Finished, true, deadline));
+            assert!(!evidence.load_finished());
         }
     }
 

@@ -40,12 +40,12 @@ use crate::{
 };
 
 const LABEL: &str = "session-workspace";
-const BOOTSTRAP_URL: &str = "tauri://localhost/startup-bootstrap.html";
+pub(super) const BOOTSTRAP_URL: &str = "tauri://localhost/startup-bootstrap.html";
 
 const WORKSPACE_NOT_AUTHORIZED: &str = "workspace startup not authorized";
 const VERIFY_ATTACH: &str = r#"{"version":1,"operation":{"kind":"attach"}}"#;
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const HIDE_OBSERVATION_LIMIT: Duration = Duration::from_millis(750);
 const HIDE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
@@ -261,7 +261,7 @@ fn revoke(app: &tauri::AppHandle) {
     locked(app).revoke();
 }
 
-fn remove_constructor_policy_handler(view: &WebView) -> bool {
+pub(super) fn remove_constructor_policy_handler(view: &WebView) -> bool {
     let Some(signal) = SignalId::lookup("decide-policy", WebView::static_type()) else {
         return false;
     };
@@ -287,7 +287,11 @@ fn remove_constructor_policy_handler(view: &WebView) -> bool {
     find() == 0
 }
 
-fn exact_action(decision: &PolicyDecision, navigation_type: NavigationType) -> bool {
+pub(super) fn exact_action(
+    decision: &PolicyDecision,
+    navigation_type: NavigationType,
+    expected_url: &str,
+) -> bool {
     let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
         return false;
     };
@@ -295,14 +299,14 @@ fn exact_action(decision: &PolicyDecision, navigation_type: NavigationType) -> b
         return false;
     };
     let uri = action.request().and_then(|request| request.uri());
-    uri.as_deref() == Some(WORKSPACE_URL)
+    uri.as_deref() == Some(expected_url)
         && action.navigation_type() == navigation_type
         && !action.is_redirect()
         && !action.is_user_gesture()
         && action.frame_name().is_none()
 }
 
-fn exact_main_resource(decision: &PolicyDecision) -> bool {
+pub(super) fn exact_main_resource(decision: &PolicyDecision, expected_url: &str) -> bool {
     let Some(policy) = decision.dynamic_cast_ref::<ResponsePolicyDecision>() else {
         return false;
     };
@@ -310,8 +314,8 @@ fn exact_main_resource(decision: &PolicyDecision) -> bool {
     let Some(response) = policy.response() else {
         return false;
     };
-    request_uri.as_deref() == Some(WORKSPACE_URL)
-        && response.uri().as_deref() == Some(WORKSPACE_URL)
+    request_uri.as_deref() == Some(expected_url)
+        && response.uri().as_deref() == Some(expected_url)
         && response.status_code() == 200
         && response.mime_type().as_deref() == Some("text/html")
         && policy.is_mime_type_supported()
@@ -331,18 +335,18 @@ fn decide(
             && !state.evidence.failed()
             && kind == PolicyDecisionType::NavigationAction
             && view.uri().as_deref() == Some(WORKSPACE_URL)
-            && exact_action(decision, NavigationType::Reload);
+            && exact_action(decision, NavigationType::Reload, WORKSPACE_URL);
         let accepted = match kind {
             PolicyDecisionType::NavigationAction => state.evidence.record(
                 Step::Navigation,
-                exact_action(decision, NavigationType::Other),
+                exact_action(decision, NavigationType::Other, WORKSPACE_URL),
                 now,
             ),
-            PolicyDecisionType::Response => {
-                state
-                    .evidence
-                    .record(Step::MainResource, exact_main_resource(decision), now)
-            }
+            PolicyDecisionType::Response => state.evidence.record(
+                Step::MainResource,
+                exact_main_resource(decision, WORKSPACE_URL),
+                now,
+            ),
             _ => state.evidence.revoke(),
         };
         // The expected denial still takes the normal permanent revocation path.
