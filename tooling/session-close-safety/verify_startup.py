@@ -59,7 +59,8 @@ def observe(
     show_failure = close_expected == close_x11.STATUS_SHOW_FAILURE_EXPECTED
     creation_failure = close_expected == close_x11.STATUS_CREATION_FAILURE_EXPECTED
     uncertain_creation = close_expected == close_x11.STATUS_UNCERTAIN_CREATION_EXPECTED
-    fallback = show_failure or creation_failure or uncertain_creation
+    constructor_error = close_expected == close_x11.STATUS_CONSTRUCTOR_ERROR_EXPECTED
+    fallback = show_failure or creation_failure or uncertain_creation or constructor_error
     slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
     uncertain_retirement = close_expected == close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
     native_exit = uncertain_retirement or slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
@@ -145,7 +146,11 @@ def observe(
             close_x11.require_hidden(process.pid, close_window)
             outcome["originalX11WindowUnmapped"] = True
         if fallback and complete:
-            if creation_failure:
+            if constructor_error:
+                close_x11.require_status_show_fallback(
+                    process.pid, close_window, None, status_unresolved=True
+                )
+            elif creation_failure:
                 close_x11.require_status_show_fallback(
                     process.pid, close_window, None, status_not_created=True
                 )
@@ -163,7 +168,9 @@ def observe(
                 complete_at = now
             elif now >= complete_at + FAILED_STATUS_QUIET_SECONDS:
                 outcome["originalX11WindowViewable"] = True
-                if creation_failure:
+                if constructor_error:
+                    outcome["statusRetirementUnresolved"] = True
+                elif creation_failure:
                     outcome["statusX11WindowAbsent"] = True
                 else:
                     outcome["statusX11Window"] = status_window
@@ -243,13 +250,15 @@ def verify(
     show_failure = close_expected == close_x11.STATUS_SHOW_FAILURE_EXPECTED
     creation_failure = close_expected == close_x11.STATUS_CREATION_FAILURE_EXPECTED
     uncertain_creation = close_expected == close_x11.STATUS_UNCERTAIN_CREATION_EXPECTED
-    fallback = show_failure or creation_failure or uncertain_creation
+    constructor_error = close_expected == close_x11.STATUS_CONSTRUCTOR_ERROR_EXPECTED
+    fallback = show_failure or creation_failure or uncertain_creation or constructor_error
     slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
     uncertain_retirement = close_expected == close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
     native_exit = uncertain_retirement or slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
     env["WRITERS_IDE_VERIFY_NATIVE_EXIT"] = (
         "1" if native_exit and not slow_status else "0"
     )
+    env["WRITERS_IDE_VERIFY_STATUS_CONSTRUCTOR_ERROR"] = "1" if constructor_error else "0"
     env["WRITERS_IDE_VERIFY_STATUS_CREATION_FAILURE"] = "1" if creation_failure else "0"
     env["WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_RETIREMENT"] = "1" if uncertain_retirement else "0"
     env["WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_CREATION"] = "1" if uncertain_creation else "0"
@@ -320,6 +329,7 @@ def verify(
             outcome,
             require_visible_workspace=fallback,
             status_not_created=creation_failure,
+            status_unresolved=constructor_error,
         )
         outcome["termination"] = "expected-incomplete-supervisor-sigkill-not-graceful"
     elif (
@@ -332,9 +342,14 @@ def verify(
 
 
 def require_expected_incomplete(
-    outcome, *, require_visible_workspace=False, status_not_created=False
+    outcome, *, require_visible_workspace=False, status_not_created=False, status_unresolved=False
 ):
-    if status_not_created:
+    if status_unresolved:
+        status_confirmed = (
+            outcome.get("statusRetirementUnresolved") is True
+            and not any(key.startswith("statusX11Window") for key in outcome)
+        )
+    elif status_not_created:
         status_confirmed = (
             outcome.get("statusX11WindowAbsent")
             and "statusX11Window" not in outcome
@@ -370,6 +385,7 @@ def main(
     status_creation_failure=False,
     status_uncertain_creation=False,
     status_uncertain_retirement=False,
+    status_constructor_error=False,
 ):
     outcome = {
         "passed": False,
@@ -381,7 +397,11 @@ def main(
     }
     expected = EXPECTED
     close_expected = None
-    if status_uncertain_retirement:
+    if status_constructor_error:
+        outcome["case"] = "injected-status-constructor-error"
+        outcome["termination"] = "expected-incomplete-unverified"
+        close_expected = close_x11.STATUS_CONSTRUCTOR_ERROR_EXPECTED
+    elif status_uncertain_retirement:
         outcome["case"] = "injected-status-uncertain-retirement"
         outcome["termination"] = "native-exit-unverified"
         close_expected = close_x11.STATUS_UNCERTAIN_RETIREMENT_EXPECTED
@@ -468,4 +488,5 @@ if __name__ == "__main__":
     cases.add_argument("--status-creation-failure", action="store_true")
     cases.add_argument("--status-uncertain-creation", action="store_true")
     cases.add_argument("--status-uncertain-retirement", action="store_true")
+    cases.add_argument("--status-constructor-error", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))

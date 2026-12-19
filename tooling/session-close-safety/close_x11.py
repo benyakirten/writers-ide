@@ -55,6 +55,10 @@ STATUS_UNCERTAIN_CREATION_EXPECTED = STATUS_SHOW_FAILURE_EXPECTED[:6] + (
     b"injected-status-creation-uncertain-before-connect",
     STATUS_SHOW_FAILURE_EXPECTED[-1],
 )
+STATUS_CONSTRUCTOR_ERROR_EXPECTED = STATUS_SHOW_FAILURE_EXPECTED[:6] + (
+    b"injected-status-constructor-error-retirement-unresolved",
+    STATUS_SHOW_FAILURE_EXPECTED[-1],
+)
 STATUS_UNCERTAIN_RETIREMENT_EXPECTED = STATUS_UNCERTAIN_CREATION_EXPECTED + (
     b"fallback-workspace-rehide-requested",
     b"fallback-workspace-rehidden",
@@ -161,7 +165,8 @@ def require_hidden(pid, window_id, *, role="original workspace"):
 
 
 def require_status_show_fallback(
-    pid, workspace_id, status_id, *, status_not_created=False, status_title=STATUS_SHOW_FAILURE_TITLE
+    pid, workspace_id, status_id, *, status_not_created=False, status_unresolved=False,
+    status_title=STATUS_SHOW_FAILURE_TITLE
 ):
     """Check fallback X11 lifetimes without sending a Close."""
     from Xlib import X, Xatom, display, error
@@ -182,6 +187,8 @@ def require_status_show_fallback(
             raise ValueError(
                 "original X11 workspace missing or not viewable in fallback"
             )
+        if status_unresolved:
+            return None
         if status_not_created:
             # GTK can give its unmapped X11 client leader the same PID as the workspace.
             leader_atom = connection.intern_atom("WM_CLIENT_LEADER")

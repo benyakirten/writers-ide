@@ -236,6 +236,7 @@ impl StatusView {
         presentation: &Presentation,
         document: DocumentId,
         title: &str,
+        inject_constructor_error: bool,
     ) -> Result<StatusCreation, ProtocolError> {
         let assets = app.asset_resolver();
         if tauri::is_dev()
@@ -263,7 +264,7 @@ impl StatusView {
         let navigation = state.clone();
         let popup = state.clone();
         let load = state.clone();
-        let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))
+        let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(BOOTSTRAP.into()))
             .title(title)
             .visible(false)
             .devtools(false)
@@ -282,8 +283,12 @@ impl StatusView {
                 revoke(&popup);
                 NewWindowResponse::Deny
             })
-            .on_page_load(move |window, payload| bootstrap_loaded(window, payload, &load))
-            .build();
+            .on_page_load(move |window, payload| bootstrap_loaded(window, payload, &load));
+        let window = if inject_constructor_error {
+            Err(ProtocolError::Unavailable)
+        } else {
+            builder.build().map_err(|_| ProtocolError::Unavailable)
+        };
         let Ok(window) = window else {
             // Wry can fail after allocating the GTK window but before storing it.
             // No Tauri handle or Destroyed event proves what happened to that window.

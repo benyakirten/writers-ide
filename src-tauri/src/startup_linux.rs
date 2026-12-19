@@ -1201,6 +1201,7 @@ enum StatusCheck {
     InjectedCreationFailure,
     InjectedUncertainCreation,
     RetireUncertainCreation,
+    InjectedConstructorError,
 }
 
 impl StatusCheck {
@@ -1211,6 +1212,7 @@ impl StatusCheck {
                 | Self::InjectedCreationFailure
                 | Self::InjectedUncertainCreation
                 | Self::RetireUncertainCreation
+                | Self::InjectedConstructorError
         )
     }
 }
@@ -1389,7 +1391,8 @@ fn advance_status_check(
                 | StatusCheck::InjectedShowFailure
                 | StatusCheck::InjectedCreationFailure
                 | StatusCheck::InjectedUncertainCreation
-                | StatusCheck::RetireUncertainCreation => {
+                | StatusCheck::RetireUncertainCreation
+                | StatusCheck::InjectedConstructorError => {
                     if elapsed < SLOW_STATUS_DELAY {
                         return Ok(false);
                     }
@@ -1413,6 +1416,13 @@ fn advance_status_check(
                 return Err(ProtocolError::Stale);
             }
             let title = match check {
+                StatusCheck::InjectedConstructorError => {
+                    eprintln!(
+                        "session-close-verification:v1:status-requested-ms:{}",
+                        elapsed.as_millis()
+                    );
+                    "Verification: injected status constructor error"
+                }
                 StatusCheck::InjectedUncertainCreation | StatusCheck::RetireUncertainCreation => {
                     eprintln!(
                         "session-close-verification:v1:status-requested-ms:{}",
@@ -1467,7 +1477,15 @@ fn advance_status_check(
             };
             let id = random_id().map_err(|_| ProtocolError::Unavailable)?;
             let document = DocumentId::parse(&id).map_err(|_| ProtocolError::Unavailable)?;
-            match StatusView::create(app, core, &presentation, document, title)? {
+            let inject_constructor_error = check == StatusCheck::InjectedConstructorError;
+            match StatusView::create(
+                app,
+                core,
+                &presentation,
+                document,
+                title,
+                inject_constructor_error,
+            )? {
                 StatusCreation::Ready(created) => *status = Some(created),
                 StatusCreation::Uncertain { binding, effects } => {
                     let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
@@ -1480,6 +1498,9 @@ fn advance_status_check(
                         return Err(ProtocolError::Stale);
                     }
                     fallback_diagnostic("constructor-error-retirement-unresolved");
+                    if inject_constructor_error {
+                        close_stage("injected-status-constructor-error-retirement-unresolved");
+                    }
                     drop(state);
                     *phase = show_fallback(&native, Some(binding));
                     return Ok(false);
@@ -2262,6 +2283,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && !discard
         && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_UNCERTAIN_RETIREMENT").as_deref()
             == Some("1".as_ref());
+    let constructor_error = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_STATUS_CONSTRUCTOR_ERROR").as_deref()
+            == Some("1".as_ref());
     let status_check = if slow_status {
         Some(StatusCheck::Slow)
     } else if failed_status {
@@ -2274,6 +2301,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Some(StatusCheck::InjectedUncertainCreation)
     } else if retire_uncertain_creation {
         Some(StatusCheck::RetireUncertainCreation)
+    } else if constructor_error {
+        Some(StatusCheck::InjectedConstructorError)
     } else {
         None
     };

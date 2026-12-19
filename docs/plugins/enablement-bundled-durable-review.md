@@ -625,7 +625,13 @@ Both routes select the same case in the opt-in Linux executable. The driver rese
 
 The supervisor requires the original X11 workspace to remain visible and the same injected status window to remain unmapped. It then verifies external SIGKILL and that the owned process group stopped. A pass means cleanup remained incomplete. This fixture does not force GTK to return a constructor error or verify eventual retirement. It is separate from the known non-creation and status show failure cases.
 
-If Tauri returns an error after registration, the Linux adapter reports uncertainty to Core and attempts the same read-only workspace fallback. It does not have a status window handle on this path. Core revokes status authorization and retains the exact incarnation as an unresolved retirement obligation. The adapter does not release the held cleanup or authorize normal exit. An empty Tauri window inventory is not destruction evidence. The fixture above does not exercise this actual constructor-error path.
+If Tauri returns an error after registration, the Linux adapter reports uncertainty to Core and attempts the same read-only workspace fallback. It does not have a status window handle on this path. Core revokes status authorization and retains the exact incarnation as an unresolved retirement obligation. The adapter does not release the held cleanup or authorize normal exit. An empty Tauri window inventory is not destruction evidence. The fixture above does not exercise this error path. The separate constructor-error fixture below exercises the error handling without forcing GTK itself to fail.
+
+#### Ubuntu status constructor error verification
+
+Run `--case status-constructor-error` with the [local Ubuntu VM runner](../../CONTRIBUTING.md#run-selected-close-safety-cases-in-an-ubuntu-vm), or select only `verify_status_constructor_error` in [Linux Session Startup Build](../../.github/workflows/session_startup_build.yml). The workflow input is off by default. GitHub stores evidence under `status-constructor-error/` in `linux-session-startup-evidence`.
+
+After Core reserves the status incarnation, the fixture substitutes an error for the constructor result without calling the GTK constructor. The adapter then uses its normal error handling. The supervisor requires the original workspace to remain visible behind the read-only fence with the failure banner. It verifies expected incomplete external termination. The verdict records unresolved retirement and makes no claim about X11 status window absence or destruction. This case does not reproduce a GTK allocation failure.
 
 #### Ubuntu uncertain status retirement verification
 
