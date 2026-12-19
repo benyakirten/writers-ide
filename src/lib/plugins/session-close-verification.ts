@@ -254,6 +254,7 @@ export function startCloseVerification(options: Options) {
 		options.publish('cancelling');
 		const cancelled = await mutate({ kind: 'cancel', tag: current.tag });
 		requireCancelled(cancelled, current.tag);
+		await current.handle.settled;
 		while (!options.signal.aborted) {
 			const observed = current.handle.observeForResume();
 			const generation = String(observed);
