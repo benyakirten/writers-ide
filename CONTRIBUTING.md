@@ -274,7 +274,23 @@ node --test tooling/session-close-safety/*.test.mjs
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_management::session_close
 ```
 
-The portable checks cover the close Core transition, the fixed banner checks and the supervisor's evidence rules. Actual GTK and X11 window observations require the corresponding default-off Ubuntu workflow option.
+The portable checks cover the close Core transition, the fixed banner checks and the supervisor's evidence rules. To observe GTK and X11 windows, use the corresponding default-off Ubuntu workflow option or run the same verifier in a local Ubuntu VM.
+
+#### Run selected close-safety cases in an Ubuntu VM
+
+Run the [VM runner](tooling/session-close-safety/run_ubuntu_vm.py) from the repository root on the host. The host needs Python 3, Git, SSH and rsync. The guest needs rsync, the [Ubuntu build dependencies](.github/workflows/session_startup_build.yml), Node 26 through nvm, the pinned pnpm and Rust toolchains, and system Python with `Xlib`. Set up SSH first. Verify the guest's host key and confirm that the selected identity works in a noninteractive SSH session. The runner does not change SSH or prompt for passwords.
+
+Use your own SSH host alias and identity path in this example. Repeat `--case` to build once and run both cases:
+
+```sh
+python3 -B tooling/session-close-safety/run_ubuntu_vm.py \
+  --host ubuntu-vm --identity ~/.ssh/ubuntu-vm \
+  --case status-creation-failure --case status-show-failure
+```
+
+The runner sends tracked files and non-ignored untracked files from the working tree. Use a trusted guest and avoid editing files during that copy. Each run uses a new guest directory. It shares downloaded dependencies, but does not reuse compiled output or alter existing checkouts. Each case runs under Xvfb and private D-Bus with an isolated home directory. The batch is limited to 35 minutes, with a separate 45-second timeout per case. Both cases run even if the first verifier fails.
+
+The runner streams progress and writes `run.log`, `summary.json` and available case evidence to the printed directory under `test-results/`. It attempts to retrieve evidence even when a build or case fails. Guest snapshots, build output and scratch directories are retained for inspection. Remove the printed guest run directory when you no longer need it to reclaim disk space. A local ARM64 pass is not an x86-64 GitHub workflow result.
 
 ### Bundled native planner checks
 
