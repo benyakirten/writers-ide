@@ -3,8 +3,15 @@ import type { PaginationSearchArgs } from '../../src/stories/performance/Paginat
 
 /** Explicit IDs keep display-title changes from breaking automation. */
 export type StoryArgs = {
+	'Components/Combobox/Multiple': { count?: number; initialSelection?: number; readonly?: boolean };
+	'Components/Select/Multiple': { count?: number; initialSelection?: number; readonly?: boolean };
 	'Components/Combobox/Projects': { count?: number; initialSelection?: number; readonly?: boolean };
-	'Components/Select/Projects': { count?: number; initialSelection?: number; readonly?: boolean };
+	'Components/Select/Projects': {
+		count?: number;
+		initialSelection?: number;
+		readonly?: boolean;
+		custom?: boolean;
+	};
 	'Components/Dropdown menu/Bar settings': { atBottom?: boolean };
 	'Components/Tooltip composition/Shared provider': {
 		disabled?: boolean;
@@ -18,13 +25,21 @@ export type StoryArgs = {
 export type StoryName = keyof StoryArgs;
 
 export const stories = {
+	'Components/Combobox/Multiple': {
+		id: 'components-combobox--multiple',
+		args: ['count', 'initialSelection', 'readonly'],
+	},
+	'Components/Select/Multiple': {
+		id: 'components-select--multiple',
+		args: ['count', 'initialSelection', 'readonly'],
+	},
 	'Components/Combobox/Projects': {
 		id: 'components-combobox--projects',
 		args: ['count', 'initialSelection', 'readonly'],
 	},
 	'Components/Select/Projects': {
 		id: 'components-select--projects',
-		args: ['count', 'initialSelection', 'readonly'],
+		args: ['count', 'initialSelection', 'readonly', 'custom'],
 	},
 	'Components/Dropdown menu/Bar settings': {
 		id: 'components-dropdown-menu--bar-settings',

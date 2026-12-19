@@ -111,11 +111,26 @@ Use `Combobox` instead of `Select` when users need to filter local options. It a
 
 The [projects story](tests/Combobox.stories.ts) uses the same option fixture as `Select`. Both controls share pointer and keyboard selection rules and the fixed-height list window. Neither control loads options asynchronously.
 
-## Planned shared controls
+## Multiple selection and custom content
+
+Set `multiple` on `Select` or `Combobox` to select more than one option. Pass a `value` array of unique option IDs in display order. When the user toggles an option or removes a chip, `onValueChange` receives the full next array. The popup stays open after toggling an option. Search text stays in the editable picker until the popup closes or the user edits it. Pass `removeLabel(option)` to provide a translated accessible name for each remove button, such as `Remove First draft`.
+
+The picker is one Tab stop, even when it displays multiple chips. Left Arrow enters chip navigation from `Select`, or from `Combobox` when its cursor is at the start of the input and no text is selected. Left and Right Arrow move between chips. Right Arrow from the last chip returns to the picker. Backspace or Delete removes the focused chip. Enter or Space activates the focused remove button. Tab and Shift+Tab continue to the next or previous field. In `readonly` mode the chips remain inspectable, but removal is unavailable.
+
+Use these Svelte snippets to replace visible content. The picker calls them when it renders the corresponding content and passes the listed props:
+
+- `optionContent({ option, selected, active, highlighted })` renders a row label. Rows stay 32 CSS pixels high.
+- `chipContent({ option, readonly })` renders the label inside a chip. The picker still supplies the remove button and its accessible name.
+- `selectedContent({ option })` renders the current label in single-select `Select`. Single-select `Combobox` displays plain text because its trigger is an editable input.
+- `emptyContent({ label, query })` replaces the empty state. `label` comes from `emptyLabel`. `query` is the current search text, or an empty string for `Select`.
+
+Use text or non-interactive markup in the snippets. Keep option and chip labels recognizable. The picker owns option IDs, roles, focus, events, and clipping. See the [shared story fixture](tests/SelectFixture.svelte) for examples of all four snippets.
+
+## Accessibility and scope
 
 The approved controls below are not implemented exports yet. Shared controls remain optional. Plugin authors may use their own components.
 
-- Multiple selection is planned for the select and searchable combobox. The keyboard baseline is the [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/). Multiple selection adds removable chips, with the [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) as a visual reference.
+- The [ARIA combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) is the single-selection baseline. Multiple selection uses a multi-select listbox and the chip interaction above. The [ShadCN example](https://ui.shadcn.com/docs/components/base/combobox#multiple) is a visual reference.
 - The caller supplies options with unique, stable string IDs and display labels. The caller also supplies selection and receives the next selection when the user changes it. Single selection uses an ID or `null`. Multiple selection uses an array of IDs. Search filters local options. Free-form values, async loading, and built-in form submission are outside the first version.
 - Tab moves into or out of the picker. Arrow keys navigate options without selecting them. Enter selects the active option. Escape closes the popup. Chips do not add Tab stops. In the editable picker, Left Arrow at the start of the input enters chip navigation. The select-only trigger provides equivalent chip navigation. Backspace or Delete removes the focused chip.
 - A caller can visually highlight an item by ID. This does not change focus, selection, scroll position, or the item Enter activates.

@@ -99,6 +99,18 @@ test('read-only select allows inspection but never commits a new value', async (
 	await expect(select).toBeFocused();
 });
 
+test('renders a custom selected label while keeping the picker accessible name', async ({
+	page,
+}) => {
+	await page.visit(story, { custom: true });
+	const select = page.getByRole('combobox', { name: 'Project' });
+	await expect(select.locator('strong')).toHaveText('Project 1');
+	await select.press('ArrowDown');
+	await select.press('ArrowDown');
+	await select.press('Enter');
+	await expect(select.locator('strong')).toHaveText('Project 3');
+});
+
 test('handles empty options without publishing an active descendant', async ({ page }) => {
 	await page.visit(story, { count: 0, initialSelection: 0 });
 	const select = page.getByRole('combobox', { name: 'Project' });

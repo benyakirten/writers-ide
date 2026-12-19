@@ -17,7 +17,10 @@ const meta = {
 	initialSelection?: number;
 	readonly?: boolean;
 	searchable?: boolean;
+	multiple?: boolean;
+	custom?: boolean;
 }>;
 
 export default meta;
 export const Projects: StoryObj<typeof meta> = {};
+export const Multiple: StoryObj<typeof meta> = { args: { multiple: true, custom: true } };

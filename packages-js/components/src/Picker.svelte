@@ -1,16 +1,43 @@
 <script module lang="ts">
+	import type { Snippet } from 'svelte';
 	export type SelectOption = { id: string; label: string; disabled?: boolean };
 
-	export type PickerProps = {
+	export type PickerOptionContent = {
+		option: SelectOption;
+		selected: boolean;
+		active: boolean;
+		highlighted: boolean;
+	};
+	export type PickerChipContent = { option: SelectOption; readonly: boolean };
+
+	type PickerBaseProps = {
 		label: string;
 		options: readonly SelectOption[];
-		value: string | null;
-		onValueChange: (value: string) => void;
+
 		highlightedId?: string;
 		readonly?: boolean;
 		placeholder: string;
 		emptyLabel: string;
+		optionContent?: Snippet<[PickerOptionContent]>;
+		emptyContent?: Snippet<[{ label: string; query: string }]>;
 	};
+
+	export type PickerProps = PickerBaseProps &
+		(
+			| {
+					multiple?: false;
+					value: string | null;
+					onValueChange: (value: string) => void;
+					selectedContent?: Snippet<[{ option: SelectOption }]>;
+			  }
+			| {
+					multiple: true;
+					value: readonly string[];
+					onValueChange: (value: string[]) => void;
+					removeLabel: (option: SelectOption) => string;
+					chipContent?: Snippet<[PickerChipContent]>;
+			  }
+		);
 </script>
 
 <script lang="ts">
@@ -18,21 +45,24 @@
 	import { anchorPopup } from './anchored-popup';
 	import { optionHeight, optionWindow, revealOption } from './virtual-options';
 
-	let {
+	let props: PickerProps & { searchable?: boolean } = $props();
+	const {
 		label,
 		options,
-		value,
-		onValueChange,
 		highlightedId,
 		readonly = false,
 		placeholder,
 		emptyLabel,
 		searchable = false,
-	}: PickerProps & { searchable?: boolean } = $props();
+		optionContent,
+		emptyContent,
+	} = $derived(props);
 
 	const id = $props.id();
 	const maxHeight = optionHeight * 8;
 	let trigger = $state<HTMLDivElement | HTMLInputElement>();
+	let root: HTMLDivElement;
+	let chips = $state<HTMLDivElement>();
 	let query = $state('');
 	let list: HTMLDivElement | undefined = $state();
 	let open = $state(false);
@@ -42,11 +72,33 @@
 	let prefix = '';
 	let lastType = 0;
 
-	const selected = $derived(options.find((option) => option.id === value));
+	const selection = $derived(
+		props.multiple ? new Set(props.value) : new Set(props.value === null ? [] : [props.value]),
+	);
+	const selected = $derived(options.find((option) => selection.has(option.id)));
+	const chipsInOrder = $derived.by(() => {
+		if (!props.multiple || props.value.length === 0) {
+			return [];
+		}
+		const byId = new Map<string, SelectOption>();
+		for (const option of options) {
+			if (selection.has(option.id)) {
+				byId.set(option.id, option);
+			}
+		}
+		const result: SelectOption[] = [];
+		for (const id of selection) {
+			const option = byId.get(id);
+			if (option) {
+				result.push(option);
+			}
+		}
+		return result;
+	});
 	const selectedLabel = $derived(selected?.label ?? placeholder);
 	const normalizedQuery = $derived(query.trim().toLocaleLowerCase());
 	const matches = $derived(
-		searchable && normalizedQuery
+		searchable && !readonly && normalizedQuery
 			? options.filter((option) => option.label.toLocaleLowerCase().includes(normalizedQuery))
 			: options,
 	);
@@ -113,10 +165,18 @@
 	}
 
 	function choose(option: SelectOption | undefined) {
-		if (!readonly && option && !option.disabled) {
-			close();
-			onValueChange(option.id);
+		if (readonly || !option || option.disabled) {
+			return;
 		}
+		if (props.multiple) {
+			const next = selection.has(option.id)
+				? props.value.filter((value) => value !== option.id)
+				: [...props.value, option.id];
+			props.onValueChange(next);
+			return;
+		}
+		close();
+		props.onValueChange(option.id);
 	}
 
 	function typeAhead(key: string) {
@@ -152,6 +212,56 @@
 		open = true;
 	}
 
+	function focusChip(index: number) {
+		const button = chips?.querySelectorAll<HTMLButtonElement>('button')[index];
+		if (button) {
+			button.focus();
+		} else {
+			trigger?.focus();
+		}
+	}
+
+	async function removeChip(option: SelectOption, index: number) {
+		if (!props.multiple || readonly) {
+			return;
+		}
+		const next = props.value.filter((value) => value !== option.id);
+		props.onValueChange(next);
+		await tick();
+		focusChip(index);
+	}
+
+	function chipKey(event: KeyboardEvent, option: SelectOption, index: number) {
+		if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) {
+			return;
+		}
+		if (event.key === 'Tab') {
+			close();
+			trigger?.focus();
+			return;
+		}
+		switch (event.key) {
+			case 'ArrowLeft':
+				focusChip(Math.max(0, index - 1));
+				break;
+			case 'ArrowRight':
+				focusChip(index + 1);
+				break;
+			case 'Backspace':
+			case 'Delete':
+				void removeChip(option, index);
+				break;
+			case 'Escape':
+				close();
+				trigger?.focus();
+				event.stopPropagation();
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+	}
+
 	function keydown(event: KeyboardEvent) {
 		if (event.key === 'Tab') {
 			close();
@@ -159,6 +269,17 @@
 		}
 		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
 			return;
+		}
+		if (props.multiple && chipsInOrder.length > 0 && event.key === 'ArrowLeft' && !event.shiftKey) {
+			const target = event.currentTarget;
+			if (
+				!(target instanceof HTMLInputElement) ||
+				(target.selectionStart === 0 && target.selectionEnd === 0)
+			) {
+				event.preventDefault();
+				focusChip(chipsInOrder.length - 1);
+				return;
+			}
 		}
 		if (
 			searchable &&
@@ -228,7 +349,7 @@
 	function dismissOutside(event: Event) {
 		if (open) {
 			const path = event.composedPath();
-			if ((!trigger || !path.includes(trigger)) && (!list || !path.includes(list))) {
+			if (!path.includes(root) && (!list || !path.includes(list))) {
 				close();
 			}
 		}
@@ -236,7 +357,7 @@
 
 	$effect(() => {
 		if (list && trigger) {
-			const detach = anchorPopup(list, trigger, maxHeight);
+			const detach = anchorPopup(list, props.multiple ? root : trigger, maxHeight);
 			const observer = new ResizeObserver(readViewport);
 			observer.observe(list);
 			readViewport();
@@ -251,50 +372,82 @@
 <svelte:document onpointerdown={dismissOutside} onfocusin={dismissOutside} />
 
 <span id={`${id}-label`}>{label}</span>
-{#if searchable}
-	<input
-		bind:this={trigger}
-		class="trigger search"
-		type="text"
-		role="combobox"
-		{readonly}
-		autocomplete="off"
-		value={open && !readonly ? query : (selected?.label ?? '')}
-		placeholder={open && !readonly ? selectedLabel : placeholder}
-		aria-autocomplete={readonly ? 'none' : 'list'}
-		aria-expanded={open}
-		aria-readonly={readonly || undefined}
-		aria-labelledby={`${id}-label`}
-		aria-controls={open ? `${id}-list` : undefined}
-		aria-activedescendant={activeOption}
-		oninput={search}
-		onkeydown={keydown}
-		onfocus={(event) => event.currentTarget.select()}
-		onclick={() => {
-			if (!open) {
-				void show(initial());
-			}
-		}}
-	/>
-{:else}
-	<div
-		bind:this={trigger}
-		class="trigger"
-		role="combobox"
-		tabindex="0"
-		aria-expanded={open}
-		aria-readonly={readonly || undefined}
-		aria-haspopup="listbox"
-		aria-labelledby={`${id}-label`}
-		aria-controls={open ? `${id}-list` : undefined}
-		aria-activedescendant={activeOption}
-		onkeydown={keydown}
-		onclick={toggle}
-	>
-		<span>{selectedLabel}</span>
-		<span aria-hidden="true">▾</span>
-	</div>
+{#if props.multiple && chipsInOrder.length > 0}
+	<span id={`${id}-summary`} hidden>{chipsInOrder.map((option) => option.label).join(', ')}</span>
 {/if}
+<div class="picker" class:multiple={props.multiple} bind:this={root}>
+	{#if props.multiple && chipsInOrder.length > 0}
+		<div class="chips" bind:this={chips}>
+			{#each chipsInOrder as option, index (option.id)}
+				<button
+					type="button"
+					class="chip"
+					tabindex="-1"
+					aria-label={readonly ? option.label : props.removeLabel(option)}
+					aria-disabled={readonly || undefined}
+					onclick={() => void removeChip(option, index)}
+					onkeydown={(event) => chipKey(event, option, index)}
+				>
+					{#if props.chipContent}{@render props.chipContent({
+							option,
+							readonly,
+						})}{:else}{option.label}{/if}
+					{#if !readonly}<span aria-hidden="true">×</span>{/if}
+				</button>
+			{/each}
+		</div>
+	{/if}
+	{#if searchable}
+		<input
+			bind:this={trigger}
+			class="trigger search"
+			type="text"
+			role="combobox"
+			{readonly}
+			autocomplete="off"
+			value={open && !readonly ? query : props.multiple ? '' : (selected?.label ?? '')}
+			placeholder={open && !readonly && !props.multiple ? selectedLabel : placeholder}
+			aria-autocomplete={readonly ? 'none' : 'list'}
+			aria-expanded={open}
+			aria-readonly={readonly || undefined}
+			aria-labelledby={`${id}-label`}
+			aria-describedby={props.multiple && chipsInOrder.length > 0 ? `${id}-summary` : undefined}
+			aria-controls={open ? `${id}-list` : undefined}
+			aria-activedescendant={activeOption}
+			oninput={search}
+			onkeydown={keydown}
+			onfocus={(event) => event.currentTarget.select()}
+			onclick={() => {
+				if (!open) {
+					void show(initial());
+				}
+			}}
+		/>
+	{:else}
+		<div
+			bind:this={trigger}
+			class="trigger"
+			role="combobox"
+			tabindex="0"
+			aria-expanded={open}
+			aria-readonly={readonly || undefined}
+			aria-haspopup="listbox"
+			aria-labelledby={`${id}-label`}
+			aria-describedby={props.multiple && chipsInOrder.length > 0 ? `${id}-summary` : undefined}
+			aria-controls={open ? `${id}-list` : undefined}
+			aria-activedescendant={activeOption}
+			onkeydown={keydown}
+			onclick={toggle}
+		>
+			<span
+				>{#if !props.multiple && selected && props.selectedContent}{@render props.selectedContent({
+						option: selected,
+					})}{:else}{props.multiple ? placeholder : selectedLabel}{/if}</span
+			>
+			<span aria-hidden="true">▾</span>
+		</div>
+	{/if}
+</div>
 
 {#if open}
 	<div
@@ -302,12 +455,18 @@
 		id={`${id}-list`}
 		class="list"
 		role="listbox"
+		aria-multiselectable={props.multiple || undefined}
 		aria-readonly={readonly || undefined}
 		aria-labelledby={`${id}-label`}
 		onscroll={readViewport}
 	>
 		{#if matches.length === 0}
-			<div class="empty" role="option" aria-disabled="true" aria-selected="false">{emptyLabel}</div>
+			<div class="empty" role="option" aria-disabled="true" aria-selected="false">
+				{#if emptyContent}{@render emptyContent({
+						label: emptyLabel,
+						query,
+					})}{:else}{emptyLabel}{/if}
+			</div>
 		{:else}
 			<div
 				class="track"
@@ -325,15 +484,22 @@
 						style:inset-block-start={`${index * optionHeight}px`}
 						style:block-size={`${optionHeight}px`}
 						role="option"
-						aria-selected={value === option.id}
+						aria-selected={selection.has(option.id)}
 						aria-disabled={option.disabled || undefined}
 						aria-posinset={index + 1}
 						aria-setsize={matches.length}
 						onmousedown={(event) => event.preventDefault()}
 						onclick={() => choose(option)}
 					>
-						<span>{option.label}</span>
-						{#if value === option.id}<span aria-hidden="true">✓</span>{/if}
+						<span
+							>{#if optionContent}{@render optionContent({
+									option,
+									selected: selection.has(option.id),
+									active: activeId === option.id,
+									highlighted: highlightedId === option.id,
+								})}{:else}{option.label}{/if}</span
+						>
+						{#if selection.has(option.id)}<span aria-hidden="true">✓</span>{/if}
 					</div>
 				{/each}
 			</div>
@@ -342,6 +508,38 @@
 {/if}
 
 <style>
+	.picker.multiple,
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+	}
+	.picker.multiple {
+		width: fit-content;
+		padding: 3px;
+		border: 1px solid GrayText;
+		border-radius: 4px;
+		background: Canvas;
+	}
+	.multiple .trigger {
+		border-color: transparent;
+	}
+	.chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+		border: 1px solid GrayText;
+		border-radius: 4px;
+		padding: 2px 6px;
+		font: inherit;
+		background: Canvas;
+		color: CanvasText;
+		cursor: pointer;
+	}
+	.chip[aria-disabled='true'] {
+		cursor: default;
+	}
 	.trigger,
 	.list {
 		box-sizing: border-box;

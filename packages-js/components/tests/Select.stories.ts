@@ -10,8 +10,16 @@ const meta = {
 		count: { type: 'number' },
 		initialSelection: { type: 'number' },
 		readonly: { type: 'boolean' },
+		custom: { type: 'boolean' },
 	},
-} satisfies Meta<{ count?: number; initialSelection?: number; readonly?: boolean }>;
+} satisfies Meta<{
+	count?: number;
+	initialSelection?: number;
+	readonly?: boolean;
+	multiple?: boolean;
+	custom?: boolean;
+}>;
 
 export default meta;
 export const Projects: StoryObj<typeof meta> = {};
+export const Multiple: StoryObj<typeof meta> = { args: { multiple: true, custom: true } };
