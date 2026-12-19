@@ -555,7 +555,17 @@ For this case only, a successful host report for the exact accepted and hidden w
 
 After those obligations settle, the adapter requests destruction once for the exact registered, hidden workspace. Request success is not destruction evidence. The adapter waits for that window’s native `Destroyed` callback before dispatching the model’s exact exit permit. The locked Linux runtime sends its last-window exit request immediately after that callback. The adapter permits only that request, with the one-shot permit consumed in the native exit path. Premature or unrelated requests cannot use it. No status or fallback window, Force, Reopen, OS Quit, permissions or defaults change.
 
-The supervisor requires the ordered native records through event-loop exit, application exit code `0`, and no live members of the owned process group. It sends no signal on success. Missing evidence, nonzero or signal exit, and a group that does not stop within the existing deadline fail verification. Bounded external cleanup is only for failure in this case. The packaged Ubuntu check has not yet run.
+The supervisor requires the ordered native records through event-loop exit, application exit code `0`, and no live members of the owned process group. It sends no signal on success. Missing evidence, nonzero or signal exit, and a group that does not stop within the existing deadline fail verification. Bounded external cleanup is only for failure in this case. The owner reported a passing packaged Ubuntu check. The run ID and artifact have not been independently reviewed.
+
+#### Planned Ubuntu slow and injected-failure status verification
+
+These two default-off cases are not implemented in the workflow. The slow case must hold the real lease release behind a verification-only gate. The native monotonic clock must request status no earlier than five seconds after acceptance. The original workspace must remain hidden. Native Close must hide status without releasing the gate, cancelling cleanup or exiting. After that observation, the verifier must release actual cleanup and require destruction callbacks for both exact windows before normal exit.
+
+The failure case must label an injected host-cleanup failure. It must not claim that actual cleanup failed. The model must request independent status immediately. Native Close must hide status without clearing the failed obligation or authorizing normal exit. The external supervisor must terminate the process within a fixed bound. This is not graceful termination.
+
+The opt-in frontend build includes a fixed status page that loads no plugins. The page reads status on load through the intended private command. Internal Rust helpers restrict the transport to `connect` and `read`. The Linux helper binds an exact GTK WebView and toplevel after the caller establishes a controlled load. It can show and hide that toplevel, and it separates the destruction request from actual destruction evidence. No startup path creates the status window, registers its IPC command or grants a capability yet.
+
+Integration must establish the status page’s native navigation boundary, revoke on document uncertainty and connect the exact native window callbacks. It must scope the command capability to that window’s WebView. Neither case adds Force, fallback, Reopen or OS Quit. Portable tests cover read-only admission, the timer, immediate failure state and terminal-effect ordering. They do not observe GTK windows or prove that the existing supervisor deadline can accommodate the slow case.
 
 #### Internal startup protocol and receiver
 

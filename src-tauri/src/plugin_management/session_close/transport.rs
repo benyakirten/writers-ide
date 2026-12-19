@@ -6,7 +6,7 @@ use super::super::{
     Clock, DocumentId, ForceToken, ProtocolError,
 };
 use super::{
-    codec::{decode_status, decode_workspace, encode_reply, Refusal, Reply},
+    codec::{decode_status, decode_workspace, encode_reply, Refusal, Reply, StatusOperation},
     core::{Core, Effect, NativeBinding},
 };
 
@@ -97,6 +97,26 @@ impl ControlCalls {
         let result =
             decode_status(raw).and_then(|request| core.status(binding, caller, request, token));
         Ok(Self::deliver(call, result))
+    }
+
+    /// Verification status can inspect the retained attempt, but cannot act on it.
+    pub(crate) fn read_only_status<C: Clock>(
+        &self,
+        core: &mut Core<C>,
+        binding: &NativeBinding,
+        raw: &[u8],
+    ) -> Result<Delivery, ProtocolError> {
+        let call = self.reserve(false)?;
+        let request = decode_status(raw)?;
+        if !matches!(
+            request.operation,
+            StatusOperation::Connect | StatusOperation::Read { .. }
+        ) {
+            return Err(ProtocolError::InvalidInput);
+        }
+        let (reply, effects) = core.status(binding, binding.document(), request, None)?;
+        debug_assert!(effects.is_empty());
+        Ok(Self::deliver(call, Ok((reply, effects))).0)
     }
 
     fn deliver(

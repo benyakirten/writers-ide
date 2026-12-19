@@ -29,7 +29,7 @@ impl NativeBinding {
         &self.0
     }
 
-    fn matches(&self, caller: &Self, document: &DocumentId) -> bool {
+    pub(crate) fn matches(&self, caller: &Self, document: &DocumentId) -> bool {
         Arc::ptr_eq(&self.0, &caller.0) && self.document() == document
     }
 }
@@ -432,6 +432,21 @@ impl<C: Clock> Core<C> {
             .as_ref()
             .is_some_and(|live| Arc::ptr_eq(&live.0, &presentation.0))
         {
+            return Err(ProtocolError::Stale);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_status_presentation(
+        &self,
+        presentation: &Presentation,
+        binding: &NativeBinding,
+    ) -> Result<()> {
+        self.check_presentation(presentation)?;
+        let authorized = self.status.as_ref().is_some_and(|status| {
+            status.authorized && status.binding.matches(binding, binding.document())
+        });
+        if !authorized {
             return Err(ProtocolError::Stale);
         }
         Ok(())

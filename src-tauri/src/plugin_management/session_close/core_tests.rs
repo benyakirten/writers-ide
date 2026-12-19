@@ -102,7 +102,14 @@ impl Driver {
 
     fn present(&mut self) -> (NativeBinding, Presentation) {
         self.clock.0.set(5000);
-        let mut effects = self.core.tick();
+        let effects = self.core.tick();
+        self.register_status_effect(effects)
+    }
+
+    fn register_status_effect(
+        &mut self,
+        mut effects: Vec<Effect>,
+    ) -> (NativeBinding, Presentation) {
         assert_eq!(effects.len(), 1);
         let action = self.core.dispatch(effects.pop().unwrap()).unwrap();
         let NativeAction::ShowStatus {
@@ -366,14 +373,31 @@ fn host_completion_failure_is_monotonic_and_does_not_reissue_status() {
         tag: tag.clone(),
         success: false,
     };
-    assert!(matches!(
-        driver.workspace(failed.clone()).unwrap().1.as_slice(),
-        [Effect {
-            action: NativeAction::ShowStatus { .. },
-            ..
-        }]
-    ));
+    let (_, effects) = driver.workspace(failed.clone()).unwrap();
+    let (status, presentation) = driver.register_status_effect(effects);
+    driver
+        .core
+        .status_presented(&presentation, &status, true)
+        .unwrap();
+    assert_eq!(
+        driver.clock.now_ms(),
+        0,
+        "failure must not wait for the timer"
+    );
+    let before = driver.core.state();
+    let (reply, effects) = driver
+        .status(&status, StatusOperation::Read { tag: tag.clone() }, None)
+        .unwrap();
+    assert_eq!(reply, Reply::State(before.clone()));
+    assert!(effects.is_empty());
+    assert_eq!(driver.core.state(), before);
     assert!(driver.workspace(failed).unwrap().1.is_empty());
+    driver.clock.0.set(5_000);
+    assert!(driver.core.tick().is_empty());
+    assert!(!driver.core.consume_exit_permit(&ExitPermit {
+        tag: tag.clone(),
+        unfinished_cleanup: false,
+    }));
     assert!(matches!(
         driver.workspace(WorkspaceOperation::HostComplete { tag, success: true }),
         Err(ProtocolError::Stale)
@@ -385,11 +409,76 @@ fn host_completion_failure_is_monotonic_and_does_not_reissue_status() {
 }
 
 #[test]
+fn verification_status_transport_only_connects_and_reads_the_exact_registration() {
+    use crate::plugin_management::{capacity::Capacity, session_close::transport::ControlCalls};
+
+    let mut driver = Driver::new(Platform::Linux);
+    driver.accept();
+    let (status, presentation) = driver.present();
+    driver
+        .core
+        .check_status_presentation(&presentation, &status)
+        .unwrap();
+    driver
+        .core
+        .status_presented(&presentation, &status, true)
+        .unwrap();
+    assert!(driver
+        .core
+        .check_status_presentation(&presentation, &status)
+        .is_err());
+
+    let calls = ControlCalls::new(Capacity::default());
+    let connect = br#"{"version":1,"operation":{"kind":"connect"}}"#;
+    let imposter = NativeBinding::issue(status.document().clone());
+    assert!(matches!(
+        calls.read_only_status(&mut driver.core, &imposter, connect),
+        Err(ProtocolError::Unavailable)
+    ));
+    let delivery = calls
+        .read_only_status(&mut driver.core, &status, connect)
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(delivery.bytes()).unwrap();
+    assert_eq!(reply["body"]["kind"], "connected");
+    let tag = &reply["body"]["state"]["close"]["tag"];
+    let request = |kind| {
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "document": reply["body"]["document"],
+            "operation": {"kind": kind, "tag": tag},
+        }))
+        .unwrap()
+    };
+    let before = driver.core.state();
+    let read = request("read");
+    assert!(calls
+        .read_only_status(&mut driver.core, &status, &read)
+        .is_ok());
+    for kind in ["keepWaiting", "cancelForce", "prepareForce"] {
+        assert!(matches!(
+            calls.read_only_status(&mut driver.core, &status, &request(kind)),
+            Err(ProtocolError::InvalidInput)
+        ));
+    }
+    assert_eq!(driver.core.state(), before);
+    driver.core.revoke_status(&status).unwrap();
+    assert!(matches!(
+        calls.read_only_status(&mut driver.core, &status, &read),
+        Err(ProtocolError::Unavailable)
+    ));
+}
+
+#[test]
 fn graceful_terminal_effect_waits_for_exact_status_destruction_even_after_failed_request() {
     for platform in [Platform::MacOs, Platform::Linux] {
         let mut driver = Driver::new(platform);
+        driver.clock.0.set(10_000);
         let tag = driver.accept();
-        let (status, presentation) = driver.present();
+        driver.clock.0.set(14_999);
+        assert!(driver.core.tick().is_empty());
+        driver.clock.0.set(15_000);
+        let effects = driver.core.tick();
+        let (status, presentation) = driver.register_status_effect(effects);
         driver
             .core
             .status_presented(&presentation, &status, true)
