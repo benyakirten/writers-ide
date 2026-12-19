@@ -473,7 +473,10 @@ fn verification_status_transport_only_connects_and_reads_the_exact_registration(
 
 #[test]
 fn graceful_terminal_effect_waits_for_exact_status_destruction() {
-    use crate::{startup_evidence::StatusClose, startup_exit::dispatch_exit};
+    use crate::{
+        startup_evidence::{withhold_host_release, StatusClose},
+        startup_exit::dispatch_exit,
+    };
 
     for (platform, requested) in [
         (Platform::MacOs, false),
@@ -511,6 +514,15 @@ fn graceful_terminal_effect_waits_for_exact_status_destruction() {
             Err(ProtocolError::Stale)
         ));
         assert!(driver.core.tick().is_empty());
+        let (pending, _) = driver.workspace(WorkspaceOperation::Read).unwrap();
+        let mut hidden = StatusClose::default();
+        hidden.presented();
+        hidden.closed(Some((false, true)));
+        assert!(!hidden.hidden(Some((false, false))));
+        assert!(withhold_host_release(&pending, None));
+        hidden.closed(Some((false, false)));
+        assert!(hidden.hidden(Some((false, false))));
+        assert!(!withhold_host_release(&pending, Some(&tag)));
         let complete = WorkspaceOperation::HostComplete {
             tag: tag.clone(),
             success: true,
@@ -545,10 +557,6 @@ fn graceful_terminal_effect_waits_for_exact_status_destruction() {
             })
             .unwrap();
         assert!(!driver.core.state().close.unwrap().destroyed);
-        let mut hidden = StatusClose::default();
-        hidden.presented();
-        hidden.closed(Some((false, false)));
-        assert!(hidden.hidden(Some((false, false))));
         assert!(driver.core.matches_live_status(Some(&status)));
         assert!(!driver.core.matches_live_status(None));
         let mut effects = driver.destroyed().unwrap();

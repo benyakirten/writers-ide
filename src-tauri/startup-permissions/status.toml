@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-session-close-status"
+description = "Allows read-only cleanup status in the registered verification WebView."
+commands.allow = ["session_close_status"]

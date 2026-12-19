@@ -21,6 +21,15 @@ NATIVE_EXIT_EXPECTED = ACCEPTED_EXPECTED + (
     b"exit-permit-consumed",
     b"native-event-loop-exit",
 )
+SLOW_STATUS_EXPECTED = NATIVE_EXIT_EXPECTED[:5] + (
+    b"status-requested-ms",
+    b"status-presented",
+    b"status-native-close-hidden",
+    b"host-release-authorized",
+) + NATIVE_EXIT_EXPECTED[5:-3] + (
+    b"status-destroy-requested",
+    b"status-destroyed",
+) + NATIVE_EXIT_EXPECTED[-3:]
 DISCARD_EXPECTED = EXPECTED[:4] + (b"fenced-awaiting-same-editor",)
 
 
@@ -38,6 +47,9 @@ def evidence(raw, *, final=False, expected=EXPECTED):
             if not re.fullmatch(rb"[0-9]{1,5}", value):
                 raise ValueError("invalid close gap observation")
             bounds.append(int(value))
+        elif stage == b"status-requested-ms":
+            if not re.fullmatch(rb"[0-9]{1,5}", value) or int(value) < 5000:
+                raise ValueError("status requested before the five-second acceptance threshold")
         elif separator:
             raise ValueError("unexpected close evidence value")
     if tuple(stages) != expected[: len(stages)] or bounds != sorted(bounds):
@@ -45,7 +57,7 @@ def evidence(raw, *, final=False, expected=EXPECTED):
     return tuple(stages), bounds
 
 
-def request_close(pid, *, expected_window=None):
+def request_close(pid, *, expected_window=None, excluded_window=None):
     # Send the window-manager protocol, not XDestroyWindow or Tauri close().
     from Xlib import X, Xatom, display, error, protocol
 
@@ -72,6 +84,8 @@ def request_close(pid, *, expected_window=None):
         window = candidates[0]
         if expected_window is not None and window.id != expected_window:
             raise ValueError("X11 workspace changed between Close requests")
+        if window.id == excluded_window:
+            raise ValueError("status Close would target the original workspace")
         message = protocol.event.ClientMessage(
             window=window,
             client_type=protocols,

@@ -26,7 +26,6 @@ mod startup_exit;
 mod startup_linux;
 mod startup_mode;
 #[cfg(all(feature = "session-close-safety", target_os = "linux"))]
-#[allow(dead_code)] // Status verification is not yet wired to startup.
 mod startup_status_linux;
 #[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
 mod startup_work;

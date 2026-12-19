@@ -248,6 +248,44 @@ class SupervisorTests(unittest.TestCase):
         kill.assert_not_called()
         self.process.wait.assert_not_called()
 
+    def test_slow_status_checks_workspace_before_sending_close_to_distinct_window(self):
+        expected = runner.close_x11.SLOW_STATUS_EXPECTED
+        startup = records(*runner.EXPECTED)
+        self.logs[1].write_bytes(startup)
+        outcome = {}
+        requests = []
+        values = {b"read-1-ms": b":40", b"read-2-ms": b":142", b"status-requested-ms": b":5000"}
+
+        def request(pid, *, expected_window=None, excluded_window=None):
+            self.assertEqual(pid, 1234)
+            requests.append((expected_window, excluded_window))
+            if excluded_window is not None:
+                hidden.assert_called_once_with(1234, 123)
+            count = (3, expected.index(b"status-presented") + 1, len(expected))[len(requests) - 1]
+            trace = b"".join(
+                runner.close_x11.PREFIX + stage + values.get(stage, b"") + b"\n"
+                for stage in expected[:count]
+            )
+            self.logs[1].write_bytes(startup + trace)
+            return 456 if excluded_window is not None else 123
+
+        with (
+            patch.object(runner.os, "CLD_EXITED", 1, create=True),
+            patch.object(runner.os, "waitid", create=True,
+                         side_effect=[None, None, None, Mock(si_code=1, si_status=0)]),
+            patch.object(runner.os, "killpg", create=True) as kill,
+            patch.object(runner.close_x11, "request_close", side_effect=request),
+            patch.object(runner.close_x11, "require_hidden") as hidden,
+            patch.object(runner, "group_has_live_members", return_value=False),
+            patch.object(runner.time, "sleep"),
+        ):
+            runner.observe(self.process, self.logs, outcome, runner.time.monotonic() + 1,
+                           close_expected=expected)
+        self.assertEqual(requests, [(None, None), (123, None), (None, 123)])
+        self.assertEqual(outcome["statusX11Window"], 456)
+        self.assertTrue(outcome["groupStopped"])
+        kill.assert_not_called()
+
     def test_native_exit_rejects_incomplete_evidence_wrong_code_and_signal(self):
         with patch.object(runner.os, "CLD_EXITED", 1, create=True):
             for complete, kind, status in ((False, 1, 0), (True, 1, 2), (True, 2, 9)):

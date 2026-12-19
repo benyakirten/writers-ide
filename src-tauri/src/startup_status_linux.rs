@@ -1,4 +1,4 @@
-//! Isolated GTK status owner. No startup path or invoke handler uses it yet.
+//! GTK status owner for the default-off slow cleanup verifier.
 use std::{
     sync::{Arc, Mutex},
     time::Instant,

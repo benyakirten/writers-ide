@@ -21,23 +21,26 @@ use webkit2gtk::{
 
 use crate::{
     plugin_management::{
+        capacity::Capacity,
         lifecycle::{
             Barrier, CloseOutcome, CloseTag, Completion as ModelCompletion, Effect as ModelEffect,
             ExitPermit, Failure, NativeEvidence, Owner, Platform,
         },
         session_close::{
             codec::{encode_reply, Refusal, Reply as WorkspaceReply, WorkspaceOperation},
-            core::{Core, Effect, NativeAction, NativeBinding},
+            core::{Core, Effect, NativeAction, NativeBinding, Presentation},
+            transport::{ControlCalls, Delivery as StatusDelivery},
         },
         session_startup::{CloseVerification, Code, Delivery, Reply},
-        CleanupAttemptId, Clock, CloseRequestId, Counter, DocumentId, FenceId, ServiceId,
+        CleanupAttemptId, Clock, CloseRequestId, Counter, DocumentId, FenceId, ProtocolError,
+        ServiceId,
     },
     startup_evidence::{
         hide_observation, withhold_host_release, Evidence, HideObservation, Step, WORKSPACE_URL,
     },
     startup_exit::{dispatch_exit, exact_inventory, one_effect},
     startup_mode::BOOTSTRAP,
-    startup_status_linux::{StatusView, LABEL as STATUS_LABEL},
+    startup_status_linux::{StatusRead, StatusView, LABEL as STATUS_LABEL},
     startup_work::WorkGate,
 };
 
@@ -49,6 +52,8 @@ const VERIFY_ATTACH: &str = r#"{"version":1,"operation":{"kind":"attach"}}"#;
 
 pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const HIDE_OBSERVATION_LIMIT: Duration = Duration::from_millis(750);
+const SLOW_STATUS_DELAY: Duration = Duration::from_secs(5);
+const SLOW_STATUS_WINDOW: Duration = Duration::from_secs(16);
 const HIDE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FRONTEND_SNAPSHOT_LEAD: Duration = Duration::from_secs(1);
 const FRONTEND_CHECKPOINT_SCRIPT: &str =
@@ -173,7 +178,9 @@ struct Startup {
     close_verification: CloseVerification,
     close_observed: Option<(Instant, u8)>,
     close_repeated: bool,
+    // Authorization to release the host, not merely evidence of hiding.
     hidden_close: Option<CloseTag>,
+    slow_status: bool,
     deadline: Instant,
     exit_verification: Option<ExitVerification>,
     status: Option<StatusView>,
@@ -484,7 +491,11 @@ fn unavailable() -> Reply {
 
 enum CallerReply {
     Immediate(String),
-    AfterHide { encoded: String, tag: CloseTag },
+    AfterHide {
+        encoded: String,
+        tag: CloseTag,
+        accepted: Instant,
+    },
 }
 
 type CallerResult = Result<String, &'static str>;
@@ -549,11 +560,25 @@ async fn with_caller(
                 operation(&app, &view, &window, &raw)
             };
             match result {
-                Ok(CallerReply::AfterHide { encoded, tag }) => {
+                Ok(CallerReply::AfterHide {
+                    encoded,
+                    tag,
+                    accepted,
+                }) => {
+                    let held_window = window.clone();
                     observe_hide(&app, &view, &window, move |app, failure| {
-                        let _work = work;
-                        let result = complete_hide(app, tag, failure).map(|()| encoded);
-                        finish_caller(app, &raw, result, send);
+                        let finish =
+                            move |app: &tauri::AppHandle, result: Result<(), &'static str>| {
+                                let _work = work;
+                                finish_caller(app, &raw, result.map(|()| encoded), send);
+                            };
+                        match complete_hide(app, &tag, failure) {
+                            Ok(true) => {
+                                drive_slow_status(app.clone(), held_window, tag, accepted, finish)
+                            }
+                            Ok(false) => finish(app, Ok(())),
+                            Err(error) => finish(app, Err(error)),
+                        }
                     });
                 }
                 Ok(CallerReply::Immediate(encoded)) => finish_caller(&app, &raw, Ok(encoded), send),
@@ -927,7 +952,7 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
         if sample {
             snapshot_close_frontend(app, view);
         }
-        let (encoded, show, hide) = {
+        let (encoded, show, hide, accepted) = {
             let mut state = locked(app);
             if !state.shown && Instant::now() >= state.deadline {
                 state.diagnose_close(CloseDiagnostic::StartupGateRefused);
@@ -980,6 +1005,7 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
                     }
                     "workspace startup attachment refused"
                 })?;
+            let accepted = Instant::now();
             if fenced {
                 state.diagnose_close(CloseDiagnostic::FencedCoreReturned);
             } else if accept {
@@ -1032,10 +1058,14 @@ async fn session_close_workspace(caller: Webview, raw: String) -> Result<String,
             if show && state.verify_revoked_binding {
                 state.original_read = Some(raw.to_owned());
             }
-            (encoded, show, hide)
+            (encoded, show, hide, accepted)
         };
         if let Some(tag) = hide {
-            return Ok(CallerReply::AfterHide { encoded, tag });
+            return Ok(CallerReply::AfterHide {
+                encoded,
+                tag,
+                accepted,
+            });
         }
         if show {
             if window.show().is_err() {
@@ -1122,9 +1152,9 @@ fn is_live_toplevel(view: &WebView, native: &gtk::ApplicationWindow) -> bool {
 
 fn complete_hide(
     app: &tauri::AppHandle,
-    tag: CloseTag,
+    tag: &CloseTag,
     failure: Option<CloseDiagnostic>,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let mut state = locked(app);
     if let Some(stage) = failure {
         state.diagnose_close(stage);
@@ -1148,10 +1178,225 @@ fn complete_hide(
         state.diagnose_close(CloseDiagnostic::HideCompletionUnconfirmed);
         return Err("workspace hide not confirmed");
     }
-    state.hidden_close = Some(tag);
+    if !state.slow_status {
+        state.hidden_close = Some(tag.clone());
+    }
     state.diagnose_close(CloseDiagnostic::HideConfirmed);
-    eprintln!("session-close-verification:v1:accepted-hidden");
-    Ok(())
+    close_stage("accepted-hidden");
+    Ok(state.slow_status)
+}
+
+#[derive(Debug)]
+enum SlowStatus {
+    Waiting,
+    Loading(Presentation),
+    Connecting(Presentation),
+    Presented,
+}
+
+fn drive_slow_status(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    tag: CloseTag,
+    accepted: Instant,
+    finish: impl FnOnce(&tauri::AppHandle, Result<(), &'static str>) + 'static,
+) {
+    let mut phase = SlowStatus::Waiting;
+    let mut finish = Some(finish);
+    glib::timeout_add_local(HIDE_POLL_INTERVAL, move || {
+        let result = advance_slow_status(&app, &window, &tag, accepted, &mut phase);
+        if matches!(result, Ok(false) | Err(ProtocolError::Busy)) {
+            return glib::ControlFlow::Continue;
+        }
+        if let Err(error) = &result {
+            eprintln!("session-close-diagnostic:v1:slow-status:{phase:?}:{error:?}");
+            // The held caller reports failure. Revoke before settling its reply.
+            locked(&app).evidence.revoke();
+        }
+        if let Some(finish) = finish.take() {
+            finish(
+                &app,
+                result
+                    .map(|_| ())
+                    .map_err(|_| "slow cleanup status unconfirmed"),
+            );
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+fn advance_slow_status(
+    app: &tauri::AppHandle,
+    window: &tauri::Window,
+    tag: &CloseTag,
+    accepted: Instant,
+    phase: &mut SlowStatus,
+) -> Result<bool, ProtocolError> {
+    let elapsed = accepted.elapsed();
+    let mut state = locked(app);
+    if state.evidence.failed() || elapsed >= SLOW_STATUS_WINDOW {
+        return Err(ProtocolError::Unavailable);
+    }
+    let native = window
+        .gtk_window()
+        .map_err(|_| ProtocolError::Unavailable)?;
+    let view = state.view.as_ref().and_then(|view| view.upgrade());
+    if native.is_visible()
+        || native.is_mapped()
+        || !view.is_some_and(|view| {
+            view.uri().as_deref() == Some(WORKSPACE_URL) && is_live_toplevel(&view, &native)
+        })
+    {
+        return Err(ProtocolError::Unavailable);
+    }
+    let snapshot = state.core.state();
+    if !snapshot.close.is_some_and(|close| {
+        &close.tag == tag
+            && close.outcome == CloseOutcome::Accepted
+            && close.host == Barrier::Pending
+            && close.failure.is_none()
+            && !close.destroyed
+    }) {
+        return Err(ProtocolError::Stale);
+    }
+    let Startup {
+        core,
+        status,
+        hidden_close,
+        ..
+    } = &mut *state;
+    match phase {
+        SlowStatus::Waiting => {
+            if elapsed < SLOW_STATUS_DELAY {
+                return Ok(false);
+            }
+            let effects = core.tick();
+            let effect = one_effect(effects).map_err(|_| ProtocolError::Unavailable)?;
+            let NativeAction::ShowStatus {
+                tag: issued,
+                presentation,
+                binding: None,
+            } = core.dispatch(effect)?
+            else {
+                return Err(ProtocolError::Stale);
+            };
+            if &issued != tag || status.is_some() {
+                return Err(ProtocolError::Stale);
+            }
+            eprintln!(
+                "session-close-verification:v1:status-requested-ms:{}",
+                elapsed.as_millis()
+            );
+            let id = random_id().map_err(|_| ProtocolError::Unavailable)?;
+            let document = DocumentId::parse(&id).map_err(|_| ProtocolError::Unavailable)?;
+            *status = Some(StatusView::create(app, core, &presentation, document)?);
+            *phase = SlowStatus::Loading(presentation);
+        }
+        SlowStatus::Loading(presentation) => {
+            let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
+            status.signal_ready(core, presentation)?;
+            *phase = SlowStatus::Connecting(presentation.clone());
+        }
+        SlowStatus::Connecting(presentation) => {
+            let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
+            if !status.show(core, presentation)?.is_empty() {
+                return Err(ProtocolError::Unavailable);
+            }
+            close_stage("status-presented");
+            *phase = SlowStatus::Presented;
+        }
+        SlowStatus::Presented => {
+            let status = status.as_ref().ok_or(ProtocolError::Unavailable)?;
+            if status.hidden_by_native_close(core)? {
+                close_stage("status-native-close-hidden");
+                *hidden_close = Some(tag.clone());
+                close_stage("host-release-authorized");
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+thread_local! {
+    static STATUS_CALLS: ControlCalls = ControlCalls::new(Capacity::default());
+}
+static STATUS_IPC: Semaphore = Semaphore::const_new(2);
+
+enum StatusDispatch {
+    Encoded(String),
+    Pending(oneshot::Receiver<()>),
+}
+
+type StatusResult = Result<String, &'static str>;
+const STATUS_REFUSED: &str = "status request refused";
+
+fn encode_status_delivery(delivery: StatusDelivery) -> StatusResult {
+    String::from_utf8(delivery.bytes().to_vec()).map_err(|_| STATUS_REFUSED)
+}
+
+#[tauri::command]
+async fn session_close_status(caller: Webview, raw: String) -> StatusResult {
+    let app = caller.app_handle().clone();
+    if caller.label() != STATUS_LABEL || raw.len() > 4096 || !locked(&app).slow_status {
+        return Err(STATUS_REFUSED);
+    }
+    let _permit = STATUS_IPC.try_acquire().map_err(|_| STATUS_REFUSED)?;
+    let work = admit_work(&app)?;
+    let native_work = work.clone();
+    let native_app = app.clone();
+    let (send, receive) = oneshot::channel();
+    caller
+        .with_webview(move |platform| {
+            let _work = native_work;
+            let mut state = locked(&native_app);
+            let result = if state.evidence.failed() {
+                Err(STATUS_REFUSED)
+            } else {
+                let Startup { status, core, .. } = &mut *state;
+                status.as_ref().ok_or(STATUS_REFUSED).and_then(|status| {
+                    STATUS_CALLS
+                        .with(|calls| status.read(&platform.inner(), calls, core, raw.as_bytes()))
+                        .map_err(|_| STATUS_REFUSED)
+                })
+            };
+            let _ = send.send(match result {
+                Ok(StatusRead::Delivered(delivery)) => {
+                    encode_status_delivery(delivery).map(StatusDispatch::Encoded)
+                }
+                Ok(StatusRead::Pending(wake)) => Ok(StatusDispatch::Pending(wake)),
+                Err(error) => Err(error),
+            });
+        })
+        .map_err(|_| STATUS_REFUSED)?;
+    let wake = match receive.await.map_err(|_| STATUS_REFUSED)?? {
+        StatusDispatch::Encoded(encoded) => return Ok(encoded),
+        StatusDispatch::Pending(wake) => wake,
+    };
+    wake.await.map_err(|_| STATUS_REFUSED)?;
+    let native_app = app.clone();
+    let (send, receive) = oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _work = work;
+        let mut state = locked(&native_app);
+        let result = if state.evidence.failed() {
+            Err(STATUS_REFUSED)
+        } else {
+            let Startup { status, core, .. } = &mut *state;
+            status
+                .as_ref()
+                .and_then(|status| STATUS_CALLS.with(|calls| status.settle_connect(calls, core)))
+                .ok_or(STATUS_REFUSED)
+                .and_then(|result| {
+                    result
+                        .map_err(|_| STATUS_REFUSED)
+                        .and_then(encode_status_delivery)
+                })
+        };
+        let _ = send.send(result);
+    })
+    .map_err(|_| STATUS_REFUSED)?;
+    receive.await.map_err(|_| STATUS_REFUSED)?
 }
 
 // Consume only the current model authorization for this exact authenticated window.
@@ -1578,11 +1823,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         && std::env::var_os("WRITERS_IDE_VERIFY_DISCARD").as_deref() == Some("1".as_ref());
     let auto_discard = discard
         && std::env::var_os("WRITERS_IDE_VERIFY_DISCARD_AUTOMATE").as_deref() == Some("1".as_ref());
+    let slow_status = verify
+        && !verify_reload
+        && !close_cancel
+        && !discard
+        && std::env::var_os("WRITERS_IDE_VERIFY_SLOW_STATUS").as_deref() == Some("1".as_ref());
     let exit = verify
         && !verify_reload
         && !close_cancel
         && !discard
-        && std::env::var_os("WRITERS_IDE_VERIFY_NATIVE_EXIT").as_deref() == Some("1".as_ref());
+        && (slow_status
+            || std::env::var_os("WRITERS_IDE_VERIFY_NATIVE_EXIT").as_deref() == Some("1".as_ref()));
     let accepted = verify
         && !verify_reload
         && !close_cancel
@@ -1625,6 +1876,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         close_observed: None,
         close_repeated: false,
         hidden_close: None,
+        slow_status,
         deadline,
         exit_verification: exit.then(ExitVerification::default),
         status: None,
@@ -1763,7 +2015,8 @@ pub(super) fn run(context: Context<Wry>) {
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             session_startup_workspace,
-            session_close_workspace
+            session_close_workspace,
+            session_close_status
         ])
         .build(context)
         .expect("session-close-safety startup failed")

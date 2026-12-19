@@ -15,6 +15,11 @@
           "identifier": "session-startup-workspace",
           "webviews": ["session-workspace"],
           "permissions": ["allow-session-startup-workspace", "allow-session-close-workspace"]
+        },
+        {
+          "identifier": "session-close-status",
+          "webviews": ["session-close-status"],
+          "permissions": ["allow-session-close-status"]
         }
       ]
     }

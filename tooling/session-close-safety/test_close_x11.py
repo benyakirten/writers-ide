@@ -90,3 +90,27 @@ class CloseEvidenceTest(unittest.TestCase):
         for invalid in (without_destroyed, stages + (b"exit-permit-consumed",)):
             with self.assertRaises(ValueError):
                 parse(invalid)
+
+    def test_slow_status_requires_threshold_close_and_both_destructions(self):
+        expected = close_x11.SLOW_STATUS_EXPECTED
+        values = {
+            b"read-1-ms": b":42",
+            b"read-2-ms": b":143",
+            b"status-requested-ms": b":5000",
+        }
+
+        def parse(stages):
+            log = b"".join(
+                close_x11.PREFIX + stage + values.get(stage, b"") + b"\n"
+                for stage in stages
+            )
+            return close_x11.evidence(log, final=True, expected=expected)[0]
+
+        self.assertEqual(parse(expected), expected)
+        for omitted in (b"status-presented", b"status-native-close-hidden",
+                        b"workspace-destroyed", b"status-destroyed"):
+            with self.subTest(omitted=omitted), self.assertRaises(ValueError):
+                parse(tuple(stage for stage in expected if stage != omitted))
+        values[b"status-requested-ms"] = b":4999"
+        with self.assertRaisesRegex(ValueError, "five-second"):
+            parse(expected)

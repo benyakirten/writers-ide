@@ -52,7 +52,9 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expect
     close_sent = 0
     close_window = None
     accepted = close_expected == close_x11.ACCEPTED_EXPECTED
-    native_exit = close_expected == close_x11.NATIVE_EXIT_EXPECTED
+    slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
+    native_exit = slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
+    status_sent = False
     complete_at = None
     while time.monotonic() < deadline:
         if interrupted:
@@ -84,7 +86,19 @@ def observe(process, logs, outcome, deadline, *, expected=EXPECTED, close_expect
                 else:
                     close_x11.request_close(process.pid)
                 close_sent += 1
+            if (
+                slow_status and exited is None and complete and close_sent == 2
+                and not status_sent and b"status-presented" in close
+            ):
+                close_x11.require_hidden(process.pid, close_window)
+                outcome["originalX11WindowUnmapped"] = True
+                outcome["statusX11Window"] = close_x11.request_close(
+                    process.pid, excluded_window=close_window
+                )
+                status_sent = True
             complete = complete and close_sent == 2 and close == close_expected
+            if slow_status:
+                complete = complete and status_sent
         if native_exit:
             if exited is not None:
                 require_normal_exit(exited, complete)
@@ -153,8 +167,10 @@ def verify(
     close_cancel = close_expected == close_x11.EXPECTED
     discard = close_expected == close_x11.DISCARD_EXPECTED
     accepted = close_expected == close_x11.ACCEPTED_EXPECTED
-    native_exit = close_expected == close_x11.NATIVE_EXIT_EXPECTED
-    env["WRITERS_IDE_VERIFY_NATIVE_EXIT"] = "1" if native_exit else "0"
+    slow_status = close_expected == close_x11.SLOW_STATUS_EXPECTED
+    native_exit = slow_status or close_expected == close_x11.NATIVE_EXIT_EXPECTED
+    env["WRITERS_IDE_VERIFY_NATIVE_EXIT"] = "1" if native_exit and not slow_status else "0"
+    env["WRITERS_IDE_VERIFY_SLOW_STATUS"] = "1" if slow_status else "0"
     env["WRITERS_IDE_VERIFY_ACCEPTED_CLOSE"] = "1" if accepted else "0"
     env["WRITERS_IDE_VERIFY_ACCEPTED_CLOSE_AUTOMATE"] = "1" if accepted else "0"
     env["WRITERS_IDE_VERIFY_DISCARD"] = "1" if discard else "0"
@@ -177,7 +193,7 @@ def verify(
                 process,
                 logs,
                 outcome,
-                time.monotonic() + 25,
+                time.monotonic() + (30 if slow_status else 25),
                 expected=expected,
                 close_expected=close_expected,
             )
@@ -231,6 +247,7 @@ def main(
     discard=False,
     accepted_close=False,
     native_exit=False,
+    slow_status=False,
 ):
     outcome = {
         "passed": False,
@@ -242,7 +259,11 @@ def main(
     }
     expected = EXPECTED
     close_expected = None
-    if native_exit:
+    if slow_status:
+        outcome["case"] = "slow-cleanup-status"
+        outcome["termination"] = "native-exit-unverified"
+        close_expected = close_x11.SLOW_STATUS_EXPECTED
+    elif native_exit:
         outcome["case"] = "native-drain-exit"
         outcome["termination"] = "native-exit-unverified"
         close_expected = close_x11.NATIVE_EXIT_EXPECTED
@@ -299,4 +320,5 @@ if __name__ == "__main__":
     cases.add_argument("--discard", action="store_true")
     cases.add_argument("--accepted-close", action="store_true")
     cases.add_argument("--native-exit", action="store_true")
+    cases.add_argument("--slow-status", action="store_true")
     sys.exit(main(**vars(parser.parse_args())))
