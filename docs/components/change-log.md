@@ -22,6 +22,8 @@ The unsigned macOS debug bundle at `3a90d366` built and launched after the toolt
 
 The owner reported that the position tooltip could remain visible after opening the menu in the macOS bundle. The open menu now clears its own tooltip and blocks new hover or focus requests from its trigger until dismissal. This does not suppress other controls' tooltips. Four real-app mouse and keyboard tests and eight focused Storybook tests passed across Chromium and WebKit. The native tooltip fix still needs a visual retest.
 
+**Clean-checkout CI startup:** [Browser Smoke run 50525570248](https://github.com/benyakirten/writers-ide/actions/runs/50525570248) stopped in the shared Storybook step on all three runners. The attached report contained no test cases and only the web-server exit error. A local clean-source reproduction exposed the missing generated `$app/tsconfig`. Storybook now generates locales and runs SvelteKit sync before serving or building stories. Component Playwright runs also print build output so a startup failure leaves a useful CI log. All 46 component tests passed from a clean source copy without generated locales, SvelteKit output, or app artifacts. All 48 app smoke tests and 13 performance browser tests passed locally. Remote CI has not rerun with this fix.
+
 ## Merged PRs
 
 None recorded.

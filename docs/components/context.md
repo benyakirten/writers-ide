@@ -6,7 +6,7 @@
 
 Every production component in the package must appear in a Storybook story. A composition story can cover components that are not useful on their own, such as a tooltip renderer and its provider. Keep stories with the package. Register each tested story and its allowed arguments in the [story catalog](../../e2e/fixtures/stories.ts). Tests use `page.visit(name, args)` to load `iframe.html` without the Storybook shell. See the [fixture guide](../browser-performance/context.md#adding-a-fixture-story-and-test) for argument restrictions.
 
-Run `pnpm exec playwright install chromium webkit` once, then run `pnpm test:components` from the repository root. The suite builds static Storybook and serves it on port 6007. It writes to `storybook-static`, so do not run it at the same time as the performance suite.
+Run `pnpm exec playwright install chromium webkit` once, then run `pnpm test:components` from the repository root. The suite generates locale modules and SvelteKit's TypeScript configuration before building static Storybook. It serves the result on port 6007. An earlier app build is not required. It writes to `storybook-static`, so do not run it at the same time as the performance suite.
 
 The test targets are Chromium and WebKit. Use axe for automated accessibility checks. Also assert keyboard navigation, focus, selection and dismissal directly. Axe does not verify keyboard behavior or screen reader announcements.
 

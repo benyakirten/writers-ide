@@ -41,8 +41,9 @@
 		"test": "vitest",
 		"lint": "oxfmt --check . && oxlint .",
 		"lint:fix": "oxlint . --fix && oxfmt --write .",
-		"storybook": "storybook dev -p 6006",
-		"build-storybook": "storybook build"
+		"storybook:prepare": "pnpm build:locales && svelte-kit sync",
+		"storybook": "pnpm storybook:prepare && storybook dev -p 6006",
+		"build-storybook": "pnpm storybook:prepare && storybook build"
 	},
 	"license": "MIT",
 	"dependencies": {

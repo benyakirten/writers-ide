@@ -18,6 +18,7 @@ export default defineConfig({
 		command:
 			'pnpm build-storybook --disable-telemetry --output-dir storybook-static && pnpm exec vite preview --config .storybook/performance/vite.preview.config.ts --host 127.0.0.1 --port 6007 --strictPort',
 		url: 'http://127.0.0.1:6007/index.json',
+		stdout: 'pipe',
 		timeout: 180000,
 		reuseExistingServer: false,
 	},
