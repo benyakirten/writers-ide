@@ -12,6 +12,8 @@ test('shows a shared tooltip on focus and dismisses it on Escape', async ({ page
 	await expect(tooltip).toHaveText('Bold');
 	await expect(bold).toHaveAccessibleDescription('Bold');
 
+	// Axe checks the rendered colors, which are still blending during the fade-in.
+	await expect(tooltip).toHaveCSS('opacity', '1');
 	const results = await new AxeBuilder({ page }).include('#storybook-root').analyze();
 	expect(results.violations).toEqual([]);
 
