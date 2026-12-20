@@ -47,7 +47,7 @@ For current API usage, start with these package guides:
 
 When updating topic documentation:
 
-1. Update the context to describe the current design. Separate working behavior, approved plans, and open questions.
+1. Update the context in the PR that changes the behavior. Describe finished work as implemented in its actual scope. Keep approved plans and open questions separate.
 2. Create one changelog entry per pull request per affected topic when work begins. Put it under **In progress** and mark it **In progress / unmerged**. Link the pull request when known. Until then, use the branch name.
 3. Update that same entry as the work changes. Describe the cumulative changes, reasons, outcomes, verified checks, and remaining work. Review the context and entry before each commit. If a commit is not authorized, leave the documentation changes in the working tree.
 4. Finish the explanation before merge. After merge is confirmed, move the entry into **Merged PRs** in merge-date order. Finalize the status, date, and link using verified evidence. Never invent merge metadata.

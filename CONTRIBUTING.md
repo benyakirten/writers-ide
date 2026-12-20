@@ -206,7 +206,7 @@ Keep examples accurate and supply their prerequisites. Link to exact sections ra
 
 **Keep all documentation up to date.** Review documentation whenever behavior, APIs, examples, setup or plans change. Update every affected guide in the same change, including related references. Do not defer known stale instructions to a later cleanup. Preserve historical changelogs as records of their time; keep current guidance accurate separately.
 
-Keep commit IDs, branch status and merge metadata in changelogs rather than general overviews. General guides should explain the current system without requiring an edit for every commit or merge.
+Document completed functionality in the pull request that implements it. Do not leave it marked as planned until merge. State where it works, such as in Storybook or in the app. Keep commit IDs, branch status and merge metadata in changelogs rather than general overviews. General guides should explain the current system without requiring an edit for every commit or merge.
 
 ## Validation
 

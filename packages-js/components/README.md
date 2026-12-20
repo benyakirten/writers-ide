@@ -115,7 +115,16 @@ Rows are 32 CSS pixels high. The list mounts only the visible rows and a few nei
 
 Use `Combobox` instead of `Select` when users need to filter local options. It accepts the same props. The input displays the selected label when closed. Typing opens the list and filters labels by case-insensitive substring. Typing alone never changes the selected ID. Use Arrow Down or Arrow Up to navigate results and Enter to commit the active option. Home, End, and Space retain their normal text-editing behavior in the input. Escape, Tab, and outside clicks discard the search text and restore the selected label without committing. In `readonly` mode, users can inspect options but cannot edit the search text or change the selection.
 
-The [projects story](tests/Combobox.stories.ts) uses the same option fixture as `Select`. Both controls share pointer and keyboard selection rules and the fixed-height list window. Neither control loads options asynchronously.
+The [projects story](tests/Combobox.stories.ts) uses the same option fixture as `Select`. Both exported controls share pointer and keyboard selection rules and the fixed-height list window.
+
+## Async loading demos
+
+The following Storybook stories implement async search and scroll pagination with simulated requests. Start Storybook with `pnpm storybook` from the repository root.
+
+- **Components → Combobox → Async Search** filters projects as you type. Previous results remain selectable during debounce. A spinner replaces them when the request starts. Clearing the input starts a request immediately.
+- **Components → Select → Scroll Pagination** loads pages without a search input. Scroll to the bottom or arrow to the last loaded option to request another page. The Combobox story also supports this behavior.
+
+Use the `multiple` control in either story to see selection chips. Use `pageSize` to set how many projects arrive per page. When more projects load, the spinner appears below the current options. The options remain selectable and the list keeps its scroll position. The demos use separate Storybook fixtures. The exported pickers still accept local options and do not expose an async loading API.
 
 ## Multiple selection and custom content
 
