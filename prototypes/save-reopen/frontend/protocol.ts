@@ -38,7 +38,7 @@ declare global {
 	}
 }
 
-async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
 	const core = window.__TAURI__?.core;
 	if (!core) {
 		throw new Error('Open this fixture in its standalone Tauri window.');

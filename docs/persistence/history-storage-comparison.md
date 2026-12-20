@@ -85,4 +85,4 @@ node prototypes/save-reopen/history-storage/run-grouped.mjs
 node --test prototypes/save-reopen/history-storage/*.test.mjs
 ```
 
-The [tests](../../prototypes/save-reopen/history-storage/grouped-store.test.mjs) compare the earlier database rows exactly. The [validation record](change-log.md) reports the new body bytes and metadata rows. The run tests one group of two text changes and a move of a different chapter. It does not expose a general multi-item save API or select a project storage format. The desktop editor does not use this store.
+The [tests](../../prototypes/save-reopen/history-storage/grouped-store.test.mjs) compare the earlier database rows exactly. The [validation record](change-log.md) reports the new body bytes and metadata rows. The run tests one group of two text changes and a move of a different chapter. It does not expose a general multi-item save API or select a project storage format. The [incremental desktop mode](project-session-design.md#incremental-desktop-mode) tests the same approach in Rust with a smaller interactive project. It does not use this Node store.

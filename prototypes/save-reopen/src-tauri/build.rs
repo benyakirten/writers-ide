@@ -9,6 +9,11 @@ fn main() {
             "save_status",
             "release_save",
             "finish_smoke",
+            "incremental_catalog",
+            "incremental_body",
+            "incremental_save",
+            "incremental_status",
+            "incremental_release",
         ]),
     ))
     .expect("build standalone save/reopen fixture");

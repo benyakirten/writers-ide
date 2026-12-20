@@ -4,14 +4,22 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use save_reopen_fixture::fixture::{Fixture, SaveReceipt};
+use save_reopen_fixture::incremental_session::{self, IncrementalFixture};
 use save_reopen_fixture::project_session;
 use save_reopen_fixture::store::{self, Catalog, Payload, ProjectSnapshot, SaveRequest};
 use serde::Serialize;
 use tauri::{webview::PageLoadEvent, AppHandle, State, WebviewWindowBuilder};
 
+#[derive(Clone, Copy)]
+enum FixtureMode {
+    Baseline,
+    ProjectSession,
+    IncrementalSession,
+}
+
 struct SmokeMode {
     enabled: bool,
-    project_session: bool,
+    fixture: FixtureMode,
 }
 
 fn owner(fixture: &State<'_, Weak<Fixture>>) -> Result<Arc<Fixture>, String> {
@@ -72,6 +80,62 @@ fn release_save(fixture: State<'_, Weak<Fixture>>) -> Result<(), String> {
     owner(&fixture)?.release()
 }
 
+fn incremental_owner(
+    fixture: &State<'_, Weak<IncrementalFixture>>,
+) -> Result<Arc<IncrementalFixture>, String> {
+    fixture
+        .upgrade()
+        .ok_or_else(|| "incremental session mode is not enabled or is closed".into())
+}
+
+#[tauri::command]
+async fn incremental_catalog(
+    fixture: State<'_, Weak<IncrementalFixture>>,
+    point: Option<i64>,
+) -> Result<incremental_session::Catalog, String> {
+    let reader = incremental_owner(&fixture)?.reader()?;
+    tauri::async_runtime::spawn_blocking(move || reader.catalog(point))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+#[tauri::command]
+async fn incremental_body(
+    fixture: State<'_, Weak<IncrementalFixture>>,
+    point: i64,
+    item_id: String,
+) -> Result<incremental_session::Body, String> {
+    let reader = incremental_owner(&fixture)?.reader()?;
+    tauri::async_runtime::spawn_blocking(move || reader.body(point, &item_id))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+#[tauri::command]
+async fn incremental_save(
+    fixture: State<'_, Weak<IncrementalFixture>>,
+    request: incremental_session::SaveRequest,
+    pause: bool,
+    fail: bool,
+) -> Result<incremental_session::SaveReceipt, String> {
+    let receipt = incremental_owner(&fixture)?.submit(request, pause, fail)?;
+    receipt.await.map_err(|cause| cause.to_string())?
+}
+
+#[tauri::command]
+async fn incremental_status(
+    fixture: State<'_, Weak<IncrementalFixture>>,
+) -> Result<SaveStatus, String> {
+    Ok(SaveStatus {
+        paused: incremental_owner(&fixture)?.paused(),
+    })
+}
+
+#[tauri::command]
+async fn incremental_release(fixture: State<'_, Weak<IncrementalFixture>>) -> Result<(), String> {
+    incremental_owner(&fixture)?.release()
+}
+
 fn verify_smoke(fixture: &Fixture) -> Result<(), String> {
     let project = fixture.project();
     let catalog = store::read_catalog(project.path())?;
@@ -102,25 +166,49 @@ fn finish_smoke(
     app: AppHandle,
     mode: State<'_, SmokeMode>,
     fixture: State<'_, Weak<Fixture>>,
+    incremental: State<'_, Weak<IncrementalFixture>>,
     error: Option<String>,
+    measurements: Option<String>,
 ) -> Result<(), String> {
     if !mode.enabled {
         return Err("desktop smoke mode is not enabled".into());
     }
-    let result = match error {
-        Some(cause) => Err(cause),
-        None if mode.project_session => owner(&fixture).and_then(|fixture| {
-            let project = fixture.project_session_root()?;
-            project_session::verify_smoke(project.path())
-        }),
-        None => owner(&fixture).and_then(|fixture| verify_smoke(&fixture)),
-    };
+    let fixture_mode = mode.fixture;
+    match (fixture_mode, error) {
+        (_, Some(cause)) => complete_smoke(app, fixture_mode, Err(cause)),
+        (FixtureMode::IncrementalSession, None) => {
+            let reader = incremental_owner(&incremental).and_then(|fixture| fixture.reader());
+            tauri::async_runtime::spawn_blocking(move || {
+                let result = reader.and_then(|reader| reader.verify_smoke());
+                let measurements = measurements.filter(|text| text.len() <= 4096);
+                if let (true, Some(timings)) = (result.is_ok(), measurements) {
+                    println!("incremental session smoke timings: {timings}");
+                }
+                complete_smoke(app, fixture_mode, result);
+            });
+        }
+        (FixtureMode::ProjectSession, None) => {
+            let result = owner(&fixture).and_then(|fixture| {
+                let project = fixture.project_session_root()?;
+                project_session::verify_smoke(project.path())
+            });
+            complete_smoke(app, fixture_mode, result);
+        }
+        (FixtureMode::Baseline, None) => {
+            let result = owner(&fixture).and_then(|fixture| verify_smoke(&fixture));
+            complete_smoke(app, fixture_mode, result);
+        }
+    }
+    Ok(())
+}
+
+fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>) {
     match result {
         Ok(()) => {
-            if mode.project_session {
-                println!("project session desktop smoke passed: final authored chapter and note verified on disk");
-            } else {
-                println!("desktop smoke passed: captured revision 2 and committed revision 4");
+            match mode {
+                FixtureMode::Baseline => println!("desktop smoke passed: captured revision 2 and committed revision 4"),
+                FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
+                FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
             }
             app.exit(0);
         }
@@ -129,42 +217,52 @@ fn finish_smoke(
             app.exit(1);
         }
     }
-    Ok(())
 }
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (project_session, smoke) = match args.as_slice() {
-        [] => (false, false),
-        [flag] if flag == "--smoke" => (false, true),
-        [flag] if flag == "--project-session" => (true, false),
-        [flag] if flag == "--project-session-smoke" => (true, true),
+    let (mode, smoke) = match args.as_slice() {
+        [] => (FixtureMode::Baseline, false),
+        [flag] if flag == "--smoke" => (FixtureMode::Baseline, true),
+        [flag] if flag == "--project-session" => (FixtureMode::ProjectSession, false),
+        [flag] if flag == "--project-session-smoke" => (FixtureMode::ProjectSession, true),
+        [flag] if flag == "--incremental-session" => (FixtureMode::IncrementalSession, false),
+        [flag] if flag == "--incremental-session-smoke" => (FixtureMode::IncrementalSession, true),
         _ => {
             eprintln!(
-                "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke]"
+                "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke]"
             );
             std::process::exit(2);
         }
     };
-    let fixture = if project_session {
-        Fixture::start_project_session()
-    } else {
-        Fixture::start()
+    let (fixture, incremental) = match mode {
+        FixtureMode::Baseline => (Some(Fixture::start()), None),
+        FixtureMode::ProjectSession => (Some(Fixture::start_project_session()), None),
+        FixtureMode::IncrementalSession => (None, Some(IncrementalFixture::start())),
     };
-    let fixture = fixture.expect("start generated save/reopen project");
-    let fixture = Arc::new(fixture);
+    let fixture =
+        fixture.map(|result| Arc::new(result.expect("start generated save/reopen project")));
+    let incremental =
+        incremental.map(|result| Arc::new(result.expect("start generated incremental session")));
     let app = tauri::Builder::default()
-        .manage(Arc::downgrade(&fixture))
+        .manage(fixture.as_ref().map(Arc::downgrade).unwrap_or_default())
+        .manage(incremental.as_ref().map(Arc::downgrade).unwrap_or_default())
         .manage(SmokeMode {
             enabled: smoke,
-            project_session,
+            fixture: mode,
         })
         .setup(move |app| {
             let config = &app.config().app.windows[0];
             let mut window = WebviewWindowBuilder::from_config(app, config)?;
-            if project_session {
-                window =
-                    window.initialization_script("globalThis.__WIDE_PROJECT_SESSION__ = true;");
+            let mode_script = match mode {
+                FixtureMode::Baseline => None,
+                FixtureMode::ProjectSession => Some("globalThis.__WIDE_PROJECT_SESSION__ = true;"),
+                FixtureMode::IncrementalSession => {
+                    Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;")
+                }
+            };
+            if let Some(script) = mode_script {
+                window = window.initialization_script(script);
             }
             if smoke {
                 window = window.initialization_script(
@@ -198,10 +296,16 @@ fn main() {
             save_status,
             release_save,
             finish_smoke,
+            incremental_catalog,
+            incremental_body,
+            incremental_save,
+            incremental_status,
+            incremental_release,
         ])
         .build(tauri::generate_context!())
         .expect("build standalone save/reopen fixture");
     let code = app.run_return(|_, _| {});
     drop(fixture);
+    drop(incremental);
     std::process::exit(code);
 }

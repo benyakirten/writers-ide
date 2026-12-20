@@ -66,6 +66,21 @@ If the current draft has different text for the same note, the apply stops witho
 
 To try a conflict, make a different Chapter Five edit in the original after export, then review the return. The fixture shows both versions and does not offer Apply. If Chapter Five changes after review, Apply checks again. A different project or a missing starting point is rejected without altering either copy. See the [exchange rules](../../docs/persistence/project-session-design.md#offline-share-copy).
 
+## Try the incremental desktop session
+
+After the [same desktop build](#build-and-run), open the opt-in incremental mode:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-session
+```
+
+1. Check the outline and Chapter Five. Choose **Preview Chapter Five at point 1** to read the older body without switching the current editor. Choose **Read disk note** to fetch the current note separately.
+2. Select **Stage both edits and move Chapter Six to Book Two**. You can save immediately and reopen to test Undo. To try a delayed save, select **Pause next native write** before **Save**. Wait for **Check native pause** to show that the writer is paused, then type another edit in Chapter Five.
+3. **Read disk Chapter Five** still shows the previous save during the pause. Select **Release native write** and read the disk chapter again. It shows the captured edit. The later typing stays in the live editor and is still pending.
+4. To test Undo after reopening, start a fresh fixture, stage and save a group without later edits, then choose **Reopen fresh editor**. Select **Undo** and inspect the working chapter, note and placement. The disk still points at the saved group. Select **Save** to record the parent pointer without rewriting body or placement versions.
+
+**Startup and save measurements** separates capture, native work and the full invoke round trip. See the [session design](../../docs/persistence/project-session-design.md#incremental-desktop-mode) for how to interpret the timings. The mode uses generated data and manual Save. Launching a fresh process creates a new temporary project.
+
 ## Compare history storage
 
 The [history storage comparison](../../docs/persistence/history-storage-comparison.md) runs in Node without building the desktop fixture. It uses the same generated manuscript and Undo tree for full project snapshots and per-item versions. It measures JSON size, preparation, reopen and switching between parsed points.
@@ -108,6 +123,7 @@ After a desktop build, run the bounded WebView smoke check in a desktop session:
 ```sh
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --smoke
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-smoke
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-session-smoke
 ```
 
-The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView, and applies Chapter Five from one path while keeping Chapter Six from the other. It reopens the result from SQLite. It also exercises the share-copy model through fresh sessions and saves a return. The browser cases, not the desktop smoke, cover the file controls. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.
+The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView, and applies Chapter Five from one path while keeping Chapter Six from the other. It reopens the result from SQLite. It also exercises the share-copy model through fresh sessions and saves a return. The browser cases, not the desktop smoke, cover the file controls. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The incremental smoke checks selective startup and preview, edits during a paused write, an injected failed follow-up and one Undo after a fresh session reads the saved point. It also checks that saving the Undo changes only the pointer. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.
