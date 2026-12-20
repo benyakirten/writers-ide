@@ -34,7 +34,24 @@ The [measured layout helper](../../e2e/fixtures/word-processing/measured-marker-
 
 In the tested four-page chapter, both Chromium and WebKit visited all four pages and applied three layout transactions for one character. One page wrapper kept its identity. The last page after an explicit break had unchanged model content, but its wrapper was replaced. The [tests](../../e2e/word-processing-authored-project-history.test.ts) attach these counters and local timings. The counts describe the current full rebuild, not the amount of work an incremental projector must do or a latency benchmark.
 
-This is evidence for a targeted follow-up: test keeping the unchanged pages after an explicit break while rebuilding the affected portion and preserving the selection. Full-document comparison in the selection mapper remains another cost. Neither the storage format nor a general editing or rendering contract follows from these results.
+## Reuse after an explicit break
+
+The optional **Reuse pages after the explicit break** mode compares the full rebuild with reusing the later pages. The [prefix planner](../../e2e/fixtures/word-processing/prefix-projection-plan.ts) requires the same width, an existing projection that matches the previous authored state, a first explicit break at the end of a page, and the same authored blocks after it. If any condition fails, the fixture rebuilds the whole projection. A width change therefore triggers a full rebuild. Width is the only changing geometry input in this fixture. The check does not establish reuse rules for changing margins, fonts, assets, or renderer settings.
+
+When eligible, the fixture replaces the leading pages with the new authored blocks through the break. It measures only through that break and checks that the retained pages are still the same model nodes. It then maps the authored selection back into the resulting layout. The [model tests](../../src/lib/testing/prefix-projection-plan.test.ts) retain two later pages by identity and exercise refusal cases. The browser test retains one later page and checks the DOM element itself through the edit and Undo. After a width change forces a full rebuild, Redo can reuse the later page at the new width.
+
+Both Chromium and WebKit reported these counts for the same four-page keyboard replacement:
+
+| Work or result                                      | Full rebuild | Prefix rebuild |
+| --------------------------------------------------- | ------------ | -------------- |
+| Pages visited by the pagination pass                | 4            | 3              |
+| Pagination transactions                             | 3            | 2              |
+| Page wrappers that kept their DOM identity          | 1            | 2              |
+| Unchanged page after the break kept its DOM wrapper | No           | Yes            |
+
+The pagination transaction count does not include the initial replacement of the prefix. Selection mapping and reuse validation still compare whole documents. The browser may still lay out the retained elements as they move, and the test reads their bounds to check for overflow. The result shows less work in this pagination pass, not a measured speedup or a general incremental layout policy.
+
+The next question is whether reuse can be validated without a whole-document comparison. A later experiment can use an explicit break as an invalidation boundary and test several pages of unchanged content, rather than assuming every automatic boundary is safe to reuse.
 
 ## Run the evidence
 
@@ -45,4 +62,4 @@ pnpm exec vitest run src/lib/testing/authored-project-history.test.ts
 pnpm test:word-processing e2e/word-processing-authored-project-history.test.ts
 ```
 
-On the dedicated word-processing fixture server, open `/?case=authored-project-history`. Select **Select across an automatic page boundary**, then **Replace and add linked note**. Undo, select **Use narrower pages**, then Redo. For the keyboard trial, select **Try keyboard replacement** and press `x`. The **Inspect project history** output also shows whether the hook accepted the key and how much projection work the fixture did. The [change log](change-log.md) records verified results.
+On the dedicated word-processing fixture server, open `/?case=authored-project-history`. Select **Select across an automatic page boundary**, then **Replace and add linked note**. Undo, select **Use narrower pages**, then Redo. For the keyboard trial, select **Try keyboard replacement** and press `x`. Repeat with **Reuse pages after the explicit break** enabled for the prefix path. The **Inspect project history** output shows whether the hook accepted the key, which projection path ran, pages visited, and page wrappers retained. The [change log](change-log.md) records verified results.

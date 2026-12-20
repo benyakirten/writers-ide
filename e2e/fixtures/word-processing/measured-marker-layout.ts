@@ -67,7 +67,11 @@ function nextPage(
 	return null;
 }
 
-export function paginateMarkedView(editor: EditorView, newBoundary: () => string) {
+export function paginateMarkedView(
+	editor: EditorView,
+	newBoundary: () => string,
+	through: 'document' | 'first-explicit-break' = 'document',
+) {
 	let pagesMeasured = 0;
 	let layoutTransactions = 0;
 	for (let index = 0; index < editor.state.doc.childCount; index++) {
@@ -80,6 +84,16 @@ export function paginateMarkedView(editor: EditorView, newBoundary: () => string
 			editor.dispatch(transaction);
 			layoutTransactions++;
 		}
+		const measuredPage = editor.state.doc.child(index);
+		if (
+			through === 'first-explicit-break' &&
+			measuredPage.lastChild?.type === markerSchema.nodes.pageEnd
+		) {
+			return { pagesMeasured, layoutTransactions };
+		}
+	}
+	if (through === 'first-explicit-break') {
+		throw new Error('The rebuilt prefix did not end at its explicit break');
 	}
 	return { pagesMeasured, layoutTransactions };
 }

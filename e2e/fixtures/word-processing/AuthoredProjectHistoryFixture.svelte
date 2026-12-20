@@ -10,6 +10,7 @@
 	} from './authored-project-history';
 	import { encodeMarkedContent, markerSchema } from './layout-marker-model';
 	import { countOverflowingPages, paginateMarkedView } from './measured-marker-layout';
+	import { planPrefixReuse } from './prefix-projection-plan';
 
 	const { nodes, marks } = markerSchema;
 	const note = { id: 'research-1', text: 'Check the harbor map.' };
@@ -20,12 +21,18 @@
 	let view: EditorView;
 	let width = $state(520);
 	let layingOut = false;
+	let reuseSuffix = $state(false);
+	let projected: { authored: Node; width: number } | undefined;
+	let nextToken = 0;
 	let summary = $state('');
 	let notes = $state<readonly ProjectNote[]>([]);
 	let keyboardArmed = $state(false);
 	let keyboardTrial: { status: 'accepted' | 'rejected'; detail: string; editMs?: number } | null =
 		null;
 	let projectionWork: {
+		mode: 'full' | 'prefix';
+		suffixPages: number;
+		retainedSuffixElements: number;
 		before: number;
 		after: number;
 		pagesMeasured: number;
@@ -84,24 +91,47 @@
 		const { doc, selection } = project.current;
 		const before = Array.from(view.dom.children);
 		const beforeElements = new Set(before);
-		const previousLastPage = view.state.doc.lastChild;
+		const previousLayout = view.state.doc;
+		const previousLastPage = previousLayout.lastChild;
 		const started = performance.now();
+		const prefix =
+			reuseSuffix && projected
+				? planPrefixReuse(projected.authored, doc, previousLayout, projected.width, width)
+				: null;
 		host.style.setProperty('--fixture-page-width', `${width}px`);
-		view.updateState(EditorState.create({ doc }));
-		let nextToken = 0;
 		layingOut = true;
 		try {
-			const work = paginateMarkedView(view, () => {
-				nextToken++;
-				return `project-layout-${nextToken}`;
-			});
+			if (prefix) {
+				const tr = view.state.tr.replaceWith(0, prefix.end, prefix.page);
+				view.dispatch(tr.setMeta('addToHistory', false));
+			} else {
+				view.updateState(EditorState.create({ doc }));
+			}
+			const work = paginateMarkedView(
+				view,
+				nextBoundary,
+				prefix ? 'first-explicit-break' : 'document',
+			);
+			const suffixPages = prefix?.suffixPages ?? 0;
+			const oldModelSuffix = previousLayout.children.slice(previousLayout.childCount - suffixPages);
+			const newModelSuffix = view.state.doc.children.slice(view.state.doc.childCount - suffixPages);
+			if (oldModelSuffix.some((page, index) => page !== newModelSuffix[index])) {
+				throw new Error('Prefix measurement changed a retained page');
+			}
 			const mapped = projectSelectionToLayout(view.state.doc, doc, selection);
 			const mappedSelection = TextSelection.create(view.state.doc, mapped.anchor, mapped.head);
 			view.dispatch(view.state.tr.setSelection(mappedSelection));
 			const after = Array.from(view.dom.children);
 			const lastPage = view.state.doc.lastChild;
 			const retained = after.filter((element) => beforeElements.has(element));
+			const oldSuffix = before.slice(before.length - suffixPages);
+			const newSuffix = after.slice(after.length - suffixPages);
+			const retainedSuffix = newSuffix.filter((element, index) => element === oldSuffix[index]);
+			projected = { authored: doc, width };
 			projectionWork = {
+				mode: prefix ? 'prefix' : 'full',
+				suffixPages,
+				retainedSuffixElements: retainedSuffix.length,
 				before: before.length,
 				after: after.length,
 				...work,
@@ -115,6 +145,11 @@
 			layingOut = false;
 		}
 		inspect();
+	}
+
+	function nextBoundary(): string {
+		nextToken++;
+		return `project-layout-${nextToken}`;
 	}
 
 	function selectAcrossBreak(): void {
@@ -251,6 +286,9 @@
 {#if keyboardArmed}
 	<p role="status">Type one printable ASCII character to replace the selection.</p>
 {/if}
+<label
+	><input type="checkbox" bind:checked={reuseSuffix} /> Reuse pages after the explicit break</label
+>
 <button onclick={setNarrower}>Use narrower pages</button>
 <button onclick={() => navigate('undo')}>Undo project action</button>
 <button onclick={() => navigate('redo')}>Redo project action</button>
