@@ -1,6 +1,9 @@
 import type { Node } from 'prosemirror-model';
+import { EditorState } from 'prosemirror-state';
+import { createShareCopy, openShareCopy, SHARED_CHAPTER_ID } from './project-share-copy';
 import {
 	AuthoredProjectHistory,
+	projectSelectionToLayout,
 	type AuthoredSelection,
 	type ProjectNote,
 } from '../../../e2e/fixtures/word-processing/authored-project-history';
@@ -32,9 +35,16 @@ export type ProjectSessionPort = {
 
 type CurrentProject = AuthoredState & Readonly<{ revision: number }>;
 export type ChapterPreview = Pick<AuthoredState, 'doc' | 'notes'>;
+export type ShareReview = Readonly<{
+	status: 'ready' | 'unchanged' | 'conflict' | 'dependency-conflict';
+	base: ChapterPreview;
+	current: ChapterPreview;
+	incoming: ChapterPreview;
+}>;
+type SaveAttempt = { request: SaveRequest; pointCount: number };
 
 const chapterItem: Item = Object.freeze({
-	id: 'chapter',
+	id: SHARED_CHAPTER_ID,
 	parentId: null,
 	position: 0,
 	title: 'Chapter Five',
@@ -186,14 +196,35 @@ function sameSnapshot(left: StoredSnapshot, right: StoredSnapshot): boolean {
 	);
 }
 
+function noteConflict(target: ChapterPreview, source: ChapterPreview): string | undefined {
+	const existing = target.notes[0];
+	const incoming = source.notes[0];
+	if (existing && !incoming) {
+		return 'This version would leave the research note without its link';
+	}
+	if (existing && incoming && existing.text !== incoming.text) {
+		return 'The current draft has different text for the same research note';
+	}
+	return undefined;
+}
+
+function sameChapter(left: ChapterPreview, right: ChapterPreview): boolean {
+	return left.doc.eq(right.doc) && left.notes[0]?.text === right.notes[0]?.text;
+}
+
+function readChapter({ doc, notes }: ChapterPreview): ChapterPreview {
+	return Object.freeze({ doc, notes });
+}
+
 export class ProjectSession {
 	#current: CurrentProject;
 	#busy = false;
 	#pending = false;
 	#needsRetry = false;
 	#message: string;
-	#uncertain: SaveRequest | undefined;
+	#uncertain: SaveAttempt | undefined;
 	#stored: StoredSnapshot;
+	#savedPointCount: number;
 
 	private constructor(
 		private readonly port: ProjectSessionPort,
@@ -202,6 +233,7 @@ export class ProjectSession {
 		stored: StoredSnapshot,
 	) {
 		this.#stored = stored;
+		this.#savedPointCount = stored.history === undefined ? 0 : history.count;
 		this.#current = Object.freeze({ revision: this.storedRevision, ...history.current });
 		this.#message = `Opened revision ${this.storedRevision}.`;
 	}
@@ -297,31 +329,83 @@ export class ProjectSession {
 	}
 
 	previewChapter(id: number): ChapterPreview {
-		const { doc, notes } = this.history.read(id);
-		return Object.freeze({ doc, notes });
+		return readChapter(this.history.read(id));
 	}
 
 	applyChapter(id: number): void {
 		const source = this.history.read(id);
+		this.#applyChapter(source, source.selection);
+	}
+
+	get canExportShareCopy(): boolean {
+		return (
+			!this.#busy &&
+			!this.#needsRetry &&
+			this.#savedPointCount > 0 &&
+			this.current.revision === this.storedRevision
+		);
+	}
+
+	exportShareCopy(): string {
+		if (!this.canExportShareCopy) {
+			throw new Error('Save an edit to the project before exporting Chapter Five');
+		}
+		const { projectId, activeKey: baseId } = this.history;
+		return createShareCopy({ projectId, baseId }, this.current);
+	}
+
+	reviewShareCopy(text: string): ShareReview {
+		const returned = openShareCopy(text);
+		if (returned.projectId !== this.history.projectId) {
+			throw new Error('The share copy belongs to a different project');
+		}
+		const origin = this.history.baseOnActivePath(returned.baseId, this.#savedPointCount);
+		const base = readChapter(origin);
+		const current = readChapter(this.current);
+		const incoming = readChapter(returned);
+		let status: ShareReview['status'] = 'ready';
+		if (sameChapter(base, incoming) || sameChapter(current, incoming)) {
+			status = 'unchanged';
+		} else if (!current.doc.eq(base.doc) && !current.doc.eq(incoming.doc)) {
+			status = 'conflict';
+		} else if (noteConflict(current, incoming)) {
+			status = 'dependency-conflict';
+		}
+		return Object.freeze({ base, current, incoming, status });
+	}
+
+	applyShareCopy(text: string): boolean {
+		const { status, incoming } = this.reviewShareCopy(text);
+		if (status === 'unchanged') {
+			return false;
+		}
+		if (status === 'conflict') {
+			throw new Error('Chapter Five changed in both versions');
+		}
+		if (status === 'dependency-conflict') {
+			throw new Error('The linked note conflicts with the project');
+		}
+		const { doc } = incoming;
+		const { selection } = EditorState.create({ doc });
+		const authoredSelection = projectSelectionToLayout(doc, doc, selection);
+		this.#applyChapter(incoming, authoredSelection);
+		return true;
+	}
+
+	#applyChapter(source: ChapterPreview, selection: AuthoredSelection): void {
 		const target = this.current;
-		const incomingNote = source.notes[0];
-		const existingNote = target.notes[0];
-		if (existingNote && !incomingNote) {
-			throw new Error('Cannot apply: this version would leave the research note without its link');
+		const conflict = noteConflict(target, source);
+		if (conflict) {
+			throw new Error(conflict);
 		}
-		if (existingNote && incomingNote && existingNote.text !== incomingNote.text) {
-			throw new Error(
-				'Research note conflict: the current draft has different text for the same note',
-			);
-		}
-		if (target.doc.eq(source.doc)) {
+		if (sameChapter(target, source)) {
 			return;
 		}
-		const notes = existingNote ? target.notes : source.notes;
+		const notes = target.notes.length ? target.notes : source.notes;
 		const state = Object.freeze({
 			doc: source.doc,
 			notes,
-			selection: source.selection,
+			selection,
 			secondChapter: target.secondChapter,
 		});
 		this.#record(state);
@@ -457,10 +541,11 @@ export class ProjectSession {
 			catalog,
 			payloads: Object.freeze(payloads),
 		});
+		const save = { request: attempt, pointCount: this.history.count };
 		this.#message = `Saving revision ${revision}…`;
 		this.onChange();
 
-		this.#uncertain = attempt;
+		this.#uncertain = save;
 		const receipt = await this.port.save(attempt, options);
 		if (
 			receipt?.revision !== revision ||
@@ -469,13 +554,13 @@ export class ProjectSession {
 		) {
 			throw new Error(`Invalid save receipt for revision ${revision}`);
 		}
-		this.#confirm(attempt);
+		this.#confirm(save);
 	}
 
-	async #reconcile(attempt: SaveRequest): Promise<void> {
+	async #reconcile(save: SaveAttempt): Promise<void> {
 		const { stored } = readSnapshot(await this.port.read());
-		if (sameSnapshot(stored, attempt)) {
-			this.#confirm(attempt);
+		if (sameSnapshot(stored, save.request)) {
+			this.#confirm(save);
 		} else if (sameSnapshot(stored, this.#stored)) {
 			this.#uncertain = undefined;
 		} else {
@@ -485,8 +570,9 @@ export class ProjectSession {
 		}
 	}
 
-	#confirm(attempt: SaveRequest): void {
-		this.#stored = attempt;
+	#confirm({ request, pointCount }: SaveAttempt): void {
+		this.#stored = request;
+		this.#savedPointCount = pointCount;
 		this.#uncertain = undefined;
 		this.#message = `Saved revision ${this.storedRevision}.`;
 	}

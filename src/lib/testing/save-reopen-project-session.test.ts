@@ -8,6 +8,11 @@ import {
 	ProjectSession,
 	type ProjectSessionPort,
 } from '../../../prototypes/save-reopen/frontend/project-session';
+import {
+	appendShareParagraph,
+	openShareCopy,
+	MAX_SHARE_BYTES,
+} from '../../../prototypes/save-reopen/frontend/project-share-copy';
 import type {
 	Payload,
 	Receipt,
@@ -408,6 +413,92 @@ describe('save/reopen project session', () => {
 		expect(notify).not.toHaveBeenCalled();
 	});
 
+	it('exports only selected content and applies a returned copy after a fresh open', async () => {
+		const store = fakeStore();
+		const exporter = await ProjectSession.open(store, () => {});
+		expect(() => exporter.exportShareCopy()).toThrow(/Save/);
+		addNote(exporter);
+		exporter.editSecondChapter('Private Chapter Six');
+		await exporter.save(normal);
+		const copy = exporter.exportShareCopy();
+		const wire = JSON.parse(copy);
+		expect(Object.keys(wire).sort()).toEqual([
+			'baseId',
+			'chapter',
+			'chapterId',
+			'note',
+			'projectId',
+			'version',
+		]);
+		expect(copy).not.toContain('Private Chapter Six');
+		const shared = openShareCopy(copy);
+		expect(shared.doc.eq(exporter.current.doc)).toBe(true);
+		expect(shared.notes).toEqual([note]);
+		const returned = appendShareParagraph(copy, 'A returned paragraph.');
+		const edited = openShareCopy(returned);
+		expect(edited.baseId).toBe(shared.baseId);
+		expect(edited.projectId).toBe(shared.projectId);
+		expect(edited.doc.child(0).lastChild?.textContent).toBe('A returned paragraph.');
+
+		const destination = await ProjectSession.open(store, () => {});
+		destination.editSecondChapter(secondEdit);
+		const before = destination.current;
+		expect(destination.reviewShareCopy(copy).status).toBe('unchanged');
+		expect(destination.reviewShareCopy(returned).status).toBe('ready');
+		expect(destination.current).toBe(before);
+		expect(destination.applyShareCopy(returned)).toBe(true);
+		expect(destination.applyShareCopy(returned)).toBe(false);
+		expect(destination.current.revision).toBe(before.revision + 1);
+		await destination.save(normal);
+		const reopened = await ProjectSession.open(store, () => {});
+		expect(reopened.current.doc.eq(edited.doc)).toBe(true);
+		expect(reopened.current.secondChapter).toBe(secondEdit);
+		expect(reopened.undo()).toBe(true);
+		expect(reopened.current.doc.eq(before.doc)).toBe(true);
+		expect(reopened.current.secondChapter).toBe(secondEdit);
+	});
+
+	it('refuses returns from a different project, unknown base, or another active path', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		await session.save(normal);
+		const copy = session.exportShareCopy();
+		const wire = JSON.parse(copy);
+		const other = await ProjectSession.open(fakeStore(), () => {});
+		expect(() => other.reviewShareCopy(copy)).toThrow(/different project/);
+		const wrongBase = JSON.stringify({ ...wire, baseId: crypto.randomUUID() });
+		expect(() => session.reviewShareCopy(wrongBase)).toThrow(/not available/);
+		session.undo();
+		session.editSecondChapter(secondEdit);
+		const before = session.current;
+		expect(() => session.applyShareCopy(copy)).toThrow(/not on the active path/);
+		expect(session.current).toBe(before);
+	});
+
+	it('rejects malformed or oversized files and reports incompatible note edits', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		await session.save(normal);
+		const copy = session.exportShareCopy();
+		const wire = JSON.parse(copy);
+		for (const invalid of [
+			JSON.stringify({ ...wire, chapterId: secondChapter.id }),
+			JSON.stringify({ ...wire, note: null }),
+			JSON.stringify({ ...wire, secondChapter: secondEdit }),
+			' '.repeat(MAX_SHARE_BYTES + 1),
+		]) {
+			expect(() => session.reviewShareCopy(invalid)).toThrow();
+		}
+		const returned = appendShareParagraph(copy, 'Returned text.');
+		session.editNote('New local research.');
+		const before = session.current;
+		expect(session.reviewShareCopy(returned).status).toBe('dependency-conflict');
+		expect(() => session.applyShareCopy(returned)).toThrow(/note conflicts/);
+		expect(session.current).toBe(before);
+	});
+
 	it('will not remove a linked note by applying an alternate with no note', async () => {
 		const store = fakeStore();
 		const session = await ProjectSession.open(store, () => {});
@@ -429,14 +520,15 @@ describe('save/reopen project session', () => {
 		const disk = await store.read();
 		const tree = JSON.parse(disk.history!);
 		const [root, alternate, active] = tree.nodes;
-		expect(tree.version).toBe(2);
+		expect(tree.version).toBe(3);
 		expect([root.secondChapter, alternate.secondChapter, active.secondChapter]).toEqual([
 			secondSeed,
 			secondSeed,
 			secondSeed,
 		]);
 		const invalid = [
-			JSON.stringify({ ...tree, version: 1 }),
+			JSON.stringify({ ...tree, version: 2 }),
+			JSON.stringify({ ...tree, nodes: [root, { ...alternate, key: root.key }, active] }),
 			JSON.stringify({
 				...tree,
 				nodes: [root, { ...alternate, secondChapter: undefined }, active],

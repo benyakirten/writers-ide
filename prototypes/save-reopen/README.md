@@ -57,6 +57,15 @@ The restart control is unavailable while the editor has unsaved work, an unappli
 
 If the current draft has different text for the same note, the apply stops without changing either draft. The comparison shows text only. The saved chapter still retains formatting and explicit breaks. See the [selective apply rules](../../docs/persistence/project-session-design.md#preview-and-apply-an-alternate-chapter) for the other note cases.
 
+### Return an edit from a share copy
+
+1. Create and save a Chapter Five edit, for example with **Replace and add linked note**. Choose **Export Chapter Five share copy**. The JSON file includes the chapter and its optional note. It does not include Chapter Six or the Undo tree.
+2. In **Detached share editor**, choose **Open detached share file**. You can use the panel in another fixture window. Enter a paragraph and choose **Append paragraph to copy**, then **Download detached copy**. This only edits the copy.
+3. In the original project, edit Chapter Six and select **Apply Chapter Six edit**. Under **Offline share copy**, choose the returned JSON file and select **Review returned copy**.
+4. Compare the saved starting point, the current chapter and the return. Select **Apply returned Chapter Five**. Undo reverses only the apply. Use **Save project** to keep the combined result.
+
+To try a conflict, make a different Chapter Five edit in the original after export, then review the return. The fixture shows both versions and does not offer Apply. If Chapter Five changes after review, Apply checks again. A different project or a missing starting point is rejected without altering either copy. See the [exchange rules](../../docs/persistence/project-session-design.md#offline-share-copy).
+
 ## Validation commands
 
 ```sh
@@ -65,7 +74,7 @@ pnpm exec tsc --project prototypes/save-reopen/frontend/tsconfig.json
 pnpm exec playwright test --config prototypes/save-reopen/frontend/playwright.config.ts
 ```
 
-The native tests do not need frontend assets or the desktop feature. They check SQLite rollback, stale saves, coherent history reads, selective reads, writer exclusion across processes, and recovery after an interrupted writer. The Playwright tests use real browser input with a mocked Tauri bridge. They check the editor and save coordinator, not SQLite or Tauri.
+The native tests do not need frontend assets or the desktop feature. They check SQLite rollback, stale saves, coherent history reads, selective reads, writer exclusion across processes, and recovery after an interrupted writer. The Playwright tests use real browser input with a mocked Tauri bridge. They check the editor and save coordinator, not SQLite or Tauri. The share-copy cases exchange real JSON downloads between separate browser contexts.
 
 After a desktop build, run the bounded WebView smoke check in a desktop session:
 
@@ -74,4 +83,4 @@ After a desktop build, run the bounded WebView smoke check in a desktop session:
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-smoke
 ```
 
-The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView, and applies Chapter Five from one path while keeping Chapter Six from the other. It reopens the result from SQLite. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.
+The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView, and applies Chapter Five from one path while keeping Chapter Six from the other. It reopens the result from SQLite. It also exercises the share-copy model through fresh sessions and saves a return. The browser cases, not the desktop smoke, cover the file controls. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.

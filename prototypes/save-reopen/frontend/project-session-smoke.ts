@@ -1,3 +1,5 @@
+import { ProjectSession } from './project-session';
+import { appendShareParagraph } from './project-share-copy';
 import { native } from './protocol';
 
 type Opened = {
@@ -299,6 +301,31 @@ async function verifyRestart({ branchA, branchB, parent }: RestartStage): Promis
 		'Applied chapter did not commit.',
 	);
 	checkReopened(await reopened(), applied);
+	await verifyShareReturn();
+}
+
+async function verifyShareReturn(): Promise<void> {
+	const port = { read: native.readProject, save: native.save };
+	const exporter = await ProjectSession.open(port, () => {});
+	const copy = exporter.exportShareCopy();
+	const paragraph = 'The offline copy adds a final paragraph.';
+	const returned = appendShareParagraph(copy, paragraph);
+	const recipient = await ProjectSession.open(port, () => {});
+	const secondChapter = 'Chapter Six changed after export.';
+	recipient.editSecondChapter(secondChapter);
+	const review = recipient.reviewShareCopy(returned);
+	requireCondition(
+		review.status === 'ready',
+		'Returned copy did not match the saved starting point.',
+	);
+	recipient.applyShareCopy(returned);
+	await recipient.save({ pause: false, fail: false });
+	const fresh = await ProjectSession.open(port, () => {});
+	requireCondition(
+		fresh.current.doc.textContent.includes(paragraph) &&
+			fresh.current.secondChapter === secondChapter,
+		'Returned chapter or independent edit was missing from SQLite.',
+	);
 }
 
 export async function runProjectSessionSmoke(): Promise<void> {

@@ -8,11 +8,28 @@
 		markerSchema,
 	} from '../../../e2e/fixtures/word-processing/layout-marker-model';
 	import { paginateMarkedView } from '../../../e2e/fixtures/word-processing/measured-marker-layout';
+	import OfflineShareFixture, { downloadShareCopy } from './OfflineShareFixture.svelte';
 	import { ProjectSession, type ChapterPreview } from './project-session';
+	import { readShareFile } from './project-share-copy';
 	import { native } from './protocol';
 	import { runProjectSessionSmoke } from './project-session-smoke';
 	import 'prosemirror-view/style/prosemirror.css';
 	import './style.css';
+
+	type ShareReview = ReturnType<ProjectSession['reviewShareCopy']>;
+
+	const shareVersions = [
+		{ key: 'base', label: 'Base (saved starting point)' },
+		{ key: 'current', label: 'Current project chapter' },
+		{ key: 'incoming', label: 'Incoming share copy' },
+	] as const;
+	const shareReviewMessages = {
+		ready: 'Ready at the time of review. Apply checks the current project again.',
+		unchanged: 'No changes to apply.',
+		conflict: 'Chapter Five changed in both versions. The share copy cannot be applied.',
+		'dependency-conflict':
+			'The linked note conflicts with the project. The share copy cannot be applied.',
+	} satisfies Record<ShareReview['status'], string>;
 
 	const initialNote = { id: 'research-1', text: 'Check the harbor map.' };
 	let host: HTMLElement;
@@ -36,10 +53,15 @@
 	let currentSecond = $state('');
 	let currentChapterText = $state('');
 	let preview = $state.raw<{ id: number; chapter: ChapterPreview }>();
+	let shareFile = $state.raw<{ name: string; text: string }>();
+	let shareReview = $state.raw<ShareReview>();
+	let readingShare = $state(false);
+	let shareMessage = $state('');
 	const hasDraft = $derived(noteText !== currentNote || secondText !== currentSecond);
 	let point = $state(0);
 	let pointCount = $state(0);
 	let clean = $state(false);
+	let canExport = $state(false);
 	let pauseNext = $state(false);
 	let failNext = $state(false);
 
@@ -53,6 +75,7 @@
 		point = session.historyPoint;
 		pointCount = session.historyCount;
 		clean = current.revision === session.storedRevision && !busy && !session.needsRetry;
+		canExport = session.canExportShareCopy;
 		hasNote = current.notes.length > 0;
 		const nextNote = current.notes[0]?.text ?? '';
 		if (nextNote !== currentNote) {
@@ -247,6 +270,69 @@
 		}
 	}
 
+	function exportShare(): void {
+		if (!session || !canExport || hasDraft || armed) {
+			return;
+		}
+		try {
+			const text = session.exportShareCopy();
+			downloadShareCopy(text, 'chapter-five-share-copy.json');
+			status = 'Chapter Five share copy exported.';
+		} catch (cause) {
+			status = `Could not export share copy: ${cause}`;
+		}
+	}
+
+	async function loadReturnedShare(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) {
+			return;
+		}
+		input.value = '';
+		shareFile = undefined;
+		shareReview = undefined;
+		shareMessage = '';
+		readingShare = true;
+		try {
+			const text = await readShareFile(file);
+			shareFile = { name: file.name, text };
+		} catch (cause) {
+			shareMessage = `Could not read share file: ${cause}`;
+		} finally {
+			readingShare = false;
+		}
+	}
+
+	function reviewShare(): void {
+		if (!session || !shareFile) {
+			return;
+		}
+		shareReview = undefined;
+		try {
+			const review = session.reviewShareCopy(shareFile.text);
+			shareReview = review;
+			shareMessage = shareReviewMessages[review.status];
+		} catch (cause) {
+			shareMessage = `Could not review share copy: ${cause}`;
+		}
+	}
+
+	function applyShare(): void {
+		if (!session || !shareFile || shareReview?.status !== 'ready' || hasDraft || armed) {
+			return;
+		}
+		shareReview = undefined;
+		try {
+			const applied = session.applyShareCopy(shareFile.text);
+			shareMessage = applied
+				? 'Share copy applied. Use Save project to keep the change.'
+				: shareReviewMessages.unchanged;
+		} catch (cause) {
+			shareMessage = `Could not apply share copy: ${cause}. Review the returned copy again.`;
+		}
+	}
+
 	function restart(): void {
 		if (clean && !armed && !hasDraft) {
 			window.location.reload();
@@ -267,7 +353,8 @@
 			event.altKey ||
 			!(event.metaKey || event.ctrlKey) ||
 			event.key.toLowerCase() !== 'z' ||
-			event.target instanceof HTMLTextAreaElement
+			event.target instanceof HTMLTextAreaElement ||
+			(event.target instanceof Element && event.target.closest('#detached-share-editor'))
 		) {
 			return;
 		}
@@ -423,6 +510,48 @@
 		>Apply Chapter Six edit</button
 	>
 </section>
+<section aria-labelledby="project-share-heading">
+	<h2 id="project-share-heading">Offline share copy</h2>
+	<p>
+		Export Chapter Five and its linked note from the saved active point. Make and save a project
+		edit first to create a saved history point.
+	</p>
+	<button disabled={!canExport || hasDraft || armed} onclick={exportShare}
+		>Export Chapter Five share copy</button
+	>
+	<p>Choose the returned file and review it before applying any changes to the project.</p>
+	<label
+		>Choose returned share file <input
+			type="file"
+			accept=".json,application/json"
+			disabled={!ready || readingShare}
+			onchange={loadReturnedShare}
+		/></label
+	>
+	{#if shareFile}
+		<p>Selected file: {shareFile.name}</p>
+	{/if}
+	<button disabled={!shareFile} onclick={reviewShare}>Review returned copy</button>
+	<p id="project-share-status" role="status">{shareMessage}</p>
+	{#if shareReview}
+		<div class="comparison share-comparison">
+			{#each shareVersions as { key, label } (key)}
+				<section aria-label={label}>
+					<h3>{label}</h3>
+					<p>{previewText(shareReview[key].doc)}</p>
+					<p>Linked note: {shareReview[key].notes[0]?.text ?? 'None'}</p>
+				</section>
+			{/each}
+		</div>
+	{/if}
+	<button disabled={shareReview?.status !== 'ready' || hasDraft || armed} onclick={applyShare}
+		>Apply returned Chapter Five</button
+	>
+	{#if shareReview?.status === 'ready' && (hasDraft || armed)}
+		<p>Finish the pending project edit before applying the returned copy.</p>
+	{/if}
+</section>
+<OfflineShareFixture />
 <details>
 	<summary>Inspect live session and reopened revision</summary>
 	<output id="project-summary">{summary}</output>
@@ -435,6 +564,9 @@
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 1rem;
+	}
+	.share-comparison {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
 	}
 	.comparison p {
 		white-space: pre-wrap;

@@ -335,3 +335,129 @@ test('previews and applies an alternate chapter without replacing the destinatio
 	expect(await snapshot(page)).toMatchObject({ ...redone, stored: redone.revision });
 	await expect(second).toHaveValue(destinationText);
 });
+
+async function downloadChapterCopy(page: Page, label: string, path: string): Promise<void> {
+	const [download] = await Promise.all([
+		page.waitForEvent('download'),
+		page.getByRole('button', { name: label }).click(),
+	]);
+	await download.saveAs(path);
+}
+
+async function editDetachedCopy(
+	page: Page,
+	exportedPath: string,
+	returnedPath: string,
+	text: string,
+) {
+	const detached = await page.context().newPage();
+	try {
+		await detached.addInitScript(() => {
+			window.__WIDE_PROJECT_SESSION__ = true;
+		});
+		await detached.goto('/');
+		await expect(detached.locator('#project-save')).toBeDisabled();
+		await detached.getByLabel('Open detached share file').setInputFiles(exportedPath);
+		const chapter = detached.getByRole('region', { name: 'Detached Chapter Five' });
+		await expect(chapter).toContainText('After the explicit page break.');
+		await expect(chapter).not.toContainText(text);
+		await detached.getByLabel('Paragraph to append').fill(text);
+		await detached.getByRole('button', { name: 'Append paragraph to copy' }).click();
+		await expect(chapter).toContainText(text);
+		await expect(chapter.locator('em')).toHaveCount(0);
+		await downloadChapterCopy(detached, 'Download detached copy', returnedPath);
+	} finally {
+		await detached.close();
+	}
+}
+
+async function reviewReturnedCopy(page: Page, returnedPath: string): Promise<void> {
+	await page.getByLabel('Choose returned share file').setInputFiles(returnedPath);
+	await page.getByRole('button', { name: 'Review returned copy' }).click();
+}
+
+test('returns a detached share copy and applies it as one Undo action without replacing Chapter Six', async ({
+	page,
+}, testInfo) => {
+	await startProject(page);
+	const exportButton = page.getByRole('button', { name: 'Export Chapter Five share copy' });
+	await page.locator('#project-combine').click();
+	await expect(exportButton).toBeDisabled();
+	await page.locator('#project-save').click();
+	await expect(exportButton).toBeEnabled();
+	const base = await snapshot(page);
+	const exportedPath = testInfo.outputPath('exported.json');
+	const returnedPath = testInfo.outputPath('returned.json');
+	const paragraph = 'The ferry arrives at <em>first light</em>.';
+	await downloadChapterCopy(page, 'Export Chapter Five share copy', exportedPath);
+	await editDetachedCopy(page, exportedPath, returnedPath, paragraph);
+	await expect(page.getByRole('region', { name: 'Detached Chapter Five' })).toHaveCount(0);
+	expect(await snapshot(page)).toEqual(base);
+
+	const destinationText = 'Chapter Six continues inland.';
+	await page.locator('#project-second-chapter').fill(destinationText);
+	await page.locator('#project-edit-second').click();
+	const destination = await snapshot(page);
+	await reviewReturnedCopy(page, returnedPath);
+	const basePreview = page.getByRole('region', { name: 'Base (saved starting point)' });
+	const currentPreview = page.getByRole('region', { name: 'Current project chapter' });
+	const incomingPreview = page.getByRole('region', { name: 'Incoming share copy' });
+	await expect(basePreview).toContainText('Check the harbor map.');
+	await expect(currentPreview).toContainText('Check the harbor map.');
+	await expect(incomingPreview).toContainText('Check the harbor map.');
+	await expect(basePreview).not.toContainText(paragraph);
+	await expect(currentPreview).not.toContainText(paragraph);
+	await expect(incomingPreview).toContainText(paragraph);
+	await expect(incomingPreview.locator('em')).toHaveCount(0);
+	expect(await snapshot(page)).toEqual(destination);
+
+	await page.getByRole('button', { name: 'Apply returned Chapter Five' }).click();
+	await expect(page.locator('#project-share-status')).toContainText('Share copy applied.');
+	const applied = await snapshot(page);
+	expect(applied.authored).toContain(paragraph);
+	expect(applied).toMatchObject({
+		displayed: applied.authored,
+		revision: destination.revision + 1,
+		undo: destination.undo + 1,
+		secondChapter: destinationText,
+		notes: base.notes,
+		stored: base.stored,
+	});
+	await page.locator('#project-undo').click();
+	expect(await snapshot(page)).toMatchObject({
+		point: destination.point,
+		authored: destination.authored,
+		secondChapter: destinationText,
+		notes: base.notes,
+	});
+});
+
+test('rechecks a ready share review and refuses a conflicting Chapter Five edit', async ({
+	page,
+}, testInfo) => {
+	await startProject(page);
+	await page.locator('#project-combine').click();
+	await page.locator('#project-save').click();
+	const exportedPath = testInfo.outputPath('exported.json');
+	const returnedPath = testInfo.outputPath('returned.json');
+	await downloadChapterCopy(page, 'Export Chapter Five share copy', exportedPath);
+	await editDetachedCopy(page, exportedPath, returnedPath, 'A different ferry arrives.');
+	await reviewReturnedCopy(page, returnedPath);
+	const apply = page.getByRole('button', { name: 'Apply returned Chapter Five' });
+	await expect(apply).toBeEnabled();
+
+	await typeFixtureKey(page, 'Q');
+	await expect.poll(async () => (await snapshot(page)).authored).toContain('Q');
+	const edited = await snapshot(page);
+	await apply.click();
+	const status = page.locator('#project-share-status');
+	await expect(status).toContainText('Could not apply share copy:');
+	await expect(apply).toBeDisabled();
+	expect(await snapshot(page)).toEqual(edited);
+
+	await page.getByRole('button', { name: 'Review returned copy' }).click();
+	await expect(status).toContainText('Chapter Five changed in both versions.');
+	await expect(page.getByRole('region', { name: 'Current project chapter' })).toContainText('Q');
+	await expect(apply).toBeDisabled();
+	expect(await snapshot(page)).toEqual(edited);
+});

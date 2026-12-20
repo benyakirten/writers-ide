@@ -18,12 +18,14 @@ export type AuthoredState = Readonly<{
 }>;
 
 type Point = Readonly<{
+	key: string;
 	parent: number | null;
 	state: AuthoredState;
 	undoSelection: AuthoredSelection | null;
 }>;
 
 type WirePoint = {
+	key: string;
 	parent: number | null;
 	chapter: string;
 	secondChapter: string;
@@ -36,6 +38,13 @@ const MAX_POINTS = 16;
 const MAX_HISTORY_BYTES = 256 * 1024;
 const encoder = new TextEncoder();
 export const NOTE_ID = 'research-1';
+
+export function isShareId(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+	);
+}
 
 export function checkNoteLink(doc: Node, hasNote: boolean): void {
 	let linked = false;
@@ -77,6 +86,7 @@ function readPoint(value: unknown, index: number, previous: readonly Point[]): P
 	const parent = point?.parent;
 	if (
 		!point ||
+		!isShareId(point.key) ||
 		(index === 0
 			? parent !== null || point.undoSelection !== null
 			: typeof parent !== 'number' || !Number.isInteger(parent) || parent < 0 || parent >= index) ||
@@ -100,7 +110,7 @@ function readPoint(value: unknown, index: number, previous: readonly Point[]): P
 		notes: Object.freeze(notes),
 		selection,
 	});
-	return Object.freeze({ parent: parent ?? null, state, undoSelection });
+	return Object.freeze({ key: point.key, parent: parent ?? null, state, undoSelection });
 }
 
 export class ProjectSessionHistory {
@@ -108,7 +118,11 @@ export class ProjectSessionHistory {
 	#active: number;
 	#current: AuthoredState;
 
-	private constructor(points: Point[], active: number) {
+	private constructor(
+		readonly projectId: string,
+		points: Point[],
+		active: number,
+	) {
 		this.#points = points;
 		this.#active = active;
 		this.#current = points[active].state;
@@ -128,7 +142,8 @@ export class ProjectSessionHistory {
 				notes,
 				selection: readSelection(doc, selection),
 			});
-			return new ProjectSessionHistory([{ parent: null, state, undoSelection: null }], 0);
+			const root = { key: crypto.randomUUID(), parent: null, state, undoSelection: null };
+			return new ProjectSessionHistory(crypto.randomUUID(), [root], 0);
 		}
 		if (typeof history !== 'string') {
 			throw new Error('Invalid project history payload');
@@ -136,12 +151,14 @@ export class ProjectSessionHistory {
 		checkSize(history);
 		const value = JSON.parse(history) as {
 			version?: unknown;
+			projectId?: unknown;
 			active?: unknown;
 			nodes?: unknown;
 		} | null;
 		const active = value?.active;
 		if (
-			value?.version !== 2 ||
+			value?.version !== 3 ||
+			!isShareId(value.projectId) ||
 			!Array.isArray(value.nodes) ||
 			value.nodes.length < 1 ||
 			value.nodes.length > MAX_POINTS ||
@@ -153,8 +170,14 @@ export class ProjectSessionHistory {
 			throw new Error('Invalid project history shape or active point');
 		}
 		const points: Point[] = [];
+		const keys = new Set<string>();
 		for (const [index, node] of value.nodes.entries()) {
-			points.push(readPoint(node, index, points));
+			const point = readPoint(node, index, points);
+			if (keys.has(point.key)) {
+				throw new Error('Duplicate project history ID');
+			}
+			keys.add(point.key);
+			points.push(point);
 		}
 		const current = points[active].state;
 		if (
@@ -164,7 +187,7 @@ export class ProjectSessionHistory {
 		) {
 			throw new Error('Active history point does not match the stored chapters and note');
 		}
-		return new ProjectSessionHistory(points, active);
+		return new ProjectSessionHistory(value.projectId, points, active);
 	}
 
 	get current(): AuthoredState {
@@ -173,6 +196,26 @@ export class ProjectSessionHistory {
 
 	get active(): number {
 		return this.#active;
+	}
+
+	get activeKey(): string {
+		return this.#points[this.#active].key;
+	}
+
+	baseOnActivePath(key: string, savedCount: number): AuthoredState {
+		const id = this.#points.findIndex((point) => point.key === key);
+		if (id < 0 || id >= savedCount) {
+			throw new Error('The saved starting point is not available in this project');
+		}
+		let cursor: number | null = this.#active;
+		while (cursor !== null) {
+			const point: Point = this.#points[cursor];
+			if (cursor === id) {
+				return point.state;
+			}
+			cursor = point.parent;
+		}
+		throw new Error('The saved starting point is not on the active path');
 	}
 
 	get count(): number {
@@ -211,7 +254,7 @@ export class ProjectSessionHistory {
 			throw new Error('Project history has reached the fixture point limit');
 		}
 		const id = this.count;
-		this.#points.push({ parent: this.#active, state, undoSelection });
+		this.#points.push({ key: crypto.randomUUID(), parent: this.#active, state, undoSelection });
 		this.select(id);
 	}
 
@@ -240,9 +283,10 @@ export class ProjectSessionHistory {
 	}
 
 	capture(): string {
-		const nodes: WirePoint[] = this.#points.map(({ parent, state, undoSelection }) => {
+		const nodes: WirePoint[] = this.#points.map(({ key, parent, state, undoSelection }) => {
 			const { doc, notes, selection } = state;
 			return {
+				key,
 				parent,
 				chapter: encodeMarkedContent(doc),
 				secondChapter: state.secondChapter,
@@ -251,7 +295,12 @@ export class ProjectSessionHistory {
 				undoSelection,
 			};
 		});
-		const history = JSON.stringify({ version: 2, active: this.#active, nodes });
+		const history = JSON.stringify({
+			version: 3,
+			projectId: this.projectId,
+			active: this.#active,
+			nodes,
+		});
 		checkSize(history);
 		return history;
 	}
