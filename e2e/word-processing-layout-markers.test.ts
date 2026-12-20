@@ -88,6 +88,38 @@ test('typing promotes filler and remains one undo step after reflow', async ({ p
 	expect(restored.fragments.filler).toBe(0);
 });
 
+test('undo repairs a consumed endpoint when reflow split the paragraph being undone', async ({
+	page,
+}) => {
+	await click(page, 'Edit reunion filler');
+	const initial = await inspect(page);
+	await page.keyboard.insertText('word');
+	await expect.poll(async () => (await inspect(page)).fragments.filler).toBe(0);
+	const edited = await inspect(page);
+	expect(blocks(edited)[2].content).toEqual([{ type: 'text', text: 'word' }]);
+	await click(page, 'Split the edited paragraph');
+	const split = await inspect(page);
+	expect(split.fragments.paragraph).toBe(1);
+	expect(split.authored).toBe(edited.authored);
+	expect(split.undo).toBe(1);
+
+	for (let cycle = 0; cycle < 2; cycle++) {
+		await page.keyboard.press('ControlOrMeta+z');
+		const reverted = await inspect(page);
+		expect(reverted.error).toBeNull();
+		expect(reverted.authored).toBe(initial.authored);
+		expect(reverted.fragments).toEqual(initial.fragments);
+		expect(reverted.undo).toBe(0);
+		expect(reverted.redo).toBe(1);
+		await page.keyboard.press('ControlOrMeta+Shift+z');
+		const restored = await inspect(page);
+		expect(restored.authored).toBe(split.authored);
+		expect(restored.fragments).toEqual(split.fragments);
+		expect(restored.undo).toBe(1);
+		expect(restored.redo).toBe(0);
+	}
+});
+
 for (const scenario of ['Edit reunion filler', 'Edit continuation'] as const) {
 	test(`Enter has one authored effect: ${scenario}`, async ({ page }) => {
 		await click(page, scenario);

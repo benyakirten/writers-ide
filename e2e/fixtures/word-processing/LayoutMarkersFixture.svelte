@@ -11,6 +11,7 @@
 	import {
 		enterMarkedBlock,
 		insertLayoutFiller,
+		layoutMarkerUndoRepair,
 		promoteEditedFiller,
 		reuniteMarkedBoundary,
 		splitMarkedBlock,
@@ -20,6 +21,7 @@
 	const { nodes, marks } = markerSchema;
 	const plugins = [
 		history(),
+		layoutMarkerUndoRepair(),
 		keymap({ Enter: enterMarkedBlock, 'Mod-z': undo, 'Mod-Shift-z': redo }),
 		keymap(baseKeymap),
 	];
@@ -227,6 +229,28 @@
 		view.focus();
 	}
 
+	function splitEditedFiller(): void {
+		if (!view) {
+			return;
+		}
+		const { state } = view;
+		const caret = state.selection.$head;
+		const paragraph = caret.parent;
+		if (
+			caret.depth !== 2 ||
+			paragraph.type !== nodes.paragraph ||
+			paragraph.content.size < 2 ||
+			paragraph.attrs.layoutIn !== null ||
+			paragraph.attrs.layoutOut !== null
+		) {
+			return;
+		}
+		const pos = caret.start() + Math.floor(paragraph.content.size / 2);
+		nextToken++;
+		view.dispatch(splitMarkedBlock(state, pos, `edited-block-${nextToken}`));
+		view.focus();
+	}
+
 	function breakPair(): void {
 		runEditing(false);
 		if (!view) {
@@ -250,6 +274,7 @@
 <button onclick={() => runEditing(true)}>Edit reunion filler</button>
 <button onclick={() => runEditing(false)}>Edit continuation</button>
 <button onclick={reflowOtherBlock}>Reflow other block</button>
+<button onclick={splitEditedFiller}>Split the edited paragraph</button>
 <button onclick={breakPair}>Displace an endpoint</button>
 <details>
 	<summary>Inspect authored snapshot</summary>

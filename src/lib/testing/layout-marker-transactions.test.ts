@@ -1,4 +1,4 @@
-import { closeHistory, history, redo, undo, undoDepth } from 'prosemirror-history';
+import { closeHistory, history, redo, redoDepth, undo, undoDepth } from 'prosemirror-history';
 import type { Attrs, Node } from 'prosemirror-model';
 import { EditorState, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ import {
 import {
 	enterMarkedBlock,
 	insertLayoutFiller,
+	layoutMarkerUndoRepair,
 	promoteEditedFiller,
 	reuniteMarkedBoundary,
 	splitMarkedBlock,
@@ -63,8 +64,11 @@ function run(state: EditorState, command: Command): EditorState {
 	return result;
 }
 
-function withFiller(): EditorState {
-	const state = createState(onPage(para('abcd')));
+function withFiller(repair = false): EditorState {
+	const base = createState(onPage(para('abcd')));
+	const state = repair
+		? base.reconfigure({ plugins: [...base.plugins, layoutMarkerUndoRepair()] })
+		: base;
 	const end = pageBlockPos(state, 0, 1);
 	const tr = insertLayoutFiller(state, end);
 	const withFiller = state.apply(tr);
@@ -238,6 +242,75 @@ describe('marked authoring transactions', () => {
 			layoutOut: 'split-promoted-filler',
 		});
 		expect(undoDepth(state)).toBe(0);
+		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
+	});
+
+	it('repairs only the proven endpoint and records its inverse in the same Redo event', () => {
+		let state = withFiller(true);
+		state = state.apply(state.tr.insertText('X', 2));
+		const baseline = encodeMarkedContent(state.doc);
+		state = promote(state, closeHistory(state.tr.insertText('word')));
+		state = split(state, 0, 1, 2, 'split-promoted-filler');
+		const splitDoc = state.doc;
+		const edited = encodeMarkedContent(splitDoc);
+		expect(undoDepth(state)).toBe(2);
+
+		for (let cycle = 0; cycle < 2; cycle++) {
+			state = run(state, undo);
+			expect(encodeMarkedContent(state.doc)).toBe(baseline);
+			expect(state.doc.firstChild?.lastChild?.eq(para('', { layoutFiller: true }))).toBe(true);
+			expectFiller(state, true);
+			expect(undoDepth(state)).toBe(1);
+			expect(redoDepth(state)).toBe(1);
+
+			state = run(state, redo);
+			expect(state.doc.eq(splitDoc)).toBe(true);
+			expect(encodeMarkedContent(state.doc)).toBe(edited);
+			expect(state.selection.$head.parent.textContent).toBe('rd');
+			expect(undoDepth(state)).toBe(2);
+			expect(redoDepth(state)).toBe(0);
+		}
+		state = run(state, undo);
+		state = run(state, undo);
+		expect(authoredBlocks(state).textContent).toBe('abcd');
+		expect(undoDepth(state)).toBe(0);
+	});
+
+	it('does not repair when the original right endpoint did not match', () => {
+		let state = withFiller(true);
+		state = promote(state, state.tr.insertText('word'));
+		state = split(state, 0, 1, 2, 'left-token');
+		const right = pageBlockPos(state, 1);
+		const invalidate = state.tr.setNodeAttribute(right, 'layoutIn', 'unrelated-token');
+		state = state.apply(invalidate.setMeta('addToHistory', false));
+		state = run(state, undo);
+		expect(state.doc.firstChild?.lastChild?.attrs.layoutOut).toBe('left-token');
+		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
+	});
+
+	it('leaves multi-boundary undo unresolved instead of extending the single-pair repair', () => {
+		let state = withFiller(true);
+		state = promote(state, state.tr.insertText('lengthy'));
+		state = split(state, 0, 1, 2, 'first');
+		state = split(state, 1, 0, 2, 'second');
+		expect(authoredBlocks(state).lastChild?.textContent).toBe('lengthy');
+		state = run(state, undo);
+		expect(state.doc.textContent).toBe('abcd');
+		expect(state.doc.firstChild?.lastChild?.attrs.layoutOut).toBe('first');
+		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
+	});
+
+	it('does not clear a stale marker during an ordinary non-history transaction', () => {
+		let state = withFiller(true);
+		state = promote(state, state.tr.insertText('word'));
+		state = split(state, 0, 1, 2, 'split-promoted-filler');
+		const left = pageBlockPos(state, 0, 1);
+		const right = pageBlockPos(state, 1);
+		const tail = state.doc.child(1).child(0);
+		const replace = state.tr.setNodeAttribute(left, 'layoutFiller', true);
+		replace.delete(left + 1, right + tail.nodeSize - 1);
+		state = state.apply(replace);
+		expect(state.doc.firstChild?.lastChild?.attrs.layoutOut).toBe('split-promoted-filler');
 		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
 	});
 

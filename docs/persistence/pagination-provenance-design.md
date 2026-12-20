@@ -44,11 +44,15 @@ The fixture demonstrates the following:
 4. A mismatched pair, including one created by moving a fragment next to a lookalike, refuses normalized output. There is no guessed join across a page break. Unsupported nested splits do not pass as clean.
 5. Reopening the authored result does not require a layout marker from the previous session. The fixture can reconstruct valid editor content and lay it out again.
 
+## Undo repair experiment
+
+One model case promotes a filler by typing into it, then automatically splits that same paragraph across two pages. Without repair, Undo removes the inserted text and restores the filler flag, but leaves an outgoing boundary token whose right endpoint is gone. The original regression still runs with the repair disabled. Checking only schema validity or visible text would miss this issue.
+
+The [fixture history plugin](../../e2e/fixtures/word-processing/layout-marker-transactions.ts) now repairs one verified case before the resulting state reaches the view. It accepts only a history Undo that restores the filler and removes the entire contents of the matched pair and its page boundary. The left paragraph must survive as an otherwise untouched filler. The matching right endpoint must have been alone on its page, must be gone, and must not have led to another fragment. The repair clears only the old outgoing token. It appends that attribute change to the Undo transaction so the history plugin records its inverse in the same Redo event. Redo restores the split and the writing. The fixture does not add another undo stop or run a repair during serialization.
+
 ## Blocker before production use
 
-One model case promotes a filler by typing into it, then splits that same paragraph across pages in an automatic transaction. Undo removes the inserted text and restores the filler flag, but leaves an outgoing boundary token on the restored filler. Its former right endpoint is gone. The reader refuses this snapshot and leaves the live document alone. The test records a known limit, not a supported undo result. Checking only the document's schema validity or its visible text would miss this issue.
-
-Before proposing production integration, compare repairing markers as part of mapped undo with keeping the authored edit independent of temporary layout. Either approach needs to cover reflow that rewrites the edited endpoints, paste and range changes, registered behavior transactions, and supported block types. Do not fix the issue by discarding markers at save time. No format, migration, save integration, or collaboration behavior is in this slice.
+The experiment matches the exact two-step shape of this Undo. An ordinary transaction with similar steps, an original mismatch, and an Undo that spans two split boundaries are not repaired. The reader still refuses unresolved output and leaves the live document alone. A passing single-pair test does not establish a general marker repair rule. Before proposing production integration, compare tracking affected marker pairs through arbitrary edit and history steps with keeping the authored edit independent of temporary layout. Both approaches need coverage for multiple rewritten endpoints, paste and range changes, registered behavior transactions, and supported block types. Do not discard markers at save time. No format, migration, save integration, or collaboration behavior is in this slice.
 
 ## Run the evidence
 
@@ -59,4 +63,4 @@ pnpm exec vitest run src/lib/testing/layout-marker-model.test.ts src/lib/testing
 pnpm test:word-processing e2e/word-processing-layout-markers.test.ts
 ```
 
-On the word-processing fixture server, open `/?case=layout-markers`. Use **Measure marked breaks** and **Reopen authored chapter** to inspect real browser pages. **Edit reunion filler**, **Edit continuation**, and **Reflow other block** exercise the bounded edit cases. **Displace an endpoint** creates a deliberate mismatch. See the [browser fixture guide](../../e2e/fixtures/word-processing/README.md#layout-marker-experiment) and [change log](change-log.md) for scope and validation.
+On the word-processing fixture server, open `/?case=layout-markers`. Use **Measure marked breaks** and **Reopen authored chapter** to inspect real browser pages. **Edit reunion filler**, **Edit continuation**, and **Reflow other block** exercise the bounded edit cases. To test repair, choose **Edit reunion filler**, type at least two characters, click **Split the edited paragraph**, then use Undo and Redo. **Displace an endpoint** creates a deliberate mismatch. See the [browser fixture guide](../../e2e/fixtures/word-processing/README.md#layout-marker-experiment) and [change log](change-log.md) for scope and validation.

@@ -1,5 +1,12 @@
+import { isHistoryTransaction, redoDepth, undoDepth } from 'prosemirror-history';
 import { Mark, type Node, type ResolvedPos } from 'prosemirror-model';
-import { TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
+import {
+	Plugin,
+	TextSelection,
+	type Command,
+	type EditorState,
+	type Transaction,
+} from 'prosemirror-state';
 import { AttrStep, canSplit, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 import { markerSchema } from './layout-marker-model';
 
@@ -268,6 +275,71 @@ export function promoteEditedFiller(state: EditorState, tr: Transaction): Transa
 	const marks = tr.storedMarks;
 	tr.setNodeAttribute(mappedPos, 'layoutFiller', false);
 	return preserveStoredMarks(tr, marks);
+}
+
+function repairUndoneFiller(undo: Transaction, after: EditorState): Transaction | null {
+	const [restore, remove] = undo.steps;
+	if (
+		undo.steps.length !== 2 ||
+		!(restore instanceof AttrStep) ||
+		restore.attr !== 'layoutFiller' ||
+		restore.value !== true ||
+		!(remove instanceof ReplaceStep) ||
+		remove.slice.size !== 0
+	) {
+		return null;
+	}
+
+	const before = undo.before;
+	const $left = before.resolve(restore.pos);
+	if ($left.depth !== 1 || $left.parent.type !== page) {
+		return null;
+	}
+	const pair = boundaryPair(before, $left.index(0) + 1);
+	const left = $left.nodeAfter;
+	if (
+		!pair ||
+		pair.leftPos !== restore.pos ||
+		left?.type !== paragraph ||
+		left.attrs.layoutIn !== null ||
+		pair.rightPage.childCount !== 1 ||
+		pair.right.attrs.layoutOut !== null ||
+		remove.from !== pair.leftPos + 1 ||
+		remove.to !== pair.rightPos + pair.right.nodeSize - 1 ||
+		after.doc.childCount !== before.childCount - 1
+	) {
+		return null;
+	}
+
+	const mapped = undo.mapping.mapResult(restore.pos, 1);
+	const node = after.doc.nodeAt(mapped.pos);
+	const token = left.attrs.layoutOut;
+	const expected = paragraph.create({ layoutFiller: true, layoutOut: token });
+	if (mapped.deleted || !node?.eq(expected) || countEndpoints(after.doc, token) !== 1) {
+		return null;
+	}
+
+	const fix = after.tr.setNodeAttribute(mapped.pos, 'layoutOut', null);
+	return preserveStoredMarks(fix, after.storedMarks);
+}
+
+export function layoutMarkerUndoRepair(): Plugin {
+	return new Plugin({
+		appendTransaction(transactions, before, after) {
+			if (
+				transactions.length !== 1 ||
+				!isHistoryTransaction(transactions[0]) ||
+				transactions[0].before !== before.doc ||
+				transactions[0].doc !== after.doc ||
+				undoDepth(after) !== undoDepth(before) - 1 ||
+				redoDepth(after) !== redoDepth(before) + 1
+			) {
+				return null;
+			}
+			// Append to Undo so history records the inverse repair in the same Redo event.
+			return repairUndoneFiller(transactions[0], after);
+		},
+	});
 }
 
 export const enterMarkedBlock: Command = (state, dispatch) => {
