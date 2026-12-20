@@ -1,0 +1,302 @@
+import { Mark, type Node, type ResolvedPos } from 'prosemirror-model';
+import { TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
+import { AttrStep, canSplit, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
+import { markerSchema } from './layout-marker-model';
+
+const { page, paragraph, heading } = markerSchema.nodes;
+
+type BoundaryPair = {
+	boundaryPos: number;
+	leftPos: number;
+	rightPos: number;
+	right: Node;
+	rightPage: Node;
+};
+
+function directTextblock($pos: ResolvedPos): boolean {
+	return (
+		$pos.depth === 2 &&
+		$pos.node(1).type === page &&
+		($pos.parent.type === paragraph || $pos.parent.type === heading)
+	);
+}
+
+function untouchedFiller(node: Node): boolean {
+	return node.eq(paragraph.create({ layoutFiller: true }));
+}
+
+function countEndpoints(doc: Node, boundary: string): number {
+	let count = 0;
+	doc.descendants((node) => {
+		if (node.attrs.layoutIn === boundary) {
+			count++;
+		}
+		if (node.attrs.layoutOut === boundary) {
+			count++;
+		}
+		return !node.isTextblock;
+	});
+	return count;
+}
+
+function boundaryPair(doc: Node, rightPageIndex: number): BoundaryPair | null {
+	if (!Number.isInteger(rightPageIndex) || rightPageIndex < 1 || rightPageIndex >= doc.childCount) {
+		return null;
+	}
+	const leftPage = doc.child(rightPageIndex - 1);
+	const rightPage = doc.child(rightPageIndex);
+	const left = leftPage.lastChild;
+	const right = rightPage.firstChild;
+	if (
+		!left ||
+		!right ||
+		leftPage.type !== page ||
+		rightPage.type !== page ||
+		left.type !== right.type
+	) {
+		return null;
+	}
+	if (!Mark.sameSet(left.marks, right.marks)) {
+		return null;
+	}
+	const boundary = left.attrs.layoutOut;
+	if (typeof boundary !== 'string' || !boundary || right.attrs.layoutIn !== boundary) {
+		return null;
+	}
+	if (
+		(left.attrs.layoutIn !== null && leftPage.childCount !== 1) ||
+		(right.attrs.layoutOut !== null && rightPage.childCount !== 1)
+	) {
+		return null;
+	}
+	if (left.type === paragraph) {
+		if (
+			left.attrs.layoutFiller !== false ||
+			right.attrs.layoutFiller !== false ||
+			left.attrs.peer !== (left.attrs.layoutIn !== null) ||
+			(left.attrs.peer && left.attrs.indent !== 0) ||
+			right.attrs.peer !== true ||
+			right.attrs.indent !== 0 ||
+			left.attrs.align !== right.attrs.align
+		) {
+			return null;
+		}
+	} else if (left.type !== heading || left.attrs.level !== right.attrs.level) {
+		return null;
+	}
+	if (countEndpoints(doc, boundary) !== 2) {
+		return null;
+	}
+	const boundaryPos = doc.resolve(0).posAtIndex(rightPageIndex);
+	return {
+		boundaryPos,
+		leftPos: boundaryPos - 1 - left.nodeSize,
+		rightPos: boundaryPos + 1,
+		right,
+		rightPage,
+	};
+}
+
+function preserveStoredMarks(tr: Transaction, marks: Transaction['storedMarks']): Transaction {
+	if (marks !== null) {
+		tr.setStoredMarks(marks);
+	}
+	return tr;
+}
+
+function automatic(state: EditorState, tr: Transaction): Transaction {
+	tr.setMeta('addToHistory', false);
+	return preserveStoredMarks(tr, state.storedMarks);
+}
+
+export function splitMarkedBlock(state: EditorState, pos: number, boundary: string): Transaction {
+	const $pos = state.doc.resolve(pos);
+	const block = $pos.parent;
+	if (
+		!directTextblock($pos) ||
+		$pos.parentOffset === 0 ||
+		$pos.parentOffset === block.content.size ||
+		block.attrs.layoutFiller === true
+	) {
+		throw new RangeError(
+			'A marked split requires an interior position in a direct paragraph or heading',
+		);
+	}
+	if (!boundary || countEndpoints(state.doc, boundary) !== 0) {
+		throw new RangeError('A marked split requires a fresh boundary identifier');
+	}
+	const rightAttrs = { ...block.attrs, layoutIn: boundary };
+	if (block.type === paragraph) {
+		Object.assign(rightAttrs, { peer: true, indent: 0 });
+	}
+	// Check the new token with the fixture schema before using it on either endpoint.
+	block.type.create(rightAttrs).check();
+	const rightTypes = [
+		{ type: page, attrs: $pos.node(1).attrs },
+		{ type: block.type, attrs: rightAttrs },
+	];
+	if (!canSplit(state.doc, pos, 2, rightTypes)) {
+		throw new RangeError('Cannot split the marked block at this position');
+	}
+	const tr = state.tr;
+	tr.split(pos, 2, rightTypes);
+	const leftPos = tr.mapping.map($pos.before());
+	tr.setNodeAttribute(leftPos, 'layoutOut', boundary);
+	return automatic(state, tr);
+}
+
+export function reuniteMarkedBoundary(state: EditorState, rightPageIndex: number): Transaction {
+	const pair = boundaryPair(state.doc, rightPageIndex);
+	if (!pair) {
+		throw new RangeError('Reunion requires a verified layout boundary pair');
+	}
+	const tr = state.tr;
+	const afterRight = pair.rightPos + pair.right.nodeSize;
+	const onlyRightBlock = pair.rightPage.childCount === 1;
+	const outgoing = pair.right.attrs.layoutOut;
+	if (onlyRightBlock && outgoing === null) {
+		tr.insert(afterRight, paragraph.create({ layoutFiller: true }));
+	}
+	tr.join(tr.mapping.map(pair.boundaryPos), 2);
+	const leftPos = tr.mapping.map(pair.leftPos);
+	tr.setNodeAttribute(leftPos, 'layoutOut', outgoing);
+	if (!onlyRightBlock || outgoing === null) {
+		// Map to the start of the remainder, or to the inserted filler on the right.
+		const splitPos = tr.mapping.map(afterRight, -1);
+		tr.split(splitPos, 1, [{ type: page, attrs: pair.rightPage.attrs }]);
+	}
+	return automatic(state, tr);
+}
+
+export function insertLayoutFiller(state: EditorState, pos: number): Transaction {
+	const $pos = state.doc.resolve(pos);
+	if ($pos.depth !== 1 || $pos.parent.type !== page) {
+		throw new RangeError('A layout filler must be inserted at a direct page block boundary');
+	}
+	if ($pos.nodeBefore?.attrs.layoutOut != null || $pos.nodeAfter?.attrs.layoutIn != null) {
+		throw new RangeError('A layout filler cannot displace a marked boundary endpoint');
+	}
+	const tr = state.tr;
+	tr.insert(pos, paragraph.create({ layoutFiller: true }));
+	return automatic(state, tr);
+}
+
+function selectionInDirectParagraph(state: EditorState): ResolvedPos | null {
+	const selection = state.selection;
+	if (!(selection instanceof TextSelection) || !selection.$cursor) {
+		return null;
+	}
+	const $cursor = selection.$cursor;
+	return directTextblock($cursor) && $cursor.parent.type === paragraph ? $cursor : null;
+}
+
+function isLocalFillerEdit(tr: Transaction, pos: number): boolean {
+	for (const [index, step] of tr.steps.entries()) {
+		const block = tr.docs[index].nodeAt(pos);
+		if (block?.type !== paragraph) {
+			return false;
+		}
+		const end = pos + block.nodeSize;
+		if (step instanceof ReplaceStep && step.from > pos && step.to < end) {
+			if (
+				!step.slice.openStart &&
+				!step.slice.openEnd &&
+				paragraph.validContent(step.slice.content)
+			) {
+				continue;
+			}
+		}
+		if (
+			step instanceof AttrStep &&
+			step.pos === pos &&
+			(step.attr === 'align' || step.attr === 'indent')
+		) {
+			continue;
+		}
+		// setNodeMarkup replaces only the block wrapper, keeping its entire inline gap.
+		if (
+			step instanceof ReplaceAroundStep &&
+			step.from === pos &&
+			step.to === end &&
+			step.gapFrom === pos + 1 &&
+			step.gapTo === end - 1 &&
+			step.insert === 1 &&
+			step.slice.openStart === 0 &&
+			step.slice.openEnd === 0 &&
+			step.slice.content.childCount === 1 &&
+			step.slice.content.firstChild?.type === paragraph &&
+			step.slice.content.firstChild.content.size === 0
+		) {
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+export function promoteEditedFiller(state: EditorState, tr: Transaction): Transaction {
+	if (
+		tr.before !== state.doc ||
+		!tr.docChanged ||
+		tr.getMeta('addToHistory') === false ||
+		tr.getMeta('paste') ||
+		tr.getMeta('uiEvent')
+	) {
+		return tr;
+	}
+	const $cursor = selectionInDirectParagraph(state);
+	if (!$cursor || !untouchedFiller($cursor.parent)) {
+		return tr;
+	}
+	const pos = $cursor.before();
+	if (!isLocalFillerEdit(tr, pos)) {
+		return tr;
+	}
+	const mappedPos = tr.mapping.map(pos, -1);
+	const candidate = tr.doc.nodeAt(mappedPos);
+	if (
+		candidate?.type !== paragraph ||
+		candidate.attrs.layoutFiller !== true ||
+		candidate.attrs.layoutIn !== null ||
+		candidate.attrs.layoutOut !== null ||
+		candidate.attrs.peer !== false ||
+		!Mark.sameSet(candidate.marks, $cursor.parent.marks) ||
+		candidate.eq($cursor.parent)
+	) {
+		return tr;
+	}
+	const marks = tr.storedMarks;
+	tr.setNodeAttribute(mappedPos, 'layoutFiller', false);
+	return preserveStoredMarks(tr, marks);
+}
+
+export const enterMarkedBlock: Command = (state, dispatch) => {
+	const $cursor = selectionInDirectParagraph(state);
+	if (!$cursor || $cursor.parentOffset !== 0) {
+		return false;
+	}
+	if (untouchedFiller($cursor.parent)) {
+		if (dispatch) {
+			const tr = state.tr;
+			tr.setNodeAttribute($cursor.before(), 'layoutFiller', false);
+			dispatch(preserveStoredMarks(tr, state.storedMarks));
+		}
+		return true;
+	}
+	if ($cursor.parent.attrs.layoutIn === null || $cursor.index(1) !== 0) {
+		return false;
+	}
+	const pair = boundaryPair(state.doc, $cursor.index(0));
+	if (!pair || pair.rightPos !== $cursor.before()) {
+		return false;
+	}
+	if (dispatch) {
+		const tr = state.tr;
+		tr.setNodeAttribute(pair.leftPos, 'layoutOut', null);
+		tr.setNodeAttribute(pair.rightPos, 'layoutIn', null);
+		tr.setNodeAttribute(pair.rightPos, 'peer', false);
+		tr.setNodeAttribute(pair.rightPos, 'indent', paragraph.create().attrs.indent);
+		dispatch(preserveStoredMarks(tr, state.storedMarks));
+	}
+	return true;
+};

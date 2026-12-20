@@ -1,6 +1,6 @@
 # Layout markers for authored saving
 
-**Design for review. Not implemented.** The [authored-content investigation](authored-content.md) showed that a snapshot of the current editor can lose the distinction between an authored blank and an automatic filler, or between separate authored headings and fragments of one heading. This proposal adds just enough information to make those cases distinguishable while retaining the current page-based editor. It does not choose a project format, change the public editor API, or approve a production save path.
+**Implemented in an approved, isolated experiment.** The [authored-content investigation](authored-content.md) showed that a snapshot of the current editor can lose the distinction between an authored blank and an automatic filler, or between separate authored headings and fragments of one heading. The experiment tests markers that make those cases distinguishable without changing the current page-based editor. It does not choose a project format, change the public editor API, or approve a production save path.
 
 ## Recommendation and alternatives
 
@@ -8,7 +8,7 @@
 
 A boolean on the right fragment alone is simpler, but a move or delete can leave it next to the wrong left fragment. Matching both sides gives the reader a way to detect that error. A table of document positions outside the tree would avoid schema attributes, but every structural transaction, undo and redo would have to keep it synchronized with the tree. Maintaining a separate authored document would avoid stripping layout from the save path. It is a larger redesign that needs its own editing and view model. Raw ProseMirror JSON can serve as a diagnostic comparison, not as evidence of layout-independent history.
 
-## Proposed marker contract for the experiment
+## Marker contract tested in the experiment
 
 - **Filler is explicit.** Only pagination can insert a marked blank paragraph. There are currently two insertion paths: when no block fits before a forward split, and when reunion would leave a page with no blocks. An untouched filler must be empty and have the expected default paragraph attributes. An ordinary empty paragraph remains authored content, even if it is the only block on a page.
 - **Each automatic split has a matching pair.** The left fragment carries an outgoing identifier. The right fragment carries the same identifier as its incoming one. A middle fragment can have both, for two different splits. The endpoints must be the last direct block of one page and the first direct block of the next page. The pair cannot cross an explicit `pageEnd`. The identifier is local to the live document and unique to its boundary. It is not a project item ID, a collaborative change ID or a persistent storage key.
@@ -16,7 +16,7 @@ A boolean on the right fragment alone is simpler, but a move or delete can leave
 - **Consume and recreate markers with reflow.** A join removes the consumed pair and keeps any outer pair. A new automatic split makes a new pair and preserves the fragment's relationship to the rest of its chain. A move of whole blocks does not create a pair. The paginator must not leave a newly split supported block unmarked. If it cannot represent a split safely, the experiment must report it rather than claim a complete authored result. Retain the existing paragraph peer behavior while comparing both representations in the fixture. Do not add an independent second source of paragraph continuity to the application.
 - **Keep provenance internal.** The first experiment supports direct paragraphs and headings only. Nested block splits, code blocks, arbitrary plugin-defined content and old unmarked layouts are not inferred. Do not import marker identifiers as authored data through HTML or a project document. Copy/paste also needs an explicit rule before production integration. Marker attributes are not proposed for the author SDK.
 
-## Edit behavior to demonstrate
+## Edit behavior and integration requirements
 
 | Action                                                    | Proposed authored result                                                                                                                                                                                                                                                                                                              |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,16 +32,31 @@ These are authoring rules, not a save-time repair pass. Promotion of a filler or
 
 ## Read boundary and test scope
 
-The proposed reader consumes one immutable, known-instrumented document snapshot. It removes the wrappers and verified untouched filler and joins verified pairs. It emits no authored result on an invalid pair, a marked but changed filler that was not promoted, or an unsupported split. This does not discard the live document. It also does not relabel a raw layout snapshot as a clean save. A marker-free document taken from today's editor is not thereby proven clean. We cannot recover markers that were never recorded.
+The fixture reader consumes one immutable, known-instrumented document snapshot. It removes the wrappers and verified untouched filler and joins verified pairs. It emits no authored result on an invalid pair, a marked but changed filler that was not promoted, or an unsupported split. This does not discard the live document. It also does not relabel a raw layout snapshot as a clean save. A marker-free document taken from today's editor is not thereby proven clean. We cannot recover markers that were never recorded.
 
-Start in the existing word-processing browser fixture with model tests. Use the production schema as the base for a fixture-only schema variant. Exercise the marked split, join, filler and edit transactions on small documents before changing the default paginator or schema. Capture before and after a layout step, including when a temporary filler is visible in the model. Use real geometry when asserting page layout. An isolated model proof alone does not validate production transaction coverage.
+The [fixture schema and reader](../../e2e/fixtures/word-processing/layout-marker-model.ts) extend the production schema only inside the experiment. The [fixture transactions](../../e2e/fixtures/word-processing/layout-marker-transactions.ts) build marked splits, joins and supported edits with real ProseMirror steps. The [browser scenario](../../e2e/fixtures/word-processing/LayoutMarkersFixture.svelte) uses the production measurement helpers to lay out a chapter. It applies its own bounded forward transactions. It does not use the production paginator's full algorithm or its scheduler. A snapshot containing only fillers is refused rather than converted to a made-up authored paragraph.
 
-The first fixture should demonstrate all of the following:
+The fixture demonstrates the following:
 
 1. An authored blank and an untouched filler produce different authored output, including during a pause between reunion and later repagination.
 2. One heading split over several pages comes back as one heading. Separate authored headings with the same level stay separate. A paragraph with multiple continuations still keeps its formatting and explicit breaks.
-3. Typing into filler, Enter on filler and Enter at a paragraph continuation have the authored results above. Undo and redo preserve those results across reflow without extra undo stops.
+3. Typing into filler, Enter on filler and Enter at a paragraph continuation have the authored results above. In the browser, undo and redo work after reflow splits a different block, without extra undo stops. A model case also edits continuation text, reunites its fragments, then undoes and redoes the text change.
 4. A mismatched pair, including one created by moving a fragment next to a lookalike, refuses normalized output. There is no guessed join across a page break. Unsupported nested splits do not pass as clean.
 5. Reopening the authored result does not require a layout marker from the previous session. The fixture can reconstruct valid editor content and lay it out again.
 
-**Approval requested:** the matched-pair and explicit-filler rules, the proposed edit behavior, and an isolated experiment limited to direct paragraphs and headings. A later review must decide whether the coverage is sufficient to change the app schema and pagination, or whether a separate authored model is warranted. No format, migration, save integration, or collaboration behavior is in this slice.
+## Blocker before production use
+
+One model case promotes a filler by typing into it, then splits that same paragraph across pages in an automatic transaction. Undo removes the inserted text and restores the filler flag, but leaves an outgoing boundary token on the restored filler. Its former right endpoint is gone. The reader refuses this snapshot and leaves the live document alone. The test records a known limit, not a supported undo result. Checking only the document's schema validity or its visible text would miss this issue.
+
+Before proposing production integration, compare repairing markers as part of mapped undo with keeping the authored edit independent of temporary layout. Either approach needs to cover reflow that rewrites the edited endpoints, paste and range changes, registered behavior transactions, and supported block types. Do not fix the issue by discarding markers at save time. No format, migration, save integration, or collaboration behavior is in this slice.
+
+## Run the evidence
+
+From the repository root:
+
+```sh
+pnpm exec vitest run src/lib/testing/layout-marker-model.test.ts src/lib/testing/layout-marker-transactions.test.ts
+pnpm test:word-processing e2e/word-processing-layout-markers.test.ts
+```
+
+On the word-processing fixture server, open `/?case=layout-markers`. Use **Measure marked breaks** and **Reopen authored chapter** to inspect real browser pages. **Edit reunion filler**, **Edit continuation**, and **Reflow other block** exercise the bounded edit cases. **Displace an endpoint** creates a deliberate mismatch. See the [browser fixture guide](../../e2e/fixtures/word-processing/README.md#layout-marker-experiment) and [change log](change-log.md) for scope and validation.

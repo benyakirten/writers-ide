@@ -2,6 +2,7 @@ import { mount } from 'svelte';
 import WordProcessingFixture from './WordProcessingFixture.svelte';
 import DiscardFence from './DiscardFence.svelte';
 import AuthoredContentFixture from './AuthoredContentFixture.svelte';
+import LayoutMarkersFixture from './LayoutMarkersFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
@@ -14,6 +15,9 @@ switch (fixtureCase) {
 		break;
 	case 'authored-content':
 		mount(AuthoredContentFixture, { target });
+		break;
+	case 'layout-markers':
+		mount(LayoutMarkersFixture, { target });
 		break;
 	default:
 		mount(WordProcessingFixture, { target });

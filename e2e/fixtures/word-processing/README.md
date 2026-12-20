@@ -41,6 +41,12 @@ Open `/?case=authored-content` on the dedicated fixture server. **Compare layout
 
 Run `pnpm test:word-processing e2e/word-processing-authored-content.test.ts` from the repository root. See the [authored-content investigation](../../../docs/persistence/authored-content.md) for the model tests and storage implications.
 
+## Layout marker experiment
+
+Open `/?case=layout-markers` on the dedicated fixture server. **Measure marked breaks** creates pages from a chapter with a long heading and paragraph. **Reopen authored chapter** rebuilds it from the test serialization and measures it again. **Edit reunion filler** installs a visible placeholder after a layout join. **Edit continuation** lets you press Enter at the continuation start. Use Undo and Redo to revisit those edits, or **Reflow other block** to add a non-undoable split before Undo. **Displace an endpoint** makes the test reader refuse normalization while retaining the text. **Inspect authored snapshot** shows the current result or refusal.
+
+The experiment uses production layout measurements and private fixture transactions. It does not change the production schema, paginator or save path. Run `pnpm test:word-processing e2e/word-processing-layout-markers.test.ts`. The [design and results](../../../docs/persistence/pagination-provenance-design.md) describe what the experiment covers and the remaining same-block undo issue.
+
 ## Choose a scenario
 
 Without a `case` query, [`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.
