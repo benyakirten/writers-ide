@@ -47,6 +47,12 @@ Open `/?case=layout-markers` on the dedicated fixture server. **Measure marked b
 
 The experiment uses production layout measurements and private fixture transactions. It does not change the production schema, paginator or save path. Run `pnpm test:word-processing e2e/word-processing-layout-markers.test.ts`. The [design and results](../../../docs/persistence/pagination-provenance-design.md) describe the split-chain repair and why an ordinary cross-page replacement can still leave an unresolved boundary.
 
+## Authored project history experiment
+
+Open `/?case=authored-project-history`. **Select across an automatic page boundary** and **Replace and add linked note** create one project history entry for a text edit and a note. Undo from the notes panel, choose **Use narrower pages**, then Redo. **Add note only** exercises the same history with no document change. The view uses a read-only document projection and explicit test controls. It does not accept general editing or load a plugin.
+
+Run `pnpm test:word-processing e2e/word-processing-authored-project-history.test.ts`. See the [experiment](../../../docs/persistence/authored-project-history.md) for the history boundary and the comparison with marker repair.
+
 ## Choose a scenario
 
 Without a `case` query, [`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.

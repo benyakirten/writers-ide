@@ -3,6 +3,7 @@ import WordProcessingFixture from './WordProcessingFixture.svelte';
 import DiscardFence from './DiscardFence.svelte';
 import AuthoredContentFixture from './AuthoredContentFixture.svelte';
 import LayoutMarkersFixture from './LayoutMarkersFixture.svelte';
+import AuthoredProjectHistoryFixture from './AuthoredProjectHistoryFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
@@ -18,6 +19,9 @@ switch (fixtureCase) {
 		break;
 	case 'layout-markers':
 		mount(LayoutMarkersFixture, { target });
+		break;
+	case 'authored-project-history':
+		mount(AuthoredProjectHistoryFixture, { target });
 		break;
 	default:
 		mount(WordProcessingFixture, { target });

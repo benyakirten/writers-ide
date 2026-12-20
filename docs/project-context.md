@@ -232,7 +232,7 @@ Translation support belongs to the core platform. Approved direction is for the 
 
 ## History and collaboration
 
-**Accepted direction:** durable project history with named branches and alternate versions. It should cover text, formatting, organization, notes, research, assets and plugin data. Workspace layout and preferences may be tracked separately or optionally.
+**Accepted direction:** Writer's IDE owns durable project history with named branches and alternate versions. It should cover text, formatting, organization, notes, research, assets and plugin project data. The app may reuse ProseMirror editing or history machinery, but the active project branch owns Undo. Workspace layout and preferences may be tracked separately or optionally. See the [authored project history experiment](persistence/authored-project-history.md).
 
 Preserve abandoned undo paths across reopening. Include actions such as moving and deleting chapters. Cmd/Ctrl+Z follows the active branch, not the focused panel. Distinguish major points from minor edits and keep all undo points unless explicitly removed. Support comparing and selectively applying alternate versions without erasing versions that are not selected.
 

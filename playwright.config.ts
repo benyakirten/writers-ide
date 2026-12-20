@@ -19,6 +19,7 @@ export default defineConfig({
 		'word-processing-discard-fence.test.ts',
 		'word-processing-authored-content.test.ts',
 		'word-processing-layout-markers.test.ts',
+		'word-processing-authored-project-history.test.ts',
 	],
 	forbidOnly: Boolean(process.env.CI),
 	workers: process.env.CI ? 2 : undefined,

@@ -1,0 +1,230 @@
+import type { Node } from 'prosemirror-model';
+import { EditorState, TextSelection } from 'prosemirror-state';
+import { encodeMarkedContent, markerSchema } from './layout-marker-model';
+
+export type AuthoredSelection = Readonly<{ anchor: number; head: number }>;
+export type ProjectNote = Readonly<{ id: string; text: string }>;
+
+type ProjectSnapshot = Readonly<{
+	doc: Node;
+	notes: readonly ProjectNote[];
+	selection: AuthoredSelection;
+}>;
+
+type HistoryEntry = { before: ProjectSnapshot; after: ProjectSnapshot };
+
+type TextFragment = {
+	blockIndex: number;
+	pageIndex: number;
+	layoutStart: number;
+	authoredStart: number;
+	size: number;
+	node: Node;
+};
+
+function encodeBootstrap(doc: Node): string {
+	const page = doc.firstChild;
+	if (doc.childCount !== 1 || page?.type !== markerSchema.nodes.page) {
+		throw new Error('Expected one authored bootstrap page');
+	}
+	const encoded = encodeMarkedContent(doc);
+	// The codec already refuses split markers or peers on a single page. Unlike layout, the
+	// authored page must not contain filler, even when the codec could omit it.
+	for (let index = 0; index < page.childCount; index++) {
+		if (page.child(index).attrs.layoutFiller === true) {
+			throw new Error('Unexpected filler in the authored bootstrap page');
+		}
+	}
+	return encoded;
+}
+
+function mapTextFragments(layout: Node, authored: Node): TextFragment[] {
+	const encodedAuthored = encodeBootstrap(authored);
+	const encodedLayout = encodeMarkedContent(layout);
+	if (encodedLayout !== encodedAuthored) {
+		throw new Error('Layout content does not match the authored document');
+	}
+
+	const blockStarts: number[] = [];
+	authored.child(0).forEach((_block, offset) => {
+		blockStarts.push(offset + 2);
+	});
+
+	const fragments: TextFragment[] = [];
+	let blockIndex = -1;
+	let inlineOffset = 0;
+	function visitPage(page: Node, pageOffset: number, pageIndex: number): void {
+		function visitBlock(block: Node, blockOffset: number): void {
+			if (block.attrs.layoutFiller === true) {
+				return;
+			}
+			// The codec verified the pair before we rely on the incoming token.
+			if (block.attrs.layoutIn == null) {
+				blockIndex++;
+				inlineOffset = 0;
+			}
+			if (block.isTextblock) {
+				const size = block.content.size;
+				fragments.push({
+					blockIndex,
+					pageIndex,
+					layoutStart: pageOffset + blockOffset + 2,
+					authoredStart: blockStarts[blockIndex] + inlineOffset,
+					size,
+					node: block,
+				});
+				inlineOffset += size;
+			}
+		}
+		page.forEach(visitBlock);
+	}
+	layout.forEach(visitPage);
+	return fragments;
+}
+
+function locateLayoutEndpoint(fragments: TextFragment[], pos: number): TextFragment {
+	const fragment = fragments.find(({ layoutStart, size }) => {
+		return pos >= layoutStart && pos <= layoutStart + size;
+	});
+	if (!Number.isInteger(pos) || fragment?.node.type !== markerSchema.nodes.paragraph) {
+		throw new RangeError('Expected a position in a direct non-filler layout paragraph');
+	}
+	return fragment;
+}
+
+export function projectSelectionToLayout(
+	layout: Node,
+	authored: Node,
+	selection: AuthoredSelection,
+): AuthoredSelection {
+	const fragments = mapTextFragments(layout, authored);
+	function project(pos: number, side: 'left' | 'right'): number {
+		const contains = ({ authoredStart, size }: TextFragment) => {
+			return pos >= authoredStart && pos <= authoredStart + size;
+		};
+		const fragment = side === 'left' ? fragments.find(contains) : fragments.findLast(contains);
+		if (!Number.isInteger(pos) || !fragment) {
+			throw new RangeError('Expected a position in a direct authored text block');
+		}
+		return fragment.layoutStart + (pos - fragment.authoredStart);
+	}
+
+	// At a split, use the side inside the selected range. A caret uses the right fragment.
+	const { anchor, head } = selection;
+	return {
+		anchor: project(anchor, anchor > head ? 'left' : 'right'),
+		head: project(head, head > anchor ? 'left' : 'right'),
+	};
+}
+
+function snapshot(
+	doc: Node,
+	notes: readonly ProjectNote[],
+	{ anchor, head }: AuthoredSelection,
+): ProjectSnapshot {
+	return Object.freeze({ doc, notes, selection: Object.freeze({ anchor, head }) });
+}
+
+export class AuthoredProjectHistory {
+	#current: ProjectSnapshot;
+	#undo: HistoryEntry[] = [];
+	#redo: HistoryEntry[] = [];
+
+	constructor(doc: Node) {
+		encodeBootstrap(doc);
+		const { selection } = EditorState.create({ doc });
+		this.#current = snapshot(doc, Object.freeze([]), selection);
+	}
+
+	get current(): ProjectSnapshot {
+		return this.#current;
+	}
+
+	get undoDepth(): number {
+		return this.#undo.length;
+	}
+
+	get redoDepth(): number {
+		return this.#redo.length;
+	}
+
+	replaceAndAddNote(
+		layout: Node,
+		selection: AuthoredSelection,
+		text: string,
+		note: ProjectNote,
+	): void {
+		const { doc, notes } = this.#current;
+		const nextNotes = this.#withNote(note);
+		if (text.length === 0) {
+			throw new RangeError('Expected nonempty replacement text');
+		}
+		const fragments = mapTextFragments(layout, doc);
+		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
+		const head = locateLayoutEndpoint(fragments, selection.head);
+		if (anchor.pageIndex === head.pageIndex || anchor.blockIndex !== head.blockIndex) {
+			throw new RangeError('Expected a selection across pages in one logical paragraph');
+		}
+
+		const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
+		const headPos = head.authoredStart + (selection.head - head.layoutStart);
+		if (anchorPos === headPos) {
+			throw new RangeError('The layout selection contains no authored content');
+		}
+		const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
+		const state = EditorState.create({ doc, selection: authoredSelection });
+		const tr = state.tr.insertText(text);
+		const link = markerSchema.marks.link.create({ href: `#${note.id}` });
+		tr.addMark(authoredSelection.from, tr.selection.head, link);
+		tr.doc.check();
+
+		const before = snapshot(doc, notes, authoredSelection);
+		const after = snapshot(tr.doc, nextNotes, tr.selection);
+		this.#record(before, after);
+	}
+
+	addNote(note: ProjectNote): void {
+		const before = this.#current;
+		const notes = this.#withNote(note);
+		const after = snapshot(before.doc, notes, before.selection);
+		this.#record(before, after);
+	}
+
+	undo(): boolean {
+		const entry = this.#undo.pop();
+		if (!entry) {
+			return false;
+		}
+		this.#redo.push(entry);
+		this.#current = entry.before;
+		return true;
+	}
+
+	redo(): boolean {
+		const entry = this.#redo.pop();
+		if (!entry) {
+			return false;
+		}
+		this.#undo.push(entry);
+		this.#current = entry.after;
+		return true;
+	}
+
+	#withNote({ id, text }: ProjectNote): readonly ProjectNote[] {
+		if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+			throw new RangeError('Expected a simple project note ID');
+		}
+		const { notes } = this.#current;
+		if (notes.some((note) => note.id === id)) {
+			throw new Error(`Duplicate project note ID: ${id}`);
+		}
+		const note = Object.freeze({ id, text });
+		return Object.freeze([...notes, note]);
+	}
+
+	#record(before: ProjectSnapshot, after: ProjectSnapshot): void {
+		this.#undo.push({ before, after });
+		this.#redo.length = 0;
+		this.#current = after;
+	}
+}
