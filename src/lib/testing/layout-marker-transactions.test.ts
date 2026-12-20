@@ -245,36 +245,42 @@ describe('marked authoring transactions', () => {
 		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
 	});
 
-	it('repairs only the proven endpoint and records its inverse in the same Redo event', () => {
-		let state = withFiller(true);
-		state = state.apply(state.tr.insertText('X', 2));
-		const baseline = encodeMarkedContent(state.doc);
-		state = promote(state, closeHistory(state.tr.insertText('word')));
-		state = split(state, 0, 1, 2, 'split-promoted-filler');
-		const splitDoc = state.doc;
-		const edited = encodeMarkedContent(splitDoc);
-		expect(undoDepth(state)).toBe(2);
-
-		for (let cycle = 0; cycle < 2; cycle++) {
-			state = run(state, undo);
-			expect(encodeMarkedContent(state.doc)).toBe(baseline);
-			expect(state.doc.firstChild?.lastChild?.eq(para('', { layoutFiller: true }))).toBe(true);
-			expectFiller(state, true);
-			expect(undoDepth(state)).toBe(1);
-			expect(redoDepth(state)).toBe(1);
-
-			state = run(state, redo);
-			expect(state.doc.eq(splitDoc)).toBe(true);
-			expect(encodeMarkedContent(state.doc)).toBe(edited);
-			expect(state.selection.$head.parent.textContent).toBe('rd');
+	it.each([1, 2, 3])(
+		'repairs a verified chain of %i boundaries and records one Redo event',
+		(count) => {
+			let state = withFiller(true);
+			state = state.apply(state.tr.insertText('X', 2));
+			const baseline = encodeMarkedContent(state.doc);
+			state = promote(state, closeHistory(state.tr.insertText('abcdefgh')));
+			for (let index = 0; index < count; index++) {
+				state = split(state, index, index === 0 ? 1 : 0, 2, `boundary-${index}`);
+			}
+			const splitDoc = state.doc;
+			const edited = encodeMarkedContent(splitDoc);
+			const restoredSelection = state.selection;
 			expect(undoDepth(state)).toBe(2);
-			expect(redoDepth(state)).toBe(0);
-		}
-		state = run(state, undo);
-		state = run(state, undo);
-		expect(authoredBlocks(state).textContent).toBe('abcd');
-		expect(undoDepth(state)).toBe(0);
-	});
+
+			for (let cycle = 0; cycle < 2; cycle++) {
+				state = run(state, undo);
+				expect(encodeMarkedContent(state.doc)).toBe(baseline);
+				expect(state.doc.firstChild?.lastChild?.eq(para('', { layoutFiller: true }))).toBe(true);
+				expectFiller(state, true);
+				expect(undoDepth(state)).toBe(1);
+				expect(redoDepth(state)).toBe(1);
+
+				state = run(state, redo);
+				expect(state.doc.eq(splitDoc)).toBe(true);
+				expect(encodeMarkedContent(state.doc)).toBe(edited);
+				expect(state.selection.eq(restoredSelection)).toBe(true);
+				expect(undoDepth(state)).toBe(2);
+				expect(redoDepth(state)).toBe(0);
+			}
+			state = run(state, undo);
+			state = run(state, undo);
+			expect(authoredBlocks(state).textContent).toBe('abcd');
+			expect(undoDepth(state)).toBe(0);
+		},
+	);
 
 	it('does not repair when the original right endpoint did not match', () => {
 		let state = withFiller(true);
@@ -288,16 +294,40 @@ describe('marked authoring transactions', () => {
 		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
 	});
 
-	it('leaves multi-boundary undo unresolved instead of extending the single-pair repair', () => {
+	it('refuses to repair a chain when a later boundary was already mismatched', () => {
 		let state = withFiller(true);
 		state = promote(state, state.tr.insertText('lengthy'));
 		state = split(state, 0, 1, 2, 'first');
 		state = split(state, 1, 0, 2, 'second');
-		expect(authoredBlocks(state).lastChild?.textContent).toBe('lengthy');
+		const tail = pageBlockPos(state, 2);
+		const invalidate = state.tr.setNodeAttribute(tail, 'layoutIn', 'unrelated-token');
+		state = state.apply(invalidate.setMeta('addToHistory', false));
 		state = run(state, undo);
 		expect(state.doc.textContent).toBe('abcd');
 		expect(state.doc.firstChild?.lastChild?.attrs.layoutOut).toBe('first');
 		expect(() => encodeMarkedContent(state.doc)).toThrow('Marked layout filler has changed');
+	});
+
+	it('detects an orphaned boundary after an ordinary cross-page replacement and its Redo', () => {
+		const initial = createState(onPage(para('abcdef')));
+		const configured = initial.reconfigure({
+			plugins: [...initial.plugins, layoutMarkerUndoRepair()],
+		});
+		let state = split(configured, 0, 0, 3, 'replaced-boundary');
+		const original = encodeMarkedContent(state.doc);
+		const from = pageBlockPos(state, 0) + 1 + 2;
+		const to = pageBlockPos(state, 1) + 1 + 1;
+		const range = TextSelection.create(state.doc, from, to);
+		state = state.apply(state.tr.setSelection(range));
+		state = state.apply(state.tr.insertText('X'));
+		expect(state.doc.textContent).toBe('abXef');
+		expect(state.doc.firstChild?.firstChild?.attrs.layoutOut).toBe('replaced-boundary');
+		expect(() => encodeMarkedContent(state.doc)).toThrow('Outgoing layout token has no match');
+		state = run(state, undo);
+		expect(encodeMarkedContent(state.doc)).toBe(original);
+		state = run(state, redo);
+		expect(state.doc.textContent).toBe('abXef');
+		expect(() => encodeMarkedContent(state.doc)).toThrow('Outgoing layout token has no match');
 	});
 
 	it('does not clear a stale marker during an ordinary non-history transaction', () => {

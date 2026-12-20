@@ -277,6 +277,29 @@ export function promoteEditedFiller(state: EditorState, tr: Transaction): Transa
 	return preserveStoredMarks(tr, marks);
 }
 
+function consumedFillerChain(doc: Node, pageIndex: number, headPos: number) {
+	const head = doc.nodeAt(headPos);
+	if (head?.type !== paragraph || head.attrs.layoutIn !== null || head.attrs.layoutOut === null) {
+		return null;
+	}
+	const tokens: string[] = [];
+	let leftPos = headPos;
+	let end = headPos + head.nodeSize - 1;
+	for (let index = pageIndex + 1; index < doc.childCount; index++) {
+		const pair = boundaryPair(doc, index);
+		if (!pair || pair.leftPos !== leftPos || pair.rightPage.childCount !== 1) {
+			return null;
+		}
+		tokens.push(pair.right.attrs.layoutIn);
+		end = pair.rightPos + pair.right.nodeSize - 1;
+		if (pair.right.attrs.layoutOut === null) {
+			return { tokens, end };
+		}
+		leftPos = pair.rightPos;
+	}
+	return null;
+}
+
 function repairUndoneFiller(undo: Transaction, after: EditorState): Transaction | null {
 	const [restore, remove] = undo.steps;
 	if (
@@ -295,27 +318,24 @@ function repairUndoneFiller(undo: Transaction, after: EditorState): Transaction 
 	if ($left.depth !== 1 || $left.parent.type !== page) {
 		return null;
 	}
-	const pair = boundaryPair(before, $left.index(0) + 1);
-	const left = $left.nodeAfter;
+	const chain = consumedFillerChain(before, $left.index(0), restore.pos);
 	if (
-		!pair ||
-		pair.leftPos !== restore.pos ||
-		left?.type !== paragraph ||
-		left.attrs.layoutIn !== null ||
-		pair.rightPage.childCount !== 1 ||
-		pair.right.attrs.layoutOut !== null ||
-		remove.from !== pair.leftPos + 1 ||
-		remove.to !== pair.rightPos + pair.right.nodeSize - 1 ||
-		after.doc.childCount !== before.childCount - 1
+		!chain ||
+		remove.from !== restore.pos + 1 ||
+		remove.to !== chain.end ||
+		after.doc.childCount !== before.childCount - chain.tokens.length
 	) {
 		return null;
 	}
 
 	const mapped = undo.mapping.mapResult(restore.pos, 1);
 	const node = after.doc.nodeAt(mapped.pos);
-	const token = left.attrs.layoutOut;
-	const expected = paragraph.create({ layoutFiller: true, layoutOut: token });
-	if (mapped.deleted || !node?.eq(expected) || countEndpoints(after.doc, token) !== 1) {
+	const [first, ...rest] = chain.tokens;
+	const expected = paragraph.create({ layoutFiller: true, layoutOut: first });
+	if (mapped.deleted || !node?.eq(expected) || countEndpoints(after.doc, first) !== 1) {
+		return null;
+	}
+	if (rest.some((token) => countEndpoints(after.doc, token) !== 0)) {
 		return null;
 	}
 

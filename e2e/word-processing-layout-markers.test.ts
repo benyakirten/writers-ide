@@ -8,11 +8,13 @@ type Snapshot = {
 	fragments: { heading: number; paragraph: number; filler: number };
 	overflowing: number;
 	pages: number;
+	width: number;
+	caret: { text: string; offset: number };
 	undo: number;
 	redo: number;
 };
 
-type Block = { type: string; content?: { text: string }[] };
+type Block = { type: string; content?: { text: string; marks?: { type: string }[] }[] };
 
 async function inspect(page: Page): Promise<Snapshot> {
 	const output = page.getByTestId('layout-markers-result');
@@ -118,6 +120,57 @@ test('undo repairs a consumed endpoint when reflow split the paragraph being und
 		expect(restored.undo).toBe(1);
 		expect(restored.redo).toBe(0);
 	}
+});
+
+test('redo remaps a multi-split edit after an intervening reflow at a narrower width', async ({
+	page,
+}) => {
+	await click(page, 'Start width trial');
+	const initial = await inspect(page);
+	expect(initial.width).toBe(560);
+	expect(initial.overflowing).toBe(0);
+	expect(initial.fragments.filler).toBe(1);
+	expect(blocks(initial)).toHaveLength(2);
+	expect(blocks(initial)[0]).not.toHaveProperty('content');
+	await page.keyboard.press('ControlOrMeta+b');
+	await page.keyboard.insertText('abcdefgh');
+	await expect.poll(async () => (await inspect(page)).fragments.filler).toBe(0);
+	const edited = await inspect(page);
+	expect(blocks(edited)[2].content).toEqual([
+		{ type: 'text', marks: [{ type: 'bold' }], text: 'abcdefgh' },
+	]);
+	await click(page, 'Split the edited paragraph');
+	await click(page, 'Split the edited paragraph');
+	const split = await inspect(page);
+	expect(split.fragments.paragraph).toBe(2);
+	expect(split.authored).toBe(edited.authored);
+	expect(split.undo).toBe(1);
+
+	await page.keyboard.press('ControlOrMeta+z');
+	const undone = await inspect(page);
+	expect(undone.authored).toBe(initial.authored);
+	expect(undone.fragments.filler).toBe(1);
+	expect(undone.caret).toEqual({ text: '', offset: 0 });
+	expect(undone.undo).toBe(0);
+	expect(undone.redo).toBe(1);
+
+	await click(page, 'Reflow at a narrower width');
+	const reflowed = await inspect(page);
+	expect(reflowed.width).toBe(225);
+	expect(reflowed.pages).toBeGreaterThan(undone.pages);
+	expect(reflowed.fragments.paragraph).toBeGreaterThan(0);
+	expect(reflowed.overflowing).toBe(0);
+	expect(reflowed.authored).toBe(initial.authored);
+	expect(reflowed.redo).toBe(1);
+
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	const redone = await inspect(page);
+	expect(redone.authored).toBe(edited.authored);
+	expect(redone.fragments.paragraph).toBe(reflowed.fragments.paragraph + 2);
+	expect(redone.caret).toEqual(split.caret);
+	expect(redone.overflowing).toBe(0);
+	expect(redone.undo).toBe(1);
+	expect(redone.redo).toBe(0);
 });
 
 for (const scenario of ['Edit reunion filler', 'Edit continuation'] as const) {

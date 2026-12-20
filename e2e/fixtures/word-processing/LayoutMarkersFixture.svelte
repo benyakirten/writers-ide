@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import type { Node } from 'prosemirror-model';
-	import { baseKeymap } from 'prosemirror-commands';
+	import { baseKeymap, toggleMark } from 'prosemirror-commands';
 	import { history, redo, redoDepth, undo, undoDepth } from 'prosemirror-history';
 	import { keymap } from 'prosemirror-keymap';
 	import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
@@ -22,7 +22,12 @@
 	const plugins = [
 		history(),
 		layoutMarkerUndoRepair(),
-		keymap({ Enter: enterMarkedBlock, 'Mod-z': undo, 'Mod-Shift-z': redo }),
+		keymap({
+			Enter: enterMarkedBlock,
+			'Mod-z': undo,
+			'Mod-Shift-z': redo,
+			'Mod-b': toggleMark(marks.bold),
+		}),
 		keymap(baseKeymap),
 	];
 	let target: HTMLElement;
@@ -55,8 +60,9 @@
 		return makeDoc([title, separateTitle, paragraph, nodes.pageEnd.createChecked(), short]);
 	}
 
-	function install(doc: Node): EditorView {
+	function install(doc: Node, width = 340): EditorView {
 		view?.destroy();
+		setWidth(width);
 		nextToken = 0;
 		baseline = encodeMarkedContent(doc);
 		bootstrap = false;
@@ -110,6 +116,11 @@
 			fragments,
 			overflowing,
 			pages: doc.childCount,
+			width: editor.dom.firstElementChild?.getBoundingClientRect().width,
+			caret: {
+				text: state.selection.$head.parent.textContent,
+				offset: state.selection.$head.parentOffset,
+			},
 			undo: undoDepth(state),
 			redo: redoDepth(state),
 		});
@@ -195,11 +206,11 @@
 		paginate(editor);
 	}
 
-	function runEditing(filler: boolean): void {
-		const text = markerSchema.text('Head tail');
+	function runEditing(filler: boolean, preceding = 'Head tail', width = 340): void {
+		const text = markerSchema.text(preceding);
 		const paragraph = nodes.paragraph.createChecked({ indent: 2 }, text);
 		const blank = nodes.paragraph.createChecked();
-		const editor = install(makeDoc([blank, paragraph]));
+		const editor = install(makeDoc([blank, paragraph]), width);
 		const splitPos = 1 + blank.nodeSize + 1 + 5;
 		editor.dispatch(splitMarkedBlock(editor.state, splitPos, 'initial-pair'));
 		if (filler) {
@@ -210,6 +221,24 @@
 		const caret = TextSelection.create(state.doc, rightStart);
 		editor.dispatch(state.tr.setSelection(caret));
 		editor.focus();
+	}
+
+	function setWidth(width: number): void {
+		target.style.setProperty('--fixture-page-width', `${width}px`);
+	}
+
+	function startWidthTrial(): void {
+		const preceding = 'The harbor is quiet before the first ferry. '.repeat(9).trimEnd();
+		runEditing(true, preceding, 560);
+	}
+
+	function reflowNarrower(): void {
+		if (!view) {
+			return;
+		}
+		setWidth(225);
+		paginate(view);
+		view.focus();
 	}
 
 	function reflowOtherBlock(): void {
@@ -240,7 +269,6 @@
 			caret.depth !== 2 ||
 			paragraph.type !== nodes.paragraph ||
 			paragraph.content.size < 2 ||
-			paragraph.attrs.layoutIn !== null ||
 			paragraph.attrs.layoutOut !== null
 		) {
 			return;
@@ -275,6 +303,8 @@
 <button onclick={() => runEditing(false)}>Edit continuation</button>
 <button onclick={reflowOtherBlock}>Reflow other block</button>
 <button onclick={splitEditedFiller}>Split the edited paragraph</button>
+<button onclick={startWidthTrial}>Start width trial</button>
+<button onclick={reflowNarrower}>Reflow at a narrower width</button>
 <button onclick={breakPair}>Displace an endpoint</button>
 <details>
 	<summary>Inspect authored snapshot</summary>
@@ -292,7 +322,7 @@
 	}
 	section :global(.prosemirror-page) {
 		box-sizing: border-box;
-		width: 340px;
+		width: var(--fixture-page-width, 340px);
 		height: 256px;
 		padding: 12px;
 		border: 1px solid;
