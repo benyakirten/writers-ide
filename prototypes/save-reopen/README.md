@@ -104,6 +104,16 @@ After the [desktop build](#build-and-run), run the read-only profiles from the r
 
 The `chapter` profile increases Chapter Five to about 1 MiB. The `outline` profile increases the catalog to 2,077 items and keeps the chapter unchanged. All profiles open the active chapter and preview the old one. The report shows native reads, complete bridge calls, frontend decode and DOM phases separately. Do not interact with the window during the run. See the [benchmark design](../../docs/persistence/project-session-design.md#desktop-load-phase-benchmark) for timing boundaries and results.
 
+## Compare desktop bridge responses
+
+After the [desktop build](#build-and-run), run the isolated response comparison from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-transfer-benchmark
+```
+
+The runner sends the same cached small and large chapter bodies as JSON text and as raw UTF-8 bytes. It verifies the text, prints each sample and its timing summary, then exits. It does not open an editor or read SQLite during the timed requests. See the [response benchmark design](../../docs/persistence/project-session-design.md#desktop-bridge-response-benchmark) for timing boundaries and results.
+
 ## Compare history storage
 
 The [history storage comparison](../../docs/persistence/history-storage-comparison.md) runs in Node without building the desktop fixture. It uses the same generated manuscript and Undo tree for full project snapshots and per-item versions. It measures JSON size, preparation, reopen and switching between parsed points.

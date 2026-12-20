@@ -10,6 +10,7 @@ export default defineConfig({
 		'save-reopen.browser.ts',
 		'project-session.browser.ts',
 		'incremental-session.browser.ts',
+		'incremental-transfer-benchmark.browser.ts',
 	],
 	forbidOnly: Boolean(process.env.CI),
 	use: { baseURL },

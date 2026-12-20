@@ -1,7 +1,10 @@
 import { mount } from 'svelte';
 import './protocol';
 
-if (window.__WIDE_INCREMENTAL_SESSION__ || window.__WIDE_PROJECT_SESSION__) {
+if (window.__WIDE_INCREMENTAL_TRANSFER_BENCHMARK__ === true) {
+	const { runIncrementalTransferBenchmark } = await import('./incremental-transfer-benchmark');
+	await runIncrementalTransferBenchmark();
+} else if (window.__WIDE_INCREMENTAL_SESSION__ || window.__WIDE_PROJECT_SESSION__) {
 	const { default: Fixture } = window.__WIDE_INCREMENTAL_SESSION__
 		? await import('./IncrementalSessionFixture.svelte')
 		: await import('./ProjectSessionFixture.svelte');

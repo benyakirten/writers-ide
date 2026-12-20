@@ -1,5 +1,6 @@
 mod benchmark;
 mod store;
+mod transfer_benchmark;
 
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -13,6 +14,7 @@ use crate::project_session::CHAPTER_ID;
 pub use benchmark::{BenchmarkSize, BenchmarkStats, LoadBenchmarkProfile};
 use store::Store;
 pub use store::{Body, Catalog};
+pub use transfer_benchmark::{TransferBenchmark, TransferControl, TransferSize};
 
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_READERS: usize = 4;
@@ -328,9 +330,13 @@ impl Reader {
             return Err("unexpected incremental load benchmark history or item count".into());
         }
 
-        // Point 44 is the first edit on the active branch and its last Chapter Five edit.
         for (catalog, version, ending, other_ending) in [
-            (&current, 44, benchmark::CURRENT_ENDING, store::OLDER_DRAFT),
+            (
+                &current,
+                benchmark::ACTIVE_CHAPTER_VERSION,
+                benchmark::CURRENT_ENDING,
+                store::OLDER_DRAFT,
+            ),
             (&older, 1, store::OLDER_DRAFT, benchmark::CURRENT_ENDING),
         ] {
             let chapter = catalog.items.iter().find(|item| item.id == CHAPTER_ID);

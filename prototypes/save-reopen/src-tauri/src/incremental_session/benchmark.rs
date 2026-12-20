@@ -22,6 +22,8 @@ pub(super) const ITEM_COUNT: usize = BOOKS.len() + CHAPTERS + 2;
 const OUTLINE_CHAPTERS: usize = 2_000;
 const EXTRA_PARAGRAPHS: usize = 2_260;
 pub(super) const CURRENT_ENDING: &str = "After the explicit page break.";
+// The first edit on the active 61-point branch is its last Chapter Five edit.
+pub(super) const ACTIVE_CHAPTER_VERSION: i64 = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BenchmarkSize {

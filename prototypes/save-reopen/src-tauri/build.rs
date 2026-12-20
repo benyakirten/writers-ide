@@ -15,6 +15,9 @@ fn main() {
             "incremental_save",
             "incremental_status",
             "incremental_release",
+            "transfer_benchmark_control",
+            "transfer_benchmark_json",
+            "transfer_benchmark_raw",
         ]),
     ))
     .expect("build standalone save/reopen fixture");

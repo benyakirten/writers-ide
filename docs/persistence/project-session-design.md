@@ -136,4 +136,20 @@ The runner opens the catalog and Chapter Five, constructs the editor state, and 
 
 The report separates time in Rust's reader from each complete frontend invoke. The difference can include marshaling, transfer, scheduling and other bridge overhead. It is not a direct measurement of transfer or of blocked UI time. The synchronous decode timings distinguish JSON parsing, authored validation and model construction, and conversion to the fixture's editor schema. Editor state construction and view mounting are timed separately. The outline and preview DOM timings include the Svelte update flush. They do not measure paint. These are phase timings, not a continuous measurement of main-thread stalls. Adjacent synchronous phases can still compete for the same frame.
 
-In the [recorded runs](change-log.md), the largest cost of opening the 1 MiB chapter was waiting for the body invoke. Enlarging the outline mainly increased the catalog request. The results do not support scheduling a whole load after it crosses a wall-clock threshold. Rust reads already run off the UI thread. The [existing cooperative queue](../pagination/context.md#generic-work-queue) can help only if a measured frontend phase can be split into short steps. The next useful comparison is to reduce or isolate the cost of large bridge responses, then test whether decode or DOM work needs batching.
+In the [recorded runs](change-log.md), the largest cost of opening the 1 MiB chapter was waiting for the body invoke. Enlarging the outline mainly increased the catalog request. The results do not support scheduling a whole load after it crosses a wall-clock threshold. Rust reads already run off the UI thread. The [existing cooperative queue](../pagination/context.md#generic-work-queue) can help only if a measured frontend phase can be split into short steps. The [bridge response benchmark](#desktop-bridge-response-benchmark) isolates large responses from reading and rendering.
+
+### Desktop bridge response benchmark
+
+`--incremental-transfer-benchmark` compares the JSON envelope used by the desktop body command with a raw response containing the same chapter's UTF-8 bytes. Rust reads the two generated Chapter Five samples before opening the WebView. It closes and removes the temporary databases. The timed requests use only cached data. They do not read SQLite or open an editor. The commands are available only in this fixture mode.
+
+After the [desktop build](../../prototypes/save-reopen/README.md#build-and-run), run from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-transfer-benchmark
+```
+
+Each round requests a tiny control response and two chapter sizes through both response paths. The requests run sequentially in rotating order. The report includes seven recorded rounds after two warm-up rounds. A measured invoke starts in the WebView and ends when the response promise resolves. JSON already supplies a string at that point. Raw supplies an `ArrayBuffer`, and the benchmark separately times decoding it to equivalent text. Each response is checked outside the timers for exact text and UTF-8 byte count. The report includes all samples and their minimum, median and maximum times.
+
+In the [recorded macOS runs](change-log.md), the same cached 1 MiB chapter took about 32 ms to become available as text over JSON and 1–2 ms over the raw path. This compares response paths, not wire byte counts or pure transfer time. It includes work such as preparing and marshaling the response and resolving the promise. The WebView clock does not resolve work below its timer precision. The trial does not measure typing stalls and has not qualified the raw path on other desktop platforms.
+
+The incremental editor still uses the JSON body command. A follow-up can compare full editor loads through both paths while keeping point and body-version validation. Those checks make sure a request installs the exact chapter the editor expected. The response benchmark does not change the storage format, choose a production transport or change the cooperative queue.

@@ -6,13 +6,16 @@ use std::time::Duration;
 
 use save_reopen_fixture::fixture::{Fixture, SaveReceipt};
 use save_reopen_fixture::incremental_session::{
-    self, BenchmarkSize, IncrementalFixture, LoadBenchmarkProfile,
+    self, BenchmarkSize, IncrementalFixture, LoadBenchmarkProfile, TransferBenchmark,
+    TransferControl, TransferSize,
 };
 use save_reopen_fixture::project_session;
 use save_reopen_fixture::store::{self, Catalog, Payload, ProjectSnapshot, SaveRequest};
 use serde::Serialize;
 use tauri::{
-    ipc::CapabilityBuilder, webview::PageLoadEvent, AppHandle, Manager, State, WebviewWindowBuilder,
+    ipc::{CapabilityBuilder, Response},
+    webview::PageLoadEvent,
+    AppHandle, Manager, State, WebviewWindowBuilder,
 };
 
 #[derive(Clone, Copy)]
@@ -22,6 +25,27 @@ enum FixtureMode {
     IncrementalSession,
     IncrementalBenchmark(BenchmarkSize),
     IncrementalLoadBenchmark(LoadBenchmarkProfile),
+    IncrementalTransferBenchmark,
+}
+
+impl FixtureMode {
+    fn prepare_transfer(self) -> Result<TransferBenchmarkState, String> {
+        let fixture = match self {
+            Self::IncrementalTransferBenchmark => Some(TransferBenchmark::prepare()?),
+            _ => None,
+        };
+        Ok(TransferBenchmarkState(fixture))
+    }
+}
+
+struct TransferBenchmarkState(Option<TransferBenchmark>);
+
+impl TransferBenchmarkState {
+    fn get(&self) -> Result<&TransferBenchmark, String> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| "incremental transfer benchmark mode is not enabled".into())
+    }
 }
 
 struct SmokeMode {
@@ -119,6 +143,30 @@ async fn incremental_body(
 }
 
 #[tauri::command]
+async fn transfer_benchmark_control(
+    fixture: State<'_, TransferBenchmarkState>,
+) -> Result<TransferControl, String> {
+    Ok(fixture.get()?.control())
+}
+
+#[tauri::command]
+async fn transfer_benchmark_json(
+    fixture: State<'_, TransferBenchmarkState>,
+    size: TransferSize,
+) -> Result<incremental_session::Body, String> {
+    Ok(fixture.get()?.json(size))
+}
+
+#[tauri::command]
+async fn transfer_benchmark_raw(
+    fixture: State<'_, TransferBenchmarkState>,
+    size: TransferSize,
+) -> Result<Response, String> {
+    let bytes = fixture.get()?.raw(size);
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
 async fn incremental_benchmark_stats(
     fixture: State<'_, Weak<IncrementalFixture>>,
 ) -> Result<incremental_session::BenchmarkStats, String> {
@@ -178,12 +226,28 @@ fn verify_smoke(fixture: &Fixture) -> Result<(), String> {
     Ok(())
 }
 
+const TRANSFER_REPORT_MAX_BYTES: usize = 16 * 1024;
+
+fn transfer_report(measurements: Option<&str>) -> Result<serde_json::Value, String> {
+    let text = measurements.ok_or("missing incremental transfer benchmark measurements")?;
+    if text.len() > TRANSFER_REPORT_MAX_BYTES {
+        return Err("incremental transfer benchmark measurements exceed the byte limit".into());
+    }
+    let report: serde_json::Value = serde_json::from_str(text)
+        .map_err(|cause| format!("invalid incremental transfer benchmark measurements: {cause}"))?;
+    if !report.is_object() {
+        return Err("incremental transfer benchmark measurements must be a JSON object".into());
+    }
+    Ok(report)
+}
+
 #[tauri::command]
 fn finish_smoke(
     app: AppHandle,
     mode: State<'_, SmokeMode>,
     fixture: State<'_, Weak<Fixture>>,
     incremental: State<'_, Weak<IncrementalFixture>>,
+    transfer: State<'_, TransferBenchmarkState>,
     error: Option<String>,
     measurements: Option<String>,
 ) -> Result<(), String> {
@@ -219,6 +283,15 @@ fn finish_smoke(
                 complete_smoke(app, fixture_mode, result);
             });
         }
+        (FixtureMode::IncrementalTransferBenchmark, None) => {
+            let result = transfer.get().and_then(TransferBenchmark::verify_smoke);
+            let result = result.and_then(|()| {
+                let report = transfer_report(measurements.as_deref())?;
+                println!("incremental transfer benchmark timings: {report}");
+                Ok(())
+            });
+            complete_smoke(app, fixture_mode, result);
+        }
         (FixtureMode::ProjectSession, None) => {
             let result = owner(&fixture).and_then(|fixture| {
                 let project = fixture.project_session_root()?;
@@ -243,6 +316,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
                 FixtureMode::IncrementalLoadBenchmark(profile) => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
+                FixtureMode::IncrementalTransferBenchmark => println!("incremental transfer desktop benchmark passed: cached Chapter Five samples verified"),
             }
             app.exit(0);
         }
@@ -269,6 +343,9 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
             FixtureMode::IncrementalBenchmark(BenchmarkSize::Points601),
             true,
         ),
+        [flag] if flag == "--incremental-transfer-benchmark" => {
+            (FixtureMode::IncrementalTransferBenchmark, true)
+        }
         [flag, profile] if flag == "--incremental-load-benchmark" => {
             let profile = match profile.to_str()? {
                 "baseline" => LoadBenchmarkProfile::Baseline,
@@ -287,7 +364,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline>]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline>|--incremental-transfer-benchmark]"
         );
         std::process::exit(2);
     };
@@ -302,7 +379,11 @@ fn main() {
             None,
             Some(IncrementalFixture::start_load_benchmark(profile)),
         ),
+        FixtureMode::IncrementalTransferBenchmark => (None, None),
     };
+    let transfer = mode
+        .prepare_transfer()
+        .expect("prepare generated transfer samples");
     let fixture =
         fixture.map(|result| Arc::new(result.expect("start generated save/reopen project")));
     let incremental =
@@ -310,6 +391,7 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(fixture.as_ref().map(Arc::downgrade).unwrap_or_default())
         .manage(incremental.as_ref().map(Arc::downgrade).unwrap_or_default())
+        .manage(transfer)
         .manage(SmokeMode {
             enabled: smoke,
             fixture: mode,
@@ -335,6 +417,16 @@ fn main() {
                     "globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = '{}';",
                     profile.name()
                 )),
+                FixtureMode::IncrementalTransferBenchmark => {
+                    app.add_capability(
+                        CapabilityBuilder::new("save-reopen-transfer-benchmark")
+                            .webview(&config.label)
+                            .permission("allow-transfer-benchmark-control")
+                            .permission("allow-transfer-benchmark-json")
+                            .permission("allow-transfer-benchmark-raw"),
+                    )?;
+                    Some("globalThis.__WIDE_INCREMENTAL_TRANSFER_BENCHMARK__ = true;".into())
+                }
             };
             if let Some(script) = mode_script {
                 window = window.initialization_script(script);
@@ -377,6 +469,9 @@ fn main() {
             incremental_save,
             incremental_status,
             incremental_release,
+            transfer_benchmark_control,
+            transfer_benchmark_json,
+            transfer_benchmark_raw,
         ])
         .build(tauri::generate_context!())
         .expect("build standalone save/reopen fixture");
@@ -389,6 +484,52 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_benchmark_requires_its_standalone_flag_and_enables_smoke() {
+        let flag = OsString::from("--incremental-transfer-benchmark");
+        let Some((FixtureMode::IncrementalTransferBenchmark, true)) =
+            parse_mode(std::slice::from_ref(&flag))
+        else {
+            panic!("transfer benchmark mode not accepted");
+        };
+        for extra in ["small", "large", "--smoke", ""] {
+            assert!(parse_mode(&[flag.clone(), extra.into()]).is_none());
+        }
+        assert!(parse_mode(&["--incremental-transfer-benchmark-smoke".into()]).is_none());
+    }
+
+    #[test]
+    fn other_modes_do_not_install_transfer_samples() {
+        for mode in [
+            FixtureMode::Baseline,
+            FixtureMode::ProjectSession,
+            FixtureMode::IncrementalSession,
+            FixtureMode::IncrementalBenchmark(BenchmarkSize::Points61),
+            FixtureMode::IncrementalLoadBenchmark(LoadBenchmarkProfile::Baseline),
+        ] {
+            assert!(mode.prepare_transfer().unwrap().get().is_err());
+        }
+    }
+
+    #[test]
+    fn transfer_report_requires_bounded_json_object() {
+        assert_eq!(
+            transfer_report(Some("{\n\"samples\": [1, 2]\n}"))
+                .unwrap()
+                .to_string(),
+            "{\"samples\":[1,2]}"
+        );
+        for invalid in [None, Some("not JSON"), Some("[1,2]"), Some("null")] {
+            assert!(transfer_report(invalid).is_err());
+        }
+        let json = r#"{"label":"é"}"#;
+        let padding = " ".repeat(TRANSFER_REPORT_MAX_BYTES - json.len());
+        let at_limit = format!("{json}{padding}");
+        assert_eq!(at_limit.len(), TRANSFER_REPORT_MAX_BYTES);
+        assert!(transfer_report(Some(&at_limit)).is_ok());
+        assert!(transfer_report(Some(&format!("{at_limit} "))).is_err());
+    }
 
     #[test]
     fn load_benchmark_accepts_only_named_profiles_and_enables_smoke() {

@@ -34,6 +34,7 @@ declare global {
 	interface Window {
 		__TAURI__?: { core: { invoke: Invoke } };
 		__WIDE_FIXTURE_SMOKE__?: boolean;
+		__WIDE_INCREMENTAL_TRANSFER_BENCHMARK__?: boolean;
 		__WIDE_PROJECT_SESSION__?: boolean;
 	}
 }
