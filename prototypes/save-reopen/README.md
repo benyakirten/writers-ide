@@ -1,0 +1,43 @@
+# Save and reopen fixture
+
+This standalone Tauri app saves generated sample data in a temporary SQLite project folder. It does not open user projects or change Writer's IDE. It tests whether you can keep working while an earlier revision saves. See the [prototype design](../../docs/persistence/prototype-plan.md) for the storage model, tradeoffs and limits.
+
+## Build and run
+
+Use the [repository toolchain](../../CONTRIBUTING.md#toolchain) and the Tauri build prerequisites for your platform. Run these commands from the repository root. The offline Cargo commands require cached dependencies for the fixture's lockfile.
+
+```sh
+pnpm exec vite build --config prototypes/save-reopen/frontend/vite.config.ts
+cargo build --offline --locked --features desktop --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture
+```
+
+On Windows, use `save-reopen-fixture.exe`. If you set a custom Cargo target directory, run the binary from that directory instead. Every launch creates a fresh sample project. The **Disk inspection** controls use fresh read-only connections to reopen the project on disk during the session. Quitting is not a save action for this disposable fixture. There is no autosave policy or production close prompt.
+
+## Try a delayed save
+
+1. Select **Chapter One** and type a short sentence. The current revision advances, but the stored revision does not.
+2. Select **Pause next native write** and click **Save snapshot**. Click **Check native status** until it reports a paused write. SQLite has staged the transaction, but a fresh reader still sees the previous revision.
+3. Type a second sentence and click **Move Scene One to Book Two**. These edits advance the current revision again. Click **Resume native write**. The stored revision advances only to the one captured before the pause.
+4. Click **Read stored catalog** and **Read selected payload from disk**. The first edit is present, but the second edit and the move are not. Click **Save snapshot** again and repeat the disk reads. Both later changes should now be present.
+5. To test rollback, make a new edit, select **Fail next native write**, and save. The failure is reported and disk stays at its previous revision. Click **Retry save** to save the live state.
+
+Select **Unknown timeline** to see the placeholder for an unfamiliar format. Its stored byte preview is available for inspection; the fixture never interprets it as an editable document. The timing display separates frontend preparation, the whole invoke round trip, and native transaction time with the deliberate pause excluded. Neither the invoke round trip nor the fixture size establishes general performance.
+
+## Validation commands
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml
+pnpm exec tsc --project prototypes/save-reopen/frontend/tsconfig.json
+pnpm exec playwright test --config prototypes/save-reopen/frontend/playwright.config.ts
+```
+
+The native tests do not need frontend assets or the desktop feature. They check SQLite rollback, stale saves, selective reads, writer exclusion across processes, and recovery after an interrupted writer. The Playwright tests use real browser input with a mocked Tauri bridge. They check the editor and save coordinator, not SQLite or Tauri.
+
+After a desktop build, run the bounded WebView smoke check in a desktop session:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --smoke
+```
+
+The smoke check uses scripted WebView input, the real Tauri bridge, and the actual SQLite database. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.

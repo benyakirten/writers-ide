@@ -1,0 +1,24 @@
+[package]
+name = "save-reopen-fixture"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+
+[features]
+desktop = ["dep:tauri", "dep:tauri-build", "tauri/custom-protocol"]
+
+[[bin]]
+name = "save-reopen-fixture"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "=2.12.5", optional = true }
+tempfile = "=3.27.0"
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", optional = true }

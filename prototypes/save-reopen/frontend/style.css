@@ -1,0 +1,77 @@
+:root {
+	font:
+		1rem/1.5 system-ui,
+		sans-serif;
+	color-scheme: light dark;
+}
+
+body {
+	margin: 0;
+}
+
+main {
+	max-width: 64rem;
+	margin: auto;
+	padding: 1rem;
+}
+
+h1,
+h2 {
+	line-height: 1.2;
+}
+
+button,
+input {
+	font: inherit;
+}
+
+.controls,
+.revisions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.75rem;
+	margin-block: 0.75rem;
+}
+
+.workspace {
+	display: grid;
+	grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr);
+	gap: 1rem;
+}
+
+#outline ul {
+	padding-inline-start: 1.25rem;
+}
+
+#outline button[aria-current='true'] {
+	font-weight: bold;
+	text-decoration: underline;
+}
+
+.ProseMirror {
+	min-height: 10rem;
+	padding: 0.25rem 1rem;
+	border: 1px solid;
+	background: Canvas;
+	color: CanvasText;
+}
+
+.ProseMirror hr {
+	margin-block: 1.5rem;
+	border: 0;
+	border-block-start: 2px dashed;
+}
+
+pre {
+	max-height: 14rem;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 36rem) {
+	.workspace {
+		grid-template-columns: 1fr;
+	}
+}

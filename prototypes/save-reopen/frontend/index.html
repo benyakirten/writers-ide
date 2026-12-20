@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>Save and reopen fixture</title>
+	</head>
+	<body>
+		<main>
+			<h1>Save and reopen fixture</h1>
+			<p>Generated sample project only. Saves are manual.</p>
+			<div class="revisions">
+				<span>Current revision: <strong id="current-revision">—</strong></span>
+				<span>Stored revision: <strong id="stored-revision">—</strong></span>
+			</div>
+			<section aria-label="Save controls" class="controls">
+				<button id="save" disabled>Save snapshot</button>
+				<label><input id="pause" type="checkbox" /> Pause next native write</label>
+				<label><input id="fail" type="checkbox" /> Fail next native write</label>
+				<button id="native-status">Check native status</button>
+				<button id="resume">Resume native write</button>
+				<output id="native-result" aria-live="polite"></output>
+			</section>
+			<p id="save-result" role="status">Opening catalog…</p>
+			<p id="timings"></p>
+			<div class="workspace">
+				<section aria-labelledby="outline-heading">
+					<h2 id="outline-heading">Outline</h2>
+					<div id="outline"></div>
+					<button id="move" disabled>Move scene</button>
+					<details>
+						<summary>Shared references</summary>
+						<ul id="references"></ul>
+					</details>
+				</section>
+				<section aria-labelledby="editor-heading">
+					<h2 id="editor-heading">Editor</h2>
+					<p id="editor-status" role="status">Select a text from the outline.</p>
+					<div id="editor"></div>
+				</section>
+			</div>
+			<section aria-labelledby="disk-heading">
+				<h2 id="disk-heading">Disk inspection</h2>
+				<div class="controls">
+					<button id="inspect-catalog">Read stored catalog</button>
+					<button id="inspect-payload" disabled>Read selected payload from disk</button>
+				</div>
+				<pre id="disk-catalog" aria-live="polite"></pre>
+				<pre id="disk-payload" aria-live="polite"></pre>
+			</section>
+		</main>
+		<script type="module" src="./main.ts"></script>
+	</body>
+</html>

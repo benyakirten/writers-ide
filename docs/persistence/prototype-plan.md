@@ -1,6 +1,6 @@
 # Save and reopen prototype plan
 
-**Proposed.** This plan applies to a private experiment with generated sample projects. It does not select the production project format or change the normal application. See [project storage and history](context.md#accepted-product-direction) for the product requirements.
+**Implemented as a standalone fixture.** This design applies to a private experiment with generated sample projects. It does not select the production project format or change the normal application. See [project storage and history](context.md#accepted-product-direction) for the product requirements and the [fixture README](../../prototypes/save-reopen/README.md) for commands and test scope.
 
 ## What the prototype should answer
 
@@ -36,6 +36,6 @@ The fixture uses two works and a chapter with its own introduction and ordered s
 
 Begin with deterministic native tests in owned temporary directories. Then exercise the real frontend and native boundary in the isolated Tauri fixture, under an explicitly delayed write. Run code checks and report desktop evidence separately. This experiment does not qualify recovery after power loss, prove general responsiveness, or make the format ready for real manuscripts.
 
-## Scope to approve
+## Approved scope and remaining work
 
-Approve the private SQLite baseline, the single native save lane with one pending intent, and refusal of a second writer for this fixture. Approve a minimal isolated desktop fixture after the native checks, not integration into the main app. The next decision after the experiment is whether to compare a separate-file backend and which authored-content representation to pursue. Public plugin hooks, external file editing, backups, migrations, durable branching undo and live collaboration are out of scope.
+The approved private fixture uses SQLite, a single native save lane and a coalesced pending intent in the frontend. A second cooperating writer is refused. The Tauri fixture is isolated from the main app. It uses a narrow ProseMirror schema with authored breaks and does not exercise the main app's automatic pagination. Comparing automatic layouts is still open. The next decision is whether to compare a separate-file backend and which authored-content representation to pursue. Public plugin hooks, external file editing, backups, migrations, durable branching undo and live collaboration are out of scope.

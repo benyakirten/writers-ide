@@ -1,0 +1,22 @@
+{
+	"productName": "Save and Reopen Fixture",
+	"version": "0.1.0",
+	"identifier": "com.writerside.savereopen.fixture",
+	"build": { "frontendDist": "../dist" },
+	"app": {
+		"withGlobalTauri": true,
+		"windows": [{ "label": "save-reopen", "create": false, "title": "Save and Reopen Fixture", "width": 1000, "height": 850 }],
+		"security": {
+			"csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'",
+			"capabilities": [
+				{
+					"identifier": "save-reopen-fixture",
+					"description": "Permit only the fixed fixture WebView to operate on generated sample data.",
+					"webviews": ["save-reopen"],
+					"permissions": ["allow-read-catalog", "allow-read-payload", "allow-save-snapshot", "allow-save-status", "allow-release-save", "allow-finish-smoke"]
+				}
+			]
+		}
+	},
+	"bundle": { "active": false, "icon": ["../../../src-tauri/icons/icon.png", "../../../src-tauri/icons/icon.ico"] }
+}
