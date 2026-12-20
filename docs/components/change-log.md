@@ -2,7 +2,9 @@
 
 ## In progress
 
-None.
+### `bh/add-async-loading-to-selects` — async search prototypes
+
+**In progress / unmerged.** Two Storybook prototypes compare hiding old results with keeping them visible but inactive during a debounced search. Both keep the input editable and preserve the committed selection. The owner chose to keep old results visible but inactive until the loading indicator appears. The indicator then replaces those rows. Fast requests replace old rows directly, with no intermediate loading display. The visible result count is shown at the end of the input. It remains with the displayed rows and does not move the list when the search starts. The debounce is silent. Clearing the input cancels the pending search and starts the empty-query request immediately. The prototype shows a centered spinner with 10px padding after the simulated request stays loading for `loadingDelay` milliseconds. The delay defaults to 500 ms; zero shows the indicator immediately. One `loadingContent` snippet replaces that visual without changing the loading announcement. The delay and its results are simulated locally. The production picker API and behavior are unchanged. Ten focused Playwright tests passed across Chromium and WebKit. They cover replacing a pending typo query, preventing stale selections, committing a new result, the spinner threshold, fast requests, zero delay, and an axe scan of each prototype. Repository lint and whitespace checks passed.
 
 ## Merged PRs
 

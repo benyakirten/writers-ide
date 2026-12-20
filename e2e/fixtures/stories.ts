@@ -3,6 +3,16 @@ import type { PaginationSearchArgs } from '../../src/stories/performance/Paginat
 
 /** Explicit IDs keep display-title changes from breaking automation. */
 export type StoryArgs = {
+	'Prototypes/Async search/Hide previous': {
+		debounceMs?: number;
+		responseMs?: number;
+		loadingDelay?: number;
+	};
+	'Prototypes/Async search/Keep previous': {
+		debounceMs?: number;
+		responseMs?: number;
+		loadingDelay?: number;
+	};
 	'Components/Feedback/Dialog and toasts': Record<string, never>;
 	'Components/Combobox/Multiple': { count?: number; initialSelection?: number; readonly?: boolean };
 	'Components/Select/Multiple': { count?: number; initialSelection?: number; readonly?: boolean };
@@ -27,6 +37,14 @@ export type StoryArgs = {
 export type StoryName = keyof StoryArgs;
 
 export const stories = {
+	'Prototypes/Async search/Hide previous': {
+		id: 'prototypes-async-search--hide-previous',
+		args: ['debounceMs', 'responseMs', 'loadingDelay'],
+	},
+	'Prototypes/Async search/Keep previous': {
+		id: 'prototypes-async-search--keep-previous',
+		args: ['debounceMs', 'responseMs', 'loadingDelay'],
+	},
 	'Components/Feedback/Dialog and toasts': {
 		id: 'components-feedback--dialog-and-toasts',
 		args: [],
