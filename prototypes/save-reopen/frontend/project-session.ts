@@ -8,7 +8,12 @@ import {
 	decodeMarkedContent,
 	encodeMarkedContent,
 } from '../../../e2e/fixtures/word-processing/layout-marker-model';
-import { checkNoteLink, NOTE_ID, ProjectSessionHistory } from './project-session-history';
+import {
+	type AuthoredState,
+	checkNoteLink,
+	NOTE_ID,
+	ProjectSessionHistory,
+} from './project-session-history';
 import {
 	MAX_PAYLOAD_BYTES,
 	type Catalog,
@@ -25,25 +30,29 @@ export type ProjectSessionPort = {
 	save: (request: SaveRequest, options: SaveOptions) => Promise<Receipt>;
 };
 
-type CurrentProject = Readonly<{
-	revision: number;
-	doc: Node;
-	notes: readonly ProjectNote[];
-	selection: AuthoredSelection;
-}>;
+type CurrentProject = AuthoredState & Readonly<{ revision: number }>;
+export type ChapterPreview = Pick<AuthoredState, 'doc' | 'notes'>;
 
 const chapterItem: Item = Object.freeze({
 	id: 'chapter',
 	parentId: null,
 	position: 0,
-	title: 'Chapter One',
+	title: 'Chapter Five',
 	format: 'application/vnd.wide.fixture-authored-blocks+json',
+	formatVersion: 1,
+});
+const secondItem: Item = Object.freeze({
+	id: 'chapter-6',
+	parentId: null,
+	position: 1,
+	title: 'Chapter Six',
+	format: 'text/plain',
 	formatVersion: 1,
 });
 const noteItem: Item = Object.freeze({
 	id: NOTE_ID,
 	parentId: null,
-	position: 1,
+	position: 2,
 	title: 'Research note',
 	format: 'application/vnd.wide.fixture-note+json',
 	formatVersion: 1,
@@ -66,7 +75,9 @@ function matchesItem(item: Item | undefined, expected: Item): boolean {
 }
 
 function makeCatalog(revision: number, hasNote: boolean): Catalog {
-	const items = Object.freeze(hasNote ? [chapterItem, noteItem] : [chapterItem]);
+	const items = Object.freeze(
+		hasNote ? [chapterItem, secondItem, noteItem] : [chapterItem, secondItem],
+	);
 	const references = Object.freeze(hasNote ? [noteReference] : []);
 	return Object.freeze({ revision, items, references });
 }
@@ -105,19 +116,21 @@ function readSnapshot({ catalog, payloads, history }: StoredSnapshot) {
 		!Number.isSafeInteger(catalog?.revision) ||
 		catalog.revision < 0 ||
 		!Array.isArray(catalog.items) ||
-		(catalog.items.length !== 1 && catalog.items.length !== 2) ||
+		(catalog.items.length !== 2 && catalog.items.length !== 3) ||
 		!Array.isArray(catalog.references) ||
 		!Array.isArray(payloads) ||
 		payloads.length !== catalog.items.length
 	) {
 		throw new Error('Invalid project snapshot shape or revision');
 	}
-	const hasNote = catalog.items.length === 2;
+	const hasNote = catalog.items.length === 3;
 	const chapter = catalog.items.find((item) => item?.id === chapterItem.id);
+	const second = catalog.items.find((item) => item?.id === secondItem.id);
 	const note = catalog.items.find((item) => item?.id === noteItem.id);
 	const reference = catalog.references[0];
 	if (
 		!matchesItem(chapter, chapterItem) ||
+		!matchesItem(second, secondItem) ||
 		(hasNote && !matchesItem(note, noteItem)) ||
 		catalog.references.length !== Number(hasNote) ||
 		(hasNote &&
@@ -130,16 +143,20 @@ function readSnapshot({ catalog, payloads, history }: StoredSnapshot) {
 	const chapterPayload = readPayload(payloads, chapterItem.id);
 	const chapterText = decoder.decode(Uint8Array.from(chapterPayload.bytes));
 	const doc = decodeMarkedContent(chapterText);
+	const secondPayload = readPayload(payloads, secondItem.id);
+	const secondChapter = decoder.decode(Uint8Array.from(secondPayload.bytes));
 	const notePayload = hasNote ? readPayload(payloads, noteItem.id) : undefined;
 	const notes = notePayload ? [readNote(notePayload)] : [];
 	checkNoteLink(doc, hasNote);
 
 	const stored: StoredSnapshot = Object.freeze({
 		catalog: makeCatalog(catalog.revision, hasNote),
-		payloads: Object.freeze(notePayload ? [chapterPayload, notePayload] : [chapterPayload]),
+		payloads: Object.freeze(
+			notePayload ? [chapterPayload, secondPayload, notePayload] : [chapterPayload, secondPayload],
+		),
 		history,
 	});
-	const tree = ProjectSessionHistory.open(doc, Object.freeze(notes), history);
+	const tree = ProjectSessionHistory.open(doc, secondChapter, Object.freeze(notes), history);
 	return { stored, tree };
 }
 
@@ -251,7 +268,7 @@ export class ProjectSession {
 	}
 
 	editNote(text: string): void {
-		const { doc, notes, selection } = this.current;
+		const { doc, notes, selection, secondChapter } = this.current;
 		const note = notes[0];
 		if (!note || typeof text !== 'string') {
 			throw new RangeError('Expected an existing project note and text');
@@ -259,11 +276,55 @@ export class ProjectSession {
 		if (note.text === text) {
 			return;
 		}
-		this.#checkNextRevision();
 		const updated = Object.freeze({ id: note.id, text });
-		const state = Object.freeze({ doc, selection, notes: Object.freeze([updated]) });
-		this.history.append(state, selection);
-		this.#advance();
+		const state = Object.freeze({ doc, secondChapter, selection, notes: Object.freeze([updated]) });
+		this.#record(state);
+	}
+
+	editSecondChapter(text: string): void {
+		const { doc, notes, selection, secondChapter } = this.current;
+		if (typeof text !== 'string') {
+			throw new TypeError('Expected Chapter Six text');
+		}
+		if (text === secondChapter) {
+			return;
+		}
+		const bytes = encoder.encode(text);
+		if (bytes.length > MAX_PAYLOAD_BYTES || decoder.decode(bytes) !== text) {
+			throw new Error('Chapter Six text exceeds the fixture limit or is not valid Unicode');
+		}
+		this.#record(Object.freeze({ doc, notes, selection, secondChapter: text }));
+	}
+
+	previewChapter(id: number): ChapterPreview {
+		const { doc, notes } = this.history.read(id);
+		return Object.freeze({ doc, notes });
+	}
+
+	applyChapter(id: number): void {
+		const source = this.history.read(id);
+		const target = this.current;
+		const incomingNote = source.notes[0];
+		const existingNote = target.notes[0];
+		if (existingNote && !incomingNote) {
+			throw new Error('Cannot apply: this version would leave the research note without its link');
+		}
+		if (existingNote && incomingNote && existingNote.text !== incomingNote.text) {
+			throw new Error(
+				'Research note conflict: the current draft has different text for the same note',
+			);
+		}
+		if (target.doc.eq(source.doc)) {
+			return;
+		}
+		const notes = existingNote ? target.notes : source.notes;
+		const state = Object.freeze({
+			doc: source.doc,
+			notes,
+			selection: source.selection,
+			secondChapter: target.secondChapter,
+		});
+		this.#record(state);
 	}
 
 	undo(): boolean {
@@ -332,16 +393,17 @@ export class ProjectSession {
 	async verifyReopen(): Promise<{
 		revision: number;
 		doc: Node;
+		secondChapter: string;
 		notes: readonly ProjectNote[];
 		undoDepth: number;
 	}> {
 		const reopened = await ProjectSession.open(this.port, () => {});
-		const { revision, doc, notes } = reopened.current;
-		return { revision, doc, notes, undoDepth: reopened.undoDepth };
+		const { revision, doc, secondChapter, notes } = reopened.current;
+		return { revision, doc, secondChapter, notes, undoDepth: reopened.undoDepth };
 	}
 
 	#replace(layout: Node, selection: AuthoredSelection, text: string, note?: ProjectNote): void {
-		const { doc, notes } = this.current;
+		const { doc, notes, secondChapter } = this.current;
 		const trial = new AuthoredProjectHistory(doc, notes);
 		if (note) {
 			trial.replaceAndAddNote(layout, selection, text, note);
@@ -353,9 +415,14 @@ export class ProjectSession {
 			return;
 		}
 		checkNoteLink(next.doc, next.notes.length > 0);
-		this.#checkNextRevision();
 		trial.undo();
-		this.history.append(next, trial.current.selection);
+		const state = Object.freeze({ ...next, secondChapter });
+		this.#record(state, trial.current.selection);
+	}
+
+	#record(state: AuthoredState, undoSelection = this.current.selection): void {
+		this.#checkNextRevision();
+		this.history.append(state, undoSelection);
 		this.#advance();
 	}
 
@@ -372,10 +439,13 @@ export class ProjectSession {
 	}
 
 	async #write(options: SaveOptions): Promise<void> {
-		const { revision, doc, notes } = this.current;
+		const { revision, doc, secondChapter, notes } = this.current;
 		const expectedRevision = this.storedRevision;
 		const catalog = makeCatalog(revision, notes.length > 0);
-		const payloads = [encodePayload(chapterItem.id, encodeMarkedContent(doc))];
+		const payloads = [
+			encodePayload(chapterItem.id, encodeMarkedContent(doc)),
+			encodePayload(secondItem.id, secondChapter),
+		];
 		const note = notes[0];
 		if (note) {
 			payloads.push(encodePayload(note.id, JSON.stringify(note)));

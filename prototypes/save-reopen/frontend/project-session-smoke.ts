@@ -3,7 +3,8 @@ import { native } from './protocol';
 type Opened = {
 	revision: number;
 	doc: string;
-	notes: { text: string }[];
+	secondChapter: string;
+	notes: { id: string; text: string }[];
 	undoDepth: number;
 };
 type Live = {
@@ -11,7 +12,8 @@ type Live = {
 	stored: number;
 	authored: string;
 	displayed: string;
-	notes: { text: string }[];
+	secondChapter: string;
+	notes: { id: string; text: string }[];
 	point: number;
 	undo: number;
 	redo: number;
@@ -74,7 +76,11 @@ async function reopened(): Promise<Opened> {
 function checkReopened(opened: Opened, expected: Live): void {
 	requireCondition(opened.revision === expected.revision, 'Reopened the wrong revision.');
 	requireCondition(opened.doc === expected.authored, 'Reopened different authored text.');
-	requireCondition(opened.notes[0]?.text === expected.notes[0]?.text, 'Reopened a different note.');
+	requireCondition(
+		opened.secondChapter === expected.secondChapter,
+		'Reopened a different Chapter Six.',
+	);
+	checkNotes(opened.notes, expected.notes, 'Reopen');
 	requireCondition(opened.undoDepth === expected.undo, 'Reopened the wrong Undo depth.');
 }
 
@@ -92,7 +98,12 @@ function typeFixtureKey(key: string): void {
 
 async function delayedSaveTrial(): Promise<Live> {
 	const initial = snapshot();
-	requireCondition(initial.pages > 1 && initial.notes.length === 0, 'Unexpected seed project.');
+	requireCondition(
+		initial.pages > 1 &&
+			initial.notes.length === 0 &&
+			initial.secondChapter === 'Chapter Six begins on the far shore.',
+		'Unexpected seed project.',
+	);
 	element('project-combine').click();
 	await waitFor(
 		() => snapshot().revision === initial.revision + 1,
@@ -166,6 +177,7 @@ async function delayedSaveTrial(): Promise<Live> {
 			after.stored === captured.revision &&
 			after.authored === newer.authored &&
 			after.displayed === after.authored &&
+			after.secondChapter === newer.secondChapter &&
 			after.undo === newer.undo,
 		'Receipt changed the live session or claimed it saved newer edits.',
 	);
@@ -186,22 +198,26 @@ async function delayedSaveTrial(): Promise<Live> {
 }
 
 async function commitForkAndRestart(branchA: Live): Promise<void> {
-	element('project-undo').click();
-	await waitFor(
-		() => snapshot().revision === branchA.revision + 1,
-		'Undo did not return to the fork parent.',
-	);
+	element('project-history-0').click();
+	await waitFor(() => snapshot().point === 0, 'Could not return to the fork parent.');
 	const parent = snapshot();
-	requireCondition(parent.point === branchA.point - 1, 'Fork parent was not the prior point.');
-	typeFixtureKey('Q');
+	requireCondition(parent.notes.length === 0, 'The fork parent unexpectedly has a note.');
+	const text = 'Chapter Six continues inland.';
+	const second = element<HTMLTextAreaElement>('project-second-chapter');
+	second.value = text;
+	second.dispatchEvent(new Event('input', { bubbles: true }));
+	element('project-edit-second').click();
 	await waitFor(
 		() => snapshot().revision === parent.revision + 1,
-		'Alternate keyboard input was not accepted.',
+		'Chapter Six edit was not accepted.',
 	);
 	const branchB = snapshot();
 	requireCondition(
-		branchB.point === branchA.point + 1 && branchB.authored.includes('Q'),
-		'Keyboard edit did not create the alternate point.',
+		branchB.point === branchA.point + 1 &&
+			branchB.authored === parent.authored &&
+			branchB.secondChapter === text &&
+			branchB.notes.length === 0,
+		'Chapter Six edit did not create an independent alternate point.',
 	);
 
 	const restart = element<HTMLButtonElement>('project-restart');
@@ -223,8 +239,16 @@ function checkPoint(actual: Live, expected: Live, label: string): void {
 		actual.displayed === expected.authored,
 		`${label}: different displayed chapter.`,
 	);
-	const actualNotes = JSON.stringify(actual.notes);
-	const expectedNotes = JSON.stringify(expected.notes);
+	requireCondition(
+		actual.secondChapter === expected.secondChapter,
+		`${label}: different Chapter Six.`,
+	);
+	checkNotes(actual.notes, expected.notes, label);
+}
+
+function checkNotes(actual: Live['notes'], expected: Live['notes'], label: string): void {
+	const actualNotes = JSON.stringify(actual);
+	const expectedNotes = JSON.stringify(expected);
 	requireCondition(actualNotes === expectedNotes, `${label}: different project notes.`);
 }
 
@@ -244,22 +268,37 @@ async function verifyRestart({ branchA, branchB, parent }: RestartStage): Promis
 	const undone = snapshot();
 	checkPoint(undone, parent, 'Undo after restart');
 
-	const alternate = element<HTMLButtonElement>(`project-history-${branchA.point}`);
-	await waitFor(() => !alternate.disabled, 'Alternate point could not be selected.');
-	alternate.click();
+	element(`project-history-${branchB.point}`).click();
+	await waitFor(() => snapshot().point === branchB.point, 'Could not return to the destination.');
+	const destination = snapshot();
+	checkPoint(destination, branchB, 'Selected destination');
+
+	element(`project-preview-${branchA.point}`).click();
+	await waitFor(() => {
+		const apply = document.querySelector<HTMLButtonElement>('#project-apply-preview');
+		return Boolean(apply && !apply.disabled);
+	}, 'The source chapter could not be applied.');
+	element('project-apply-preview').click();
 	await waitFor(
-		() => snapshot().revision === undone.revision + 1,
-		'Switching to the alternate point did not advance the revision.',
+		() => snapshot().revision === destination.revision + 1,
+		'Applying the source chapter did not advance the revision once.',
 	);
-	const restored = snapshot();
-	checkPoint(restored, branchA, 'Switched alternate');
+	const applied = snapshot();
+	requireCondition(
+		applied.authored === branchA.authored &&
+			applied.displayed === branchA.authored &&
+			applied.secondChapter === branchB.secondChapter &&
+			applied.undo === branchB.undo + 1,
+		'Apply did not combine the source Chapter Five and destination Chapter Six in one Undo step.',
+	);
+	checkNotes(applied.notes, branchA.notes, 'Applied chapter');
 
 	element('project-save').click();
 	await waitFor(
-		() => !snapshot().busy && snapshot().stored === restored.revision,
-		'Restored alternate did not commit.',
+		() => !snapshot().busy && snapshot().stored === applied.revision,
+		'Applied chapter did not commit.',
 	);
-	checkReopened(await reopened(), restored);
+	checkReopened(await reopened(), applied);
 }
 
 export async function runProjectSessionSmoke(): Promise<void> {

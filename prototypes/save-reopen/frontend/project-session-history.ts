@@ -12,6 +12,7 @@ import {
 
 export type AuthoredState = Readonly<{
 	doc: Node;
+	secondChapter: string;
 	notes: readonly ProjectNote[];
 	selection: AuthoredSelection;
 }>;
@@ -25,6 +26,7 @@ type Point = Readonly<{
 type WirePoint = {
 	parent: number | null;
 	chapter: string;
+	secondChapter: string;
 	note: string | null;
 	selection: AuthoredSelection;
 	undoSelection: AuthoredSelection | null;
@@ -79,6 +81,7 @@ function readPoint(value: unknown, index: number, previous: readonly Point[]): P
 			? parent !== null || point.undoSelection !== null
 			: typeof parent !== 'number' || !Number.isInteger(parent) || parent < 0 || parent >= index) ||
 		typeof point.chapter !== 'string' ||
+		typeof point.secondChapter !== 'string' ||
 		(point.note !== null && typeof point.note !== 'string')
 	) {
 		throw new Error('Invalid project history point or parent');
@@ -91,7 +94,12 @@ function readPoint(value: unknown, index: number, previous: readonly Point[]): P
 		typeof parent === 'number'
 			? readSelection(previous[parent].state.doc, point.undoSelection ?? undefined)
 			: null;
-	const state = Object.freeze({ doc, notes: Object.freeze(notes), selection });
+	const state = Object.freeze({
+		doc,
+		secondChapter: point.secondChapter,
+		notes: Object.freeze(notes),
+		selection,
+	});
 	return Object.freeze({ parent: parent ?? null, state, undoSelection });
 }
 
@@ -106,10 +114,20 @@ export class ProjectSessionHistory {
 		this.#current = points[active].state;
 	}
 
-	static open(doc: Node, notes: readonly ProjectNote[], history: string | undefined) {
+	static open(
+		doc: Node,
+		secondChapter: string,
+		notes: readonly ProjectNote[],
+		history: string | undefined,
+	) {
 		if (history === undefined) {
 			const { selection } = EditorState.create({ doc });
-			const state = Object.freeze({ doc, notes, selection: readSelection(doc, selection) });
+			const state = Object.freeze({
+				doc,
+				secondChapter,
+				notes,
+				selection: readSelection(doc, selection),
+			});
 			return new ProjectSessionHistory([{ parent: null, state, undoSelection: null }], 0);
 		}
 		if (typeof history !== 'string') {
@@ -123,7 +141,7 @@ export class ProjectSessionHistory {
 		} | null;
 		const active = value?.active;
 		if (
-			value?.version !== 1 ||
+			value?.version !== 2 ||
 			!Array.isArray(value.nodes) ||
 			value.nodes.length < 1 ||
 			value.nodes.length > MAX_POINTS ||
@@ -139,8 +157,12 @@ export class ProjectSessionHistory {
 			points.push(readPoint(node, index, points));
 		}
 		const current = points[active].state;
-		if (!current.doc.eq(doc) || current.notes[0]?.text !== notes[0]?.text) {
-			throw new Error('Active history point does not match the stored chapter and note');
+		if (
+			!current.doc.eq(doc) ||
+			current.secondChapter !== secondChapter ||
+			current.notes[0]?.text !== notes[0]?.text
+		) {
+			throw new Error('Active history point does not match the stored chapters and note');
 		}
 		return new ProjectSessionHistory(points, active);
 	}
@@ -175,6 +197,13 @@ export class ProjectSessionHistory {
 			next = this.#onlyChild(next);
 		}
 		return depth;
+	}
+
+	read(id: number): AuthoredState {
+		if (!Number.isInteger(id) || id < 0 || id >= this.count) {
+			throw new RangeError('Unknown history point');
+		}
+		return this.#points[id].state;
 	}
 
 	append(state: AuthoredState, undoSelection: AuthoredSelection): void {
@@ -216,12 +245,13 @@ export class ProjectSessionHistory {
 			return {
 				parent,
 				chapter: encodeMarkedContent(doc),
+				secondChapter: state.secondChapter,
 				note: notes[0]?.text ?? null,
 				selection,
 				undoSelection,
 			};
 		});
-		const history = JSON.stringify({ version: 1, active: this.#active, nodes });
+		const history = JSON.stringify({ version: 2, active: this.#active, nodes });
 		checkSize(history);
 		return history;
 	}

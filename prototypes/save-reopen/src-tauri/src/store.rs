@@ -265,7 +265,7 @@ fn read_project_transaction(
     connection: &mut Connection,
     after_catalog: impl FnOnce(),
 ) -> Result<ProjectSnapshot, String> {
-    use crate::project_session::{self, CHAPTER_ID, NOTE_ID};
+    use crate::project_session::{self, CHAPTER_ID, CHAPTER_SIX_ID, NOTE_ID};
 
     let transaction = connection.transaction().map_err(error)?;
     let catalog_bytes: Option<Vec<u8>> = transaction
@@ -285,16 +285,21 @@ fn read_project_transaction(
         // Bound both the number of rows and the bytes returned to Rust, even for a malformed store.
         let mut statement = transaction
             .prepare(
-                "SELECT CASE id WHEN ?1 THEN ?1 WHEN ?2 THEN ?2 END,
-                        CASE WHEN id IN (?1, ?2) AND typeof(bytes) = 'blob'
-                                  AND length(bytes) <= ?3 THEN bytes END
-                 FROM payloads ORDER BY id LIMIT 3",
+                "SELECT CASE id WHEN ?1 THEN ?1 WHEN ?2 THEN ?2 WHEN ?3 THEN ?3 END,
+                        CASE WHEN id IN (?1, ?2, ?3) AND typeof(bytes) = 'blob'
+                                  AND length(bytes) <= ?4 THEN bytes END
+                 FROM payloads ORDER BY id LIMIT 4",
             )
             .map_err(error)?;
         let mut rows = statement
-            .query(params![CHAPTER_ID, NOTE_ID, MAX_PAYLOAD_BYTES as i64])
+            .query(params![
+                CHAPTER_ID,
+                CHAPTER_SIX_ID,
+                NOTE_ID,
+                MAX_PAYLOAD_BYTES as i64
+            ])
             .map_err(error)?;
-        let mut payloads = Vec::with_capacity(1 + usize::from(has_note));
+        let mut payloads = Vec::with_capacity(2 + usize::from(has_note));
         while let Some(row) = rows.next().map_err(error)? {
             let id: Option<String> = row.get(0).map_err(error)?;
             let id = id.ok_or("unexpected project session payload ID")?;
@@ -517,7 +522,7 @@ fn error(cause: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project_session::{seed, with_note};
+    use crate::project_session::{seed, with_note, CHAPTER_SIX_ID};
 
     #[test]
     fn project_read_spans_writer_rollback_and_commit_without_mixing_snapshot_parts() {
@@ -533,6 +538,12 @@ mod tests {
         initial.history = Some(r#"{"version":1,"active":0}"#.into());
         writer.save(initial.clone()).unwrap();
         let mut next = with_note();
+        let chapter_six = next
+            .payloads
+            .iter_mut()
+            .find(|payload| payload.id == CHAPTER_SIX_ID)
+            .unwrap();
+        chapter_six.bytes = "Chapter Six begins at the café.".as_bytes().to_vec();
         next.history = Some(r#"{"version":1,"active":1}"#.into());
         let reader = || {
             Connection::open_with_flags(root.path().join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -630,6 +641,34 @@ mod tests {
     }
 
     #[test]
+    fn project_read_refuses_invalid_or_missing_chapter_six_payload() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = Store::open(root.path()).unwrap();
+        writer.save(seed()).unwrap();
+
+        writer
+            .connection
+            .execute(
+                "UPDATE payloads SET bytes = x'ff' WHERE id = ?1",
+                [CHAPTER_SIX_ID],
+            )
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "project session Chapter Six payload is not UTF-8"
+        );
+
+        writer
+            .connection
+            .execute("DELETE FROM payloads WHERE id = ?1", [CHAPTER_SIX_ID])
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "project session requires a payload for each item"
+        );
+    }
+
+    #[test]
     fn project_read_refuses_oversized_catalog_and_payload_blobs() {
         let root = tempfile::tempdir().unwrap();
         let mut writer = Store::open(root.path()).unwrap();
@@ -637,8 +676,8 @@ mod tests {
         writer
             .connection
             .execute(
-                "UPDATE payloads SET bytes = zeroblob(?1)",
-                [MAX_PAYLOAD_BYTES as i64 + 1],
+                "UPDATE payloads SET bytes = zeroblob(?1) WHERE id = ?2",
+                params![MAX_PAYLOAD_BYTES as i64 + 1, CHAPTER_SIX_ID],
             )
             .unwrap();
         assert_eq!(

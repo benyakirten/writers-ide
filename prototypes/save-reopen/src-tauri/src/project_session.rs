@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use crate::store::{Catalog, Item, Payload, Reference, SaveRequest, MAX_PAYLOAD_BYTES};
 
 pub(crate) const CHAPTER_ID: &str = "chapter";
+pub(crate) const CHAPTER_SIX_ID: &str = "chapter-6";
 pub(crate) const NOTE_ID: &str = "research-1";
 const CHAPTER_FORMAT: &str = "application/vnd.wide.fixture-authored-blocks+json";
 const NOTE_FORMAT: &str = "application/vnd.wide.fixture-note+json";
@@ -15,8 +16,19 @@ fn chapter_item() -> Item {
         id: CHAPTER_ID.into(),
         parent_id: None,
         position: 0,
-        title: "Chapter One".into(),
+        title: "Chapter Five".into(),
         format: Some(CHAPTER_FORMAT.into()),
+        format_version: Some(1),
+    }
+}
+
+fn chapter_six_item() -> Item {
+    Item {
+        id: CHAPTER_SIX_ID.into(),
+        parent_id: None,
+        position: 1,
+        title: "Chapter Six".into(),
+        format: Some("text/plain".into()),
         format_version: Some(1),
     }
 }
@@ -25,7 +37,7 @@ fn note_item() -> Item {
     Item {
         id: NOTE_ID.into(),
         parent_id: None,
-        position: 1,
+        position: 2,
         title: "Research note".into(),
         format: Some(NOTE_FORMAT.into()),
         format_version: Some(1),
@@ -47,13 +59,19 @@ pub(crate) fn seed() -> SaveRequest {
         expected_revision: 0,
         catalog: Catalog {
             revision: 1,
-            items: vec![chapter_item()],
+            items: vec![chapter_item(), chapter_six_item()],
             references: vec![],
         },
-        payloads: vec![Payload {
-            id: CHAPTER_ID.into(),
-            bytes: chapter.to_string().into_bytes(),
-        }],
+        payloads: vec![
+            Payload {
+                id: CHAPTER_ID.into(),
+                bytes: chapter.to_string().into_bytes(),
+            },
+            Payload {
+                id: CHAPTER_SIX_ID.into(),
+                bytes: b"Chapter Six begins on the far shore.".to_vec(),
+            },
+        ],
         history: None,
     }
 }
@@ -67,7 +85,7 @@ fn note_reference() -> Reference {
 
 pub(crate) fn validate_catalog(catalog: &Catalog) -> Result<bool, String> {
     if !(1..=MAX_SAFE_REVISION).contains(&catalog.revision)
-        || !(1..=2).contains(&catalog.items.len())
+        || !(2..=3).contains(&catalog.items.len())
     {
         return Err("invalid project session revision or item count".into());
     }
@@ -75,7 +93,11 @@ pub(crate) fn validate_catalog(catalog: &Catalog) -> Result<bool, String> {
     if chapter != Some(&chapter_item()) {
         return Err("invalid project session chapter record".into());
     }
-    let has_note = catalog.items.len() == 2;
+    let chapter_six = catalog.items.iter().find(|item| item.id == CHAPTER_SIX_ID);
+    if chapter_six != Some(&chapter_six_item()) {
+        return Err("invalid project session Chapter Six record".into());
+    }
+    let has_note = catalog.items.len() == 3;
     if has_note {
         let note = catalog.items.iter().find(|item| item.id == NOTE_ID);
         if note != Some(&note_item()) || catalog.references != [note_reference()] {
@@ -140,7 +162,7 @@ fn inspect_payloads(
     payloads: &[Payload],
     has_note: bool,
 ) -> Result<(ChapterFacts, Option<Note>), String> {
-    if payloads.len() != 1 + usize::from(has_note) {
+    if payloads.len() != 2 + usize::from(has_note) {
         return Err("project session requires a payload for each item".into());
     }
     if payloads
@@ -149,6 +171,10 @@ fn inspect_payloads(
     {
         return Err("project session payload exceeds fixture byte limit".into());
     }
+    let chapter_six = payloads.iter().find(|payload| payload.id == CHAPTER_SIX_ID);
+    let chapter_six = chapter_six.ok_or("missing project session Chapter Six payload")?;
+    std::str::from_utf8(&chapter_six.bytes)
+        .map_err(|_| "project session Chapter Six payload is not UTF-8")?;
     let chapter = payloads.iter().find(|payload| payload.id == CHAPTER_ID);
     let chapter = chapter.ok_or("missing project session chapter payload")?;
     let blocks: Vec<Value> = serde_json::from_slice(&chapter.bytes)

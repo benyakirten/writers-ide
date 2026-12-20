@@ -6,6 +6,7 @@ type Live = {
 	stored: number;
 	authored: string;
 	displayed: string;
+	secondChapter: string;
 	notes: { id: string; text: string }[];
 	busy: boolean;
 	pending: boolean;
@@ -16,8 +17,10 @@ type Live = {
 	selection: { anchor: number; head: number };
 };
 
+const secondSeed = 'Chapter Six begins on the far shore.';
+
 async function startProject(page: Page): Promise<Live> {
-	await page.addInitScript(() => {
+	await page.addInitScript((seed) => {
 		window.__WIDE_PROJECT_SESSION__ = true;
 		const chapter = JSON.stringify([
 			{
@@ -45,15 +48,26 @@ async function startProject(page: Page): Promise<Live> {
 					{
 						id: 'chapter',
 						parentId: null,
-						title: 'Chapter One',
+						title: 'Chapter Five',
 						position: 0,
 						format: 'application/vnd.wide.fixture-authored-blocks+json',
+						formatVersion: 1,
+					},
+					{
+						id: 'chapter-6',
+						parentId: null,
+						title: 'Chapter Six',
+						position: 1,
+						format: 'text/plain',
 						formatVersion: 1,
 					},
 				],
 				references: [],
 			},
-			payloads: [{ id: 'chapter', bytes: Array.from(new TextEncoder().encode(chapter)) }],
+			payloads: [
+				{ id: 'chapter', bytes: Array.from(new TextEncoder().encode(chapter)) },
+				{ id: 'chapter-6', bytes: Array.from(new TextEncoder().encode(seed)) },
+			],
 		};
 		const storageKey = 'project-session-test-disk';
 		const saved = sessionStorage.getItem(storageKey);
@@ -101,10 +115,12 @@ async function startProject(page: Page): Promise<Live> {
 				},
 			},
 		};
-	});
+	}, secondSeed);
 	await page.goto('/');
 	await expect(page.locator('#project-combine')).toBeEnabled();
-	return snapshot(page);
+	const opened = await snapshot(page);
+	expect(opened.secondChapter).toBe(secondSeed);
+	return opened;
 }
 
 async function snapshot(page: Page): Promise<Live> {
@@ -115,14 +131,16 @@ async function snapshot(page: Page): Promise<Live> {
 
 async function expectReopened(page: Page, expected: Live): Promise<void> {
 	await page.locator('#project-reopen').click();
-	await expect(page.locator('#project-reopened')).toHaveText(
-		JSON.stringify({
+	const output = page.locator('#project-reopened');
+	await expect
+		.poll(async () => JSON.parse((await output.textContent()) || 'null'))
+		.toEqual({
 			revision: expected.revision,
 			doc: expected.authored,
+			secondChapter: expected.secondChapter,
 			notes: expected.notes,
 			undoDepth: expected.undo,
-		}),
-	);
+		});
 }
 
 async function typeFixtureKey(page: Page, key: string): Promise<void> {
@@ -172,6 +190,7 @@ test('a paused save reopens its captured chapter and note without replacing live
 		authored: newer.authored,
 		notes: newer.notes,
 		selection: newer.selection,
+		secondChapter: newer.secondChapter,
 		undo: newer.undo,
 	});
 	await expectReopened(page, captured);
@@ -234,6 +253,7 @@ test('a clean restart restores the active Undo branch and its alternate', async 
 		undo: 1,
 		authored: branchB.authored,
 		displayed: branchB.authored,
+		secondChapter: branchB.secondChapter,
 		notes: branchB.notes,
 	});
 
@@ -245,10 +265,73 @@ test('a clean restart restores the active Undo branch and its alternate', async 
 	expect(await snapshot(page)).toMatchObject({
 		authored: branchA.authored,
 		displayed: branchA.authored,
+		secondChapter: branchA.secondChapter,
 		notes: branchA.notes,
 		undo: 1,
 	});
 	await page.locator('#project-undo').click();
 	await expect.poll(async () => (await snapshot(page)).point).toBe(0);
 	expect(await snapshot(page)).toMatchObject({ authored: initial.authored, notes: [] });
+});
+
+test('previews and applies an alternate chapter without replacing the destination Chapter Six', async ({
+	page,
+}) => {
+	await startProject(page);
+	await page.locator('#project-combine').click();
+	const source = await snapshot(page);
+	expect(source.authored).toContain('#research-1');
+	expect(source.notes).toHaveLength(1);
+	await page.locator('#project-undo').click();
+	await typeFixtureKey(page, 'Q');
+	await expect.poll(async () => (await snapshot(page)).authored).toContain('Q');
+
+	const second = page.locator('#project-second-chapter');
+	const destinationText = 'Chapter Six continues inland.';
+	await expect(second).toHaveValue(secondSeed);
+	await second.fill(destinationText);
+	await page.locator('#project-edit-second').click();
+	const destination = await snapshot(page);
+	expect(destination).toMatchObject({ secondChapter: destinationText, notes: [] });
+
+	await page.locator(`#project-preview-${source.point}`).click();
+	const previewSource = page.locator('#project-preview-source');
+	const previewCurrent = page.locator('#project-preview-current');
+	await expect(previewSource).toBeVisible();
+	await expect(previewCurrent).toContainText('Q');
+	await expect(previewSource).not.toContainText('Q');
+	expect(await snapshot(page)).toEqual(destination);
+	await expect(second).toHaveValue(destinationText);
+
+	await page.locator('#project-apply-preview').click();
+	const applied = await snapshot(page);
+	expect(applied).toMatchObject({
+		revision: destination.revision + 1,
+		undo: destination.undo + 1,
+		authored: source.authored,
+		displayed: source.authored,
+		notes: source.notes,
+		secondChapter: destinationText,
+	});
+	await page.locator('#project-undo').click();
+	expect(await snapshot(page)).toMatchObject({
+		point: destination.point,
+		authored: destination.authored,
+		displayed: destination.authored,
+		notes: [],
+		secondChapter: destinationText,
+	});
+	await page.locator('#project-redo').click();
+	const redone = await snapshot(page);
+	expect(redone).toEqual({ ...applied, revision: applied.revision + 2 });
+
+	const restart = page.locator('#project-restart');
+	await expect(restart).toBeDisabled();
+	await page.locator('#project-save').click();
+	await expect(restart).toBeEnabled();
+	await expectReopened(page, redone);
+	await Promise.all([page.waitForEvent('domcontentloaded'), restart.click()]);
+	await expect(page.locator('#project-note')).toBeEnabled();
+	expect(await snapshot(page)).toMatchObject({ ...redone, stored: redone.revision });
+	await expect(second).toHaveValue(destinationText);
 });

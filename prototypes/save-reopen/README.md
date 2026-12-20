@@ -35,7 +35,7 @@ After the same desktop build, open the separate mode:
 1. Select **Replace and add linked note**. Undo and redo the action to see the chapter reference and research note change together.
 2. Select **Pause next native write** and **Save project**. Use **Check native status** until the transaction reports that it is paused.
 3. Select **Try keyboard replacement** and type one printable ASCII character. This replaces a supported selection across an automatic page boundary in the authored chapter. Change the research note and click **Apply note edit**. Both edits advance the live revision while the writer is paused.
-4. **Reopen stored revision for inspection** reads the last committed chapter and note together. **Resume native write**, then reopen again to see the just-saved capture without the later edits. Save once more and reopen to see both later edits. Reopen leaves the live editor and its Undo path alone.
+4. **Reopen stored revision for inspection** reads both committed chapters and the optional note together. **Resume native write**, then reopen again to see the just-saved capture without the later edits. Save once more and reopen to see both later edits. Reopen leaves the live editor and its Undo path alone.
 
 The note field is a draft until **Apply note edit**. The **Inspect live session and reopened revision** display shows revision numbers, authored text and undo depth. The fresh verification model reports the Undo depth captured on disk. The mode does not use real project paths, autosave, the application close flow or external plugins. See the [session design](../../docs/persistence/project-session-design.md) for scope and outcomes.
 
@@ -46,7 +46,16 @@ The note field is a draft until **Apply note edit**. The **Inspect live session 
 3. Choose **Close and reopen saved editor** once the save completes. This reloads the editor in the same WebView and opens the same temporary project through SQLite. It does not quit the fixture; a new launch creates a new project.
 4. Check that the keyboard edit reopened without a note. Use Cmd/Ctrl+Z to undo it. At the fork, choose **History point 1** to restore the original chapter edit, link and note. Undo from there reverses both parts together.
 
-The restart control is unavailable while the editor has unsaved work, an unapplied note draft, an armed keyboard edit or an unfinished write. The fixture has a 16-point limit and does not prune history. See [why this experiment stores full copies](../../docs/persistence/project-session-design.md#durable-undo-experiment).
+The restart control is unavailable while the editor has unsaved work, an unapplied Chapter Six or note draft, an armed keyboard edit or an unfinished write. The fixture has a 16-point limit and does not prune history. See [why this experiment stores full copies](../../docs/persistence/project-session-design.md#durable-undo-experiment).
+
+### Apply Chapter Five without replacing Chapter Six
+
+1. In a fresh project session, choose **Replace and add linked note** to create history point 1. Then choose **Undo project action** to return to the starting point.
+2. Change the text in **Chapter Six** and choose **Apply Chapter Six edit**. You are now on a different path from point 1.
+3. Choose **Preview Chapter Five at point 1**. The side-by-side preview shows the source chapter and note without switching paths. Choose **Use this Chapter Five**. The current draft gains the alternate chapter and its linked note. Your Chapter Six edit stays in place.
+4. Undo, then redo the apply. Save and choose **Close and reopen saved editor** to verify that both chapter edits and the note reopen together. Point 1 is still available.
+
+If the current draft has different text for the same note, the apply stops without changing either draft. The comparison shows text only. The saved chapter still retains formatting and explicit breaks. See the [selective apply rules](../../docs/persistence/project-session-design.md#preview-and-apply-an-alternate-chapter) for the other note cases.
 
 ## Validation commands
 
@@ -65,4 +74,4 @@ After a desktop build, run the bounded WebView smoke check in a desktop session:
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-smoke
 ```
 
-The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView and restores both paths before checking the final SQLite snapshot. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.
+The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView, and applies Chapter Five from one path while keeping Chapter Six from the other. It reopens the result from SQLite. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.

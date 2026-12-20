@@ -8,7 +8,7 @@
 		markerSchema,
 	} from '../../../e2e/fixtures/word-processing/layout-marker-model';
 	import { paginateMarkedView } from '../../../e2e/fixtures/word-processing/measured-marker-layout';
-	import { ProjectSession } from './project-session';
+	import { ProjectSession, type ChapterPreview } from './project-session';
 	import { native } from './protocol';
 	import { runProjectSessionSmoke } from './project-session-smoke';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -32,6 +32,11 @@
 	let hasNote = $state(false);
 	let noteText = $state('');
 	let currentNote = $state('');
+	let secondText = $state('');
+	let currentSecond = $state('');
+	let currentChapterText = $state('');
+	let preview = $state.raw<{ id: number; chapter: ChapterPreview }>();
+	const hasDraft = $derived(noteText !== currentNote || secondText !== currentSecond);
 	let point = $state(0);
 	let pointCount = $state(0);
 	let clean = $state(false);
@@ -54,6 +59,11 @@
 			currentNote = nextNote;
 			noteText = nextNote;
 		}
+		if (current.secondChapter !== currentSecond) {
+			currentSecond = current.secondChapter;
+			secondText = currentSecond;
+		}
+		currentChapterText = previewText(current.doc);
 		const pending = current.revision !== session.storedRevision ? ' (newer work pending)' : '';
 		const queued = session.pending ? ' (save requested again)' : '';
 		saveStatus = `${session.message}${pending}${queued}`;
@@ -62,6 +72,7 @@
 			stored: session.storedRevision,
 			authored: encodeMarkedContent(current.doc),
 			displayed: encodeMarkedContent(doc),
+			secondChapter: current.secondChapter,
 			notes: current.notes,
 			point,
 			undo: session.undoDepth,
@@ -219,13 +230,34 @@
 		}
 	}
 
+	function previewText(doc: ChapterPreview['doc']): string {
+		return doc.textBetween(0, doc.content.size, '\n\n');
+	}
+
+	function previewChapter(id: number): void {
+		if (session) {
+			preview = { id, chapter: session.previewChapter(id) };
+		}
+	}
+
+	function applyPreview(): void {
+		const source = preview;
+		if (source) {
+			navigateHistory(() => session?.applyChapter(source.id));
+		}
+	}
+
 	function restart(): void {
-		if (clean && !armed && noteText === currentNote) {
+		if (clean && !armed && !hasDraft) {
 			window.location.reload();
 		}
 	}
 
 	function navigateHistory(action: () => void): void {
+		if (hasDraft) {
+			status = 'Apply or clear the pending Chapter Six or note edit first.';
+			return;
+		}
 		disarmKeyboard();
 		perform(action);
 	}
@@ -278,7 +310,7 @@
 				});
 				refresh();
 				ready = true;
-				status = 'Generated chapter opened.';
+				status = 'Generated chapters opened.';
 			} catch (cause) {
 				status = String(cause);
 			}
@@ -297,7 +329,7 @@
 
 <svelte:window onkeydown={onHistoryKey} />
 <h1>Project session fixture</h1>
-<p>Generated chapter and note. Manual Save only.</p>
+<p>Two generated chapters and an optional note. Manual Save only.</p>
 <p role="status" id="project-action-status">{status}</p>
 <section class="controls" aria-label="Project actions">
 	<button id="project-combine" disabled={!ready || hasNote} onclick={combine}
@@ -323,8 +355,35 @@
 				? ' (active)'
 				: ''}</button
 		>
+		<button
+			id={`project-preview-${id}`}
+			aria-pressed={preview?.id === id}
+			onclick={() => previewChapter(id)}
+			>Preview Chapter Five at {id === 0 ? 'the starting point' : `point ${id}`}</button
+		>
 	{/each}
 </section>
+{#if preview}
+	<section aria-label="Compare Chapter Five">
+		<h2>Compare Chapter Five</h2>
+		<div class="comparison">
+			<section id="project-preview-current">
+				<h3>Current draft</h3>
+				<p>{currentChapterText}</p>
+				<p>Linked note: {hasNote ? currentNote : 'None'}</p>
+			</section>
+			<section id="project-preview-source">
+				<h3>History point {preview.id}</h3>
+				<p>{previewText(preview.chapter.doc)}</p>
+				<p>Linked note: {preview.chapter.notes[0]?.text ?? 'None'}</p>
+			</section>
+		</div>
+		<button id="project-apply-preview" disabled={hasDraft || armed} onclick={applyPreview}
+			>Use this Chapter Five</button
+		>
+		<button onclick={() => (preview = undefined)}>Close comparison</button>
+	</section>
+{/if}
 <section class="controls" aria-label="Project save">
 	<button id="project-save" disabled={!ready} onclick={save}>Save project</button>
 	<label
@@ -339,10 +398,8 @@
 	<button id="project-reopen" disabled={!ready} onclick={reopen}
 		>Reopen stored revision for inspection</button
 	>
-	<button
-		id="project-restart"
-		disabled={!ready || !clean || armed || noteText !== currentNote}
-		onclick={restart}>Close and reopen saved editor</button
+	<button id="project-restart" disabled={!ready || !clean || armed || hasDraft} onclick={restart}
+		>Close and reopen saved editor</button
 	>
 </section>
 <p role="status" id="project-save-status">{saveStatus}</p>
@@ -356,14 +413,33 @@
 		onclick={() => perform(() => session?.editNote(noteText))}>Apply note edit</button
 	>
 </section>
+<section aria-label="Chapter Six">
+	<label for="project-second-chapter">Chapter Six</label>
+	<textarea id="project-second-chapter" disabled={!ready} bind:value={secondText}></textarea>
+	<button
+		id="project-edit-second"
+		disabled={!ready}
+		onclick={() => perform(() => session?.editSecondChapter(secondText))}
+		>Apply Chapter Six edit</button
+	>
+</section>
 <details>
 	<summary>Inspect live session and reopened revision</summary>
 	<output id="project-summary">{summary}</output>
 	<output id="project-reopened">{reopened}</output>
 </details>
-<section aria-label="Chapter projection" bind:this={host}></section>
+<section aria-label="Chapter Five projection" bind:this={host}></section>
 
 <style>
+	.comparison {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1rem;
+	}
+	.comparison p {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
 	section :global(.ProseMirror) {
 		font: 16px / 20px monospace;
 		white-space: pre-wrap;

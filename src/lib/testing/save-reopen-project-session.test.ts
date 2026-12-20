@@ -19,17 +19,27 @@ const { doc, page, paragraph, pageEnd } = markerSchema.nodes;
 const { bold, italic, link } = markerSchema.marks;
 const chapter = {
 	id: 'chapter',
-	title: 'Chapter One',
+	title: 'Chapter Five',
 	parentId: null,
 	position: 0,
 	format: 'application/vnd.wide.fixture-authored-blocks+json',
 	formatVersion: 1,
 };
+const secondChapter = {
+	id: 'chapter-6',
+	title: 'Chapter Six',
+	parentId: null,
+	position: 1,
+	format: 'text/plain',
+	formatVersion: 1,
+};
+const secondSeed = 'Chapter Six begins on the far shore.';
+const secondEdit = 'Chapter Six continues inland.';
 const noteItem = {
 	id: 'research-1',
 	title: 'Research note',
 	parentId: null,
-	position: 1,
+	position: 2,
 	format: 'application/vnd.wide.fixture-note+json',
 	formatVersion: 1,
 };
@@ -59,15 +69,16 @@ function payload(id: string, text: string): Payload {
 
 function snapshot(document = authored(), withNote = false): WireSnapshot {
 	const chapterPayload = payload(chapter.id, encodeMarkedContent(document));
+	const secondPayload = payload(secondChapter.id, secondSeed);
 	return {
 		catalog: {
 			revision,
-			items: withNote ? [chapter, noteItem] : [chapter],
+			items: withNote ? [chapter, secondChapter, noteItem] : [chapter, secondChapter],
 			references: withNote ? [reference] : [],
 		},
 		payloads: withNote
-			? [chapterPayload, payload(note.id, JSON.stringify(note))]
-			: [chapterPayload],
+			? [chapterPayload, secondPayload, payload(note.id, JSON.stringify(note))]
+			: [chapterPayload, secondPayload],
 	};
 }
 
@@ -125,12 +136,13 @@ function fakeStore(initial = snapshot()) {
 	};
 }
 
-function expectChapter(request: SaveRequest, expected: Node): void {
+function expectChapters(request: SaveRequest, expected: Node, second = secondSeed): void {
 	expect(request.payloads[0]).toEqual(payload(chapter.id, encodeMarkedContent(expected)));
+	expect(request.payloads[1]).toEqual(payload(secondChapter.id, second));
 }
 
 describe('save/reopen project session', () => {
-	it('captures the chapter, note and Undo tree before later edits', async () => {
+	it('captures both chapters, the note and Undo tree before later edits', async () => {
 		const store = fakeStore();
 		const capture = gate();
 		store.save.mockImplementationOnce(async (request) => {
@@ -148,42 +160,62 @@ describe('save/reopen project session', () => {
 		expect(session.busy).toBe(true);
 		expect(request.catalog).toEqual({
 			revision: old.revision,
-			items: [chapter, noteItem],
+			items: [chapter, secondChapter, noteItem],
 			references: [reference],
 		});
-		expectChapter(request, old.doc);
-		expect(request.payloads[1]).toEqual(payload(note.id, JSON.stringify(note)));
+		expectChapters(request, old.doc);
+		expect(request.payloads[2]).toEqual(payload(note.id, JSON.stringify(note)));
 		expect(Object.isFrozen(request)).toBe(true);
 		expect(Object.isFrozen(request.catalog.items)).toBe(true);
 		expect(Object.isFrozen(request.payloads[1].bytes)).toBe(true);
+		expect(Object.isFrozen(request.payloads[2].bytes)).toBe(true);
 
 		editChapter(session);
 		session.editNote('Check both maps.');
+		session.editSecondChapter(secondEdit);
 		const latest = session.current;
-		expect(latest.revision).toBe(revision + 3);
+		expect(latest.revision).toBe(revision + 4);
 		expect(latest.doc.eq(old.doc)).toBe(false);
-		expect(await session.verifyReopen()).toMatchObject({ revision, notes: [], undoDepth: 0 });
+		expect(latest.secondChapter).toBe(secondEdit);
+		const seed = await session.verifyReopen();
+		expect(seed).toEqual({
+			revision,
+			doc: seed.doc,
+			secondChapter: secondSeed,
+			notes: [],
+			undoDepth: 0,
+		});
+		expect(seed.doc.eq(authored())).toBe(true);
 		capture.release();
 		await saving;
 
 		expect(session.storedRevision).toBe(old.revision);
 		expect(session.current).toBe(latest);
-		expect(session.undoDepth).toBe(3);
+		expect(session.undoDepth).toBe(4);
 		expect(onChange).toHaveBeenCalled();
-		expectChapter(request, old.doc);
-		expect(request.payloads[1]).toEqual(payload(note.id, JSON.stringify(note)));
+		expectChapters(request, old.doc);
+		expect(request.payloads[2]).toEqual(payload(note.id, JSON.stringify(note)));
 		const reopened = await session.verifyReopen();
-		expect(reopened).toMatchObject({ revision: old.revision, notes: [note], undoDepth: 1 });
+		expect(reopened).toEqual({
+			revision: old.revision,
+			doc: reopened.doc,
+			secondChapter: secondSeed,
+			notes: [note],
+			undoDepth: 1,
+		});
 		const capturedSession = await ProjectSession.open(store, () => {});
 		expect(capturedSession.historyCount).toBe(2);
 		expect(reopened.doc.eq(old.doc)).toBe(true);
 		expect(reopened.doc).not.toBe(old.doc);
 		expect(reopened.doc.child(0).lastChild?.type).toBe(pageEnd);
 		await session.save(normal);
+		const [latestRequest] = store.save.mock.calls[1];
+		expectChapters(latestRequest, latest.doc, secondEdit);
 		const savedLatest = await session.verifyReopen();
 		expect(savedLatest.doc.eq(latest.doc)).toBe(true);
+		expect(savedLatest.secondChapter).toBe(secondEdit);
 		expect(savedLatest.notes).toEqual(latest.notes);
-		expect(savedLatest.undoDepth).toBe(3);
+		expect(savedLatest.undoDepth).toBe(4);
 	});
 
 	it('advances revisions for Undo and Redo and saves deletion of the note payload and reference', async () => {
@@ -205,9 +237,13 @@ describe('save/reopen project session', () => {
 		expect(session.current.doc.eq(before.doc)).toBe(true);
 		await session.save(normal);
 		const [removed] = store.save.mock.calls[1];
-		expect(removed.catalog).toEqual({ revision: revision + 2, items: [chapter], references: [] });
-		expect(removed.payloads).toHaveLength(1);
-		expectChapter(removed, before.doc);
+		expect(removed.catalog).toEqual({
+			revision: revision + 2,
+			items: [chapter, secondChapter],
+			references: [],
+		});
+		expect(removed.payloads).toHaveLength(2);
+		expectChapters(removed, before.doc);
 		expect(await session.verifyReopen()).toMatchObject({
 			revision: revision + 2,
 			notes: [],
@@ -245,6 +281,144 @@ describe('save/reopen project session', () => {
 		expect(reopened.current.selection).toEqual(alternateUndoSelection);
 	});
 
+	it('previews an alternate without changing the live state, history or stored revision', async () => {
+		const store = fakeStore();
+		const notify = vi.fn();
+		const session = await ProjectSession.open(store, notify);
+		addNote(session);
+		const source = session.current;
+		const sourceId = session.historyPoint;
+		session.undo();
+		const before = session.current;
+		notify.mockClear();
+
+		const preview = session.previewChapter(sourceId);
+		expect(preview).toEqual({ doc: source.doc, notes: [note] });
+		for (const invalid of [-1, 0.5, session.historyCount]) {
+			expect(() => session.previewChapter(invalid)).toThrow();
+		}
+		expect(session.current).toBe(before);
+		expect(session.historyPoint).toBe(0);
+		expect(session.historyCount).toBe(2);
+		expect(session.undoDepth).toBe(0);
+		expect(session.redoDepth).toBe(1);
+		expect(session.storedRevision).toBe(revision);
+		expect(notify).not.toHaveBeenCalled();
+		expect(store.save).not.toHaveBeenCalled();
+	});
+
+	it('applies a missing linked note with Chapter Five and restores both sides of Undo after reopening', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		const source = session.current;
+		const sourceId = session.historyPoint;
+		session.undo();
+		editChapter(session);
+		session.editSecondChapter(secondEdit);
+		const destination = session.current;
+		const destinationId = session.historyPoint;
+		const depth = session.undoDepth;
+		const count = session.historyCount;
+
+		session.applyChapter(sourceId);
+		const applied = session.current;
+		const appliedId = session.historyPoint;
+		expect(applied.revision).toBe(destination.revision + 1);
+		expect(applied.doc.eq(source.doc)).toBe(true);
+		expect(applied.notes).toEqual([note]);
+		expect(applied.secondChapter).toBe(secondEdit);
+		expect(session.undoDepth).toBe(depth + 1);
+		expect(session.historyCount).toBe(count + 1);
+		await session.save(normal);
+		const [request] = store.save.mock.calls[0];
+		expectChapters(request, source.doc, secondEdit);
+		expect(request.catalog.references).toEqual([reference]);
+		expect(request.payloads[2]).toEqual(payload(note.id, JSON.stringify(note)));
+
+		const reopened = await ProjectSession.open(store, () => {});
+		expect(reopened.historyPoint).toBe(appliedId);
+		expect(reopened.current.doc.eq(source.doc)).toBe(true);
+		expect(reopened.current).toMatchObject({ secondChapter: secondEdit, notes: [note] });
+		expect(reopened.undo()).toBe(true);
+		expect(reopened.historyPoint).toBe(destinationId);
+		expect(reopened.current.doc.eq(destination.doc)).toBe(true);
+		expect(reopened.current).toMatchObject({ secondChapter: secondEdit, notes: [] });
+		expect(reopened.current.selection).toEqual(destination.selection);
+		expect(reopened.redo()).toBe(true);
+		expect(reopened.historyPoint).toBe(appliedId);
+		expect(reopened.current.doc.eq(source.doc)).toBe(true);
+		expect(reopened.current).toMatchObject({ secondChapter: secondEdit, notes: [note] });
+		reopened.selectHistoryPoint(sourceId);
+		expect(reopened.current).toMatchObject({ secondChapter: secondSeed, notes: [note] });
+		expect(reopened.current.doc.eq(source.doc)).toBe(true);
+	});
+
+	it('accepts an identical linked note and makes reapplying the same chapter a no-op', async () => {
+		const store = fakeStore();
+		const notify = vi.fn();
+		const session = await ProjectSession.open(store, notify);
+		addNote(session);
+		editChapter(session);
+		const source = session.current;
+		const sourceId = session.historyPoint;
+		session.undo();
+		session.editSecondChapter(secondEdit);
+		const destination = session.current;
+		expect(destination.doc.eq(source.doc)).toBe(false);
+		expect(destination.notes).toEqual([note]);
+
+		session.applyChapter(sourceId);
+		const applied = session.current;
+		expect(applied.revision).toBe(destination.revision + 1);
+		expect(applied.doc.eq(source.doc)).toBe(true);
+		expect(applied).toMatchObject({ secondChapter: secondEdit, notes: [note] });
+		const point = session.historyPoint;
+		const count = session.historyCount;
+		notify.mockClear();
+		session.applyChapter(sourceId);
+		expect(session.current).toBe(applied);
+		expect(session.historyPoint).toBe(point);
+		expect(session.historyCount).toBe(count);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it('rejects conflicting note text without changing either draft or the redo path', async () => {
+		const notify = vi.fn();
+		const session = await ProjectSession.open(fakeStore(), notify);
+		addNote(session);
+		editChapter(session);
+		const source = session.current;
+		const sourceId = session.historyPoint;
+		session.undo();
+		session.editNote('Check the other map.');
+		session.editSecondChapter(secondEdit);
+		session.undo();
+		const before = session.current;
+		const point = session.historyPoint;
+		const count = session.historyCount;
+		notify.mockClear();
+
+		expect(() => session.applyChapter(sourceId)).toThrow();
+		expect(session.current).toBe(before);
+		expect(session.historyPoint).toBe(point);
+		expect(session.historyCount).toBe(count);
+		expect(session.redoDepth).toBe(1);
+		expect(session.previewChapter(sourceId)).toEqual({ doc: source.doc, notes: [note] });
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it('will not remove a linked note by applying an alternate with no note', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		const withoutNote = session.historyPoint;
+		addNote(session);
+		const before = session.current;
+		expect(() => session.applyChapter(withoutNote)).toThrow(/without its link/);
+		expect(session.current).toBe(before);
+		expect(session.historyCount).toBe(2);
+	});
+
 	it('refuses malformed history including a broken alternate even when the active bytes match', async () => {
 		const store = fakeStore();
 		const session = await ProjectSession.open(store, () => {});
@@ -255,8 +429,22 @@ describe('save/reopen project session', () => {
 		const disk = await store.read();
 		const tree = JSON.parse(disk.history!);
 		const [root, alternate, active] = tree.nodes;
+		expect(tree.version).toBe(2);
+		expect([root.secondChapter, alternate.secondChapter, active.secondChapter]).toEqual([
+			secondSeed,
+			secondSeed,
+			secondSeed,
+		]);
 		const invalid = [
-			JSON.stringify({ ...tree, version: 2 }),
+			JSON.stringify({ ...tree, version: 1 }),
+			JSON.stringify({
+				...tree,
+				nodes: [root, { ...alternate, secondChapter: undefined }, active],
+			}),
+			JSON.stringify({
+				...tree,
+				nodes: [root, alternate, { ...active, secondChapter: secondEdit }],
+			}),
 			JSON.stringify({ ...tree, active: 99 }),
 			JSON.stringify({ ...tree, active: 1 }),
 			JSON.stringify({ ...tree, nodes: [root, { ...alternate, parent: 1 }, active] }),
@@ -336,8 +524,8 @@ describe('save/reopen project session', () => {
 		expect(options).toEqual(normal);
 		expect(queued.expectedRevision).toBe(revision + 1);
 		expect(queued.catalog.revision).toBe(revision + 4);
-		expectChapter(queued, session.current.doc);
-		expect(queued.payloads[1]).toEqual(
+		expectChapters(queued, session.current.doc);
+		expect(queued.payloads[2]).toEqual(
 			payload(note.id, JSON.stringify({ ...note, text: 'Latest' })),
 		);
 		expect(session.storedRevision).toBe(session.current.revision);
@@ -398,7 +586,7 @@ describe('save/reopen project session', () => {
 		},
 	);
 
-	it.each(['base bytes', 'attempted bytes', 'unexpected revision'])(
+	it.each(['base bytes', 'attempted bytes', 'second chapter bytes', 'unexpected revision'])(
 		'refuses to overwrite disk after an uncertain save with mismatched %s',
 		async (mismatch) => {
 			const initial = snapshot();
@@ -410,10 +598,13 @@ describe('save/reopen project session', () => {
 			const [attempt] = store.save.mock.calls[0];
 			if (mismatch === 'base bytes') {
 				const changed = payload(chapter.id, ` ${encodeMarkedContent(authored())}`);
-				store.setDisk({ catalog: initial.catalog, payloads: [changed] });
+				store.setDisk({ ...initial, payloads: [changed, initial.payloads[1]] });
 			} else if (mismatch === 'attempted bytes') {
 				const changed = payload(note.id, JSON.stringify({ ...note, text: 'Other note' }));
-				store.setDisk({ catalog: attempt.catalog, payloads: [attempt.payloads[0], changed] });
+				store.setDisk({ ...attempt, payloads: [...attempt.payloads.slice(0, 2), changed] });
+			} else if (mismatch === 'second chapter bytes') {
+				const changed = payload(secondChapter.id, secondEdit);
+				store.setDisk({ ...initial, payloads: [initial.payloads[0], changed] });
 			} else {
 				store.setDisk({ ...initial, catalog: { ...initial.catalog, revision: revision + 100 } });
 			}
@@ -460,23 +651,43 @@ describe('save/reopen project session', () => {
 	it('rejects malformed catalogs, payloads, authored blocks and references before opening', async () => {
 		const initial = snapshot();
 		const linked = snapshot(authored('#research-1'), true);
+		const [first, second] = initial.payloads;
 		const invalid: WireSnapshot[] = [
 			{ ...initial, catalog: { ...initial.catalog, revision: -1 } },
-			{ ...initial, catalog: { ...initial.catalog, items: [{ ...chapter, title: 'Wrong' }] } },
-			{ ...initial, catalog: { ...initial.catalog, items: [{ ...chapter, formatVersion: 2 }] } },
-			{ ...initial, catalog: { ...initial.catalog, items: [{ ...chapter, parentId: note.id }] } },
-			{ ...initial, payloads: [{ id: chapter.id, bytes: [256] }] },
-			{ ...initial, payloads: [{ id: chapter.id, bytes: [0xff] }] },
-			{ ...initial, payloads: [payload(chapter.id, JSON.stringify(authored().toJSON()))] },
+			{
+				...initial,
+				catalog: { ...initial.catalog, items: [{ ...chapter, title: 'Wrong' }, secondChapter] },
+			},
+			{
+				...initial,
+				catalog: { ...initial.catalog, items: [{ ...chapter, formatVersion: 2 }, secondChapter] },
+			},
+			{
+				...initial,
+				catalog: { ...initial.catalog, items: [{ ...chapter, parentId: note.id }, secondChapter] },
+			},
+			{ ...initial, catalog: { ...initial.catalog, items: [chapter] } },
+			{
+				...initial,
+				catalog: {
+					...initial.catalog,
+					items: [chapter, { ...secondChapter, format: 'text/html' }],
+				},
+			},
+			{ ...initial, payloads: [first] },
+			{ ...initial, payloads: [{ id: chapter.id, bytes: [256] }, second] },
+			{ ...initial, payloads: [{ id: chapter.id, bytes: [0xff] }, second] },
+			{ ...initial, payloads: [first, { ...second, bytes: [0xff] }] },
+			{ ...initial, payloads: [payload(chapter.id, JSON.stringify(authored().toJSON())), second] },
 			{ ...linked, catalog: { ...linked.catalog, references: [reference, reference] } },
 			{
 				...linked,
 				catalog: { ...linked.catalog, references: [{ sourceId: note.id, targetId: chapter.id }] },
 			},
-			{ ...linked, payloads: [linked.payloads[0], linked.payloads[0]] },
+			{ ...linked, payloads: [linked.payloads[0], second, linked.payloads[0]] },
 			{
 				...linked,
-				payloads: [linked.payloads[0], payload(note.id, '{"id":"wrong","text":"text"}')],
+				payloads: [linked.payloads[0], second, payload(note.id, '{"id":"wrong","text":"text"}')],
 			},
 			snapshot(authored('#research-1')),
 			snapshot(authored('#research-10'), true),
