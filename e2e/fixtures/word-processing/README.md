@@ -35,9 +35,15 @@ pnpm test:word-processing e2e/word-processing-discard-fence.test.ts
 
 Immediately when `session.shutdown()` fulfills, the fixture compares each view's plugin list with the exact baseline plugin identities. It records `cleanupAtShutdown` before `tick()` or later inspection. The browser test requires this value to be true, so eventual removal alone cannot satisfy the assertion. The application adapter now forwards the real private `whenCleanupSettled()` result to session-owned cleanup. Separate real-manager integration tests in [`word-processing-fence.svelte.test.ts`](../../../src/lib/testing/word-processing-fence.svelte.test.ts) prove that a held gate delays `BundledApplicationSession.shutdown()` until physical behavior/renderer removal. They also verify model/history/mount preservation and an actual `updateState` failure that prevents lease replacement. The held-gate tests complement the browser assertion at shutdown completion. Native wiring and normal-route confirmation invocation remain absent. See the [implemented contract](../../../docs/plugins/enablement-bundled-durable-review.md#approved-and-implemented-exact-fence-contract) and [cumulative validation record](../../../docs/plugins/change-log.md#durable-bundled-plugin-planning).
 
+## Authored content probe
+
+Open `/?case=authored-content` on the dedicated fixture server. **Compare layouts** paginates the same production-schema chapter at two widths and reopens a test serialization of it. **Check split heading** shows a case that the serialization cannot normalize safely. These controls run the real paginator directly in a bounded browser fixture. They do not exercise the scheduler, normal app or SQLite store.
+
+Run `pnpm test:word-processing e2e/word-processing-authored-content.test.ts` from the repository root. See the [authored-content investigation](../../../docs/persistence/authored-content.md) for the model tests and storage implications.
+
 ## Choose a scenario
 
-Without `?case=discard-fence`, [`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.
+Without a `case` query, [`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.
 
 Additional scenarios are opt-in:
 

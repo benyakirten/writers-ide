@@ -6,7 +6,9 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-None.
+### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence
+
+**In progress / unmerged.** No pagination behavior or schema change. The storage branch now tests the real paginator with two page widths and a reopened document. Marked paragraph continuations round-trip, but an automatic filler is identical to an authored blank and a split heading has no continuation marker. These findings limit what a save can infer from the current model. See the [storage validation record](../persistence/change-log.md#bhinitial-save-reopen-prototype--initial-design-and-standalone-savereopen-fixture).
 
 ## Merged PRs
 

@@ -17,6 +17,7 @@ export default defineConfig({
 		'word-processing-renderers.test.ts',
 		'word-processing-renderer-pagination.test.ts',
 		'word-processing-discard-fence.test.ts',
+		'word-processing-authored-content.test.ts',
 	],
 	forbidOnly: Boolean(process.env.CI),
 	workers: process.env.CI ? 2 : undefined,
