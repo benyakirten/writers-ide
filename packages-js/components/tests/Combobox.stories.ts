@@ -1,5 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/svelte';
+import AsyncSearchPrototype from './AsyncSearchPrototype.svelte';
 import SelectFixture from './SelectFixture.svelte';
+
+type AsyncSearchArgs = { debounceMs?: number; responseMs?: number; loadingDelay?: number };
 
 const meta = {
 	title: 'Components/Combobox',
@@ -24,3 +27,15 @@ const meta = {
 export default meta;
 export const Projects: StoryObj<typeof meta> = {};
 export const Multiple: StoryObj<typeof meta> = { args: { multiple: true, custom: true } };
+export const AsyncSearch: StoryObj<AsyncSearchArgs> = {
+	args: { debounceMs: 350, responseMs: 1100, loadingDelay: 500 },
+	argTypes: {
+		debounceMs: { type: 'number', control: { type: 'number', min: 0 } },
+		responseMs: { type: 'number', control: { type: 'number', min: 0 } },
+		loadingDelay: { type: 'number', control: { type: 'number', min: 0 } },
+	},
+	parameters: { controls: { include: ['debounceMs', 'responseMs', 'loadingDelay'] } },
+	render({ debounceMs, responseMs, loadingDelay }) {
+		return { Component: AsyncSearchPrototype, props: { debounceMs, responseMs, loadingDelay } };
+	},
+};

@@ -2,13 +2,11 @@
 	import { onDestroy, type Snippet } from 'svelte';
 
 	let {
-		keepPrevious = false,
 		debounceMs = 350,
 		responseMs = 1100,
 		loadingDelay = 500,
 		loadingContent,
 	}: {
-		keepPrevious?: boolean;
 		debounceMs?: number;
 		responseMs?: number;
 		loadingDelay?: number;
@@ -34,7 +32,7 @@
 	const pending = $derived(phase !== 'ready');
 	const activeResult = $derived(open && !pending ? results[active] : undefined);
 	const showLoading = $derived(open && phase === 'loading' && delayElapsed);
-	const rows = $derived(showLoading && !keepPrevious ? [] : results);
+	const rows = $derived(showLoading ? [] : results);
 	const resultCount = $derived(`${rows.length} ${rows.length === 1 ? 'result' : 'results'}`);
 	const message = $derived.by(() => {
 		if (!open) {
@@ -145,7 +143,7 @@
 </script>
 
 <section aria-labelledby={`${id}-heading`}>
-	<h2 id={`${id}-heading`}>{keepPrevious ? 'Keep previous results' : 'Hide previous results'}</h2>
+	<h2 id={`${id}-heading`}>Async search prototype</h2>
 	<p>Try “draft”, then “notes”. Try “nots” and correct it while the search is pending.</p>
 	<label for={`${id}-search`}>Project</label>
 	<div class="input-wrap">
