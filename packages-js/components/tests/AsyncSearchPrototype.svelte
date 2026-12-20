@@ -5,12 +5,14 @@
 		debounceMs = 350,
 		responseMs = 1100,
 		pageSize = 5,
+		searchable = true,
 		multiple = false,
 		loadingContent,
 	}: {
 		debounceMs?: number;
 		responseMs?: number;
 		pageSize?: number;
+		searchable?: boolean;
 		multiple?: boolean;
 		loadingContent?: Snippet;
 	} = $props();
@@ -31,7 +33,7 @@
 	];
 	type Project = (typeof projects)[number];
 	const id = $props.id();
-	let input: HTMLInputElement;
+	let trigger = $state<HTMLInputElement | HTMLDivElement>();
 	let chips = $state<HTMLDivElement>();
 	let query = $state('');
 	let selected = $state<Project[]>([projects[0]]);
@@ -141,6 +143,15 @@
 		}
 	}
 
+	function toggleSelect() {
+		trigger?.focus();
+		if (open) {
+			close();
+		} else {
+			openSearch();
+		}
+	}
+
 	function close() {
 		cancel();
 		open = false;
@@ -193,7 +204,7 @@
 
 	function focusChip(index: number) {
 		const button = chips?.querySelectorAll('button')[index];
-		(button ?? input).focus();
+		(button ?? trigger)?.focus();
 	}
 
 	function removeChip(option: Project, index: number) {
@@ -215,11 +226,11 @@
 				removeChip(option, index);
 				break;
 			case 'Escape':
-				input.focus();
+				trigger?.focus();
 				close();
 				break;
 			case 'Tab':
-				input.focus();
+				trigger?.focus();
 				return;
 			default:
 				return;
@@ -238,7 +249,7 @@
 		await tick();
 		const option = activeResult;
 		if (option) {
-			const row = input.ownerDocument.getElementById(`${id}-${option.id}`);
+			const row = trigger?.ownerDocument.getElementById(`${id}-${option.id}`);
 			row?.scrollIntoView({ block: 'nearest' });
 			if (active === results.length - 1) {
 				loadMore();
@@ -250,13 +261,15 @@
 		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
 			return;
 		}
+		const canEnterChips =
+			!(trigger instanceof HTMLInputElement) ||
+			(trigger.selectionStart === 0 && trigger.selectionEnd === 0);
 		if (
 			multiple &&
 			selection.length &&
 			event.key === 'ArrowLeft' &&
 			!event.shiftKey &&
-			input.selectionStart === 0 &&
-			input.selectionEnd === 0
+			canEnterChips
 		) {
 			event.preventDefault();
 			focusChip(selection.length - 1);
@@ -277,9 +290,16 @@
 							: Math.max(0, active - 1);
 				void revealActive();
 			}
-		} else if (event.key === 'Enter' && open) {
+		} else if (
+			(event.key === 'Enter' && (open || !searchable)) ||
+			(event.key === ' ' && !searchable)
+		) {
 			event.preventDefault();
-			choose(activeResult);
+			if (open) {
+				choose(activeResult);
+			} else {
+				openSearch();
+			}
 		}
 	}
 </script>
@@ -295,11 +315,18 @@
 {/snippet}
 
 <section aria-labelledby={`${id}-heading`} onfocusout={dismissOutside}>
-	<h2 id={`${id}-heading`}>Async search prototype</h2>
+	<h2 id={`${id}-heading`}>
+		{searchable ? 'Async search prototype' : 'Select scroll pagination prototype'}
+	</h2>
 	<p>
-		Scroll to the end of the project list to load more. Try “nots” and correct it while searching.
+		Scroll to the end of the project list to load more.
+		{#if searchable}Try “nots” and correct it while searching.{/if}
 	</p>
-	<label for={`${id}-search`}>Project</label>
+	{#if searchable}
+		<label for={`${id}-search`}>Project</label>
+	{:else}
+		<span id={`${id}-label`} class="trigger-label">Project</span>
+	{/if}
 	{#if multiple && selection.length > 0}
 		<div class="chips" bind:this={chips}>
 			{#each selection as option, index (option.id)}
@@ -316,23 +343,43 @@
 			{/each}
 		</div>
 	{/if}
-	<div class="input-wrap">
-		<input
-			bind:this={input}
-			id={`${id}-search`}
-			role="combobox"
-			aria-autocomplete="list"
-			aria-controls={`${id}-list`}
-			aria-expanded={open}
-			aria-activedescendant={activeResult ? `${id}-${activeResult.id}` : undefined}
-			aria-describedby={multiple ? `${id}-selection` : undefined}
-			value={open ? query : multiple ? '' : selectionLabels}
-			placeholder="Search projects"
-			onfocus={openSearch}
-			onclick={openSearch}
-			oninput={search}
-			onkeydown={keydown}
-		/>
+	<div class="input-wrap" class:select-only={!searchable}>
+		{#if searchable}
+			<input
+				bind:this={trigger}
+				id={`${id}-search`}
+				role="combobox"
+				aria-autocomplete="list"
+				aria-controls={`${id}-list`}
+				aria-expanded={open}
+				aria-activedescendant={activeResult ? `${id}-${activeResult.id}` : undefined}
+				aria-describedby={multiple ? `${id}-selection` : undefined}
+				value={open ? query : multiple ? '' : selectionLabels}
+				placeholder="Search projects"
+				onfocus={openSearch}
+				onclick={openSearch}
+				oninput={search}
+				onkeydown={keydown}
+			/>
+		{:else}
+			<div
+				class="select-trigger"
+				bind:this={trigger}
+				role="combobox"
+				tabindex="0"
+				aria-labelledby={`${id}-label`}
+				aria-haspopup="listbox"
+				aria-controls={`${id}-list`}
+				aria-expanded={open}
+				aria-activedescendant={activeResult ? `${id}-${activeResult.id}` : undefined}
+				aria-describedby={multiple ? `${id}-selection` : undefined}
+				onclick={toggleSelect}
+				onkeydown={keydown}
+			>
+				{multiple ? 'Choose projects' : selectionLabels || 'Choose a project'}
+				<span class="chevron" aria-hidden="true">▾</span>
+			</div>
+		{/if}
 		{#if open && (!pending || rows.length > 0)}
 			<span class="result-count" data-testid="result-count" aria-hidden="true">{resultCount}</span>
 		{/if}
@@ -391,10 +438,12 @@
 		font: 1rem/1.5 system-ui;
 	}
 	label,
+	.trigger-label,
 	input {
 		display: block;
 	}
 	input,
+	.select-trigger,
 	.popup {
 		box-sizing: border-box;
 		width: 100%;
@@ -421,10 +470,24 @@
 	.input-wrap {
 		position: relative;
 	}
-	input {
+	input,
+	.select-trigger {
 		padding: 0.4rem;
 		padding-inline-end: 10ch;
 		font: inherit;
+	}
+	.select-trigger {
+		padding-inline-end: 12ch;
+		cursor: pointer;
+	}
+	.chevron {
+		position: absolute;
+		inset-inline-end: 0.5rem;
+		inset-block-start: 50%;
+		transform: translateY(-50%);
+	}
+	.select-only .result-count {
+		inset-inline-end: 1.8rem;
 	}
 	.result-count {
 		position: absolute;

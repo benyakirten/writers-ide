@@ -3,6 +3,11 @@ import type { PaginationSearchArgs } from '../../src/stories/performance/Paginat
 
 /** Explicit IDs keep display-title changes from breaking automation. */
 export type StoryArgs = {
+	'Components/Select/Scroll pagination': {
+		pageSize?: number;
+		responseMs?: number;
+		multiple?: boolean;
+	};
 	'Components/Combobox/Async search': {
 		debounceMs?: number;
 		responseMs?: number;
@@ -33,6 +38,10 @@ export type StoryArgs = {
 export type StoryName = keyof StoryArgs;
 
 export const stories = {
+	'Components/Select/Scroll pagination': {
+		id: 'components-select--scroll-pagination',
+		args: ['pageSize', 'responseMs', 'multiple'],
+	},
 	'Components/Combobox/Async search': {
 		id: 'components-combobox--async-search',
 		args: ['debounceMs', 'responseMs', 'pageSize', 'multiple'],

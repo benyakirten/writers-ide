@@ -2,6 +2,41 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '../../../e2e/fixtures/storybook';
 
 const story = 'Components/Combobox/Async search';
+const selectStory = 'Components/Select/Scroll pagination';
+
+test('select-only scrolling appends options that can be selected by pointer', async ({ page }) => {
+	await page.visit(selectStory, { pageSize: 5, responseMs: 400 });
+	const select = page.getByRole('combobox', { name: 'Project' });
+	await expect(select).toHaveAttribute('aria-expanded', 'false');
+	await select.click();
+	await expect(page.getByTestId('result-count')).toHaveText('5 results');
+	const viewport = page.getByTestId('search-viewport');
+	await viewport.evaluate((element) => {
+		element.scrollTop = element.scrollHeight;
+	});
+	await expect(page.getByTestId('load-more')).toBeVisible();
+	await expect(page.getByTestId('result-count')).toHaveText('10 results');
+	await page.getByRole('option', { name: 'Character Sheet' }).click();
+	await expect(select).toContainText('Character Sheet');
+	await expect(select).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('select-only keyboard navigation keeps the active option when more options arrive', async ({
+	page,
+}) => {
+	await page.visit(selectStory, { pageSize: 5, responseMs: 400 });
+	const select = page.getByRole('combobox', { name: 'Project' });
+	await select.press('ArrowUp');
+	const last = page.getByRole('option', { name: 'Outline', exact: true });
+	const id = await last.getAttribute('id');
+	await expect(select).toHaveAttribute('aria-activedescendant', id!);
+	await expect(page.getByTestId('result-count')).toHaveText('10 results');
+	await expect(select).toHaveAttribute('aria-activedescendant', id!);
+	await select.press('ArrowDown');
+	await select.press('Enter');
+	await expect(select).toContainText('Character Sheet');
+	await expect(select).toBeFocused();
+});
 
 test('scrolling to the bottom appends results without replacing the current page', async ({
 	page,
