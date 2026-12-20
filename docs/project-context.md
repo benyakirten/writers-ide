@@ -8,7 +8,7 @@ This page is the starting point for contributors. It separates working code from
 
 The documentation uses four status labels:
 
-- **Current:** implemented and connected to the application. This does not mean every use case has been tested.
+- **Current:** implemented in the documented scope. Say whether it works in the app, an opt-in path, or a test fixture. This does not imply that every use case has been tested or that the work has merged.
 - **Accepted direction:** approved by the owner, but not necessarily implemented.
 - **Open:** still needs a decision.
 - **Tentative priority:** a preference, not a release commitment.
@@ -19,10 +19,10 @@ For documentation updates:
 
 1. Read this overview and the relevant topic's `context.md`.
 2. Read only the history needed for the task.
-3. Update the topic's description when its behavior changes.
+3. Update the topic's description in the same PR as the behavior change. Mark finished work as implemented for its actual scope. Do not wait for merge.
 4. Keep one entry per pull request (PR) in each affected `change-log.md`. Update that entry as the work develops.
 5. Keep unmerged entries under **In progress**. Use the branch name until a PR is known.
-6. After a confirmed merge, move the entry to **Merged PRs**. Use the verified PR link and merge date.
+6. After a confirmed merge, move the entry to **Merged PRs** and finalize its merge metadata. Use the verified PR link and merge date.
 
 Write the explanation before merge. Do not use changelogs as session transcripts or repeated test logs. Preserve historical decisions as records of their time. Explain later changes in a new entry.
 

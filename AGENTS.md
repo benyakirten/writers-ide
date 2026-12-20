@@ -14,6 +14,8 @@ Apply these rules whenever you write or update documentation, including READMEs,
 
 **Keep all documentation up to date.** When a change affects documented behavior, APIs, examples, setup or plans, update every affected guide in the same change. Check related references for contradictions. Do not leave known stale instructions for a later cleanup. Historical changelogs remain records of their time; update current guides instead of rewriting history.
 
+**Do not wait for merge to document completed work.** As soon as functionality works in a pull request, update current guides in that pull request. Replace planned language with what is implemented. State the actual scope and limits, such as a Storybook demo or an opt-in path. Do not call it merged or released without evidence. After merge, only the changelog's merge metadata should need updating.
+
 See [Writing documentation](CONTRIBUTING.md#writing-documentation) for related maintenance guidance.
 
 ## Decision-making and human approval
