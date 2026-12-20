@@ -51,7 +51,7 @@ Both Chromium and WebKit reported these counts for the same four-page keyboard r
 
 The pagination transaction count does not include the initial replacement of the prefix. Selection mapping and reuse validation still compare whole documents. The browser may still lay out the retained elements as they move, and the test reads their bounds to check for overflow. The result shows less work in this pagination pass, not a measured speedup or a general incremental layout policy.
 
-The next question is whether reuse can be validated without a whole-document comparison. A later experiment can use an explicit break as an invalidation boundary and test several pages of unchanged content, rather than assuming every automatic boundary is safe to reuse.
+Reuse without a whole-document comparison is still open. The [end-to-end project session proposal](project-session-design.md) keeps the full projection in its first scope so it can isolate editing, history and save ownership. Further reuse experiments can test several pages after an explicit break without assuming every automatic boundary is safe.
 
 ## Run the evidence
 
