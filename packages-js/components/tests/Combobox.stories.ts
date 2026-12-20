@@ -5,6 +5,7 @@ import SelectFixture from './SelectFixture.svelte';
 type AsyncSearchArgs = {
 	debounceMs?: number;
 	responseMs?: number;
+	pageSize?: number;
 	multiple?: boolean;
 };
 
@@ -32,17 +33,18 @@ export default meta;
 export const Projects: StoryObj<typeof meta> = {};
 export const Multiple: StoryObj<typeof meta> = { args: { multiple: true, custom: true } };
 export const AsyncSearch: StoryObj<AsyncSearchArgs> = {
-	args: { debounceMs: 350, responseMs: 1100, multiple: false },
+	args: { debounceMs: 350, responseMs: 1100, pageSize: 5, multiple: false },
 	argTypes: {
 		debounceMs: { type: 'number', control: { type: 'number', min: 0 } },
 		responseMs: { type: 'number', control: { type: 'number', min: 0 } },
+		pageSize: { type: 'number', control: { type: 'number', min: 1, max: 12, step: 1 } },
 		multiple: { type: 'boolean' },
 	},
-	parameters: { controls: { include: ['debounceMs', 'responseMs', 'multiple'] } },
-	render({ debounceMs, responseMs, multiple }) {
+	parameters: { controls: { include: ['debounceMs', 'responseMs', 'pageSize', 'multiple'] } },
+	render({ debounceMs, responseMs, pageSize, multiple }) {
 		return {
 			Component: AsyncSearchPrototype,
-			props: { debounceMs, responseMs, multiple },
+			props: { debounceMs, responseMs, pageSize, multiple },
 		};
 	},
 };

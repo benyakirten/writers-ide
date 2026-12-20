@@ -1,14 +1,16 @@
 <script lang="ts">
-	import { onDestroy, type Snippet } from 'svelte';
+	import { onDestroy, tick, type Snippet } from 'svelte';
 
 	let {
 		debounceMs = 350,
 		responseMs = 1100,
+		pageSize = 5,
 		multiple = false,
 		loadingContent,
 	}: {
 		debounceMs?: number;
 		responseMs?: number;
+		pageSize?: number;
 		multiple?: boolean;
 		loadingContent?: Snippet;
 	} = $props();
@@ -19,6 +21,13 @@
 		{ id: 'chapter-notes', label: 'Chapter Notes' },
 		{ id: 'research-notes', label: 'Research Notes' },
 		{ id: 'outline', label: 'Outline' },
+		{ id: 'character-sheet', label: 'Character Sheet' },
+		{ id: 'timeline', label: 'Timeline' },
+		{ id: 'scene-cards', label: 'Scene Cards' },
+		{ id: 'dialogue-pass', label: 'Dialogue Pass' },
+		{ id: 'rewrites', label: 'Rewrites' },
+		{ id: 'worldbuilding', label: 'Worldbuilding' },
+		{ id: 'synopsis', label: 'Synopsis' },
 	];
 	type Project = (typeof projects)[number];
 	const id = $props.id();
@@ -28,7 +37,16 @@
 	let selected = $state<Project[]>([projects[0]]);
 	const selection = $derived(multiple ? selected : selected.slice(0, 1));
 	const selectionLabels = $derived(selection.map((option) => option.label).join(', '));
-	let results = $state(projects);
+	let available = $state(projects);
+	let results = $state<Project[]>([]);
+	let viewport = $state<HTMLDivElement>();
+	let sentinel = $state<HTMLDivElement>();
+	let endObserver: IntersectionObserver | undefined;
+	let pageTimer: ReturnType<typeof setTimeout> | undefined;
+	let lastRequestedLength = -1;
+	let loadingMore = $state(false);
+	const pageLength = $derived(Math.max(1, Math.floor(pageSize) || 5));
+	const canLoadMore = $derived(results.length < available.length);
 	let open = $state(false);
 	let phase = $state<'ready' | 'debounce' | 'loading'>('ready');
 	let active = $state(-1);
@@ -45,13 +63,73 @@
 		if (pending) {
 			return showLoading ? 'Loading results…' : '';
 		}
+		if (loadingMore) {
+			return 'Loading more results…';
+		}
 		return results.length === 0 ? 'No results.' : `${resultCount}.`;
 	});
 
 	function cancel() {
 		clearTimeout(timer);
+		clearTimeout(pageTimer);
 		timer = undefined;
+		pageTimer = undefined;
+		loadingMore = false;
 	}
+
+	function showFirstPage(matches: Project[]) {
+		available = matches;
+		results = matches.slice(0, pageLength);
+		lastRequestedLength = -1;
+		if (viewport) {
+			viewport.scrollTop = 0;
+		}
+	}
+
+	async function appendPage(page: Project[]) {
+		pageTimer = undefined;
+		loadingMore = false;
+		if (!page.length) {
+			return;
+		}
+		results = [...results, ...page];
+		await tick();
+		if (open && !pending && canLoadMore && endObserver && sentinel) {
+			// Request a fresh intersection after an append, even if the sentinel stayed visible.
+			endObserver.unobserve(sentinel);
+			endObserver.observe(sentinel);
+		}
+	}
+
+	function loadMore() {
+		const offset = results.length;
+		if (!open || pending || !canLoadMore || loadingMore || lastRequestedLength === offset) {
+			return;
+		}
+		lastRequestedLength = offset;
+		loadingMore = true;
+		const page = available.slice(offset, offset + pageLength);
+		pageTimer = setTimeout(() => void appendPage(page), responseMs);
+	}
+
+	$effect(() => {
+		if (open && viewport && sentinel) {
+			const observer = new IntersectionObserver(
+				(entries) => {
+					if (entries.some((entry) => entry.isIntersecting)) {
+						loadMore();
+					}
+				},
+				{ root: viewport },
+			);
+			endObserver = observer;
+			observer.observe(sentinel);
+			return () => {
+				observer.disconnect();
+				endObserver = undefined;
+			};
+		}
+	});
 
 	onDestroy(cancel);
 
@@ -59,7 +137,7 @@
 		if (!open) {
 			open = true;
 			query = '';
-			results = projects;
+			showFirstPage(projects);
 		}
 	}
 
@@ -77,7 +155,8 @@
 		const matchesQuery = (option: (typeof projects)[number]) =>
 			option.label.toLocaleLowerCase().includes(normalized);
 		timer = setTimeout(() => {
-			results = projects.filter(matchesQuery);
+			const matches = projects.filter(matchesQuery);
+			showFirstPage(matches);
 			phase = 'ready';
 			timer = undefined;
 		}, responseMs);
@@ -155,6 +234,18 @@
 		}
 	}
 
+	async function revealActive() {
+		await tick();
+		const option = activeResult;
+		if (option) {
+			const row = input.ownerDocument.getElementById(`${id}-${option.id}`);
+			row?.scrollIntoView({ block: 'nearest' });
+			if (active === results.length - 1) {
+				loadMore();
+			}
+		}
+	}
+
 	function keydown(event: KeyboardEvent) {
 		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
 			return;
@@ -184,6 +275,7 @@
 						: active < 0
 							? results.length - 1
 							: Math.max(0, active - 1);
+				void revealActive();
 			}
 		} else if (event.key === 'Enter' && open) {
 			event.preventDefault();
@@ -192,9 +284,21 @@
 	}
 </script>
 
+{#snippet loadingIndicator(testId: string)}
+	<div class="loading" data-testid={testId} aria-hidden="true">
+		{#if loadingContent}
+			{@render loadingContent()}
+		{:else}
+			<span class="spinner"></span>
+		{/if}
+	</div>
+{/snippet}
+
 <section aria-labelledby={`${id}-heading`} onfocusout={dismissOutside}>
 	<h2 id={`${id}-heading`}>Async search prototype</h2>
-	<p>Try “draft”, then “notes”. Try “nots” and correct it while the search is pending.</p>
+	<p>
+		Scroll to the end of the project list to load more. Try “nots” and correct it while searching.
+	</p>
 	<label for={`${id}-search`}>Project</label>
 	{#if multiple && selection.length > 0}
 		<div class="chips" bind:this={chips}>
@@ -238,20 +342,15 @@
 		{#if !pending && rows.length === 0}
 			<p class="empty" aria-hidden="true">No results.</p>
 		{/if}
-		{#if showLoading}
-			<div class="loading" data-testid="search-loading" aria-hidden="true">
-				{#if loadingContent}
-					{@render loadingContent()}
-				{:else}
-					<span class="spinner"></span>
-				{/if}
-			</div>
-		{/if}
+		{#if showLoading}{@render loadingIndicator('search-loading')}{/if}
 		<div
+			class="viewport"
+			bind:this={viewport}
 			id={`${id}-list`}
 			role="listbox"
+			tabindex="-1"
+			data-testid="search-viewport"
 			aria-label="Projects"
-			aria-busy={phase === 'loading'}
 			aria-multiselectable={multiple || undefined}
 			hidden={rows.length === 0}
 		>
@@ -270,7 +369,15 @@
 					</div>
 				{/each}
 			{/if}
+			<div
+				class="sentinel"
+				bind:this={sentinel}
+				hidden={!canLoadMore || pending}
+				aria-hidden="true"
+				data-testid="search-end"
+			></div>
 		</div>
+		{#if loadingMore}{@render loadingIndicator('load-more')}{/if}
 	</div>
 	<p id={`${id}-selection`}>
 		{multiple ? 'Selected projects' : 'Selected project'}:
@@ -335,6 +442,14 @@
 	[role='option'] {
 		margin: 0;
 		padding: 0.3rem 0.5rem;
+	}
+	.viewport {
+		max-block-size: 10rem;
+		overflow-y: auto;
+		overflow-anchor: none;
+	}
+	.sentinel {
+		block-size: 1px;
 	}
 	.loading {
 		display: grid;

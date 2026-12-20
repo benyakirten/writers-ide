@@ -6,6 +6,7 @@ export type StoryArgs = {
 	'Components/Combobox/Async search': {
 		debounceMs?: number;
 		responseMs?: number;
+		pageSize?: number;
 		multiple?: boolean;
 	};
 	'Components/Feedback/Dialog and toasts': Record<string, never>;
@@ -34,7 +35,7 @@ export type StoryName = keyof StoryArgs;
 export const stories = {
 	'Components/Combobox/Async search': {
 		id: 'components-combobox--async-search',
-		args: ['debounceMs', 'responseMs', 'multiple'],
+		args: ['debounceMs', 'responseMs', 'pageSize', 'multiple'],
 	},
 	'Components/Feedback/Dialog and toasts': {
 		id: 'components-feedback--dialog-and-toasts',
