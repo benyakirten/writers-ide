@@ -32,7 +32,7 @@ The final timing table reports the median of five samples after a warm-up. The o
 
 Sharing unchanged item versions reduced the serialized history from about 47.65 MiB to 1.38 MiB for this workload. It also reduced preparation and reopen time. Switching took more time to resolve the list of references, but both switch measurements were below a microsecond in this test. This does not predict branch-switch latency in the app. See the [validation record](change-log.md) for the local timings.
 
-This is one uncompressed workload. It does not measure physical disk usage, SQLite transactions, compression, transfer to the native process, peak memory or editor rendering. Both encoders rebuild their output for each save. Editing many versions of one very large chapter could still dominate storage even with per-item snapshots. The [SQLite selective-reopen trial](#sqlite-selective-reopen) tests loading one version without parsing all history. Incremental writes still need a trial that commits only new versions along with the history update.
+This is one uncompressed workload. It does not measure physical disk usage, SQLite transactions, compression, transfer to the native process, peak memory or editor rendering. Both encoders rebuild their output for each save. Editing many versions of one very large chapter could still dominate storage even with per-item snapshots. The [SQLite selective-reopen trial](#sqlite-selective-reopen) tests loading one version without parsing all history. The [incremental SQLite save trial](#incremental-sqlite-save) tests committing one new chapter version with its history update.
 
 ## SQLite selective reopen
 
@@ -49,4 +49,23 @@ node prototypes/save-reopen/history-storage/run-selective.mjs
 node --test prototypes/save-reopen/history-storage/*.test.mjs
 ```
 
-In the [local run](change-log.md), the older version returned 11,389 bytes on demand from a database with 134 chapter and note bodies. Those are bytes returned to Node, not physical disk reads. The timing includes the SQLite query and body decoding. It excludes process launch, editor rendering and the native bridge. The operating system cache was not cleared. This establishes that the old chapter was not loaded into the reader by startup and that the exact old version can be fetched independently. It does not establish cold-disk latency, memory use at manuscript scale, or the cost of retaining more history. The trial seeds an immutable database. Incremental saves, concurrent reader and writer behavior, and integration with the editor remain separate work.
+In the [local run](change-log.md), the older version returned 11,389 bytes on demand from a database with 134 chapter and note bodies. Those are bytes returned to Node, not physical disk reads. The timing includes the SQLite query and body decoding. It excludes process launch, editor rendering and the native bridge. The operating system cache was not cleared. This establishes that the old chapter was not loaded into the reader by startup and that the exact old version can be fetched independently. It does not establish cold-disk latency, memory use at manuscript scale, or the cost of retaining more history. The selective-read runner does not modify the seeded database. A separate runner below tests appending to the same schema.
+
+## Incremental SQLite save
+
+The [incremental runner](../../prototypes/save-reopen/history-storage/run-incremental.mjs) asks whether saving one chapter edit can avoid writing other chapter bodies or older history. It seeds the same 61-point manuscript. The harness represents editing by adding a paragraph to an authored chapter. When Save is requested, it serializes just that chapter and sends an immutable request to a separate writer process. The request names the expected saved point, the new point and the chapter to replace.
+
+The [writer](../../prototypes/save-reopen/history-storage/incremental-store.mjs) checks the expected point while it holds a SQLite write transaction. It inserts one body, one item version and one history point. The new point has a complete list of item-version references. Only the selected chapter refers to a new version. The other references point to already stored versions. The writer changes the active-point pointer in the same transaction. It does not rewrite earlier points, item versions or bodies. Keeping the full reference list costs one row per project item on every append. It lets the reader find the exact body without following a chain of changes.
+
+The writer pauses after staging those changes and before commit. The harness adds another paragraph while the writer is paused. A fresh read-only connection still sees the old saved point. Once the writer commits, the new point contains only the captured paragraph. The harness attempts a second save and injects a failure at the same pause. Fresh connections still see the first successful save and can reopen older versions. The focused tests also compare the earlier rows and bodies exactly and verify that retry after rollback succeeds.
+
+Run with Node.js 26 from the repository root:
+
+```sh
+node prototypes/save-reopen/history-storage/run-incremental.mjs
+node --test prototypes/save-reopen/history-storage/*.test.mjs
+```
+
+The runner reports UTF-8 bytes for the new body and affected metadata rows by table. Those are logical write counts, not physical I/O. It reports the main SQLite file size separately, after each transaction closes. File growth reflects SQLite's use of pages and includes its indexes. The report does not measure bytes written to the rollback journal, the page cache or the storage device. See the [validation record](change-log.md) for the local run.
+
+The trial supports appending one chapter edit from the current saved point. It does not implement a general multi-item save, persistent autosave or recovery after process interruption or power loss. The separate reader and writer test shows atomic visibility for this path. It does not select a writer or concurrency model for the editor.

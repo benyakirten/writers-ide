@@ -81,6 +81,12 @@ node prototypes/save-reopen/history-storage/run-selective.mjs
 node --test prototypes/save-reopen/history-storage/*.test.mjs
 ```
 
+The [incremental SQLite save trial](../../docs/persistence/history-storage-comparison.md#incremental-sqlite-save) uses the same sample and Node.js version. It pauses a one-chapter append before commit and checks what fresh readers see during commit and rollback. It reports changed rows and new body bytes separately from SQLite file growth.
+
+```sh
+node prototypes/save-reopen/history-storage/run-incremental.mjs
+```
+
 ## Validation commands
 
 ```sh
