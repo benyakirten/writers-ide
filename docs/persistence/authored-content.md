@@ -25,7 +25,7 @@ These cases rule out a general lossless conversion from the current live documen
 
 If production history must ignore automatic reflow, the save path needs information the current tree does not always retain. One option is to mark layout-created filler and all supported split fragments, then specify how those markers behave as users edit across pages. This could preserve the present page-based editor, but it changes model invariants and needs tests for editing, undo and reflow. Another option is to maintain authored content separately and derive page layout from it. This gives saving a direct source of authored data, but it is a larger redesign. An unmodified ProseMirror snapshot can serve as a comparison or recovery baseline. It cannot promise layout-independent history.
 
-Recommend a small provenance design review first. **Provenance** here means enough information to tell whether a node or boundary came from the author or the paginator. Do not adopt the probe as a production codec or add a rule that guesses which blanks or headings to merge. No option is approved by this investigation.
+The [layout marker design for review](pagination-provenance-design.md) proposes explicit filler and matched pairs for split boundaries. These markers record whether a node or boundary came from the author or the paginator. Do not adopt the probe as a production codec or add a rule that guesses which blanks or headings to merge. The trial and its edit rules need separate approval.
 
 ## Run the evidence
 

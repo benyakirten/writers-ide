@@ -8,7 +8,7 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence
 
-**In progress / unmerged.** No pagination behavior or schema change. The storage branch now tests the real paginator with two page widths and a reopened document. Marked paragraph continuations round-trip, but an automatic filler is identical to an authored blank and a split heading has no continuation marker. These findings limit what a save can infer from the current model. See the [storage validation record](../persistence/change-log.md#bhinitial-save-reopen-prototype--initial-design-and-standalone-savereopen-fixture).
+**In progress / unmerged.** No pagination behavior or schema change. The storage branch now tests the real paginator with two page widths and a reopened document. Marked paragraph continuations round-trip, but an automatic filler is identical to an authored blank and a split heading has no continuation marker. These findings limit what a save can infer from the current model. The [layout marker proposal](../persistence/pagination-provenance-design.md) defines what a fixture needs to verify about paired endpoints, filler promotion, selection and undo. No implementation is approved by the proposal. See the [storage validation record](../persistence/change-log.md#bhinitial-save-reopen-prototype--initial-design-and-standalone-savereopen-fixture).
 
 ## Merged PRs
 
