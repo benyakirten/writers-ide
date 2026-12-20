@@ -4,17 +4,20 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use save_reopen_fixture::fixture::{Fixture, SaveReceipt};
-use save_reopen_fixture::incremental_session::{self, IncrementalFixture};
+use save_reopen_fixture::incremental_session::{self, BenchmarkSize, IncrementalFixture};
 use save_reopen_fixture::project_session;
 use save_reopen_fixture::store::{self, Catalog, Payload, ProjectSnapshot, SaveRequest};
 use serde::Serialize;
-use tauri::{webview::PageLoadEvent, AppHandle, State, WebviewWindowBuilder};
+use tauri::{
+    ipc::CapabilityBuilder, webview::PageLoadEvent, AppHandle, Manager, State, WebviewWindowBuilder,
+};
 
 #[derive(Clone, Copy)]
 enum FixtureMode {
     Baseline,
     ProjectSession,
     IncrementalSession,
+    IncrementalBenchmark(BenchmarkSize),
 }
 
 struct SmokeMode {
@@ -112,6 +115,16 @@ async fn incremental_body(
 }
 
 #[tauri::command]
+async fn incremental_benchmark_stats(
+    fixture: State<'_, Weak<IncrementalFixture>>,
+) -> Result<incremental_session::BenchmarkStats, String> {
+    let reader = incremental_owner(&fixture)?.reader()?;
+    tauri::async_runtime::spawn_blocking(move || reader.benchmark_stats())
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+#[tauri::command]
 async fn incremental_save(
     fixture: State<'_, Weak<IncrementalFixture>>,
     request: incremental_session::SaveRequest,
@@ -176,13 +189,19 @@ fn finish_smoke(
     let fixture_mode = mode.fixture;
     match (fixture_mode, error) {
         (_, Some(cause)) => complete_smoke(app, fixture_mode, Err(cause)),
-        (FixtureMode::IncrementalSession, None) => {
+        (FixtureMode::IncrementalSession | FixtureMode::IncrementalBenchmark(_), None) => {
             let reader = incremental_owner(&incremental).and_then(|fixture| fixture.reader());
             tauri::async_runtime::spawn_blocking(move || {
                 let result = reader.and_then(|reader| reader.verify_smoke());
                 let measurements = measurements.filter(|text| text.len() <= 4096);
                 if let (true, Some(timings)) = (result.is_ok(), measurements) {
-                    println!("incremental session smoke timings: {timings}");
+                    match fixture_mode {
+                        FixtureMode::IncrementalBenchmark(size) => println!(
+                            "incremental session benchmark timings ({} points): {timings}",
+                            size.points()
+                        ),
+                        _ => println!("incremental session smoke timings: {timings}"),
+                    }
                 }
                 complete_smoke(app, fixture_mode, result);
             });
@@ -209,6 +228,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                 FixtureMode::Baseline => println!("desktop smoke passed: captured revision 2 and committed revision 4"),
                 FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
+                FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
             }
             app.exit(0);
         }
@@ -228,9 +248,17 @@ fn main() {
         [flag] if flag == "--project-session-smoke" => (FixtureMode::ProjectSession, true),
         [flag] if flag == "--incremental-session" => (FixtureMode::IncrementalSession, false),
         [flag] if flag == "--incremental-session-smoke" => (FixtureMode::IncrementalSession, true),
+        [flag, size] if flag == "--incremental-session-benchmark" && size == "61" => (
+            FixtureMode::IncrementalBenchmark(BenchmarkSize::Points61),
+            true,
+        ),
+        [flag, size] if flag == "--incremental-session-benchmark" && size == "601" => (
+            FixtureMode::IncrementalBenchmark(BenchmarkSize::Points601),
+            true,
+        ),
         _ => {
             eprintln!(
-                "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke]"
+                "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>]"
             );
             std::process::exit(2);
         }
@@ -239,6 +267,9 @@ fn main() {
         FixtureMode::Baseline => (Some(Fixture::start()), None),
         FixtureMode::ProjectSession => (Some(Fixture::start_project_session()), None),
         FixtureMode::IncrementalSession => (None, Some(IncrementalFixture::start())),
+        FixtureMode::IncrementalBenchmark(size) => {
+            (None, Some(IncrementalFixture::start_benchmark(size)))
+        }
     };
     let fixture =
         fixture.map(|result| Arc::new(result.expect("start generated save/reopen project")));
@@ -256,9 +287,17 @@ fn main() {
             let mut window = WebviewWindowBuilder::from_config(app, config)?;
             let mode_script = match mode {
                 FixtureMode::Baseline => None,
-                FixtureMode::ProjectSession => Some("globalThis.__WIDE_PROJECT_SESSION__ = true;"),
+                FixtureMode::ProjectSession => Some("globalThis.__WIDE_PROJECT_SESSION__ = true;".into()),
                 FixtureMode::IncrementalSession => {
-                    Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;")
+                    Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;".into())
+                }
+                FixtureMode::IncrementalBenchmark(size) => {
+                    app.add_capability(
+                        CapabilityBuilder::new("save-reopen-benchmark-stats")
+                            .webview(&config.label)
+                            .permission("allow-incremental-benchmark-stats"),
+                    )?;
+                    Some(format!("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_BENCHMARK__ = {};", size.points()))
                 }
             };
             if let Some(script) = mode_script {
@@ -298,6 +337,7 @@ fn main() {
             finish_smoke,
             incremental_catalog,
             incremental_body,
+            incremental_benchmark_stats,
             incremental_save,
             incremental_status,
             incremental_release,

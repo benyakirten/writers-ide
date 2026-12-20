@@ -3,6 +3,7 @@ import { invoke, type SaveOptions } from './protocol';
 declare global {
 	interface Window {
 		__WIDE_INCREMENTAL_SESSION__?: boolean;
+		__WIDE_INCREMENTAL_BENCHMARK__?: number;
 	}
 }
 
@@ -48,6 +49,17 @@ export type IncrementalReceipt = Readonly<{
 	placementWrites: number;
 }>;
 
+export type IncrementalBenchmarkStats = Readonly<{
+	points: number;
+	items: number;
+	bodies: number;
+	references: number;
+	bodyBytes: number;
+	databaseBytes: number;
+	walBytes: number;
+	pageBytes: number;
+}>;
+
 export type IncrementalPort = {
 	catalog: (point?: number) => Promise<IncrementalCatalog>;
 	body: (point: number, itemId: string) => Promise<IncrementalBody>;
@@ -62,7 +74,9 @@ export const incrementalNative = {
 		invoke<IncrementalReceipt>('incremental_save', { request, ...options }),
 	status: () => invoke<{ paused: boolean }>('incremental_status'),
 	release: () => invoke<void>('incremental_release'),
+	benchmarkStats: () => invoke<IncrementalBenchmarkStats>('incremental_benchmark_stats'),
 } satisfies IncrementalPort & {
 	status: () => Promise<{ paused: boolean }>;
 	release: () => Promise<void>;
+	benchmarkStats: () => Promise<IncrementalBenchmarkStats>;
 };

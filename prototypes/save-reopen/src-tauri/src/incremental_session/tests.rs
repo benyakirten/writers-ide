@@ -238,7 +238,7 @@ fn rollback_and_stale_or_invalid_requests_leave_history_unchanged() {
 
 #[test]
 fn timeout_and_close_cancel_a_staged_transaction() {
-    let fixture = IncrementalFixture::start_with_timeout(Duration::from_millis(25)).unwrap();
+    let fixture = IncrementalFixture::start_seeded(None, Duration::from_millis(25)).unwrap();
     let reader = fixture.reader().unwrap();
     let chapter = changed_chapter(&reader);
     let pending = fixture.submit(grouped(&chapter), true, false).unwrap();
@@ -264,6 +264,219 @@ fn timeout_and_close_cancel_a_staged_transaction() {
         .contains("closed"));
     assert_eq!(active(&reader), (2, 2, Some(1)));
     assert!(reader.catalog(Some(3)).is_err());
+}
+
+fn assert_benchmark_continuity(connection: &Connection, points: i64, trunk: i64) {
+    let mut statement = connection.prepare(
+        "SELECT p.id, p.parent, COUNT(*),
+                SUM(r.body_version IS NOT previous.body_version),
+                SUM(r.placement_version IS NOT previous.placement_version)
+         FROM points p JOIN point_items r ON r.point = p.id
+         LEFT JOIN point_items previous ON previous.point = p.parent AND previous.item_id = r.item_id
+         GROUP BY p.id ORDER BY p.id",
+    ).unwrap();
+    let mut rows = statement.query([]).unwrap();
+    let fork = 1 + trunk;
+    let branch = trunk * 3;
+    for point in 1..=points {
+        let row = rows.next().unwrap().unwrap();
+        assert_eq!(row.get::<_, i64>(0).unwrap(), point);
+        assert_eq!(row.get::<_, i64>(2).unwrap(), 77);
+        let parent = row.get::<_, Option<i64>>(1).unwrap();
+        if point == 1 {
+            assert_eq!(parent, None);
+            continue;
+        }
+        let branch_start = point > fork && (point - fork - 1) % branch == 0;
+        let expected_parent = if branch_start { fork } else { point - 1 };
+        assert_eq!(parent, Some(expected_parent));
+        let move_point = point > fork && (point - fork - 1) % branch == branch / 2;
+        assert_eq!(row.get::<_, i64>(3).unwrap(), i64::from(!move_point));
+        assert_eq!(row.get::<_, i64>(4).unwrap(), i64::from(move_point));
+    }
+    assert!(rows.next().unwrap().is_none());
+    let mut integrity = connection.prepare("PRAGMA foreign_key_check").unwrap();
+    assert!(integrity.query([]).unwrap().next().unwrap().is_none());
+}
+
+#[test]
+fn both_benchmark_sizes_have_manuscript_bodies_and_three_complete_paths() {
+    for (size, points, trunk) in [
+        (BenchmarkSize::Points61, 61, 6),
+        (BenchmarkSize::Points601, 601, 60),
+    ] {
+        let fixture = IncrementalFixture::start_benchmark(size).unwrap();
+        let reader = fixture.reader().unwrap();
+        assert_eq!(active(&reader), (points, points, Some(points - 1)));
+        assert!(reader.verify_smoke().is_err());
+        let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
+        assert_benchmark_continuity(&connection, points, trunk);
+
+        let root = reader.catalog(Some(1)).unwrap();
+        let current = reader.catalog(None).unwrap();
+        assert_eq!(root.items.len(), 77);
+        assert_eq!(current.items.len(), 77);
+        for (kind, count) in [("book", 3), ("chapter", 72), ("note", 2)] {
+            assert_eq!(
+                root.items.iter().filter(|item| item.kind == kind).count(),
+                count
+            );
+        }
+        for book in ["book-a", "book-b", "book-c"] {
+            let chapters = root
+                .items
+                .iter()
+                .filter(|item| item.kind == "chapter" && item.parent_id.as_deref() == Some(book));
+            assert_eq!(chapters.count(), 24);
+        }
+        for chapter in [CHAPTER_ID, CHAPTER_SIX_ID] {
+            assert_eq!(item(&current, chapter)["parentId"], "book-a");
+        }
+        assert_eq!(item(&current, CHAPTER_ID)["title"], "Chapter Five");
+        for chapter in root.items.iter().filter(|item| item.kind == "chapter") {
+            let initial = reader.body(1, &chapter.id).unwrap();
+            let head = reader.body(points, &chapter.id).unwrap();
+            for body in [&initial, &head] {
+                assert!(
+                    (8 * 1024..=13 * 1024).contains(&body.text.len()),
+                    "{}: {} bytes",
+                    chapter.id,
+                    body.text.len()
+                );
+                assert!(!body.text.is_ascii());
+                let blocks: Vec<Value> = serde_json::from_str(&body.text).unwrap();
+                assert!(blocks.iter().any(|block| block["type"] == "pageEnd"));
+            }
+            assert_eq!(initial.version, 1);
+            assert_eq!(item(&current, &chapter.id)["bodyVersion"], head.version);
+        }
+        let old = reader.body(1, CHAPTER_ID).unwrap();
+        let latest = reader.body(points, CHAPTER_ID).unwrap();
+        assert!(old.text.contains(store::OLDER_DRAFT));
+        assert!(!latest.text.contains(store::OLDER_DRAFT));
+        assert!(latest.text.contains("#research-1"));
+        assert_ne!(old.text, latest.text);
+        let stats = reader.benchmark_stats().unwrap();
+        let result = serde_json::to_value(&stats).unwrap();
+        assert_eq!(result.as_object().unwrap().len(), 8);
+        assert_eq!(result["points"], points);
+        assert_eq!(result["items"], 77);
+        assert_eq!(result["references"], points * 77);
+        assert_eq!(result["bodies"], 74 + points - 1 - 3);
+        assert!(stats.body_bytes > 72 * 8192);
+        let mut bodies = connection.prepare("SELECT text FROM bodies").unwrap();
+        let texts = bodies.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        let utf8_bytes: usize = texts.map(|text| text.unwrap().len()).sum();
+        assert_eq!(result["bodyBytes"], utf8_bytes);
+        let page_count: i64 = connection
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        let page_size: i64 = connection
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(result["pageBytes"], page_count * page_size);
+        let db = reader.root.path().join(store::DB_NAME);
+        assert_eq!(
+            result["databaseBytes"],
+            std::fs::metadata(&db).unwrap().len()
+        );
+        assert_eq!(
+            result["walBytes"],
+            std::fs::metadata(db.with_extension("sqlite-wal"))
+                .unwrap()
+                .len()
+        );
+
+        // A broken unrelated body cannot affect a selective read. A catalog does not need the
+        // bodies table at all, even for the largest history.
+        assert!(reader.body(points + 1, CHAPTER_ID).is_err());
+        assert!(reader.body(points, "book-a").is_err());
+        assert!(reader.body(points, "missing").is_err());
+        connection
+            .execute_batch(
+                "UPDATE bodies SET text = zeroblob(4194305) WHERE item_id = 'research-2';",
+            )
+            .unwrap();
+        assert!(reader.body(points, "research-2").is_err());
+        assert_eq!(reader.body(points, CHAPTER_ID).unwrap().text, latest.text);
+        assert_eq!(reader.body(1, CHAPTER_ID).unwrap().text, old.text);
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE bodies;")
+            .unwrap();
+        assert_eq!(reader.catalog(None).unwrap().items, current.items);
+        assert_eq!(reader.catalog(Some(1)).unwrap().items, root.items);
+    }
+}
+
+#[test]
+fn benchmark_group_append_preserves_all_references_and_older_history() {
+    let fixture = IncrementalFixture::start_benchmark(BenchmarkSize::Points601).unwrap();
+    let reader = fixture.reader().unwrap();
+    let seeded = reader.catalog(None).unwrap();
+    let old = reader.body(1, CHAPTER_ID).unwrap();
+    let chapter_six = reader.body(seeded.point, CHAPTER_SIX_ID).unwrap();
+    let before = row_counts(&reader);
+    let new_body =
+        json!([{"type":"paragraph", "content":[{"type":"text", "text":"A revised crossing."}]}])
+            .to_string();
+    let append = request(
+        seeded.revision,
+        seeded.point,
+        json!({
+            "kind":"append", "chapter":new_body, "note":"Another tide chart.", "moveTo":"book-b"
+        }),
+    );
+    let receipt = complete(&fixture, append).unwrap();
+    assert_eq!((receipt.point, receipt.parent), (602, Some(601)));
+    assert_eq!((receipt.body_writes, receipt.placement_writes), (2, 1));
+    assert_eq!(
+        row_counts(&reader),
+        (before.0 + 1, before.1 + 2, before.2 + 1, before.3 + 77)
+    );
+    let current = reader.catalog(None).unwrap();
+    assert_eq!(current.items.len(), 77);
+    assert_eq!(reader.body(602, CHAPTER_ID).unwrap().text, new_body);
+    assert_eq!(
+        reader.body(602, NOTE_ID).unwrap().text,
+        "Another tide chart."
+    );
+    assert_eq!(item(&current, CHAPTER_SIX_ID)["parentId"], "book-b");
+    let moved = reader.body(602, CHAPTER_SIX_ID).unwrap();
+    assert_eq!(
+        (moved.version, moved.text),
+        (chapter_six.version, chapter_six.text)
+    );
+    for other in current
+        .items
+        .iter()
+        .filter(|item| !matches!(item.id.as_str(), CHAPTER_ID | CHAPTER_SIX_ID | NOTE_ID))
+    {
+        assert_eq!(
+            seeded.items.iter().find(|item| item.id == other.id),
+            Some(other)
+        );
+    }
+    let select = request(
+        receipt.revision,
+        receipt.point,
+        json!({"kind":"select", "point":seeded.point}),
+    );
+    let undone = complete(&fixture, select).unwrap();
+    assert_eq!((undone.body_writes, undone.placement_writes), (0, 0));
+    assert_eq!(reader.catalog(None).unwrap().items, seeded.items);
+    assert_eq!(reader.catalog(Some(602)).unwrap().items, current.items);
+    assert_eq!(reader.body(1, CHAPTER_ID).unwrap().text, old.text);
+    reader.verify_smoke().unwrap();
+}
+
+#[test]
+fn benchmark_stats_are_refused_in_small_mode() {
+    let fixture = IncrementalFixture::start().unwrap();
+    let reader = fixture.reader().unwrap();
+    assert!(reader
+        .benchmark_stats()
+        .unwrap_err()
+        .contains("benchmark mode is not enabled"));
 }
 
 #[test]

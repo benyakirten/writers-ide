@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::project_session::{self, CHAPTER_ID, CHAPTER_SIX_ID, NOTE_ID};
 use crate::store::MAX_PAYLOAD_BYTES;
 
-use super::{message, ms, Action, SaveRequest};
+use super::{benchmark, message, ms, Action, BenchmarkSize, SaveRequest};
 
 pub(super) const DB_NAME: &str = "incremental.sqlite";
 const MAX_ITEMS: usize = 5;
@@ -54,10 +54,17 @@ pub(super) struct Changes {
     pub placement_writes: usize,
 }
 
-pub(super) struct Store(Connection);
+pub(super) struct Store {
+    connection: Connection,
+    item_count: usize,
+}
+
+pub(super) fn item_count(benchmark: Option<BenchmarkSize>) -> usize {
+    benchmark.map_or(MAX_ITEMS, |_| benchmark::ITEM_COUNT)
+}
 
 impl Store {
-    pub(super) fn seed(root: &Path) -> Result<Self, String> {
+    pub(super) fn seed(root: &Path, benchmark: Option<BenchmarkSize>) -> Result<Self, String> {
         let mut connection = Connection::open(root.join(DB_NAME)).map_err(message)?;
         connection
             .busy_timeout(Duration::from_secs(2))
@@ -67,10 +74,18 @@ impl Store {
             .map_err(message)?;
         let tx = connection.transaction().map_err(message)?;
         tx.execute_batch(SCHEMA).map_err(message)?;
-        seed_bodies(&tx)?;
-        tx.execute_batch(SEED_REFS).map_err(message)?;
+        if let Some(size) = benchmark {
+            benchmark::seed(&tx, size)?;
+        } else {
+            tx.execute_batch(SMALL_SEED_METADATA).map_err(message)?;
+            seed_bodies(&tx)?;
+            tx.execute_batch(SEED_REFS).map_err(message)?;
+        }
         tx.commit().map_err(message)?;
-        Ok(Self(connection))
+        Ok(Self {
+            connection,
+            item_count: item_count(benchmark),
+        })
     }
 
     pub(super) fn stage(
@@ -79,7 +94,7 @@ impl Store {
     ) -> Result<(Transaction<'_>, Changes), String> {
         validate_action(&request.action)?;
         let tx = self
-            .0
+            .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(message)?;
         let (revision, active) = head(&tx)?;
@@ -92,7 +107,15 @@ impl Store {
                 chapter,
                 note,
                 move_to,
-            } => stage_append(&tx, revision, active, chapter, note, move_to)?,
+            } => stage_append(
+                &tx,
+                self.item_count,
+                revision,
+                active,
+                chapter,
+                note,
+                move_to,
+            )?,
             Action::Select { point } => {
                 if parent(&tx, active)? != Some(point) {
                     return Err("select must target the active point's parent".into());
@@ -176,6 +199,7 @@ fn parent(connection: &Connection, point: i64) -> Result<Option<i64>, String> {
 
 fn stage_append(
     tx: &Transaction<'_>,
+    item_count: usize,
     revision: i64,
     active: i64,
     chapter: Option<String>,
@@ -199,7 +223,7 @@ fn stage_append(
         }
     }
     if let Some(destination) = &move_to {
-        insert_placement(tx, active, point, destination)?;
+        insert_placement(tx, CHAPTER_SIX_ID, active, point, destination)?;
     }
     let copied = tx.execute(
         "INSERT INTO point_items (point, item_id, placement_version, body_version)
@@ -209,7 +233,7 @@ fn stage_append(
          FROM point_items WHERE point = ?8",
         params![point, CHAPTER_SIX_ID, move_to.is_some(), CHAPTER_ID, chapter.is_some(), NOTE_ID, note.is_some(), active],
     ).map_err(message)?;
-    if copied != MAX_ITEMS {
+    if copied != item_count {
         return Err("unexpected incremental base item count".into());
     }
     Ok(Changes {
@@ -221,7 +245,12 @@ fn stage_append(
     })
 }
 
-fn insert_body(tx: &Transaction<'_>, id: &str, version: i64, text: &str) -> Result<usize, String> {
+pub(super) fn insert_body(
+    tx: &Transaction<'_>,
+    id: &str,
+    version: i64,
+    text: &str,
+) -> Result<usize, String> {
     tx.execute(
         "INSERT INTO bodies (item_id, version, text) VALUES (?1, ?2, ?3)",
         params![id, version, text],
@@ -229,8 +258,9 @@ fn insert_body(tx: &Transaction<'_>, id: &str, version: i64, text: &str) -> Resu
     .map_err(message)
 }
 
-fn insert_placement(
+pub(super) fn insert_placement(
     tx: &Transaction<'_>,
+    id: &str,
     active: i64,
     version: i64,
     destination: &str,
@@ -240,7 +270,7 @@ fn insert_placement(
             "SELECT p.parent_id FROM point_items r JOIN placements p
          ON p.item_id = r.item_id AND p.version = r.placement_version
          WHERE r.point = ?1 AND r.item_id = ?2",
-            params![active, CHAPTER_SIX_ID],
+            params![active, id],
             |row| row.get(0),
         )
         .map_err(message)?;
@@ -253,13 +283,13 @@ fn insert_placement(
          FROM point_items r JOIN placements p
          ON p.item_id = r.item_id AND p.version = r.placement_version
          WHERE r.point = ?4 AND p.parent_id = ?3",
-        params![CHAPTER_SIX_ID, version, destination, active],
+        params![id, version, destination, active],
     )
     .map_err(message)?;
     Ok(())
 }
 
-fn reader(root: &Path) -> Result<Connection, String> {
+pub(super) fn reader(root: &Path) -> Result<Connection, String> {
     let connection =
         Connection::open_with_flags(root.join(DB_NAME), OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(message)?;
@@ -269,7 +299,11 @@ fn reader(root: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
-pub(super) fn read_catalog(root: &Path, point: Option<i64>) -> Result<Catalog, String> {
+pub(super) fn read_catalog(
+    root: &Path,
+    point: Option<i64>,
+    item_count: usize,
+) -> Result<Catalog, String> {
     let started = Instant::now();
     let mut connection = reader(root)?;
     // Pin the head and selected refs to the same committed snapshot.
@@ -277,7 +311,7 @@ pub(super) fn read_catalog(root: &Path, point: Option<i64>) -> Result<Catalog, S
     let (revision, saved_point) = head(&tx)?;
     let point = point.unwrap_or(saved_point);
     let parent = parent(&tx, point)?;
-    let items = catalog_items(&tx, point)?;
+    let items = catalog_items(&tx, point, item_count)?;
     tx.commit().map_err(message)?;
     Ok(Catalog {
         revision,
@@ -289,7 +323,7 @@ pub(super) fn read_catalog(root: &Path, point: Option<i64>) -> Result<Catalog, S
     })
 }
 
-fn catalog_items(tx: &Transaction<'_>, point: i64) -> Result<Vec<Item>, String> {
+fn catalog_items(tx: &Transaction<'_>, point: i64, item_count: usize) -> Result<Vec<Item>, String> {
     let mut statement = tx
         .prepare(
             "SELECT i.id, i.title, p.parent_id, p.position, i.kind, r.body_version
@@ -300,7 +334,7 @@ fn catalog_items(tx: &Transaction<'_>, point: i64) -> Result<Vec<Item>, String> 
         )
         .map_err(message)?;
     let rows = statement
-        .query_map(params![point, MAX_ITEMS as i64 + 1], |row| {
+        .query_map(params![point, item_count as i64 + 1], |row| {
             Ok(Item {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -314,7 +348,7 @@ fn catalog_items(tx: &Transaction<'_>, point: i64) -> Result<Vec<Item>, String> 
     let items = rows
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(message)?;
-    if items.len() != MAX_ITEMS {
+    if items.len() != item_count {
         return Err("unexpected incremental catalog item count".into());
     }
     Ok(items)
@@ -322,11 +356,21 @@ fn catalog_items(tx: &Transaction<'_>, point: i64) -> Result<Vec<Item>, String> 
 
 pub(super) fn read_body(root: &Path, point: i64, item_id: &str) -> Result<Body, String> {
     let started = Instant::now();
-    if !matches!(item_id, CHAPTER_ID | CHAPTER_SIX_ID | NOTE_ID) {
-        return Err("item has no incremental fixture body".into());
-    }
     let connection = reader(root)?;
-    let (version, text) = connection
+    let (version, text) = body_at(&connection, point, item_id)?;
+    Ok(Body {
+        version,
+        text,
+        read_ms: ms(started.elapsed()),
+    })
+}
+
+pub(super) fn body_at(
+    connection: &Connection,
+    point: i64,
+    item_id: &str,
+) -> Result<(i64, String), String> {
+    connection
         .query_row(
             "SELECT b.version, b.text FROM point_items r JOIN bodies b
          ON b.item_id = r.item_id AND b.version = r.body_version
@@ -336,24 +380,25 @@ pub(super) fn read_body(root: &Path, point: i64, item_id: &str) -> Result<Body, 
         )
         .optional()
         .map_err(message)?
-        .ok_or("missing or oversized body at requested point")?;
-    Ok(Body {
-        version,
-        text,
-        read_ms: ms(started.elapsed()),
-    })
+        .ok_or_else(|| "missing or oversized body at requested point".into())
 }
 
-fn seed_bodies(tx: &Transaction<'_>) -> Result<(), String> {
+pub(super) const OLDER_DRAFT: &str = "An earlier draft ends here, after the explicit page break.";
+
+pub(super) fn linked_chapter_blocks() -> Result<Value, String> {
     let seed = project_session::seed();
     let chapter = &seed.payloads[0].bytes;
     let mut blocks: Value = serde_json::from_slice(chapter).map_err(message)?;
     blocks[0]["content"].as_array_mut().expect("seed paragraph has inline content").push(json!({
         "type":"text", "text":" Research note", "marks":[{"type":"link", "attrs":{"href":"#research-1"}}]
     }));
+    Ok(blocks)
+}
+
+fn seed_bodies(tx: &Transaction<'_>) -> Result<(), String> {
+    let mut blocks = linked_chapter_blocks()?;
     insert_body(tx, CHAPTER_ID, 2, &blocks.to_string())?;
-    blocks[2]["content"][0]["text"] =
-        json!("An earlier draft ends here, after the explicit page break.");
+    blocks[2]["content"][0]["text"] = json!(OLDER_DRAFT);
     insert_body(tx, CHAPTER_ID, 1, &blocks.to_string())?;
     blocks[0]["content"] = json!([{"type":"text", "text":"Chapter Six begins on the far shore.", "marks":[{"type":"bold"}]}]);
     blocks[2]["content"][0]["text"] = json!("The ferry returns after the explicit page break.");
@@ -389,6 +434,9 @@ CREATE TABLE point_items (
     FOREIGN KEY (item_id, placement_version) REFERENCES placements(item_id, version),
     FOREIGN KEY (item_id, body_version) REFERENCES bodies(item_id, version)
 ) WITHOUT ROWID;
+";
+
+const SMALL_SEED_METADATA: &str = "
 INSERT INTO points VALUES (1, NULL), (2, 1);
 INSERT INTO items VALUES
     ('book-a', 'Book One', 'book'), ('book-b', 'Book Two', 'book'),

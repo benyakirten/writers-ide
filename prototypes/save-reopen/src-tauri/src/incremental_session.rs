@@ -1,3 +1,4 @@
+mod benchmark;
 mod store;
 
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
+pub use benchmark::{BenchmarkSize, BenchmarkStats};
 use store::Store;
 pub use store::{Body, Catalog};
 
@@ -122,14 +124,19 @@ pub struct IncrementalFixture {
     gate: Arc<Gate>,
     root: Arc<TempDir>,
     readers: Arc<Semaphore>,
+    benchmark: Option<BenchmarkSize>,
 }
 
 impl IncrementalFixture {
     pub fn start() -> Result<Self, String> {
-        Self::start_with_timeout(PAUSE_TIMEOUT)
+        Self::start_seeded(None, PAUSE_TIMEOUT)
     }
 
-    fn start_with_timeout(timeout: Duration) -> Result<Self, String> {
+    pub fn start_benchmark(size: BenchmarkSize) -> Result<Self, String> {
+        Self::start_seeded(Some(size), PAUSE_TIMEOUT)
+    }
+
+    fn start_seeded(benchmark: Option<BenchmarkSize>, timeout: Duration) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix("wide-incremental-session-")
             .tempdir()
@@ -142,7 +149,7 @@ impl IncrementalFixture {
         let (ready, startup) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("incremental-session-sqlite".into())
-            .spawn(move || match Store::seed(worker_root.path()) {
+            .spawn(move || match Store::seed(worker_root.path(), benchmark) {
                 Ok(mut store) => {
                     if ready.send(Ok(())).is_ok() {
                         write_jobs(&mut store, receiver, &worker_gate, timeout);
@@ -159,6 +166,7 @@ impl IncrementalFixture {
             gate,
             root,
             readers: Arc::new(Semaphore::new(MAX_READERS)),
+            benchmark,
         };
         startup.recv().map_err(message)??;
         Ok(fixture)
@@ -170,6 +178,7 @@ impl IncrementalFixture {
             .map_err(|_| "incremental session read limit reached")?;
         Ok(Reader {
             root: Arc::clone(&self.root),
+            benchmark: self.benchmark,
             _permit: permit,
         })
     }
@@ -233,23 +242,55 @@ impl Drop for IncrementalFixture {
 
 pub struct Reader {
     root: Arc<TempDir>,
+    benchmark: Option<BenchmarkSize>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl Reader {
     pub fn catalog(&self, point: Option<i64>) -> Result<Catalog, String> {
-        store::read_catalog(self.root.path(), point)
+        store::read_catalog(self.root.path(), point, store::item_count(self.benchmark))
     }
 
     pub fn body(&self, point: i64, item_id: &str) -> Result<Body, String> {
+        if self.benchmark.is_none()
+            && !matches!(
+                item_id,
+                crate::project_session::CHAPTER_ID
+                    | crate::project_session::CHAPTER_SIX_ID
+                    | crate::project_session::NOTE_ID
+            )
+        {
+            return Err("item has no incremental fixture body".into());
+        }
         store::read_body(self.root.path(), point, item_id)
     }
 
+    pub fn benchmark_stats(&self) -> Result<BenchmarkStats, String> {
+        if self.benchmark.is_none() {
+            return Err("incremental session benchmark mode is not enabled".into());
+        }
+        benchmark::stats(self.root.path())
+    }
+
     pub fn verify_smoke(&self) -> Result<(), String> {
-        let previous = self.catalog(Some(2))?;
-        let committed = self.catalog(Some(3))?;
-        if previous.parent != Some(1) || committed.parent != Some(2) || committed.revision < 3 {
+        let seeded_point = self.benchmark.map_or(2, BenchmarkSize::points);
+        let previous = self.catalog(Some(seeded_point))?;
+        let committed = self.catalog(Some(seeded_point + 1))?;
+        if previous.parent != Some(seeded_point - 1)
+            || committed.parent != Some(seeded_point)
+            || committed.revision <= seeded_point
+        {
             return Err("incremental session is missing committed history".into());
+        }
+        if self.benchmark.is_some() {
+            let older = self.catalog(Some(1))?;
+            let body = self.body(older.point, crate::project_session::CHAPTER_ID)?;
+            if older.parent.is_some()
+                || body.version != 1
+                || !body.text.contains(store::OLDER_DRAFT)
+            {
+                return Err("incremental benchmark is missing its older Chapter Five".into());
+            }
         }
         Ok(())
     }

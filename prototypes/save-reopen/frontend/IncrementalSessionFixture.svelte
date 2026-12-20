@@ -5,8 +5,9 @@
 	import { EditorView } from 'prosemirror-view';
 	import { onMount } from 'svelte';
 	import { decodeMarkedContent } from '../../../e2e/fixtures/word-processing/layout-marker-model';
-	import { incrementalNative } from './incremental-protocol';
+	import { incrementalNative, type IncrementalPort } from './incremental-protocol';
 	import { IncrementalSession } from './incremental-session';
+	import { runIncrementalSessionBenchmark } from './incremental-session-benchmark';
 	import { runIncrementalSessionSmoke } from './incremental-session-smoke';
 	import 'prosemirror-view/style/prosemirror.css';
 	import './style.css';
@@ -243,21 +244,32 @@
 
 	onMount(() => {
 		let mounted = true;
+		async function openEditor(port: IncrementalPort) {
+			const opened = await IncrementalSession.open(port, refresh);
+			if (!mounted) {
+				return;
+			}
+			session = opened;
+			view = new EditorView(host, {
+				state: EditorState.create({ doc: opened.current.doc, plugins: [keymap(baseKeymap)] }),
+				attributes: { 'aria-label': 'Chapter Five', role: 'textbox', 'aria-multiline': 'true' },
+				editable: canEdit,
+				dispatchTransaction: dispatchEditorTransaction,
+			});
+			const mountedAt = performance.now();
+			refresh();
+			actionStatus = 'Chapter Five opened. Other bodies are read on request.';
+			return { session: opened, view, mountedAt };
+		}
+
 		async function start(): Promise<void> {
+			const benchmarkPoints = window.__WIDE_INCREMENTAL_BENCHMARK__;
+			if (benchmarkPoints !== undefined) {
+				await runIncrementalSessionBenchmark(benchmarkPoints, openEditor);
+				return;
+			}
 			try {
-				const opened = await IncrementalSession.open(incrementalNative, refresh);
-				if (!mounted) {
-					return;
-				}
-				session = opened;
-				view = new EditorView(host, {
-					state: EditorState.create({ doc: opened.current.doc, plugins: [keymap(baseKeymap)] }),
-					attributes: { 'aria-label': 'Chapter Five', role: 'textbox', 'aria-multiline': 'true' },
-					editable: canEdit,
-					dispatchTransaction: dispatchEditorTransaction,
-				});
-				refresh();
-				actionStatus = 'Chapter Five opened. Other bodies are read on request.';
+				await openEditor(incrementalNative);
 			} catch (cause) {
 				actionStatus = String(cause);
 			}

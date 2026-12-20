@@ -81,6 +81,17 @@ After the [same desktop build](#build-and-run), open the opt-in incremental mode
 
 **Startup and save measurements** separates capture, native work and the full invoke round trip. See the [session design](../../docs/persistence/project-session-design.md#incremental-desktop-mode) for how to interpret the timings. The mode uses generated data and manual Save. Launching a fresh process creates a new temporary project.
 
+## Measure the desktop session with a longer history
+
+After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-session-benchmark 61
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-session-benchmark 601
+```
+
+Each launch generates three books, 72 chapters and two notes. It opens the active chapter, previews its older version and checks edits during paused saves. It prints timings and logical storage counts, then exits. Do not interact with the window during the timed run. See the [benchmark design and limits](../../docs/persistence/project-session-design.md#manuscript-scale-desktop-benchmark).
+
 ## Compare history storage
 
 The [history storage comparison](../../docs/persistence/history-storage-comparison.md) runs in Node without building the desktop fixture. It uses the same generated manuscript and Undo tree for full project snapshots and per-item versions. It measures JSON size, preparation, reopen and switching between parsed points.
