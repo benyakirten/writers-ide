@@ -17,7 +17,7 @@ Run the [comparison](../../prototypes/save-reopen/history-storage/run.mjs) with 
 
 ```sh
 node prototypes/save-reopen/history-storage/run.mjs
-node --test prototypes/save-reopen/history-storage/*.test.mjs
+node --test prototypes/save-reopen/history-storage/representations.test.mjs prototypes/save-reopen/history-storage/workload.test.mjs
 ```
 
 The harness generates its inputs in memory and does not write a project to disk. At five checkpoints, it measures the bytes in an uncompressed UTF-8 JSON snapshot. It also reopens both representations and verifies that every point matches the input. This covers authored content, item IDs, order, links, parent points and the active point.
@@ -32,4 +32,21 @@ The final timing table reports the median of five samples after a warm-up. The o
 
 Sharing unchanged item versions reduced the serialized history from about 47.65 MiB to 1.38 MiB for this workload. It also reduced preparation and reopen time. Switching took more time to resolve the list of references, but both switch measurements were below a microsecond in this test. This does not predict branch-switch latency in the app. See the [validation record](change-log.md) for the local timings.
 
-This is one uncompressed workload. It does not measure physical disk usage, SQLite transactions, compression, transfer to the native process, peak memory or editor rendering. Both encoders rebuild their output for each save. Editing many versions of one very large chapter could still dominate storage even with per-item snapshots. The result supports testing an incremental store next: write new item versions as a unit with the history update, and reopen one point without loading all chapters or all branches. That would test the costs omitted here before choosing whether to investigate change replay.
+This is one uncompressed workload. It does not measure physical disk usage, SQLite transactions, compression, transfer to the native process, peak memory or editor rendering. Both encoders rebuild their output for each save. Editing many versions of one very large chapter could still dominate storage even with per-item snapshots. The [SQLite selective-reopen trial](#sqlite-selective-reopen) tests loading one version without parsing all history. Incremental writes still need a trial that commits only new versions along with the history update.
+
+## SQLite selective reopen
+
+This separate trial answers whether an older chapter can stay out of a fresh reader's memory until requested. It uses the same generated manuscript and per-item version idea as the JSON comparison. It does not change the desktop fixture.
+
+The [SQLite store](../../prototypes/save-reopen/history-storage/selective-store.mjs) seeds a temporary database in one transaction and closes its writer. Each history point maps item IDs to stored versions. One table holds version metadata, such as the item's title, parent and references. A separate table holds chapter and note bodies. Keeping bodies separate lets readers load the outline without reading authored content. A chapter request uses both the point ID and the item ID. SQLite looks up one version by indexed keys and returns that body. If the body is missing, the request fails instead of returning the current chapter.
+
+The [runner](../../prototypes/save-reopen/history-storage/run-selective.mjs) starts five independent reader processes. Each reader opens the active catalog, fetches one active chapter, opens the alternate catalog, then fetches the older version of the same chapter. The reader receives the database path and selected IDs. It does not generate the manuscript or inherit the writer's in-memory history. The runner checks both catalogs and both chapter bodies against the original generated data. It also checks that each catalog step returns zero body bytes and each chapter request returns one body. An SQLite authorizer, which controls what a SQL statement can access, denies body-table reads during catalog queries. The tests verify that access rule and the indexed lookup. They also show that a missing note or invalid body on another branch does not prevent reading the selected chapter.
+
+Run this trial from the repository root with Node.js 26. This experiment uses its built-in SQLite module and authorizer:
+
+```sh
+node prototypes/save-reopen/history-storage/run-selective.mjs
+node --test prototypes/save-reopen/history-storage/*.test.mjs
+```
+
+In the [local run](change-log.md), the older version returned 11,389 bytes on demand from a database with 134 chapter and note bodies. Those are bytes returned to Node, not physical disk reads. The timing includes the SQLite query and body decoding. It excludes process launch, editor rendering and the native bridge. The operating system cache was not cleared. This establishes that the old chapter was not loaded into the reader by startup and that the exact old version can be fetched independently. It does not establish cold-disk latency, memory use at manuscript scale, or the cost of retaining more history. The trial seeds an immutable database. Incremental saves, concurrent reader and writer behavior, and integration with the editor remain separate work.

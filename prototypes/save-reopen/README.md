@@ -72,6 +72,12 @@ The [history storage comparison](../../docs/persistence/history-storage-comparis
 
 ```sh
 node prototypes/save-reopen/history-storage/run.mjs
+```
+
+The [SQLite selective-reopen trial](../../docs/persistence/history-storage-comparison.md#sqlite-selective-reopen) uses the same sample. A fresh reader opens the saved catalog without chapter bodies, then reads one chapter and its older version. Use Node.js 26 for this trial and the full history-storage test set:
+
+```sh
+node prototypes/save-reopen/history-storage/run-selective.mjs
 node --test prototypes/save-reopen/history-storage/*.test.mjs
 ```
 
