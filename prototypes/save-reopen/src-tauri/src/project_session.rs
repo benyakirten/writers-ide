@@ -54,6 +54,7 @@ pub(crate) fn seed() -> SaveRequest {
             id: CHAPTER_ID.into(),
             bytes: chapter.to_string().into_bytes(),
         }],
+        history: None,
     }
 }
 
@@ -185,6 +186,9 @@ pub(crate) fn validate_payloads(payloads: &[Payload], has_note: bool) -> Result<
 
 pub fn verify_smoke(root: &std::path::Path) -> Result<(), String> {
     let snapshot = crate::store::read_project_snapshot(root)?;
+    if snapshot.history.is_none() {
+        return Err("final SQLite snapshot is missing project history".into());
+    }
     let (chapter, note) = inspect_payloads(&snapshot.payloads, true)?;
     if !chapter.has_z || !chapter.has_note_link || !chapter.has_page_end || !chapter.has_bold {
         return Err(

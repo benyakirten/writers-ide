@@ -208,6 +208,8 @@ fn validate_save(request: &SaveRequest, project_session: bool) -> Result<(), Str
     if project_session {
         let has_note = project_session::validate_catalog(&request.catalog)?;
         project_session::validate_payloads(&request.payloads, has_note)?;
+    } else if request.history.is_some() {
+        return Err("history requires project session mode".into());
     }
     Ok(())
 }
@@ -313,6 +315,7 @@ fn sample() -> SaveRequest {
             payload("map", map.as_slice()),
             payload("unknown", [0, 255, b'T', b'L', 128]),
         ],
+        history: None,
     }
 }
 
@@ -328,6 +331,7 @@ mod tests {
             expected_revision: catalog.revision,
             catalog: next,
             payloads: vec![],
+            history: None,
         }
     }
 
@@ -366,15 +370,32 @@ mod tests {
     }
 
     #[test]
-    fn project_session_checks_mode_and_reopens_rollback_commit_and_deletion() {
-        assert!(Fixture::start().unwrap().project_session_root().is_err());
+    fn regular_fixture_rejects_history() {
+        let fixture = Fixture::start().unwrap();
+        assert!(fixture.project_session_root().is_err());
+        let root = fixture.project();
+        let initial = read_catalog(root.path()).unwrap();
+        let mut request = snapshot(&initial, 2);
+        request.history = Some("opaque history".into());
+        let receipt = fixture.submit(request, false, false).unwrap();
+        assert_eq!(
+            receipt.blocking_recv().unwrap().unwrap_err(),
+            "history requires project session mode"
+        );
+        assert_eq!(read_catalog(root.path()).unwrap(), initial);
+    }
+
+    #[test]
+    fn project_session_reopens_rollback_commit_and_deletion() {
         let fixture = Fixture::start_project_session().unwrap();
         let root = fixture.project_session_root().unwrap();
         let initial = read_project_snapshot(root.path()).unwrap();
         assert_eq!(initial.catalog, project_session::seed().catalog);
         assert_eq!(initial.payloads, project_session::seed().payloads);
+        assert_eq!(initial.history, None);
 
-        let next = project_session::with_note();
+        let mut next = project_session::with_note();
+        next.history = Some("opaque history".into());
         let mut invalid = next.clone();
         invalid.catalog.references.clear();
         let rejected = fixture.submit(invalid, false, false).unwrap();
@@ -405,11 +426,21 @@ mod tests {
         let committed = read_project_snapshot(root.path()).unwrap();
         assert_eq!(committed.catalog, next.catalog);
         assert_eq!(committed.payloads, next.payloads);
+        assert_eq!(committed.history, next.history);
         project_session::verify_smoke(root.path()).unwrap();
 
         let mut deletion = project_session::seed();
         deletion.expected_revision = committed.catalog.revision;
         deletion.catalog.revision = committed.catalog.revision + 1;
+        let pending = fixture.submit(deletion.clone(), false, false).unwrap();
+        assert!(pending
+            .blocking_recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("omitted existing history"));
+        assert_eq!(read_project_snapshot(root.path()).unwrap(), committed);
+
+        deletion.history = Some("opaque history with note removal".into());
         let pending = fixture.submit(deletion.clone(), false, false).unwrap();
         assert_eq!(
             pending.blocking_recv().unwrap().unwrap().revision,
@@ -418,6 +449,7 @@ mod tests {
         let reopened = read_project_snapshot(root.path()).unwrap();
         assert_eq!(reopened.catalog, deletion.catalog);
         assert_eq!(reopened.payloads, deletion.payloads);
+        assert_eq!(reopened.history, deletion.history);
         assert!(read_payload(root.path(), project_session::NOTE_ID).is_err());
         assert!(project_session::verify_smoke(root.path()).is_err());
     }

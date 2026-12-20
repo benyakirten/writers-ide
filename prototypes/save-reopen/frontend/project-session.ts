@@ -7,8 +7,8 @@ import {
 import {
 	decodeMarkedContent,
 	encodeMarkedContent,
-	markerSchema,
 } from '../../../e2e/fixtures/word-processing/layout-marker-model';
+import { checkNoteLink, NOTE_ID, ProjectSessionHistory } from './project-session-history';
 import {
 	MAX_PAYLOAD_BYTES,
 	type Catalog,
@@ -17,14 +17,14 @@ import {
 	type Receipt,
 	type SaveOptions,
 	type SaveRequest,
+	type StoredSnapshot,
 } from './protocol';
 
 export type ProjectSessionPort = {
-	read: () => Promise<{ catalog: Catalog; payloads: readonly Payload[] }>;
+	read: () => Promise<StoredSnapshot>;
 	save: (request: SaveRequest, options: SaveOptions) => Promise<Receipt>;
 };
 
-type StoredSnapshot = Readonly<{ catalog: Catalog; payloads: readonly Payload[] }>;
 type CurrentProject = Readonly<{
 	revision: number;
 	doc: Node;
@@ -41,7 +41,7 @@ const chapterItem: Item = Object.freeze({
 	formatVersion: 1,
 });
 const noteItem: Item = Object.freeze({
-	id: 'research-1',
+	id: NOTE_ID,
 	parentId: null,
 	position: 1,
 	title: 'Research note',
@@ -97,25 +97,10 @@ function readNote(payload: Payload): ProjectNote {
 	) {
 		throw new Error('Invalid research note payload');
 	}
-	return { id: value.id, text: value.text };
+	return Object.freeze({ id: value.id, text: value.text });
 }
 
-function checkNoteLink(doc: Node, hasNote: boolean): void {
-	let linked = false;
-	function visit(node: Node): boolean {
-		if (!linked) {
-			const link = markerSchema.marks.link.isInSet(node.marks);
-			linked = link?.attrs.href === `#${noteItem.id}`;
-		}
-		return !linked;
-	}
-	doc.descendants(visit);
-	if (linked !== hasNote) {
-		throw new Error('The authored chapter link does not match the research note reference');
-	}
-}
-
-function readSnapshot({ catalog, payloads }: StoredSnapshot) {
+function readSnapshot({ catalog, payloads, history }: StoredSnapshot) {
 	if (
 		!Number.isSafeInteger(catalog?.revision) ||
 		catalog.revision < 0 ||
@@ -152,8 +137,10 @@ function readSnapshot({ catalog, payloads }: StoredSnapshot) {
 	const stored: StoredSnapshot = Object.freeze({
 		catalog: makeCatalog(catalog.revision, hasNote),
 		payloads: Object.freeze(notePayload ? [chapterPayload, notePayload] : [chapterPayload]),
+		history,
 	});
-	return { stored, doc, notes };
+	const tree = ProjectSessionHistory.open(doc, Object.freeze(notes), history);
+	return { stored, tree };
 }
 
 function encodePayload(id: string, text: string): Payload {
@@ -169,6 +156,7 @@ function sameSnapshot(left: StoredSnapshot, right: StoredSnapshot): boolean {
 	// Validation fixes all catalog fields other than the revision and whether the note exists.
 	return (
 		left.catalog.revision === right.catalog.revision &&
+		left.history === right.history &&
 		left.payloads.length === right.payloads.length &&
 		left.payloads.every(({ id, bytes }, index) => {
 			const other = right.payloads[index];
@@ -193,7 +181,7 @@ export class ProjectSession {
 	private constructor(
 		private readonly port: ProjectSessionPort,
 		private readonly onChange: () => void,
-		private readonly history: AuthoredProjectHistory,
+		private readonly history: ProjectSessionHistory,
 		stored: StoredSnapshot,
 	) {
 		this.#stored = stored;
@@ -202,9 +190,8 @@ export class ProjectSession {
 	}
 
 	static async open(port: ProjectSessionPort, onChange: () => void): Promise<ProjectSession> {
-		const { stored, doc, notes } = readSnapshot(await port.read());
-		const history = new AuthoredProjectHistory(doc, notes);
-		return new ProjectSession(port, onChange, history, stored);
+		const { stored, tree } = readSnapshot(await port.read());
+		return new ProjectSession(port, onChange, tree, stored);
 	}
 
 	get current(): CurrentProject {
@@ -217,6 +204,14 @@ export class ProjectSession {
 
 	get redoDepth(): number {
 		return this.history.redoDepth;
+	}
+
+	get historyPoint(): number {
+		return this.history.active;
+	}
+
+	get historyCount(): number {
+		return this.history.count;
 	}
 
 	get storedRevision(): number {
@@ -245,34 +240,30 @@ export class ProjectSession {
 		text: string,
 		note: ProjectNote,
 	): void {
-		this.#checkNextRevision();
 		if (note.id !== noteItem.id || typeof note.text !== 'string') {
 			throw new Error('Expected the fixture research note');
 		}
-		this.history.replaceAndAddNote(layout, selection, text, note);
-		this.#advance();
+		this.#replace(layout, selection, text, note);
 	}
 
 	replaceText(layout: Node, selection: AuthoredSelection, text: string): void {
-		const { doc, notes } = this.current;
-		// Validate the bounded edit before touching the live Undo and Redo stacks.
-		const trial = new AuthoredProjectHistory(doc);
-		trial.replaceText(layout, selection, text);
-		const edited = trial.current.doc;
-		if (edited.eq(doc)) {
-			return;
-		}
-		checkNoteLink(edited, notes.length > 0);
-		this.#checkNextRevision();
-		this.history.replaceText(layout, selection, text);
-		this.#advance();
+		this.#replace(layout, selection, text);
 	}
 
 	editNote(text: string): void {
-		this.#checkNextRevision();
-		if (this.history.editNote(noteItem.id, text)) {
-			this.#advance();
+		const { doc, notes, selection } = this.current;
+		const note = notes[0];
+		if (!note || typeof text !== 'string') {
+			throw new RangeError('Expected an existing project note and text');
 		}
+		if (note.text === text) {
+			return;
+		}
+		this.#checkNextRevision();
+		const updated = Object.freeze({ id: note.id, text });
+		const state = Object.freeze({ doc, selection, notes: Object.freeze([updated]) });
+		this.history.append(state, selection);
+		this.#advance();
 	}
 
 	undo(): boolean {
@@ -293,6 +284,13 @@ export class ProjectSession {
 		this.history.redo();
 		this.#advance();
 		return true;
+	}
+
+	selectHistoryPoint(id: number): void {
+		this.#checkNextRevision();
+		if (this.history.select(id)) {
+			this.#advance();
+		}
 	}
 
 	async save(options: SaveOptions): Promise<void> {
@@ -342,6 +340,25 @@ export class ProjectSession {
 		return { revision, doc, notes, undoDepth: reopened.undoDepth };
 	}
 
+	#replace(layout: Node, selection: AuthoredSelection, text: string, note?: ProjectNote): void {
+		const { doc, notes } = this.current;
+		const trial = new AuthoredProjectHistory(doc, notes);
+		if (note) {
+			trial.replaceAndAddNote(layout, selection, text, note);
+		} else {
+			trial.replaceText(layout, selection, text);
+		}
+		const next = trial.current;
+		if (!note && next.doc.eq(doc)) {
+			return;
+		}
+		checkNoteLink(next.doc, next.notes.length > 0);
+		this.#checkNextRevision();
+		trial.undo();
+		this.history.append(next, trial.current.selection);
+		this.#advance();
+	}
+
 	#checkNextRevision(): void {
 		if (this.current.revision >= Number.MAX_SAFE_INTEGER) {
 			throw new Error('Project revision exceeds the fixture limit');
@@ -363,8 +380,10 @@ export class ProjectSession {
 		if (note) {
 			payloads.push(encodePayload(note.id, JSON.stringify(note)));
 		}
+		const history = this.history.capture();
 		const attempt: SaveRequest = Object.freeze({
 			expectedRevision,
+			history,
 			catalog,
 			payloads: Object.freeze(payloads),
 		});

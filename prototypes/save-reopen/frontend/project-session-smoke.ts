@@ -12,6 +12,7 @@ type Live = {
 	authored: string;
 	displayed: string;
 	notes: { text: string }[];
+	point: number;
 	undo: number;
 	redo: number;
 	busy: boolean;
@@ -19,6 +20,9 @@ type Live = {
 	selection: { anchor: number; head: number };
 	pages: number;
 };
+
+type RestartStage = { branchA: Live; branchB: Live; parent: Live };
+const restartStageKey = 'project-session-smoke-restart';
 
 function requireCondition(ok: boolean, message: string): void {
 	if (!ok) {
@@ -71,23 +75,22 @@ function checkReopened(opened: Opened, expected: Live): void {
 	requireCondition(opened.revision === expected.revision, 'Reopened the wrong revision.');
 	requireCondition(opened.doc === expected.authored, 'Reopened different authored text.');
 	requireCondition(opened.notes[0]?.text === expected.notes[0]?.text, 'Reopened a different note.');
-	requireCondition(opened.undoDepth === 0, 'Reopen inherited the live Undo path.');
+	requireCondition(opened.undoDepth === expected.undo, 'Reopened the wrong Undo depth.');
 }
 
-function typeFixtureKey(): void {
+function typeFixtureKey(key: string): void {
 	element('project-keyboard').click();
 	const editor = document.querySelector<HTMLElement>('.ProseMirror');
 	if (!editor) {
 		throw new Error('Chapter projection did not open.');
 	}
 	// A controlled keypress in the real WebView. The browser suite uses actual keyboard input.
-	const event = new KeyboardEvent('keypress', { key: 'Z', bubbles: true, cancelable: true });
-	Object.defineProperty(event, 'charCode', { value: 90 });
+	const event = new KeyboardEvent('keypress', { key, bubbles: true, cancelable: true });
+	Object.defineProperty(event, 'charCode', { value: key.charCodeAt(0) });
 	editor.dispatchEvent(event);
 }
 
-async function smoke(): Promise<void> {
-	await waitFor(() => live() !== null, 'Project did not open.');
+async function delayedSaveTrial(): Promise<Live> {
 	const initial = snapshot();
 	requireCondition(initial.pages > 1 && initial.notes.length === 0, 'Unexpected seed project.');
 	element('project-combine').click();
@@ -133,7 +136,7 @@ async function smoke(): Promise<void> {
 	element('project-pause').dispatchEvent(new Event('change'));
 	element('project-save').click();
 	await waitFor(async () => (await native.status()).paused, 'Native writer did not pause.');
-	typeFixtureKey();
+	typeFixtureKey('Z');
 	await waitFor(
 		() => snapshot().revision === captured.revision + 1,
 		'Keyboard input was not accepted.',
@@ -179,12 +182,99 @@ async function smoke(): Promise<void> {
 		'Latest revision did not commit.',
 	);
 	checkReopened(await reopened(), newer);
+	return newer;
+}
+
+async function commitForkAndRestart(branchA: Live): Promise<void> {
+	element('project-undo').click();
+	await waitFor(
+		() => snapshot().revision === branchA.revision + 1,
+		'Undo did not return to the fork parent.',
+	);
+	const parent = snapshot();
+	requireCondition(parent.point === branchA.point - 1, 'Fork parent was not the prior point.');
+	typeFixtureKey('Q');
+	await waitFor(
+		() => snapshot().revision === parent.revision + 1,
+		'Alternate keyboard input was not accepted.',
+	);
+	const branchB = snapshot();
+	requireCondition(
+		branchB.point === branchA.point + 1 && branchB.authored.includes('Q'),
+		'Keyboard edit did not create the alternate point.',
+	);
+
+	const restart = element<HTMLButtonElement>('project-restart');
+	element('project-save').click();
+	await waitFor(
+		() => !restart.disabled && snapshot().stored === branchB.revision,
+		'Alternate point did not commit or the project was not clean for restart.',
+	);
+	const stage: RestartStage = { branchA, branchB, parent };
+	sessionStorage.setItem(restartStageKey, JSON.stringify(stage));
+	restart.click();
+}
+
+function checkPoint(actual: Live, expected: Live, label: string): void {
+	requireCondition(actual.point === expected.point, `${label}: wrong history point.`);
+	requireCondition(actual.undo === expected.undo, `${label}: wrong Undo depth.`);
+	requireCondition(actual.authored === expected.authored, `${label}: different authored chapter.`);
+	requireCondition(
+		actual.displayed === expected.authored,
+		`${label}: different displayed chapter.`,
+	);
+	const actualNotes = JSON.stringify(actual.notes);
+	const expectedNotes = JSON.stringify(expected.notes);
+	requireCondition(actualNotes === expectedNotes, `${label}: different project notes.`);
+}
+
+async function verifyRestart({ branchA, branchB, parent }: RestartStage): Promise<void> {
+	const opened = snapshot();
+	requireCondition(
+		opened.revision === branchB.revision && opened.stored === branchB.revision,
+		'Restart did not open the committed revision.',
+	);
+	checkPoint(opened, branchB, 'Fresh open');
+
+	element('project-undo').click();
+	await waitFor(
+		() => snapshot().revision === opened.revision + 1,
+		'Undo did not advance the revision after restart.',
+	);
+	const undone = snapshot();
+	checkPoint(undone, parent, 'Undo after restart');
+
+	const alternate = element<HTMLButtonElement>(`project-history-${branchA.point}`);
+	await waitFor(() => !alternate.disabled, 'Alternate point could not be selected.');
+	alternate.click();
+	await waitFor(
+		() => snapshot().revision === undone.revision + 1,
+		'Switching to the alternate point did not advance the revision.',
+	);
+	const restored = snapshot();
+	checkPoint(restored, branchA, 'Switched alternate');
+
+	element('project-save').click();
+	await waitFor(
+		() => !snapshot().busy && snapshot().stored === restored.revision,
+		'Restored alternate did not commit.',
+	);
+	checkReopened(await reopened(), restored);
 }
 
 export async function runProjectSessionSmoke(): Promise<void> {
 	let error: string | null = null;
 	try {
-		await smoke();
+		await waitFor(() => live() !== null, 'Project did not open.');
+		const stage = sessionStorage.getItem(restartStageKey);
+		if (!stage) {
+			const branchA = await delayedSaveTrial();
+			await commitForkAndRestart(branchA);
+			// Only the new document should report success. The native watchdog bounds reload failures.
+			return;
+		}
+		sessionStorage.removeItem(restartStageKey);
+		await verifyRestart(JSON.parse(stage) as RestartStage);
 	} catch (cause) {
 		error = String(cause);
 	}

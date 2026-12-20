@@ -111,7 +111,7 @@ function fakeStore(initial = snapshot()) {
 	const save = vi.fn<ProjectSessionPort['save']>();
 	function commit(request: SaveRequest): Receipt {
 		expect(request.expectedRevision).toBe(disk.catalog.revision);
-		disk = { catalog: request.catalog, payloads: request.payloads };
+		disk = { catalog: request.catalog, payloads: request.payloads, history: request.history };
 		return { revision: disk.catalog.revision, writeMs: 1 };
 	}
 	save.mockImplementation(async (request) => commit(request));
@@ -130,7 +130,7 @@ function expectChapter(request: SaveRequest, expected: Node): void {
 }
 
 describe('save/reopen project session', () => {
-	it('captures the old chapter and note during a write and reopens a fresh history', async () => {
+	it('captures the chapter, note and Undo tree before later edits', async () => {
 		const store = fakeStore();
 		const capture = gate();
 		store.save.mockImplementationOnce(async (request) => {
@@ -173,7 +173,9 @@ describe('save/reopen project session', () => {
 		expectChapter(request, old.doc);
 		expect(request.payloads[1]).toEqual(payload(note.id, JSON.stringify(note)));
 		const reopened = await session.verifyReopen();
-		expect(reopened).toMatchObject({ revision: old.revision, notes: [note], undoDepth: 0 });
+		expect(reopened).toMatchObject({ revision: old.revision, notes: [note], undoDepth: 1 });
+		const capturedSession = await ProjectSession.open(store, () => {});
+		expect(capturedSession.historyCount).toBe(2);
 		expect(reopened.doc.eq(old.doc)).toBe(true);
 		expect(reopened.doc).not.toBe(old.doc);
 		expect(reopened.doc.child(0).lastChild?.type).toBe(pageEnd);
@@ -181,6 +183,7 @@ describe('save/reopen project session', () => {
 		const savedLatest = await session.verifyReopen();
 		expect(savedLatest.doc.eq(latest.doc)).toBe(true);
 		expect(savedLatest.notes).toEqual(latest.notes);
+		expect(savedLatest.undoDepth).toBe(3);
 	});
 
 	it('advances revisions for Undo and Redo and saves deletion of the note payload and reference', async () => {
@@ -212,6 +215,98 @@ describe('save/reopen project session', () => {
 		});
 		expect(session.redo()).toBe(true);
 		expect(session.current).toEqual({ ...edited, revision: revision + 3 });
+	});
+
+	it('restores a fork, requires explicit choice at the fork, and undoes the restored alternate', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		const root = session.current;
+		addNote(session);
+		const alternate = session.current;
+		session.undo();
+		const alternateUndoSelection = session.current.selection;
+		editChapter(session);
+		const active = session.current;
+		await session.save(normal);
+
+		const reopened = await ProjectSession.open(store, () => {});
+		expect(reopened.historyCount).toBe(3);
+		expect(reopened.historyPoint).toBe(2);
+		expect(reopened.current.doc.eq(active.doc)).toBe(true);
+		expect(reopened.current.notes).toEqual([]);
+		expect(reopened.undo()).toBe(true);
+		expect(reopened.current.doc.eq(root.doc)).toBe(true);
+		expect(reopened.redo()).toBe(false);
+		reopened.selectHistoryPoint(1);
+		expect(reopened.current.doc.eq(alternate.doc)).toBe(true);
+		expect(reopened.current.notes).toEqual([note]);
+		expect(reopened.undo()).toBe(true);
+		expect(reopened.current.notes).toEqual([]);
+		expect(reopened.current.selection).toEqual(alternateUndoSelection);
+	});
+
+	it('refuses malformed history including a broken alternate even when the active bytes match', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		session.undo();
+		editChapter(session);
+		await session.save(normal);
+		const disk = await store.read();
+		const tree = JSON.parse(disk.history!);
+		const [root, alternate, active] = tree.nodes;
+		const invalid = [
+			JSON.stringify({ ...tree, version: 2 }),
+			JSON.stringify({ ...tree, active: 99 }),
+			JSON.stringify({ ...tree, active: 1 }),
+			JSON.stringify({ ...tree, nodes: [root, { ...alternate, parent: 1 }, active] }),
+			JSON.stringify({ ...tree, nodes: [root, { ...alternate, note: null }, active] }),
+			JSON.stringify({
+				...tree,
+				nodes: [root, { ...alternate, selection: { anchor: 0, head: 0 } }, active],
+			}),
+			JSON.stringify({ ...tree, nodes: [root, { ...alternate, undoSelection: null }, active] }),
+			' '.repeat(256 * 1024 + 1),
+		];
+		for (const history of invalid) {
+			store.setDisk({ ...disk, history });
+			await expect(ProjectSession.open(store, () => {})).rejects.toThrow();
+		}
+	});
+
+	it('refuses to overwrite a different tree after a lost receipt even when current payloads match', async () => {
+		const store = fakeStore();
+		store.save.mockRejectedValueOnce(new Error('lost acknowledgment'));
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		session.undo();
+		editChapter(session);
+		await session.save(normal);
+		const [attempt] = store.save.mock.calls[0];
+		const tree = JSON.parse(attempt.history!);
+		tree.nodes[1].note = 'A different alternate';
+		store.commit({ ...attempt, history: JSON.stringify(tree) });
+		await session.save(normal);
+		expect(store.save).toHaveBeenCalledTimes(1);
+		expect(session.needsRetry).toBe(true);
+		expect(session.message).toContain('does not match');
+	});
+
+	it('refuses a new point at the limit without dropping a retained point', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		for (let index = 2; index < 16; index++) {
+			session.editNote(`Note at point ${index}`);
+		}
+		const full = session.current;
+		expect(() => session.editNote('One too many')).toThrow(/point limit/);
+		expect(session.current).toBe(full);
+		await session.save(normal);
+		const reopened = await ProjectSession.open(store, () => {});
+		expect(reopened.historyCount).toBe(16);
+		reopened.selectHistoryPoint(1);
+		expect(reopened.current.notes).toEqual([note]);
 	});
 
 	it('coalesces requests and uses normal options to save the latest accepted revision', async () => {

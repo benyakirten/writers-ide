@@ -6,10 +6,11 @@ type Live = {
 	stored: number;
 	authored: string;
 	displayed: string;
-	notes: { text: string }[];
+	notes: { id: string; text: string }[];
 	busy: boolean;
 	pending: boolean;
 	needsRetry: boolean;
+	point: number;
 	undo: number;
 	redo: number;
 	selection: { anchor: number; head: number };
@@ -37,7 +38,7 @@ async function startProject(page: Page): Promise<Live> {
 				content: [{ type: 'text', text: 'After the explicit page break.' }],
 			},
 		]);
-		let stored: { catalog: Catalog; payloads: readonly Payload[] } = {
+		const initial: { catalog: Catalog; payloads: readonly Payload[]; history?: string } = {
 			catalog: {
 				revision: 11,
 				items: [
@@ -54,6 +55,9 @@ async function startProject(page: Page): Promise<Live> {
 			},
 			payloads: [{ id: 'chapter', bytes: Array.from(new TextEncoder().encode(chapter)) }],
 		};
+		const storageKey = 'project-session-test-disk';
+		const saved = sessionStorage.getItem(storageKey);
+		let stored: typeof initial = saved ? JSON.parse(saved) : initial;
 		let release: (() => void) | undefined;
 		window.__TAURI__ = {
 			core: {
@@ -74,7 +78,13 @@ async function startProject(page: Page): Promise<Live> {
 							if (args?.fail) {
 								throw new Error('Injected write failure');
 							}
-							stored = { catalog: request.catalog, payloads: request.payloads };
+							const next = {
+								catalog: request.catalog,
+								payloads: request.payloads,
+								history: request.history,
+							};
+							sessionStorage.setItem(storageKey, JSON.stringify(next));
+							stored = next;
 							return { revision: stored.catalog.revision, writeMs: 0 } as T;
 						}
 						case 'save_status':
@@ -109,10 +119,16 @@ async function expectReopened(page: Page, expected: Live): Promise<void> {
 		JSON.stringify({
 			revision: expected.revision,
 			doc: expected.authored,
-			notes: expected.notes.length ? [{ id: 'research-1', text: expected.notes[0].text }] : [],
-			undoDepth: 0,
+			notes: expected.notes,
+			undoDepth: expected.undo,
 		}),
 	);
+}
+
+async function typeFixtureKey(page: Page, key: string): Promise<void> {
+	await page.locator('#project-keyboard').click();
+	await expect(page.locator('.ProseMirror')).toBeFocused();
+	await page.keyboard.type(key);
 }
 
 test('a paused save reopens its captured chapter and note without replacing live work', async ({
@@ -136,9 +152,7 @@ test('a paused save reopens its captured chapter and note without replacing live
 	await page.locator('#project-pause').check();
 	await page.locator('#project-save').click();
 	await expect.poll(async () => (await snapshot(page)).busy).toBe(true);
-	await page.locator('#project-keyboard').click();
-	await expect(page.locator('.ProseMirror')).toBeFocused();
-	await page.keyboard.type('Z');
+	await typeFixtureKey(page, 'Z');
 	await expect.poll(async () => (await snapshot(page)).revision).toBe(captured.revision + 1);
 	await page.locator('#project-note').fill('Edited note during save.');
 	await page.locator('#project-edit-note').click();
@@ -188,4 +202,53 @@ test('a failed save preserves Undo and retry commits the removal after Undo', as
 	await page.locator('#project-save').click();
 	await expect.poll(async () => (await snapshot(page)).stored).toBe(removed.revision);
 	await expectReopened(page, removed);
+});
+
+test('a clean restart restores the active Undo branch and its alternate', async ({ page }) => {
+	const initial = await startProject(page);
+	expect(initial.point).toBe(0);
+	await page.locator('#project-combine').click();
+	await expect.poll(async () => (await snapshot(page)).point).toBe(1);
+	const branchA = await snapshot(page);
+	expect(branchA.authored).toContain('#research-1');
+	expect(branchA.notes).toEqual([{ id: 'research-1', text: 'Check the harbor map.' }]);
+
+	await page.locator('#project-undo').click();
+	await expect.poll(async () => (await snapshot(page)).point).toBe(0);
+	await typeFixtureKey(page, 'Q');
+	await expect.poll(async () => (await snapshot(page)).point).toBe(2);
+	const branchB = await snapshot(page);
+	expect(branchB.authored).toContain('Q');
+	expect(branchB).toMatchObject({ notes: [], undo: 1 });
+
+	const restart = page.locator('#project-restart');
+	await expect(restart).toBeDisabled();
+	await page.locator('#project-save').click();
+	await expect(restart).toBeEnabled();
+	await Promise.all([page.waitForEvent('domcontentloaded'), restart.click()]);
+	await expect(page.locator('#project-combine')).toBeEnabled();
+	expect(await snapshot(page)).toMatchObject({
+		revision: branchB.revision,
+		stored: branchB.revision,
+		point: branchB.point,
+		undo: 1,
+		authored: branchB.authored,
+		displayed: branchB.authored,
+		notes: branchB.notes,
+	});
+
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect.poll(async () => (await snapshot(page)).point).toBe(0);
+	expect(await snapshot(page)).toMatchObject({ authored: initial.authored, notes: [] });
+	await page.locator(`#project-history-${branchA.point}`).click();
+	await expect.poll(async () => (await snapshot(page)).point).toBe(branchA.point);
+	expect(await snapshot(page)).toMatchObject({
+		authored: branchA.authored,
+		displayed: branchA.authored,
+		notes: branchA.notes,
+		undo: 1,
+	});
+	await page.locator('#project-undo').click();
+	await expect.poll(async () => (await snapshot(page)).point).toBe(0);
+	expect(await snapshot(page)).toMatchObject({ authored: initial.authored, notes: [] });
 });

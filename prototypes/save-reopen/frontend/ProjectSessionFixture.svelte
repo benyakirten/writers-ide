@@ -19,6 +19,7 @@
 	let view: EditorView | undefined;
 	let session: ProjectSession | undefined;
 	let projected: ProjectSession['current']['doc'] | undefined;
+	let projectedSelection: ProjectSession['current']['selection'] | undefined;
 	let layingOut = false;
 	let armed = $state(false);
 	let status = $state('Opening generated project…');
@@ -30,7 +31,10 @@
 	let busy = $state(false);
 	let hasNote = $state(false);
 	let noteText = $state('');
-	let currentNote = '';
+	let currentNote = $state('');
+	let point = $state(0);
+	let pointCount = $state(0);
+	let clean = $state(false);
 	let pauseNext = $state(false);
 	let failNext = $state(false);
 
@@ -41,6 +45,9 @@
 		const { current } = session;
 		const { doc, selection } = view.state;
 		busy = session.busy;
+		point = session.historyPoint;
+		pointCount = session.historyCount;
+		clean = current.revision === session.storedRevision && !busy && !session.needsRetry;
 		hasNote = current.notes.length > 0;
 		const nextNote = current.notes[0]?.text ?? '';
 		if (nextNote !== currentNote) {
@@ -56,6 +63,7 @@
 			authored: encodeMarkedContent(current.doc),
 			displayed: encodeMarkedContent(doc),
 			notes: current.notes,
+			point,
 			undo: session.undoDepth,
 			redo: session.redoDepth,
 			busy,
@@ -67,20 +75,27 @@
 	}
 
 	function refresh(): void {
-		if (view && session && projected !== session.current.doc) {
+		if (
+			view &&
+			session &&
+			(projected !== session.current.doc || projectedSelection !== session.current.selection)
+		) {
 			const { doc, selection } = session.current;
-			view.updateState(EditorState.create({ doc }));
 			layingOut = true;
 			try {
-				let boundary = 0;
-				paginateMarkedView(view, () => {
-					boundary++;
-					return `session-page-${boundary}`;
-				});
+				if (projected !== doc) {
+					view.updateState(EditorState.create({ doc }));
+					let boundary = 0;
+					paginateMarkedView(view, () => {
+						boundary++;
+						return `session-page-${boundary}`;
+					});
+				}
 				const mapped = projectSelectionToLayout(view.state.doc, doc, selection);
 				const restored = TextSelection.create(view.state.doc, mapped.anchor, mapped.head);
 				view.dispatch(view.state.tr.setSelection(restored));
 				projected = doc;
+				projectedSelection = selection;
 			} finally {
 				layingOut = false;
 			}
@@ -204,6 +219,17 @@
 		}
 	}
 
+	function restart(): void {
+		if (clean && !armed && noteText === currentNote) {
+			window.location.reload();
+		}
+	}
+
+	function navigateHistory(action: () => void): void {
+		disarmKeyboard();
+		perform(action);
+	}
+
 	function onHistoryKey(event: KeyboardEvent): void {
 		if (
 			event.altKey ||
@@ -214,7 +240,7 @@
 			return;
 		}
 		event.preventDefault();
-		perform(() => (event.shiftKey ? session?.redo() : session?.undo()));
+		navigateHistory(() => (event.shiftKey ? session?.redo() : session?.undo()));
 	}
 
 	onMount(() => {
@@ -280,12 +306,24 @@
 	<button id="project-keyboard" disabled={!ready} onclick={armKeyboard}
 		>Try keyboard replacement</button
 	>
-	<button id="project-undo" disabled={!ready} onclick={() => perform(() => session?.undo())}
+	<button id="project-undo" disabled={!ready} onclick={() => navigateHistory(() => session?.undo())}
 		>Undo project action</button
 	>
-	<button id="project-redo" disabled={!ready} onclick={() => perform(() => session?.redo())}
+	<button id="project-redo" disabled={!ready} onclick={() => navigateHistory(() => session?.redo())}
 		>Redo project action</button
 	>
+</section>
+<section class="controls" aria-label="Project history points">
+	{#each { length: pointCount } as _, id (id)}
+		<button
+			id={`project-history-${id}`}
+			aria-current={id === point ? 'true' : undefined}
+			onclick={() => navigateHistory(() => session?.selectHistoryPoint(id))}
+			>{id === 0 ? 'Starting point' : `History point ${id}`}{id === point
+				? ' (active)'
+				: ''}</button
+		>
+	{/each}
 </section>
 <section class="controls" aria-label="Project save">
 	<button id="project-save" disabled={!ready} onclick={save}>Save project</button>
@@ -300,6 +338,11 @@
 	<button id="project-release" disabled={!busy} onclick={resume}>Resume native write</button>
 	<button id="project-reopen" disabled={!ready} onclick={reopen}
 		>Reopen stored revision for inspection</button
+	>
+	<button
+		id="project-restart"
+		disabled={!ready || !clean || armed || noteText !== currentNote}
+		onclick={restart}>Close and reopen saved editor</button
 	>
 </section>
 <p role="status" id="project-save-status">{saveStatus}</p>

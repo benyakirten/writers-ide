@@ -95,7 +95,7 @@ The future direction is to separate calculated page boundaries from authored con
 
 ### Open storage decisions
 
-Start with a working project folder and one app instance writing to that folder. Compressed copies for transfer and archiving can follow. The [standalone save/reopen fixture](../prototypes/save-reopen/README.md) tests a SQLite baseline with generated data. Its [project-session mode](persistence/project-session-design.md) connects authored edits, in-memory Undo and a coherent reopen. The normal app does not use it, and the production content format and storage engine remain open.
+Start with a working project folder and one app instance writing to that folder. Compressed copies for transfer and archiving can follow. The [standalone save/reopen fixture](../prototypes/save-reopen/README.md) tests a SQLite baseline with generated data. Its [project-session mode](persistence/project-session-design.md) connects authored edits, a small saved Undo tree and a coherent reopen. The normal app does not use it, and the production content format and storage engine remain open.
 
 SQLite is implemented separately for the internal host plugin-management registry, with owner approval. This foundation is not connected to application startup or management. That registry stores installation records, component choices, project permission associations and staged-update/recovery metadata. Package files remain in separate directories; activation credentials are not persisted. This does not select the project content or plugin-owned data format.
 
@@ -238,7 +238,7 @@ Preserve abandoned undo paths across reopening. Include actions such as moving a
 
 Support manual Save and default-on autosave through the same save operation. A save captures a revision and must not prevent further editing. If a save fails on normal close, keep the project open with its pending edits. Crash recovery, undo grouping and explicit removal rules are open. Git is a candidate, not a selected history engine. See [open storage and history decisions](persistence/context.md#open-decisions-before-implementation).
 
-Design offline exchange and later live collaboration around a shared model for project items and changes. Collaboration should work between users' computers where possible. One writer per local folder does not limit a future session to one editor. [Hosted sessions and CRDTs](persistence/context.md#offline-exchange-and-live-collaboration) are options, not selected designs. Identity, transport, conflict handling and shared data structures are not selected. Neither simultaneous editing nor durable branching project history is implemented.
+Design offline exchange and later live collaboration around a shared model for project items and changes. Collaboration should work between users' computers where possible. One writer per local folder does not limit a future session to one editor. [Hosted sessions and CRDTs](persistence/context.md#offline-exchange-and-live-collaboration) are options, not selected designs. Identity, transport, conflict handling and shared data structures are not selected. The [standalone project-session fixture](persistence/project-session-design.md#durable-undo-experiment) restores a saved Undo fork for generated data. The normal app does not implement durable project history or simultaneous editing.
 
 Pagination should default off in future collaborative sessions, with an explicit override. Different views may need different layouts. This policy is not implemented because collaboration is not implemented.
 

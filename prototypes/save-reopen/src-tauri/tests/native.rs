@@ -57,6 +57,7 @@ fn initial_save() -> SaveRequest {
             references: vec![reference("chapter", "map"), reference("scene-a", "map")],
         },
         payloads: vec![payload("chapter", CHAPTER), payload("map", MAP)],
+        history: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn moved_save(mut catalog: Catalog) -> SaveRequest {
         expected_revision,
         catalog,
         payloads: vec![payload("chapter", UPDATED)],
+        history: None,
     }
 }
 
@@ -123,6 +125,7 @@ fn initializes_empty_and_reopens_captured_state() {
         catalog: catalog.clone(),
         expected_revision: 4,
         payloads: vec![],
+        history: None,
     };
     assert_eq!(store.save(deletion).unwrap(), 5);
     assert_eq!(read_catalog(root.path()).unwrap(), catalog);

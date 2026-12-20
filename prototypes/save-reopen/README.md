@@ -37,7 +37,16 @@ After the same desktop build, open the separate mode:
 3. Select **Try keyboard replacement** and type one printable ASCII character. This replaces a supported selection across an automatic page boundary in the authored chapter. Change the research note and click **Apply note edit**. Both edits advance the live revision while the writer is paused.
 4. **Reopen stored revision for inspection** reads the last committed chapter and note together. **Resume native write**, then reopen again to see the just-saved capture without the later edits. Save once more and reopen to see both later edits. Reopen leaves the live editor and its Undo path alone.
 
-The note field is a draft until **Apply note edit**. The **Inspect live session and reopened revision** display shows revision numbers, authored text and undo depth. The fresh verification model starts with no in-memory Undo history. The mode does not use real project paths, autosave, the application close flow or external plugins. See the [session design](../../docs/persistence/project-session-design.md) for scope and outcomes.
+The note field is a draft until **Apply note edit**. The **Inspect live session and reopened revision** display shows revision numbers, authored text and undo depth. The fresh verification model reports the Undo depth captured on disk. The mode does not use real project paths, autosave, the application close flow or external plugins. See the [session design](../../docs/persistence/project-session-design.md) for scope and outcomes.
+
+### Reopen after making an alternate edit
+
+1. In a fresh project session, choose **Replace and add linked note**, then **Undo project action** to return to the starting point.
+2. Choose **Try keyboard replacement** and type a character. You now have two separate changes from the starting point. **Save project**.
+3. Choose **Close and reopen saved editor** once the save completes. This reloads the editor in the same WebView and opens the same temporary project through SQLite. It does not quit the fixture; a new launch creates a new project.
+4. Check that the keyboard edit reopened without a note. Use Cmd/Ctrl+Z to undo it. At the fork, choose **History point 1** to restore the original chapter edit, link and note. Undo from there reverses both parts together.
+
+The restart control is unavailable while the editor has unsaved work, an unapplied note draft, an armed keyboard edit or an unfinished write. The fixture has a 16-point limit and does not prune history. See [why this experiment stores full copies](../../docs/persistence/project-session-design.md#durable-undo-experiment).
 
 ## Validation commands
 
@@ -47,7 +56,7 @@ pnpm exec tsc --project prototypes/save-reopen/frontend/tsconfig.json
 pnpm exec playwright test --config prototypes/save-reopen/frontend/playwright.config.ts
 ```
 
-The native tests do not need frontend assets or the desktop feature. They check SQLite rollback, stale saves, selective reads, writer exclusion across processes, and recovery after an interrupted writer. The Playwright tests use real browser input with a mocked Tauri bridge. They check the editor and save coordinator, not SQLite or Tauri.
+The native tests do not need frontend assets or the desktop feature. They check SQLite rollback, stale saves, coherent history reads, selective reads, writer exclusion across processes, and recovery after an interrupted writer. The Playwright tests use real browser input with a mocked Tauri bridge. They check the editor and save coordinator, not SQLite or Tauri.
 
 After a desktop build, run the bounded WebView smoke check in a desktop session:
 
@@ -56,4 +65,4 @@ After a desktop build, run the bounded WebView smoke check in a desktop session:
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-smoke
 ```
 
-The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits in the final stored revision. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.
+The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits. It also saves a fork, reloads the WebView and restores both paths before checking the final SQLite snapshot. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.

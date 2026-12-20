@@ -9,13 +9,14 @@ use serde::{Deserialize, Serialize};
 const DB_FILE: &str = "project.sqlite3";
 const LOCK_FILE: &str = "writer.lock";
 const APPLICATION_ID: u32 = 0x57535246; // WSRF
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const MAX_ITEMS: usize = 2_048;
 const MAX_REFERENCES: usize = 8_192;
 const MAX_IDENTIFIER_BYTES: usize = 128;
 const MAX_TITLE_BYTES: usize = 1_024;
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SESSION_CATALOG_BYTES: i64 = 4 * 1024;
+const MAX_HISTORY_BYTES: usize = 256 * 1024;
 const MAX_TOTAL_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -57,12 +58,17 @@ pub struct SaveRequest {
     pub expected_revision: u64,
     pub catalog: Catalog,
     pub payloads: Vec<Payload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectSnapshot {
     pub catalog: Catalog,
     pub payloads: Vec<Payload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<String>,
 }
 
 pub struct Store {
@@ -128,6 +134,10 @@ impl Store {
     ) -> Result<u64, String> {
         let items = validate_catalog(&request.catalog)?;
         let changed = validate_payloads(&request.payloads, &items)?;
+        let history = request.history.as_deref().map(str::as_bytes);
+        if history.is_some_and(|bytes| bytes.len() > MAX_HISTORY_BYTES) {
+            return Err("project session history exceeds fixture byte limit".into());
+        }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -206,6 +216,19 @@ impl Store {
                 [catalog],
             )
             .map_err(error)?;
+        let updated = transaction
+            .execute(
+                "UPDATE project_history SET bytes = ?1
+                                 WHERE singleton = 1 AND (?1 IS NOT NULL OR bytes IS NULL)",
+                [history],
+            )
+            .map_err(error)?;
+        if updated != 1 {
+            return Err(
+                "project session history row is missing or the save omitted existing history"
+                    .into(),
+            );
+        }
         before_commit()?;
         transaction.commit().map_err(error)?;
         Ok(request.catalog.revision)
@@ -281,9 +304,32 @@ fn read_project_transaction(
         }
         payloads
     };
+    let history = load_history(&transaction)?;
     transaction.commit().map_err(error)?;
     project_session::validate_payloads(&payloads, has_note)?;
-    Ok(ProjectSnapshot { catalog, payloads })
+    Ok(ProjectSnapshot {
+        catalog,
+        payloads,
+        history,
+    })
+}
+
+fn load_history(connection: &Connection) -> Result<Option<String>, String> {
+    let (absent, bytes): (bool, Option<Vec<u8>>) = connection
+        .query_row(
+            "SELECT bytes IS NULL,
+                    CASE WHEN typeof(bytes) = 'blob' AND length(bytes) <= ?1 THEN bytes END
+             FROM project_history WHERE singleton = 1",
+            [MAX_HISTORY_BYTES as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(error)?;
+    if absent {
+        return Ok(None);
+    }
+    let bytes = bytes.ok_or("project session history is not a bounded blob")?;
+    let history = String::from_utf8(bytes).map_err(|_| "project session history is not UTF-8")?;
+    Ok(Some(history))
 }
 
 fn open_reader(root: &Path) -> Result<Connection, String> {
@@ -326,7 +372,12 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
              singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
              snapshot BLOB NOT NULL
          );
-         CREATE TABLE payloads (id TEXT PRIMARY KEY NOT NULL, bytes BLOB NOT NULL);",
+         CREATE TABLE payloads (id TEXT PRIMARY KEY NOT NULL, bytes BLOB NOT NULL);
+         CREATE TABLE project_history (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             bytes BLOB
+         );
+         INSERT INTO project_history (singleton, bytes) VALUES (1, NULL);",
         )
         .map_err(error)?;
     let empty = Catalog {
@@ -469,7 +520,7 @@ mod tests {
     use crate::project_session::{seed, with_note};
 
     #[test]
-    fn project_read_spans_a_writer_commit_without_mixing_catalog_and_payloads() {
+    fn project_read_spans_writer_rollback_and_commit_without_mixing_snapshot_parts() {
         let root = tempfile::tempdir().unwrap();
         let mut writer = Store::open(root.path()).unwrap();
         // WAL is only for this test: rollback journaling would block the writer's commit.
@@ -478,22 +529,104 @@ mod tests {
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
             .unwrap();
         assert_eq!(journal, "wal");
-        let initial = seed();
+        let mut initial = seed();
+        initial.history = Some(r#"{"version":1,"active":0}"#.into());
         writer.save(initial.clone()).unwrap();
-        let next = with_note();
+        let mut next = with_note();
+        next.history = Some(r#"{"version":1,"active":1}"#.into());
         let reader = || {
             Connection::open_with_flags(root.path().join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap()
         };
+        let rolled_back = read_project_transaction(&mut reader(), || {
+            let error = writer
+                .save_with_hook(next.clone(), || Err("injected rollback".into()))
+                .unwrap_err();
+            assert_eq!(error, "injected rollback");
+        })
+        .unwrap();
         let old = read_project_transaction(&mut reader(), || {
             assert_eq!(writer.save(next.clone()).unwrap(), next.catalog.revision);
         })
         .unwrap();
+        assert_eq!(rolled_back, old);
         assert_eq!(old.catalog, initial.catalog);
         assert_eq!(old.payloads, initial.payloads);
+        assert_eq!(old.history, initial.history);
         let new = read_project_transaction(&mut reader(), || {}).unwrap();
         assert_eq!(new.catalog, next.catalog);
         assert_eq!(new.payloads, next.payloads);
+        assert_eq!(new.history, next.history);
+    }
+
+    #[test]
+    fn history_is_optional_on_the_wire() {
+        let mut request = seed();
+        let without_history = serde_json::to_value(&request).unwrap();
+        assert!(without_history.get("history").is_none());
+        assert_eq!(
+            serde_json::from_value::<SaveRequest>(without_history).unwrap(),
+            request
+        );
+        let snapshot = ProjectSnapshot {
+            catalog: request.catalog.clone(),
+            payloads: request.payloads.clone(),
+            history: None,
+        };
+        let wire = serde_json::to_value(snapshot).unwrap();
+        assert!(wire.get("history").is_none());
+
+        request.history = Some("opaque history".into());
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire["history"], "opaque history");
+        assert_eq!(
+            serde_json::from_value::<SaveRequest>(wire).unwrap(),
+            request
+        );
+    }
+
+    #[test]
+    fn history_byte_limit_applies_on_write_and_read_and_survives_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = Store::open(root.path()).unwrap();
+        let mut initial = seed();
+        initial.history = Some("é".repeat(MAX_HISTORY_BYTES / 2));
+        writer.save(initial.clone()).unwrap();
+        drop(writer);
+
+        let mut writer = Store::open(root.path()).unwrap();
+        let reopened = read_project_snapshot(root.path()).unwrap();
+        assert_eq!(reopened.history, initial.history);
+        let wire = serde_json::to_value(&reopened).unwrap();
+        assert_eq!(wire["history"].as_str(), initial.history.as_deref());
+
+        let mut oversized = with_note();
+        let mut history = initial.history.unwrap();
+        history.push('x');
+        oversized.history = Some(history);
+        let error = writer.save(oversized).unwrap_err();
+        assert_eq!(error, "project session history exceeds fixture byte limit");
+        assert_eq!(read_project_snapshot(root.path()).unwrap(), reopened);
+
+        writer
+            .connection
+            .execute(
+                "UPDATE project_history SET bytes = zeroblob(?1)",
+                [MAX_HISTORY_BYTES as i64 + 1],
+            )
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "project session history is not a bounded blob"
+        );
+        writer
+            .connection
+            .execute("UPDATE project_history SET bytes = x'ff'", [])
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "project session history is not UTF-8"
+        );
     }
 
     #[test]

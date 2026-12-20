@@ -15,11 +15,13 @@ export type Catalog = Readonly<{
 
 export type Payload = Readonly<{ id: string; bytes: readonly number[] }>;
 
-export type SaveRequest = Readonly<{
-	expectedRevision: number;
+export type StoredSnapshot = Readonly<{
 	catalog: Catalog;
 	payloads: readonly Payload[];
+	history?: string;
 }>;
+
+export type SaveRequest = StoredSnapshot & Readonly<{ expectedRevision: number }>;
 
 export type SaveOptions = Readonly<{ pause: boolean; fail: boolean }>;
 export type Receipt = Readonly<{ revision: number; writeMs: number }>;
@@ -47,8 +49,7 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
 export const native = {
 	readCatalog: () => invoke<Catalog>('read_catalog'),
 	readPayload: (id: string) => invoke<Payload>('read_payload', { id }),
-	readProject: () =>
-		invoke<{ catalog: Catalog; payloads: readonly Payload[] }>('read_project_snapshot'),
+	readProject: () => invoke<StoredSnapshot>('read_project_snapshot'),
 	save: (request: SaveRequest, options: SaveOptions) =>
 		invoke<Receipt>('save_snapshot', { request, ...options }),
 	status: () => invoke<{ paused: boolean }>('save_status'),
