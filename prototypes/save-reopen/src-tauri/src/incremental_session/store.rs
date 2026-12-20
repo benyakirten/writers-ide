@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::project_session::{self, CHAPTER_ID, CHAPTER_SIX_ID, NOTE_ID};
 use crate::store::MAX_PAYLOAD_BYTES;
 
-use super::{benchmark, message, ms, Action, BenchmarkSize, SaveRequest, Seed};
+use super::{benchmark, bulk_undo, message, ms, Action, BenchmarkSize, SaveRequest, Seed};
 
 pub(super) const DB_NAME: &str = "incremental.sqlite";
 const MAX_ITEMS: usize = 5;
@@ -62,7 +62,7 @@ pub(super) struct Store {
 pub(super) fn item_count(seed: Seed) -> usize {
     match seed {
         Seed::Small => MAX_ITEMS,
-        Seed::Save(_) => benchmark::ITEM_COUNT,
+        Seed::Save(_) | Seed::BulkUndo => benchmark::ITEM_COUNT,
         Seed::Load(profile) => profile.item_count(),
     }
 }
@@ -86,6 +86,7 @@ impl Store {
             }
             Seed::Save(size) => benchmark::seed(&tx, size, None)?,
             Seed::Load(profile) => benchmark::seed(&tx, BenchmarkSize::Points61, Some(profile))?,
+            Seed::BulkUndo => bulk_undo::seed(&tx)?,
         }
         tx.commit().map_err(message)?;
         Ok(Self {
@@ -185,7 +186,7 @@ fn validate_action(action: &Action) -> Result<(), String> {
     Ok(())
 }
 
-fn head(connection: &Connection) -> Result<(i64, i64), String> {
+pub(super) fn head(connection: &Connection) -> Result<(i64, i64), String> {
     connection
         .query_row("SELECT revision, point FROM head WHERE id = 1", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -193,7 +194,7 @@ fn head(connection: &Connection) -> Result<(i64, i64), String> {
         .map_err(message)
 }
 
-fn parent(connection: &Connection, point: i64) -> Result<Option<i64>, String> {
+pub(super) fn parent(connection: &Connection, point: i64) -> Result<Option<i64>, String> {
     connection
         .query_row("SELECT parent FROM points WHERE id = ?1", [point], |row| {
             row.get(0)
@@ -329,7 +330,11 @@ pub(super) fn read_catalog(
     })
 }
 
-fn catalog_items(tx: &Transaction<'_>, point: i64, item_count: usize) -> Result<Vec<Item>, String> {
+pub(super) fn catalog_items(
+    tx: &Transaction<'_>,
+    point: i64,
+    item_count: usize,
+) -> Result<Vec<Item>, String> {
     let mut statement = tx
         .prepare(
             "SELECT i.id, i.title, p.parent_id, p.position, i.kind, r.body_version

@@ -616,6 +616,139 @@ fn benchmark_stats_are_refused_in_small_mode() {
 }
 
 #[test]
+fn bulk_undo_adds_one_group_to_the_generated_baseline() {
+    let baseline = IncrementalFixture::start_benchmark(BenchmarkSize::Points61).unwrap();
+    let baseline = baseline.reader().unwrap();
+    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let reader = fixture.reader().unwrap();
+    let (points, bodies, placements, references) = row_counts(&baseline);
+    assert_eq!(
+        row_counts(&reader),
+        (points + 1, bodies + 72, placements, references + 77)
+    );
+    assert_eq!(active(&reader), (62, 62, Some(61)));
+    assert!(reader.catalog(Some(63)).is_err());
+
+    for point in 1..=61 {
+        let expected = baseline.catalog(Some(point)).unwrap();
+        let actual = reader.catalog(Some(point)).unwrap();
+        assert_eq!(
+            (actual.revision, actual.saved_point, actual.point),
+            (62, 62, point)
+        );
+        assert_eq!(actual.parent, expected.parent);
+        assert_eq!(actual.items, expected.items);
+    }
+
+    let parent = reader.catalog(Some(61)).unwrap();
+    let head = reader.catalog(None).unwrap();
+    let mut expected_items = parent.items;
+    for entry in expected_items
+        .iter_mut()
+        .filter(|item| item.kind == "chapter")
+    {
+        entry.body_version = Some(62);
+    }
+    assert_eq!(head.items, expected_items);
+    assert_eq!(item(&head, "book-a-chapter-1")["parentId"], "book-b");
+
+    let marker =
+        json!({"type":"paragraph", "content":[{"type":"text", "text":"Bulk edit at point 62."}]});
+    for (id, version) in [
+        (CHAPTER_ID, 44),
+        (CHAPTER_SIX_ID, 1),
+        ("book-c-chapter-24", 1),
+    ] {
+        let expected = baseline.body(61, id).unwrap();
+        let before = reader.body(61, id).unwrap();
+        let after = reader.body(62, id).unwrap();
+        assert_eq!((before.version, after.version), (version, 62));
+        assert_eq!(before.text, expected.text);
+        let mut expected: Vec<Value> = serde_json::from_str(&before.text).unwrap();
+        expected.push(marker.clone());
+        let actual: Vec<Value> = serde_json::from_str(&after.text).unwrap();
+        assert_eq!(actual, expected);
+    }
+    for id in [NOTE_ID, "research-2"] {
+        let note = baseline.body(61, id).unwrap();
+        for point in [61, 62] {
+            let actual = reader.body(point, id).unwrap();
+            assert_eq!(
+                (actual.version, actual.text.as_str()),
+                (note.version, note.text.as_str())
+            );
+        }
+    }
+    assert!(reader.body(62, "../incremental.sqlite").is_err());
+    reader.verify_smoke().unwrap();
+}
+
+#[test]
+fn bulk_undo_parent_catalog_does_not_require_bodies_or_change_the_head() {
+    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let reader = fixture.reader().unwrap();
+    let head = reader.catalog(None).unwrap();
+    let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE bodies;")
+        .unwrap();
+
+    let parent = reader.catalog(head.parent).unwrap();
+    assert_eq!(
+        (
+            parent.revision,
+            parent.saved_point,
+            parent.point,
+            parent.parent
+        ),
+        (62, 62, 61, Some(60))
+    );
+    assert_eq!(parent.items.len(), 77);
+    assert_eq!(item(&parent, CHAPTER_ID)["bodyVersion"], 44);
+    assert_eq!(item(&parent, CHAPTER_SIX_ID)["bodyVersion"], 1);
+    assert_eq!(active(&reader), (62, 62, Some(61)));
+}
+
+#[test]
+fn bulk_undo_refuses_commands_that_could_write_or_use_raw_mode() {
+    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let reader = fixture.reader().unwrap();
+    for action in [
+        json!({"kind":"select", "point":61}),
+        json!({"kind":"append", "note":"New note"}),
+    ] {
+        let request = request(62, 62, action);
+        assert_eq!(
+            fixture.submit(request, false, false).unwrap_err(),
+            "incremental bulk undo fixture is read-only"
+        );
+    }
+    assert!(!fixture.paused());
+    assert!(fixture.release().is_err());
+    assert!(reader.load_body_raw(62, CHAPTER_ID).is_err());
+    assert_eq!(active(&reader), (62, 62, Some(61)));
+    reader.verify_smoke().unwrap();
+}
+
+#[test]
+fn bulk_undo_smoke_detects_a_changed_head_or_note_reference() {
+    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let reader = fixture.reader().unwrap();
+    let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
+    connection
+        .execute_batch("UPDATE head SET point = 61;")
+        .unwrap();
+    assert!(reader.verify_smoke().unwrap_err().contains("stored head"));
+    connection
+        .execute_batch(
+            "UPDATE head SET point = 62;
+         UPDATE point_items SET body_version = 1 WHERE point = 62 AND item_id = 'research-1';",
+        )
+        .unwrap();
+    assert!(reader.verify_smoke().unwrap_err().contains("references"));
+}
+
+#[test]
 fn reader_admission_is_bounded() {
     let fixture = IncrementalFixture::start().unwrap();
     let mut readers: Vec<_> = (0..MAX_READERS)

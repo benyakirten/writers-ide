@@ -1,0 +1,193 @@
+<script lang="ts">
+	import type { Node } from 'prosemirror-model';
+	import { EditorState } from 'prosemirror-state';
+	import { EditorView } from 'prosemirror-view';
+	import { onMount, tick } from 'svelte';
+	import { BulkUndoSession } from './bulk-undo-session';
+	import { incrementalNative, type IncrementalItem } from './incremental-protocol';
+	import 'prosemirror-view/style/prosemirror.css';
+	import './style.css';
+
+	let root: HTMLDivElement;
+	let session: BulkUndoSession | undefined;
+	let live = $state.raw<BulkUndoSession['current']>();
+	let failure = $state('');
+	let mounted = false;
+	const outline = $derived(groupOutline(live?.catalog.items ?? []));
+
+	function groupOutline(items: readonly IncrementalItem[]) {
+		const byParent = new Map<string | null, IncrementalItem[]>();
+		for (const item of items) {
+			const siblings = byParent.get(item.parentId);
+			if (siblings) {
+				siblings.push(item);
+			} else {
+				byParent.set(item.parentId, [item]);
+			}
+		}
+		return byParent;
+	}
+
+	function refresh(): void {
+		if (mounted && session) {
+			live = session.current;
+		}
+	}
+
+	async function undo(): Promise<void> {
+		failure = '';
+		try {
+			const changed = await session?.undo();
+			if (mounted && changed === false) {
+				failure = 'Undo did not change the working point.';
+			}
+		} catch (cause) {
+			failure = String(cause);
+		}
+	}
+
+	async function selectChapter(itemId: string): Promise<void> {
+		failure = '';
+		try {
+			await session?.selectChapter(itemId);
+		} catch (cause) {
+			failure = String(cause);
+		}
+	}
+
+	function showChapter(host: HTMLElement, doc: Node) {
+		const editor = new EditorView(host, {
+			state: EditorState.create({ doc }),
+			editable: () => false,
+			dispatchTransaction(transaction) {
+				if (!transaction.docChanged) {
+					editor.updateState(editor.state.apply(transaction));
+				}
+			},
+		});
+		return { destroy: () => editor.destroy() };
+	}
+
+	async function open(port: Parameters<typeof BulkUndoSession.open>[0]) {
+		try {
+			const opened = await BulkUndoSession.open(port, refresh);
+			if (!mounted) {
+				opened.dispose();
+				return;
+			}
+			session = opened;
+			refresh();
+			await tick();
+			return opened;
+		} catch (cause) {
+			failure = String(cause);
+			throw cause;
+		}
+	}
+
+	async function start(): Promise<void> {
+		if (window.__WIDE_FIXTURE_SMOKE__) {
+			const { runBulkUndoSmoke } = await import('./bulk-undo-smoke');
+			if (mounted) {
+				await runBulkUndoSmoke(root, open);
+			}
+			return;
+		}
+		try {
+			await open(incrementalNative);
+		} catch {
+			// The fixture already displays the open failure.
+		}
+	}
+
+	onMount(() => {
+		mounted = true;
+		void start();
+		return () => {
+			mounted = false;
+			session?.dispose();
+		};
+	});
+</script>
+
+{#snippet outlineItems(parentId: string | null)}
+	{@const items = outline.get(parentId)}
+	{#if items}
+		<ul>
+			{#each items as item (item.id)}
+				<li data-item-id={item.id}>
+					{#if item.kind === 'chapter'}
+						<button
+							disabled={live?.undoPending}
+							aria-current={live?.view.target.itemId === item.id ? 'true' : undefined}
+							onclick={() => selectChapter(item.id)}>{item.title}</button
+						>
+					{:else}
+						{item.title}
+					{/if}
+					{#if item.bodyVersion !== null}
+						<small>Version {item.bodyVersion}</small>
+					{/if}
+					{@render outlineItems(item.id)}
+				</li>
+			{/each}
+		</ul>
+	{/if}
+{/snippet}
+
+<div bind:this={root}>
+	<h1>Incremental Bulk Undo</h1>
+	<p>Read-only generated project. Undo changes the working point, not the saved point.</p>
+	{#if failure}
+		<p role="alert">{failure}</p>
+	{/if}
+	{#if live}
+		<p>
+			Working point {live.catalog.point}. Saved point {live.catalog.savedPoint}, revision {live
+				.catalog.revision}.
+		</p>
+		<p>Late chapter responses ignored: {live.ignoredLoads}.</p>
+		<div class="controls">
+			<button id="bulk-undo" disabled={live.undoPending || !live.canUndo} onclick={undo}
+				>Undo</button
+			>
+			{#if live.undoPending}
+				<span role="status">Reading the parent outline…</span>
+			{/if}
+		</div>
+		<div class="workspace">
+			<section aria-label="Project outline" id="outline">
+				<h2>Project outline</h2>
+				<div class="outline-items">{@render outlineItems(null)}</div>
+			</section>
+			<section
+				id="bulk-undo-chapter-view"
+				aria-labelledby="bulk-undo-chapter-title"
+				data-point={live.view.target.point}
+				data-item-id={live.view.target.itemId}
+				data-body-version={live.view.target.bodyVersion}
+				data-state={live.view.kind}
+			>
+				<h2 id="bulk-undo-chapter-title">{live.view.target.title}</h2>
+				{#if live.view.kind === 'loading'}
+					<p role="status">Loading {live.view.target.title}…</p>
+				{:else if live.view.kind === 'error'}
+					<p role="alert">{live.view.message}</p>
+				{:else if live.view.doc}
+					{#key live.view.doc}
+						<div use:showChapter={live.view.doc}></div>
+					{/key}
+				{/if}
+			</section>
+		</div>
+	{:else if !failure}
+		<p role="status">Opening the catalog and Chapter Five…</p>
+	{/if}
+</div>
+
+<style>
+	.outline-items {
+		max-block-size: 28rem;
+		overflow-y: auto;
+	}
+</style>

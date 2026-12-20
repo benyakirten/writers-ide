@@ -17,7 +17,7 @@ const BOOKS: [(&str, &str); 3] = [
 ];
 const CHAPTERS_PER_BOOK: usize = 24;
 const PARAGRAPHS: usize = 24;
-const CHAPTERS: usize = BOOKS.len() * CHAPTERS_PER_BOOK;
+pub(super) const CHAPTERS: usize = BOOKS.len() * CHAPTERS_PER_BOOK;
 pub(super) const ITEM_COUNT: usize = BOOKS.len() + CHAPTERS + 2;
 const OUTLINE_CHAPTERS: usize = 2_000;
 const EXTRA_PARAGRAPHS: usize = 2_260;
@@ -32,7 +32,7 @@ pub enum BenchmarkSize {
 }
 
 impl BenchmarkSize {
-    pub fn points(self) -> i64 {
+    pub const fn points(self) -> i64 {
         match self {
             Self::Points61 => 61,
             Self::Points601 => 601,

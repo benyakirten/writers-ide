@@ -170,3 +170,20 @@ The report names the transport. The body invoke measurement ends when usable cha
 After timing startup and preview, the raw benchmark reads the same versions through JSON and compares the exact text and bytes. These checks are outside the timers and do not feed data into the live editor. The measured startup and preview each still ask for just one chapter body. The historical preview must leave the active editor unchanged.
 
 The [recorded macOS runs](change-log.md) found a shorter open and preview for the 1 MiB chapter. They did not find a comparable improvement for the large outline, which still sends the same JSON metadata. This is evidence about the macOS WebView and these fixtures. It does not qualify the raw path on other desktop platforms, decide how to transfer the catalog or change scheduling.
+
+### Bulk Undo and late chapter loads
+
+The `--incremental-bulk-undo` mode starts with the generated 61-point manuscript and one additional saved point. The fixture creates point 62 in SQLite by adding one paragraph to every chapter. That point changes 72 chapter bodies at once. It keeps all 77 outline items, their placements and the note bodies. This is a seeded saved action, not a general bulk-edit command.
+
+The read-only editor initially opens the outline and Chapter Five. Undo reads the parent catalog without reading any chapter bodies in that request. Once it has the catalog, the session switches all chapter references to point 61 as one working change. It replaces the old editor with a loading message and requests the currently selected chapter. Switching to Chapter Six requests that chapter at the same working point. The rest of the outline stays available without loading the other chapters. If the parent catalog fails to load, the old working point stays selected. If a body fails, the selected view shows an error instead of showing text from a different version.
+
+Each chapter load records its point, item ID, body version and request ID. The session checks that the request is still current before decoding its response and checks the body's version against the target. The request ID also distinguishes repeated requests for the same chapter. Leaving the view does not cancel SQLite in this trial. A late response or error cannot replace the current editor. This keeps all visible text and metadata tied to the selected point, even when different reads finish out of order.
+
+After the [desktop build](../../prototypes/save-reopen/README.md#build-and-run), run either path from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-smoke
+```
+
+The smoke holds delivery of the parent Chapter Five response after Rust has read it. It switches to Chapter Six, checks the restored text, and then delivers the held response. It verifies three session body requests in order: active Chapter Five, parent Chapter Five, then parent Chapter Six. No other chapter or note body enters the session. The native verifier separately inspects the database after the scenario and confirms that point 62 and all 72 edits remain stored. This is a test of selective loading and stale response handling, not a timing or memory benchmark. The bulk fixture rejects writes. The small incremental mode still demonstrates saving an Undo pointer explicitly.

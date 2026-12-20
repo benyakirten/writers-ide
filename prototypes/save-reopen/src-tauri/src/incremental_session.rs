@@ -1,4 +1,5 @@
 mod benchmark;
+mod bulk_undo;
 mod store;
 mod transfer_benchmark;
 
@@ -126,6 +127,7 @@ enum Seed {
     Small,
     Save(BenchmarkSize),
     Load(LoadBenchmarkProfile),
+    BulkUndo,
 }
 
 pub struct IncrementalFixture {
@@ -150,6 +152,10 @@ impl IncrementalFixture {
         Self::start_seeded(Seed::Load(profile), PAUSE_TIMEOUT)
     }
 
+    pub fn start_bulk_undo() -> Result<Self, String> {
+        Self::start_seeded(Seed::BulkUndo, PAUSE_TIMEOUT)
+    }
+
     fn start_seeded(seed: Seed, timeout: Duration) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix("wide-incremental-session-")
@@ -164,6 +170,10 @@ impl IncrementalFixture {
         let worker = thread::Builder::new()
             .name("incremental-session-sqlite".into())
             .spawn(move || match Store::seed(worker_root.path(), seed) {
+                Ok(store) if matches!(seed, Seed::BulkUndo) => {
+                    drop(store);
+                    let _ = ready.send(Ok(()));
+                }
                 Ok(mut store) => {
                     if ready.send(Ok(())).is_ok() {
                         write_jobs(&mut store, receiver, &worker_gate, timeout);
@@ -203,8 +213,10 @@ impl IncrementalFixture {
         pause: bool,
         fail: bool,
     ) -> Result<oneshot::Receiver<Result<SaveReceipt, String>>, String> {
-        if matches!(self.seed, Seed::Load(_)) {
-            return Err("incremental load benchmark is read-only".into());
+        match self.seed {
+            Seed::Load(_) => return Err("incremental load benchmark is read-only".into()),
+            Seed::BulkUndo => return Err("incremental bulk undo fixture is read-only".into()),
+            _ => {}
         }
         let submitted = Instant::now();
         let mut state = self.gate.lock();
@@ -305,6 +317,7 @@ impl Reader {
             Seed::Small => 2,
             Seed::Save(size) => size.points(),
             Seed::Load(profile) => return self.verify_load_smoke(profile),
+            Seed::BulkUndo => return bulk_undo::verify(self.root.path()),
         };
         let previous = self.catalog(Some(seeded_point))?;
         let committed = self.catalog(Some(seeded_point + 1))?;

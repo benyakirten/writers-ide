@@ -81,6 +81,18 @@ After the [same desktop build](#build-and-run), open the opt-in incremental mode
 
 **Startup and save measurements** separates capture, native work and the full invoke round trip. See the [session design](../../docs/persistence/project-session-design.md#incremental-desktop-mode) for how to interpret the timings. The mode uses generated data and manual Save. Launching a fresh process creates a new temporary project.
 
+## Try bulk Undo with selective chapter loads
+
+After the [desktop build](#build-and-run), run:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo
+```
+
+Chapter Five opens at saved point 62 and shows the paragraph added by the bulk edit. Choose **Undo** to return to point 61. The outline switches to the parent versions of all 72 chapters. The editor loads only the selected chapter. Choose a different chapter to load it from the same parent point. The fixture is read-only on disk, so the saved point stays at 62.
+
+Run `--incremental-bulk-undo-smoke` in place of the interactive flag to hold the Chapter Five response, switch to Chapter Six and verify that the late response is ignored. See the [bulk Undo design](../../docs/persistence/project-session-design.md#bulk-undo-and-late-chapter-loads) for the read boundary and the difference between ignoring and cancelling a read.
+
 ## Measure the desktop session with a longer history
 
 After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:
