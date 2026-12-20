@@ -20,26 +20,27 @@ const schema = `
 		title TEXT NOT NULL,
 		references_json TEXT
 	) STRICT;
+	CREATE TABLE item_bodies (
+		version INTEGER PRIMARY KEY,
+		payload BLOB NOT NULL
+	) STRICT;
 	CREATE TABLE point_items (
 		point_key INTEGER NOT NULL REFERENCES points(point_key),
 		item_id TEXT NOT NULL,
 		ordinal INTEGER NOT NULL,
 		version INTEGER NOT NULL REFERENCES item_versions(version),
+		body_version INTEGER REFERENCES item_bodies(version),
 		PRIMARY KEY (point_key, item_id),
 		UNIQUE (point_key, ordinal)
 	) STRICT, WITHOUT ROWID;
-	CREATE TABLE item_bodies (
-		version INTEGER PRIMARY KEY REFERENCES item_versions(version),
-		payload BLOB NOT NULL
-	) STRICT;
 `;
 
 const bodyQuery = `
-	SELECT link.version, metadata.kind, body.payload
+	SELECT body.version, metadata.kind, body.payload
 	FROM points AS point
 	JOIN point_items AS link ON link.point_key = point.point_key
 	JOIN item_versions AS metadata ON metadata.version = link.version
-	JOIN item_bodies AS body ON body.version = link.version
+	JOIN item_bodies AS body ON body.version = link.body_version
 	WHERE point.id = ? AND link.item_id = ?
 `;
 
@@ -57,14 +58,14 @@ function encodeBody(item) {
 function seed(database, { points, active }) {
 	const insertPoint = database.prepare('INSERT INTO points VALUES (?, ?, ?)');
 	const insertVersion = database.prepare('INSERT INTO item_versions VALUES (?, ?, ?, ?, ?, ?)');
-	const insertLink = database.prepare('INSERT INTO point_items VALUES (?, ?, ?, ?)');
+	const insertLink = database.prepare('INSERT INTO point_items VALUES (?, ?, ?, ?, ?)');
 	const insertBody = database.prepare('INSERT INTO item_bodies VALUES (?, ?)');
 	const insertHeads = database.prepare('INSERT INTO history_heads VALUES (1, ?)');
 	const pointKeys = new Map();
 	const versions = new Map();
 	let bodyCount = 0;
 
-	function versionOf(item) {
+	function versionsOf(item) {
 		const existing = versions.get(item);
 		if (existing !== undefined) {
 			return existing;
@@ -73,12 +74,14 @@ function seed(database, { points, active }) {
 		const references = item.references === undefined ? null : JSON.stringify(item.references);
 		insertVersion.run(version, item.kind, item.parentId, item.position, item.title, references);
 		const payload = encodeBody(item);
-		if (payload !== null) {
-			insertBody.run(version, payload);
+		const bodyVersion = payload === null ? null : version;
+		if (bodyVersion !== null) {
+			insertBody.run(bodyVersion, payload);
 			bodyCount++;
 		}
-		versions.set(item, version);
-		return version;
+		const itemVersions = { version, bodyVersion };
+		versions.set(item, itemVersions);
+		return itemVersions;
 	}
 
 	for (const [index, { id, parent, items }] of points.entries()) {
@@ -90,8 +93,8 @@ function seed(database, { points, active }) {
 		insertPoint.run(pointKey, id, parentKey);
 		pointKeys.set(id, pointKey);
 		for (const [ordinal, item] of items.entries()) {
-			const version = versionOf(item);
-			insertLink.run(pointKey, item.id, ordinal, version);
+			const { version, bodyVersion } = versionsOf(item);
+			insertLink.run(pointKey, item.id, ordinal, version, bodyVersion);
 		}
 	}
 
@@ -117,12 +120,22 @@ export function writeSelectiveHistory(path, workload) {
 	}
 }
 
-function catalogItem({ id, parentId, position, kind, title, referencesJson, version }) {
+function catalogItem({
+	id,
+	parentId,
+	position,
+	kind,
+	title,
+	referencesJson,
+	version,
+	bodyVersion,
+}) {
 	const item = { id, parentId, position, kind, title };
 	if (referencesJson !== null) {
 		item.references = JSON.parse(referencesJson);
 	}
 	item.version = version;
+	item.bodyVersion = bodyVersion;
 	return item;
 }
 
@@ -159,7 +172,8 @@ function openReader(database) {
 	`);
 	const itemsByPoint = database.prepare(`
 		SELECT link.item_id AS id, metadata.parent_id AS parentId, metadata.position,
-			metadata.kind, metadata.title, metadata.references_json AS referencesJson, link.version
+			metadata.kind, metadata.title, metadata.references_json AS referencesJson, link.version,
+			link.body_version AS bodyVersion
 		FROM point_items AS link
 		JOIN item_versions AS metadata ON metadata.version = link.version
 		WHERE link.point_key = ?

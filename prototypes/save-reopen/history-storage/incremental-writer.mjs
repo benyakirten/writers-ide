@@ -1,8 +1,9 @@
 import { once } from 'node:events';
+import { appendGroupedAction } from './grouped-store.mjs';
 import { appendChapterVersion } from './incremental-store.mjs';
 
-const path = process.argv[2];
-if (!path || !process.send) {
+const [path, mode] = process.argv.slice(2);
+if (!path || !process.send || (mode !== 'single' && mode !== 'grouped')) {
 	throw new Error('The incremental-save runner must start this writer with IPC and a fixture path');
 }
 
@@ -23,7 +24,8 @@ async function pauseBeforeCommit() {
 async function run(request) {
 	let message;
 	try {
-		const receipt = await appendChapterVersion(path, request, pauseBeforeCommit);
+		const append = mode === 'grouped' ? appendGroupedAction : appendChapterVersion;
+		const receipt = await append(path, request, pauseBeforeCommit);
 		message = { kind: 'committed', receipt };
 	} catch (error) {
 		message = { kind: error === rollback ? 'rolled-back' : 'failed', reason: String(error) };

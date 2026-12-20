@@ -54,8 +54,8 @@ function stageAppend(database, expectedPoint, nextPoint, itemId, payload) {
 		SELECT kind, parent_id, position, title, references_json FROM item_versions WHERE version = ?
 	`);
 	const { changes: versions, lastInsertRowid: version } = insertVersion.run(selected.version);
-	const insertBody = database.prepare('INSERT INTO item_bodies (version, payload) VALUES (?, ?)');
-	insertBody.run(version, payload);
+	const insertBody = database.prepare('INSERT INTO item_bodies (payload) VALUES (?)');
+	const { lastInsertRowid: bodyVersion } = insertBody.run(payload);
 
 	const insertPoint = database.prepare('INSERT INTO points (id, parent_key) VALUES (?, ?)');
 	const { changes: points, lastInsertRowid: pointKey } = insertPoint.run(
@@ -63,11 +63,20 @@ function stageAppend(database, expectedPoint, nextPoint, itemId, payload) {
 		active.point_key,
 	);
 	const copyLinks = database.prepare(`
-		INSERT INTO point_items (point_key, item_id, ordinal, version)
-		SELECT ?, item_id, ordinal, CASE WHEN item_id = ? THEN ? ELSE version END
+		INSERT INTO point_items (point_key, item_id, ordinal, version, body_version)
+		SELECT ?, item_id, ordinal,
+			CASE WHEN item_id = ? THEN ? ELSE version END,
+			CASE WHEN item_id = ? THEN ? ELSE body_version END
 		FROM point_items WHERE point_key = ?
 	`);
-	const { changes: references } = copyLinks.run(pointKey, itemId, version, active.point_key);
+	const { changes: references } = copyLinks.run(
+		pointKey,
+		itemId,
+		version,
+		itemId,
+		bodyVersion,
+		active.point_key,
+	);
 	const updateHead = database.prepare(
 		'UPDATE history_heads SET active_key = ? WHERE singleton = 1',
 	);
@@ -76,6 +85,7 @@ function stageAppend(database, expectedPoint, nextPoint, itemId, payload) {
 	return {
 		pointId: nextPoint,
 		version,
+		bodyVersion,
 		bodyBytes: payload.byteLength,
 		metadata: { points, versions, references, heads },
 	};

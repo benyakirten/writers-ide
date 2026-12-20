@@ -27,7 +27,17 @@ function readInFreshProcess(path, alternate, chapterId) {
 function checkCatalog(catalog, expected) {
 	assert.equal(catalog.id, expected.id);
 	assert.equal(catalog.parent, expected.parent);
-	const metadata = catalog.items.map(({ version: _version, ...item }) => item);
+	for (const { kind, version, bodyVersion } of catalog.items) {
+		assert.ok(Number.isInteger(version));
+		if (kind === 'book') {
+			assert.equal(bodyVersion, null);
+		} else {
+			assert.ok(Number.isInteger(bodyVersion));
+		}
+	}
+	const metadata = catalog.items.map(
+		({ version: _version, bodyVersion: _bodyVersion, ...item }) => item,
+	);
 	const expectedMetadata = expected.items.map(
 		({ content: _content, text: _text, ...item }) => item,
 	);
@@ -36,7 +46,7 @@ function checkCatalog(catalog, expected) {
 
 function checkChapter({ version, bytes, body }, catalog, expected) {
 	const item = catalog.items.find(({ id }) => id === expected.id);
-	assert.equal(version, item.version);
+	assert.equal(version, item.bodyVersion);
 	assert.deepEqual(body, expected.content);
 	assert.equal(bytes, Buffer.byteLength(JSON.stringify(expected.content), 'utf8'));
 }

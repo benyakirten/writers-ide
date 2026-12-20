@@ -1,54 +1,12 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { fork } from 'node:child_process';
-import { once } from 'node:events';
+
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { openSelectiveHistory, writeSelectiveHistory } from './selective-store.mjs';
+import { appendParagraph, pausedSave, withReader } from './save-experiment.mjs';
+import { writeSelectiveHistory } from './selective-store.mjs';
 import { createWorkload } from './workload.mjs';
-
-const writerScript = fileURLToPath(new URL('./incremental-writer.mjs', import.meta.url));
-
-async function pausedSave(path, request, onStaged) {
-	const writer = fork(writerScript, [path], { execArgv: [] });
-	const closed = new Promise((resolve) => writer.once('close', (code) => resolve(code)));
-	const signal = AbortSignal.timeout(5000);
-	function stopWriter() {
-		writer.kill();
-	}
-	signal.addEventListener('abort', stopWriter, { once: true });
-	let finished = false;
-	try {
-		const staged = once(writer, 'message', { signal });
-		writer.send(request);
-		const [notice] = await staged;
-		assert.equal(notice.kind, 'staged', notice.reason);
-		const decision = onStaged();
-		const outcome = once(writer, 'message', { signal });
-		writer.send({ kind: decision });
-		const [result] = await outcome;
-		assert.equal(await closed, 0);
-		finished = true;
-		return result;
-	} finally {
-		signal.removeEventListener('abort', stopWriter);
-		if (!finished) {
-			stopWriter();
-			await closed;
-		}
-	}
-}
-
-function withReader(path, read) {
-	const reader = openSelectiveHistory(path);
-	try {
-		return read(reader);
-	} finally {
-		reader.close();
-	}
-}
 
 function checkActive(reader, pointId, itemId, content) {
 	const catalog = reader.readActiveCatalog();
@@ -64,12 +22,6 @@ function checkHidden(path, { expectedPoint, nextPoint, itemId }, expectedBody) {
 		assert.throws(() => reader.readCatalog(nextPoint), /Unknown history point/);
 		assert.throws(() => reader.readBody(nextPoint, itemId), /No body for history point/);
 	});
-}
-
-function appendParagraph(chapter, text) {
-	const paragraph = { type: 'paragraph', content: [{ type: 'text', text }] };
-	const blocks = [...chapter.content, paragraph];
-	return { ...chapter, content: blocks };
 }
 
 function capture(expectedPoint, nextPoint, itemId, chapter) {
@@ -90,7 +42,7 @@ async function run(path) {
 	const captured = appendParagraph(original, 'This paragraph was present when Save was requested.');
 	let draft = captured;
 	const first = capture(workload.active, 'incremental-commit', itemId, draft);
-	const committed = await pausedSave(path, first, () => {
+	const committed = await pausedSave(path, 'single', first, () => {
 		draft = appendParagraph(draft, 'This paragraph was written while the transaction was paused.');
 		checkHidden(path, first, original);
 		return 'commit';
@@ -111,13 +63,15 @@ async function run(path) {
 		const next = checkActive(reader, first.nextPoint, itemId, captured);
 		assert.equal(next.parent, originalPoint.id);
 		const expectedItems = previousCatalog.items.map((item) =>
-			item.id === itemId ? { ...item, version: receipt.version } : item,
+			item.id === itemId
+				? { ...item, version: receipt.version, bodyVersion: receipt.bodyVersion }
+				: item,
 		);
 		assert.deepEqual(next.items, expectedItems);
 	});
 
 	const second = capture(first.nextPoint, 'incremental-rollback', itemId, draft);
-	const rejected = await pausedSave(path, second, () => {
+	const rejected = await pausedSave(path, 'single', second, () => {
 		checkHidden(path, second, captured);
 		return 'rollback';
 	});

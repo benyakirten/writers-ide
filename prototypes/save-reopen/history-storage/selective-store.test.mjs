@@ -27,10 +27,10 @@ function itemAt(point, id) {
 
 function fetchChapter(history, point, itemId) {
 	const item = itemAt(point, itemId);
-	const { version } = itemAt(history.readCatalog(point.id), itemId);
+	const { bodyVersion } = itemAt(history.readCatalog(point.id), itemId);
 	const bytes = Buffer.byteLength(JSON.stringify(item.content), 'utf8');
 	const result = history.readBody(point.id, itemId);
-	assert.deepEqual(result, { version, bytes, body: item.content });
+	assert.deepEqual(result, { version: bodyVersion, bytes, body: item.content });
 	return result;
 }
 
@@ -70,7 +70,9 @@ test('catalogs preserve point ancestry and item metadata without reading bodies'
 		for (const point of workload.points) {
 			const items = point.items.map((item) => {
 				const { content: _content, text: _text, ...metadata } = item;
-				return { ...metadata, version: knownVersions.get(item) };
+				const version = knownVersions.get(item);
+				const bodyVersion = item.kind === 'book' ? null : version;
+				return { ...metadata, version, bodyVersion };
 			});
 			const expected = { id: point.id, parent: point.parent, items };
 			assert.deepEqual(history.readCatalog(point.id), expected);
@@ -97,10 +99,14 @@ test('fetches exactly the requested chapter version or note and counts UTF-8 byt
 		assert.notDeepEqual(current.body, historical.body);
 
 		const note = itemAt(alternate, 'note-map');
-		const { version } = itemAt(history.readCatalog(alternate.id), note.id);
+		const { bodyVersion } = itemAt(history.readCatalog(alternate.id), note.id);
 		const bytes = Buffer.byteLength(note.text, 'utf8');
 		assert.ok(bytes > note.text.length);
-		assert.deepEqual(history.readBody(alternate.id, note.id), { version, bytes, body: note.text });
+		assert.deepEqual(history.readBody(alternate.id, note.id), {
+			version: bodyVersion,
+			bytes,
+			body: note.text,
+		});
 		assert.deepEqual(history.readStats(), {
 			bodyReads: 3,
 			bodyBytes: current.bytes + historical.bytes + bytes,
@@ -142,9 +148,11 @@ test('a corrupt sibling version and a missing note do not affect catalogs or the
 	withDatabase(path, (database) => {
 		const update = database.prepare('UPDATE item_bodies SET payload = ? WHERE version = ?');
 		const invalidJson = Buffer.from('{');
-		assert.equal(update.run(invalidJson, corrupt.version).changes, 1);
+		assert.equal(update.run(invalidJson, corrupt.bodyVersion).changes, 1);
 		const remove = database.prepare('DELETE FROM item_bodies WHERE version = ?');
-		assert.equal(remove.run(missing.version).changes, 1);
+		assert.throws(() => remove.run(missing.bodyVersion), /FOREIGN KEY constraint failed/);
+		database.exec('PRAGMA foreign_keys = OFF');
+		assert.equal(remove.run(missing.bodyVersion).changes, 1);
 	});
 
 	const history = openSelectiveHistory(path);

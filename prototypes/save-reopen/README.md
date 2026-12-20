@@ -87,6 +87,12 @@ The [incremental SQLite save trial](../../docs/persistence/history-storage-compa
 node prototypes/save-reopen/history-storage/run-incremental.mjs
 ```
 
+The [grouped save and Undo trial](../../docs/persistence/history-storage-comparison.md#grouped-save-and-undo) uses the same setup. It saves a chapter edit, linked note edit and separate chapter move as one point. It reopens the result and checks that Undo restores all three changes and keeps the saved branch available.
+
+```sh
+node prototypes/save-reopen/history-storage/run-grouped.mjs
+```
+
 ## Validation commands
 
 ```sh

@@ -72,14 +72,16 @@ function assertAppend(before, after, request) {
 	const selectedVersion = before.versions.find((row) => row.version === selectedLink.version);
 	const { point_key: pointKey } = after.points.at(-1);
 	const { version } = after.versions.at(-1);
+	const { version: bodyVersion } = after.bodies.at(-1);
 	assert.ok(pointKey > before.points.at(-1).point_key);
 	assert.ok(version > before.versions.at(-1).version);
+	assert.ok(bodyVersion > before.bodies.at(-1).version);
 
-	const newLinks = activeLinks.map((row) => ({
-		...row,
-		point_key: pointKey,
-		version: row.item_id === request.itemId ? version : row.version,
-	}));
+	const newLinks = activeLinks.map((row) =>
+		row.item_id === request.itemId
+			? { ...row, point_key: pointKey, version, body_version: bodyVersion }
+			: { ...row, point_key: pointKey },
+	);
 	const bytes = Buffer.from(request.chapterJson, 'utf8');
 	const payload = bytes.toString('hex').toUpperCase();
 	assert.deepEqual(after, {
@@ -88,13 +90,14 @@ function assertAppend(before, after, request) {
 			{ point_key: pointKey, id: request.nextPoint, parent_key: activeKey },
 		],
 		versions: [...before.versions, { ...selectedVersion, version }],
-		bodies: [...before.bodies, { version, payload }],
+		bodies: [...before.bodies, { version: bodyVersion, payload }],
 		links: [...before.links, ...newLinks],
 		heads: [{ singleton: 1, active_key: pointKey }],
 	});
 	return {
 		pointId: request.nextPoint,
 		version,
+		bodyVersion,
 		bodyBytes: bytes.byteLength,
 		metadata: { points: 1, versions: 1, references: newLinks.length, heads: 1 },
 	};
@@ -102,6 +105,16 @@ function assertAppend(before, after, request) {
 
 test('appends one chapter body and a complete point without changing older rows', async (t) => {
 	const { path, request, doc } = fixture(t);
+	const database = new DatabaseSync(path);
+	try {
+		// Advance body IDs without adding a metadata version.
+		database.exec(`
+			INSERT INTO item_bodies (version, payload)
+			SELECT max(version) + 10, X'' FROM item_versions
+		`);
+	} finally {
+		database.close();
+	}
 	const before = reopenSnapshot(path);
 	const receipt = await appendChapterVersion(path, request);
 	const after = reopenSnapshot(path);
@@ -112,8 +125,13 @@ test('appends one chapter body and a complete point without changing older rows'
 		const active = history.readActiveCatalog();
 		assert.equal(active.id, request.nextPoint);
 		assert.equal(active.parent, request.expectedPoint);
+		const item = active.items.find(({ id }) => id === request.itemId);
+		assert.notEqual(receipt.bodyVersion, receipt.version);
+		assert.equal(item.version, receipt.version);
+		assert.equal(item.bodyVersion, receipt.bodyVersion);
+		assert.deepEqual(history.readStats(), { bodyReads: 0, bodyBytes: 0 });
 		assert.deepEqual(history.readBody(active.id, request.itemId), {
-			version: receipt.version,
+			version: receipt.bodyVersion,
 			bytes: receipt.bodyBytes,
 			body: doc,
 		});

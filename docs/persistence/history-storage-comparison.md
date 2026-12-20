@@ -32,13 +32,13 @@ The final timing table reports the median of five samples after a warm-up. The o
 
 Sharing unchanged item versions reduced the serialized history from about 47.65 MiB to 1.38 MiB for this workload. It also reduced preparation and reopen time. Switching took more time to resolve the list of references, but both switch measurements were below a microsecond in this test. This does not predict branch-switch latency in the app. See the [validation record](change-log.md) for the local timings.
 
-This is one uncompressed workload. It does not measure physical disk usage, SQLite transactions, compression, transfer to the native process, peak memory or editor rendering. Both encoders rebuild their output for each save. Editing many versions of one very large chapter could still dominate storage even with per-item snapshots. The [SQLite selective-reopen trial](#sqlite-selective-reopen) tests loading one version without parsing all history. The [incremental SQLite save trial](#incremental-sqlite-save) tests committing one new chapter version with its history update.
+This is one uncompressed workload. It does not measure physical disk usage, SQLite transactions, compression, transfer to the native process, peak memory or editor rendering. Both encoders rebuild their output for each save. Editing many versions of one very large chapter could still dominate storage even with per-item snapshots. The [SQLite selective-reopen trial](#sqlite-selective-reopen) tests loading one version without parsing all history. The [incremental SQLite save trial](#incremental-sqlite-save) tests committing one new chapter version with its history update. The [grouped trial](#grouped-save-and-undo) tests a text edit, note edit and chapter move as one action.
 
 ## SQLite selective reopen
 
 This separate trial answers whether an older chapter can stay out of a fresh reader's memory until requested. It uses the same generated manuscript and per-item version idea as the JSON comparison. It does not change the desktop fixture.
 
-The [SQLite store](../../prototypes/save-reopen/history-storage/selective-store.mjs) seeds a temporary database in one transaction and closes its writer. Each history point maps item IDs to stored versions. One table holds version metadata, such as the item's title, parent and references. A separate table holds chapter and note bodies. Keeping bodies separate lets readers load the outline without reading authored content. A chapter request uses both the point ID and the item ID. SQLite looks up one version by indexed keys and returns that body. If the body is missing, the request fails instead of returning the current chapter.
+The [SQLite store](../../prototypes/save-reopen/history-storage/selective-store.mjs) seeds a temporary database in one transaction and closes its writer. Each history point maps item IDs to stored metadata and body versions. The two references are independent. One table holds version metadata, such as the item's title, parent and references. A separate table holds chapter and note bodies. Keeping bodies separate lets readers load the outline without reading authored content. A chapter request uses both the point ID and the item ID. SQLite looks up one version by indexed keys and returns that body. If the body is missing, the request fails instead of returning the current chapter.
 
 The [runner](../../prototypes/save-reopen/history-storage/run-selective.mjs) starts five independent reader processes. Each reader opens the active catalog, fetches one active chapter, opens the alternate catalog, then fetches the older version of the same chapter. The reader receives the database path and selected IDs. It does not generate the manuscript or inherit the writer's in-memory history. The runner checks both catalogs and both chapter bodies against the original generated data. It also checks that each catalog step returns zero body bytes and each chapter request returns one body. An SQLite authorizer, which controls what a SQL statement can access, denies body-table reads during catalog queries. The tests verify that access rule and the indexed lookup. They also show that a missing note or invalid body on another branch does not prevent reading the selected chapter.
 
@@ -68,4 +68,21 @@ node --test prototypes/save-reopen/history-storage/*.test.mjs
 
 The runner reports UTF-8 bytes for the new body and affected metadata rows by table. Those are logical write counts, not physical I/O. It reports the main SQLite file size separately, after each transaction closes. File growth reflects SQLite's use of pages and includes its indexes. The report does not measure bytes written to the rollback journal, the page cache or the storage device. See the [validation record](change-log.md) for the local run.
 
-The trial supports appending one chapter edit from the current saved point. It does not implement a general multi-item save, persistent autosave or recovery after process interruption or power loss. The separate reader and writer test shows atomic visibility for this path. It does not select a writer or concurrency model for the editor.
+This single-chapter baseline copies the selected chapter's metadata as well as writing its new body. The grouped trial below reuses metadata for text-only changes. Neither trial measures recovery after process interruption or power loss.
+
+## Grouped save and Undo
+
+The [grouped runner](../../prototypes/save-reopen/history-storage/run-grouped.mjs) edits Chapter Five and a note it already references. It also moves Chapter Six to the end of a different book. The harness captures those changes in one request to a separate writer process. It does not send Chapter Six's body. The [grouped writer](../../prototypes/save-reopen/history-storage/grouped-store.mjs) checks that the active point matches the captured starting point and that the requested note link and move are valid.
+
+One transaction adds two body versions and one placement version. The text edits keep their existing metadata versions. The move changes the parent and sibling position but keeps the same body version. The writer creates one Undo point and copies the complete item reference list from its parent. It replaces just the three changed references and then updates the active point. No older point or body is rewritten. Keeping a complete list means a reader can still request a chapter by point and item ID, without replaying edits or loading other bodies.
+
+The runner pauses after staging the transaction. Fresh readers see none of the three changes. The first attempt rolls back, and the same request can be retried. After commit, a fresh open sees all three changes. One Undo then restores the original chapter, note and placement. The committed point and an older alternate remain readable. In this runner, Undo changes the saved active pointer to its parent in a separate transaction. That tests a durable return to the exact old state. It does not set the editor's Undo or autosave policy.
+
+Run with Node.js 26 from the repository root:
+
+```sh
+node prototypes/save-reopen/history-storage/run-grouped.mjs
+node --test prototypes/save-reopen/history-storage/*.test.mjs
+```
+
+The [tests](../../prototypes/save-reopen/history-storage/grouped-store.test.mjs) compare the earlier database rows exactly. The [validation record](change-log.md) reports the new body bytes and metadata rows. The run tests one group of two text changes and a move of a different chapter. It does not expose a general multi-item save API or select a project storage format. The desktop editor does not use this store.
