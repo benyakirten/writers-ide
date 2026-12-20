@@ -38,7 +38,8 @@ Write the explanation before merge. Do not use changelogs as session transcripts
 | Browser benchmarks or Storybook test fixtures             | [Browser-performance context](browser-performance/context.md) and [change log](browser-performance/change-log.md)                   |
 | Shared UI components or component accessibility           | [Components context](components/context.md) and [change log](components/change-log.md)                                              |
 | Toolchain upgrades or dependency checks                   | [Dependency guide](dependencies.md)                                                                                                 |
-| Persistence, history, collaboration or conversion         | The sections below. Most of this work is still planned.                                                                             |
+| Project storage, history or collaboration                 | [Storage and history context](persistence/context.md) and [change log](persistence/change-log.md)                                   |
+| Import/export conversion                                  | [Import/export and compatibility UX](#importexport-and-compatibility-ux)                                                            |
 
 Use an existing topic for related work. New substantial topics need a context page and a changelog. Existing standalone guides can move into this structure when relevant work requires it.
 
@@ -82,9 +83,9 @@ Reusable code should live in cohesive packages. Do not create a package for ever
 
 ### Accepted direction
 
-A project is more than one manuscript. It may contain several books, chapters, scenes, character notes, research, media and plugin-defined data. Large media collections should load incrementally rather than force the whole project into memory.
+A project can hold several manuscripts and their supporting material. Authors can skip or invent organization levels. An item can have its own prose and editable children. Supporting material can be shared across items at any level. Documents used in a project belong inside it. Standalone editing, including other formats, is a later goal. Large media collections should load incrementally. See the [accepted storage and history direction](persistence/context.md#accepted-product-direction).
 
-Use ProseMirror for live rich-text content. Other views can operate on project organization and metadata. Do not translate the entire manuscript into another rich-text model after every edit.
+Use ProseMirror for official rich-text editing features. Preserve room for other editors without promising a shared editing or conversion contract. Other views can operate on project organization and metadata. Do not translate the entire manuscript into another rich-text model after every edit.
 
 Stored content will need versioning and migration rules. An import/export format may use a separate intermediate representation: a model used to convert between file formats rather than to edit the live document.
 
@@ -94,7 +95,7 @@ The future direction is to separate calculated page boundaries from authored con
 
 ### Open storage decisions
 
-No project content storage format has been selected. A directory, SQLite database, archive or combination could be appropriate.
+Start with a working project folder and one app instance writing to that folder. Compressed copies for transfer and archiving can follow. The content format and storage engine inside the folder are open.
 
 SQLite is implemented separately for the internal host plugin-management registry, with owner approval. This foundation is not connected to application startup or management. That registry stores installation records, component choices, project permission associations and staged-update/recovery metadata. Package files remain in separate directories; activation credentials are not persisted. This does not select the project content or plugin-owned data format.
 
@@ -233,11 +234,11 @@ Translation support belongs to the core platform. Approved direction is for the 
 
 **Accepted direction:** durable project history with named branches and alternate versions. It should cover text, formatting, organization, notes, research, assets and plugin data. Workspace layout and preferences may be tracked separately or optionally.
 
-Users should be able to understand what a history entry means. Grouping work by chapter or character may be more useful than showing every low-level transaction.
+Preserve abandoned undo paths across reopening. Include actions such as moving and deleting chapters. Cmd/Ctrl+Z follows the active branch, not the focused panel. Distinguish major points from minor edits and keep all undo points unless explicitly removed. Support comparing and selectively applying alternate versions without erasing versions that are not selected.
 
-The relationship between typing undo, snapshots, named branches and these groups is undecided. Git is a candidate, not a selected history engine.
+Support manual Save and default-on autosave through the same save operation. A save captures a revision and must not prevent further editing. If a save fails on normal close, keep the project open with its pending edits. Crash recovery, undo grouping and explicit removal rules are open. Git is a candidate, not a selected history engine. See [open storage and history decisions](persistence/context.md#open-decisions-before-implementation).
 
-Collaboration should work between users' computers where possible. Offline work should remain useful. Identity, transport, conflict handling and shared data structures are not selected. Neither simultaneous editing nor durable branching project history is implemented.
+Design offline exchange and later live collaboration around a shared model for project items and changes. Collaboration should work between users' computers where possible. One writer per local folder does not limit a future session to one editor. [Hosted sessions and CRDTs](persistence/context.md#offline-exchange-and-live-collaboration) are options, not selected designs. Identity, transport, conflict handling and shared data structures are not selected. Neither simultaneous editing nor durable branching project history is implemented.
 
 Pagination should default off in future collaborative sessions, with an explicit override. Different views may need different layouts. This policy is not implemented because collaboration is not implemented.
 
