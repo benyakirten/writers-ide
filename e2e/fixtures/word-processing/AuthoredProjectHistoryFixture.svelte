@@ -22,6 +22,19 @@
 	let layingOut = false;
 	let summary = $state('');
 	let notes = $state<readonly ProjectNote[]>([]);
+	let keyboardArmed = $state(false);
+	let keyboardTrial: { status: 'accepted' | 'rejected'; detail: string; editMs?: number } | null =
+		null;
+	let projectionWork: {
+		before: number;
+		after: number;
+		pagesMeasured: number;
+		layoutTransactions: number;
+		retainedPageElements: number;
+		lastPageContentUnchanged: boolean;
+		lastPageElementRetained: boolean;
+		projectionMs: number;
+	} | null = null;
 
 	function sample(): Node {
 		const text = 'The harbor is quiet before the first ferry. '.repeat(34).trimEnd();
@@ -53,7 +66,10 @@
 			pages: doc.childCount,
 			width: view.dom.firstElementChild?.getBoundingClientRect().width,
 			overflowing: countOverflowingPages(view),
+			keyboardTrial,
+			projectionWork,
 			selection: {
+				from: selection.from,
 				text: doc.textBetween(selection.from, selection.to, '', ''),
 				reversed: selection.anchor > selection.head,
 				crossesPage: layoutAnchor.index(0) !== layoutHead.index(0),
@@ -66,21 +82,39 @@
 
 	function measure(): void {
 		const { doc, selection } = project.current;
+		const before = Array.from(view.dom.children);
+		const beforeElements = new Set(before);
+		const previousLastPage = view.state.doc.lastChild;
+		const started = performance.now();
 		host.style.setProperty('--fixture-page-width', `${width}px`);
 		view.updateState(EditorState.create({ doc }));
 		let nextToken = 0;
 		layingOut = true;
 		try {
-			paginateMarkedView(view, () => {
+			const work = paginateMarkedView(view, () => {
 				nextToken++;
 				return `project-layout-${nextToken}`;
 			});
+			const mapped = projectSelectionToLayout(view.state.doc, doc, selection);
+			const mappedSelection = TextSelection.create(view.state.doc, mapped.anchor, mapped.head);
+			view.dispatch(view.state.tr.setSelection(mappedSelection));
+			const after = Array.from(view.dom.children);
+			const lastPage = view.state.doc.lastChild;
+			const retained = after.filter((element) => beforeElements.has(element));
+			projectionWork = {
+				before: before.length,
+				after: after.length,
+				...work,
+				retainedPageElements: retained.length,
+				lastPageContentUnchanged:
+					!!previousLastPage && !!lastPage && previousLastPage.content.eq(lastPage.content),
+				lastPageElementRetained: before.at(-1) === after.at(-1),
+				projectionMs: performance.now() - started,
+			};
 		} finally {
 			layingOut = false;
 		}
-		const mapped = projectSelectionToLayout(view.state.doc, doc, selection);
-		const mappedSelection = TextSelection.create(view.state.doc, mapped.anchor, mapped.head);
-		view.dispatch(view.state.tr.setSelection(mappedSelection));
+		inspect();
 	}
 
 	function selectAcrossBreak(): void {
@@ -102,6 +136,47 @@
 			return;
 		}
 		throw new Error('Expected a measured paragraph split');
+	}
+
+	function armKeyboardReplacement(): void {
+		selectAcrossBreak();
+		keyboardTrial = null;
+		keyboardArmed = true;
+		view.setProps({ editable: () => keyboardArmed });
+		view.focus();
+		inspect();
+	}
+
+	function finishKeyboardTrial(): void {
+		keyboardArmed = false;
+		view.setProps({ editable: () => false });
+		measure();
+	}
+
+	function onTextInput(editor: EditorView, from: number, to: number, text: string): boolean {
+		if (!keyboardArmed) {
+			return false;
+		}
+		const { doc, selection } = editor.state;
+		const started = performance.now();
+		try {
+			if (
+				editor.composing ||
+				!/^[ -~]$/.test(text) ||
+				!(selection instanceof TextSelection) ||
+				from !== selection.from ||
+				to !== selection.to ||
+				from === to
+			) {
+				throw new Error('Expected one printable ASCII key replacing the selected text');
+			}
+			project.replaceText(doc, selection, text);
+			keyboardTrial = { status: 'accepted', detail: text, editMs: performance.now() - started };
+		} catch (cause) {
+			keyboardTrial = { status: 'rejected', detail: String(cause) };
+		}
+		finishKeyboardTrial();
+		return true;
 	}
 
 	function replaceAndAddNote(): void {
@@ -144,9 +219,18 @@
 		view = new EditorView(host, {
 			state: EditorState.create({ doc: project.current.doc }),
 			editable: () => false,
+			handleTextInput: onTextInput,
 			dispatchTransaction(transaction) {
 				if (transaction.docChanged && !layingOut) {
-					throw new Error('The fixture view does not own authored edits');
+					if (!keyboardArmed) {
+						throw new Error('The fixture view does not own authored edits');
+					}
+					keyboardTrial = {
+						status: 'rejected',
+						detail: 'Browser sent a document change outside handleTextInput',
+					};
+					finishKeyboardTrial();
+					return;
 				}
 				view.updateState(view.state.apply(transaction));
 				if (!layingOut) {
@@ -163,6 +247,10 @@
 <h1>Authored project history experiment</h1>
 <button onclick={selectAcrossBreak}>Select across an automatic page boundary</button>
 <button onclick={replaceAndAddNote}>Replace and add linked note</button>
+<button onclick={armKeyboardReplacement}>Try keyboard replacement</button>
+{#if keyboardArmed}
+	<p role="status">Type one printable ASCII character to replace the selection.</p>
+{/if}
 <button onclick={setNarrower}>Use narrower pages</button>
 <button onclick={() => navigate('undo')}>Undo project action</button>
 <button onclick={() => navigate('redo')}>Redo project action</button>

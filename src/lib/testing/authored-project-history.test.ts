@@ -137,6 +137,43 @@ describe('authored project history', () => {
 		expect(secondHistory.current).toEqual(edited);
 	});
 
+	it.each(['X', 'NEW'])('undoes and redoes a text-only replacement with %s', (text) => {
+		const authored = chapter();
+		const layout = splitLayout(authored, 6);
+		const range = reverseRange(layout);
+		const history = new AuthoredProjectHistory(authored);
+		history.addNote(note);
+		const { notes } = history.current;
+		history.replaceText(layout, range, text);
+
+		const edited = history.current;
+		const editedBlock = edited.doc.child(0).child(targetIndex);
+		const expectedContent = Fragment.fromArray([
+			markerSchema.text('ab', [bold.create()]),
+			image.createChecked({ src: 'map.png', alt: 'Map' }),
+			inlineBreak.createChecked(),
+			markerSchema.text(`${text}hij`, [italic.create()]),
+		]);
+		expect(editedBlock.content.eq(expectedContent)).toBe(true);
+		expect(edited.notes).toBe(notes);
+		const cursor = pos(edited.doc, 0, targetIndex, 4 + text.length);
+		expect(edited.selection).toEqual({ anchor: cursor, head: cursor });
+		expect(depths(history)).toEqual([2, 0]);
+
+		expect(history.undo()).toBe(true);
+		expect(history.current.doc).toBe(authored);
+		expect(history.current.notes).toBe(notes);
+		expect(history.current.selection).toEqual({
+			anchor: pos(authored, 0, targetIndex, 9),
+			head: pos(authored, 0, targetIndex, 4),
+		});
+		expect(depths(history)).toEqual([1, 1]);
+
+		expect(history.redo()).toBe(true);
+		expect(history.current).toBe(edited);
+		expect(depths(history)).toEqual([2, 0]);
+	});
+
 	it('projects split endpoints into the range without reversing anchor and head', () => {
 		const authored = chapter();
 		const layout = splitLayout(authored, 4, 9);
@@ -196,12 +233,14 @@ describe('authored project history', () => {
 		];
 		for (const range of invalidRanges) {
 			expect(() => history.replaceAndAddNote(layout, range, 'NE', fresh)).toThrow(RangeError);
+			expect(() => history.replaceText(layout, range, 'NE')).toThrow(RangeError);
 			expect(history.current).toBe(before);
 			expect(depths(history)).toEqual([1, 1]);
 		}
 		expect(() => history.replaceAndAddNote(layout, valid, 'NE', note)).toThrow(/Duplicate/);
 		expect(() => history.addNote({ id: '#not-simple', text: 'Invalid' })).toThrow(/simple/);
 		expect(() => history.replaceAndAddNote(layout, valid, '', fresh)).toThrow(/nonempty/);
+		expect(() => history.replaceText(layout, valid, '')).toThrow(/nonempty/);
 		expect(history.current).toBe(before);
 		expect(depths(history)).toEqual([1, 1]);
 		expect(history.redo()).toBe(true);
@@ -228,6 +267,7 @@ describe('authored project history', () => {
 		expect(() => history.replaceAndAddNote(layout, range, 'other', otherNote)).toThrow(
 			/does not match/,
 		);
+		expect(() => history.replaceText(layout, range, 'other')).toThrow(/does not match/);
 		expect(() => projectSelectionToLayout(layout, edited.doc, edited.selection)).toThrow(
 			/does not match/,
 		);

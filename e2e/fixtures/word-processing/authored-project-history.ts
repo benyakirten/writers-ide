@@ -148,39 +148,17 @@ export class AuthoredProjectHistory {
 		return this.#redo.length;
 	}
 
+	replaceText(layout: Node, selection: AuthoredSelection, text: string): void {
+		this.#replace(layout, selection, text);
+	}
+
 	replaceAndAddNote(
 		layout: Node,
 		selection: AuthoredSelection,
 		text: string,
 		note: ProjectNote,
 	): void {
-		const { doc, notes } = this.#current;
-		const nextNotes = this.#withNote(note);
-		if (text.length === 0) {
-			throw new RangeError('Expected nonempty replacement text');
-		}
-		const fragments = mapTextFragments(layout, doc);
-		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
-		const head = locateLayoutEndpoint(fragments, selection.head);
-		if (anchor.pageIndex === head.pageIndex || anchor.blockIndex !== head.blockIndex) {
-			throw new RangeError('Expected a selection across pages in one logical paragraph');
-		}
-
-		const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
-		const headPos = head.authoredStart + (selection.head - head.layoutStart);
-		if (anchorPos === headPos) {
-			throw new RangeError('The layout selection contains no authored content');
-		}
-		const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
-		const state = EditorState.create({ doc, selection: authoredSelection });
-		const tr = state.tr.insertText(text);
-		const link = markerSchema.marks.link.create({ href: `#${note.id}` });
-		tr.addMark(authoredSelection.from, tr.selection.head, link);
-		tr.doc.check();
-
-		const before = snapshot(doc, notes, authoredSelection);
-		const after = snapshot(tr.doc, nextNotes, tr.selection);
-		this.#record(before, after);
+		this.#replace(layout, selection, text, note);
 	}
 
 	addNote(note: ProjectNote): void {
@@ -208,6 +186,38 @@ export class AuthoredProjectHistory {
 		this.#undo.push(entry);
 		this.#current = entry.after;
 		return true;
+	}
+
+	#replace(layout: Node, selection: AuthoredSelection, text: string, note?: ProjectNote): void {
+		const { doc, notes } = this.#current;
+		const nextNotes = note ? this.#withNote(note) : notes;
+		if (text.length === 0) {
+			throw new RangeError('Expected nonempty replacement text');
+		}
+		const fragments = mapTextFragments(layout, doc);
+		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
+		const head = locateLayoutEndpoint(fragments, selection.head);
+		if (anchor.pageIndex === head.pageIndex || anchor.blockIndex !== head.blockIndex) {
+			throw new RangeError('Expected a selection across pages in one logical paragraph');
+		}
+
+		const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
+		const headPos = head.authoredStart + (selection.head - head.layoutStart);
+		if (anchorPos === headPos) {
+			throw new RangeError('The layout selection contains no authored content');
+		}
+		const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
+		const state = EditorState.create({ doc, selection: authoredSelection });
+		const tr = state.tr.insertText(text);
+		if (note) {
+			const link = markerSchema.marks.link.create({ href: `#${note.id}` });
+			tr.addMark(authoredSelection.from, tr.selection.head, link);
+		}
+		tr.doc.check();
+
+		const before = snapshot(doc, notes, authoredSelection);
+		const after = snapshot(tr.doc, nextNotes, tr.selection);
+		this.#record(before, after);
 	}
 
 	#withNote({ id, text }: ProjectNote): readonly ProjectNote[] {

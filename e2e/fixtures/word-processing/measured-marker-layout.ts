@@ -67,14 +67,19 @@ function nextPage(
 	return null;
 }
 
-export function paginateMarkedView(editor: EditorView, newBoundary: () => string): void {
+export function paginateMarkedView(editor: EditorView, newBoundary: () => string) {
+	let pagesMeasured = 0;
+	let layoutTransactions = 0;
 	for (let index = 0; index < editor.state.doc.childCount; index++) {
 		if (index >= 24) {
 			throw new Error('Layout marker fixture exceeded the page limit');
 		}
 		const transaction = nextPage(editor, index, newBoundary);
+		pagesMeasured++;
 		if (transaction) {
 			editor.dispatch(transaction);
+			layoutTransactions++;
 		}
 	}
+	return { pagesMeasured, layoutTransactions };
 }

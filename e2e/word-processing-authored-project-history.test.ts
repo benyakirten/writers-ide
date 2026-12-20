@@ -9,7 +9,19 @@ type Snapshot = {
 	pages: number;
 	width: number;
 	overflowing: number;
+	keyboardTrial: { status: string; detail: string; editMs?: number } | null;
+	projectionWork: {
+		before: number;
+		after: number;
+		pagesMeasured: number;
+		layoutTransactions: number;
+		retainedPageElements: number;
+		lastPageContentUnchanged: boolean;
+		lastPageElementRetained: boolean;
+		projectionMs: number;
+	} | null;
 	selection: {
+		from: number;
 		text: string;
 		reversed: boolean;
 		crossesPage: boolean;
@@ -87,6 +99,59 @@ test('the project undoes text and its note together and redoes both after reflow
 	expect(redone.undo).toBe(1);
 	expect(redone.redo).toBe(0);
 	await expect(notePanel.getByText('Check the harbor map.')).toBeVisible();
+});
+
+test('a real key replaces a cross-page selection in project history and measures the rebuild', async ({
+	page,
+}) => {
+	await click(page, 'Try keyboard replacement');
+	const original = await inspect(page);
+	expect(original.selection).toMatchObject({ reversed: true, crossesPage: true });
+	const editor = page.locator('.ProseMirror');
+	await expect(editor).toBeFocused();
+	await page.keyboard.press('x');
+	await expect.poll(async () => (await inspect(page)).keyboardTrial?.status).toBe('accepted');
+	const edited = await inspect(page);
+	const before: { content: { text: string }[] }[] = JSON.parse(original.authored);
+	const after: { content: { text: string; marks: { type: string }[] }[] }[] = JSON.parse(
+		edited.authored,
+	);
+	const start = original.selection.from - 2; // The first paragraph starts after the page and block tokens.
+	const text = before[0].content[0].text;
+	const expected = text.slice(0, start) + 'x' + text.slice(start + original.selection.text.length);
+	expect(after[0].content).toEqual([{ type: 'text', text: expected, marks: [{ type: 'bold' }] }]);
+	expect(edited.authored).toBe(edited.displayed);
+	expect(edited.notes).toEqual([]);
+	expect(edited.undo).toBe(1);
+	expect(edited.redo).toBe(0);
+	expect(edited.selection).toMatchObject({ empty: true, beforeCaretLink: null });
+	expect(edited.selection.beforeCaret?.endsWith('x')).toBe(true);
+	expect(edited.projectionWork).toMatchObject({
+		before: original.pages,
+		after: edited.pages,
+		pagesMeasured: edited.pages,
+		lastPageContentUnchanged: true,
+	});
+	expect(edited.projectionWork?.layoutTransactions).toBeGreaterThan(0);
+	await test.info().attach('keyboard replacement work', {
+		body: JSON.stringify({ input: edited.keyboardTrial, projection: edited.projectionWork }),
+		contentType: 'application/json',
+	});
+
+	await page.keyboard.press('ControlOrMeta+z');
+	const undone = await inspect(page);
+	expect(undone.authored).toBe(original.authored);
+	expect(undone.selection).toEqual(original.selection);
+	expect(undone.redo).toBe(1);
+	await click(page, 'Use narrower pages');
+	expect((await inspect(page)).pages).toBeGreaterThan(undone.pages);
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	const redone = await inspect(page);
+	expect(redone.authored).toBe(edited.authored);
+	expect(redone.displayed).toBe(edited.authored);
+	expect(redone.undo).toBe(1);
+	expect(redone.redo).toBe(0);
+	expect(redone.overflowing).toBe(0);
 });
 
 test('a project note can be undone and redone without changing the editor document', async ({

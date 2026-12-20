@@ -49,7 +49,7 @@ The experiment uses production layout measurements and private fixture transacti
 
 ## Authored project history experiment
 
-Open `/?case=authored-project-history`. **Select across an automatic page boundary** and **Replace and add linked note** create one project history entry for a text edit and a note. Undo from the notes panel, choose **Use narrower pages**, then Redo. **Add note only** exercises the same history with no document change. The view uses a read-only document projection and explicit test controls. It does not accept general editing or load a plugin.
+Open `/?case=authored-project-history`. **Select across an automatic page boundary** and **Replace and add linked note** create one project history entry for a text edit and a note. Undo from the notes panel, choose **Use narrower pages**, then Redo. **Add note only** exercises the same history with no document change. The view uses a read-only projection except for **Try keyboard replacement**. That control selects across an automatic page boundary and accepts one printable ASCII key. Press `x`, then expand **Inspect project history** to see the result, pages measured, and page wrappers retained. The scenario does not accept general editing or load a plugin.
 
 Run `pnpm test:word-processing e2e/word-processing-authored-project-history.test.ts`. See the [experiment](../../../docs/persistence/authored-project-history.md) for the history boundary and the comparison with marker repair.
 
