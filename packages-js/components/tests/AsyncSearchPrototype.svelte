@@ -4,12 +4,12 @@
 	let {
 		debounceMs = 350,
 		responseMs = 1100,
-		loadingDelay = 500,
+		multiple = false,
 		loadingContent,
 	}: {
 		debounceMs?: number;
 		responseMs?: number;
-		loadingDelay?: number;
+		multiple?: boolean;
 		loadingContent?: Snippet;
 	} = $props();
 
@@ -20,18 +20,22 @@
 		{ id: 'research-notes', label: 'Research Notes' },
 		{ id: 'outline', label: 'Outline' },
 	];
+	type Project = (typeof projects)[number];
 	const id = $props.id();
+	let input: HTMLInputElement;
+	let chips = $state<HTMLDivElement>();
 	let query = $state('');
-	let selected = $state(projects[0]);
+	let selected = $state<Project[]>([projects[0]]);
+	const selection = $derived(multiple ? selected : selected.slice(0, 1));
+	const selectionLabels = $derived(selection.map((option) => option.label).join(', '));
 	let results = $state(projects);
 	let open = $state(false);
 	let phase = $state<'ready' | 'debounce' | 'loading'>('ready');
 	let active = $state(-1);
-	let delayElapsed = $state(false);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const pending = $derived(phase !== 'ready');
-	const activeResult = $derived(open && !pending ? results[active] : undefined);
-	const showLoading = $derived(open && phase === 'loading' && delayElapsed);
+	const showLoading = $derived(open && phase === 'loading');
+	const activeResult = $derived(open && !showLoading ? results[active] : undefined);
 	const rows = $derived(showLoading ? [] : results);
 	const resultCount = $derived(`${rows.length} ${rows.length === 1 ? 'result' : 'results'}`);
 	const message = $derived.by(() => {
@@ -42,24 +46,6 @@
 			return showLoading ? 'Loading results…' : '';
 		}
 		return results.length === 0 ? 'No results.' : `${resultCount}.`;
-	});
-
-	$effect(() => {
-		delayElapsed = false;
-		if (open && phase === 'loading') {
-			const delay = Number.isFinite(loadingDelay) ? Math.max(0, loadingDelay) : 500;
-			if (delay === 0) {
-				delayElapsed = true;
-				return;
-			}
-			const pendingQuery = query;
-			const spinnerTimer = setTimeout(() => {
-				if (query === pendingQuery) {
-					delayElapsed = true;
-				}
-			}, delay);
-			return () => clearTimeout(spinnerTimer);
-		}
 	});
 
 	function cancel() {
@@ -85,6 +71,7 @@
 	}
 
 	function startRequest(text: string) {
+		active = -1;
 		phase = 'loading';
 		const normalized = text.trim().toLocaleLowerCase();
 		const matchesQuery = (option: (typeof projects)[number]) =>
@@ -110,9 +97,60 @@
 		timer = setTimeout(() => startRequest(text), debounceMs);
 	}
 
-	function choose(option: (typeof projects)[number] | undefined) {
-		if (!pending && option) {
-			selected = option;
+	function choose(option: Project | undefined) {
+		if (!open || showLoading || !option) {
+			return;
+		}
+		if (multiple) {
+			const alreadySelected = selected.some((item) => item.id === option.id);
+			selected = alreadySelected
+				? selected.filter((item) => item.id !== option.id)
+				: [...selected, option];
+			return;
+		}
+		selected = [option];
+		close();
+	}
+
+	function focusChip(index: number) {
+		const button = chips?.querySelectorAll('button')[index];
+		(button ?? input).focus();
+	}
+
+	function removeChip(option: Project, index: number) {
+		// Move focus before removing the button so its removal cannot dismiss the popup.
+		focusChip(index + 1);
+		selected = selected.filter((item) => item.id !== option.id);
+	}
+
+	function chipKey(event: KeyboardEvent, option: Project, index: number) {
+		switch (event.key) {
+			case 'ArrowLeft':
+				focusChip(Math.max(0, index - 1));
+				break;
+			case 'ArrowRight':
+				focusChip(index + 1);
+				break;
+			case 'Backspace':
+			case 'Delete':
+				removeChip(option, index);
+				break;
+			case 'Escape':
+				input.focus();
+				close();
+				break;
+			case 'Tab':
+				input.focus();
+				return;
+			default:
+				return;
+		}
+		event.preventDefault();
+	}
+
+	function dismissOutside(event: FocusEvent & { currentTarget: HTMLElement }) {
+		const next = event.relatedTarget;
+		if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
 			close();
 		}
 	}
@@ -121,13 +159,25 @@
 		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) {
 			return;
 		}
+		if (
+			multiple &&
+			selection.length &&
+			event.key === 'ArrowLeft' &&
+			!event.shiftKey &&
+			input.selectionStart === 0 &&
+			input.selectionEnd === 0
+		) {
+			event.preventDefault();
+			focusChip(selection.length - 1);
+			return;
+		}
 		if (event.key === 'Escape' && open) {
 			event.preventDefault();
 			close();
 		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			event.preventDefault();
 			openSearch();
-			if (!pending && results.length) {
+			if (!showLoading && results.length) {
 				active =
 					event.key === 'ArrowDown'
 						? Math.min(active + 1, results.length - 1)
@@ -142,23 +192,40 @@
 	}
 </script>
 
-<section aria-labelledby={`${id}-heading`}>
+<section aria-labelledby={`${id}-heading`} onfocusout={dismissOutside}>
 	<h2 id={`${id}-heading`}>Async search prototype</h2>
 	<p>Try “draft”, then “notes”. Try “nots” and correct it while the search is pending.</p>
 	<label for={`${id}-search`}>Project</label>
+	{#if multiple && selection.length > 0}
+		<div class="chips" bind:this={chips}>
+			{#each selection as option, index (option.id)}
+				<button
+					type="button"
+					tabindex="-1"
+					aria-label={`Remove ${option.label}`}
+					onfocus={() => (active = -1)}
+					onclick={() => removeChip(option, index)}
+					onkeydown={(event) => chipKey(event, option, index)}
+				>
+					{option.label} <span aria-hidden="true">×</span>
+				</button>
+			{/each}
+		</div>
+	{/if}
 	<div class="input-wrap">
 		<input
+			bind:this={input}
 			id={`${id}-search`}
 			role="combobox"
 			aria-autocomplete="list"
 			aria-controls={`${id}-list`}
 			aria-expanded={open}
 			aria-activedescendant={activeResult ? `${id}-${activeResult.id}` : undefined}
-			value={open ? query : selected.label}
+			aria-describedby={multiple ? `${id}-selection` : undefined}
+			value={open ? query : multiple ? '' : selectionLabels}
 			placeholder="Search projects"
 			onfocus={openSearch}
 			onclick={openSearch}
-			onblur={close}
 			oninput={search}
 			onkeydown={keydown}
 		/>
@@ -185,6 +252,7 @@
 			role="listbox"
 			aria-label="Projects"
 			aria-busy={phase === 'loading'}
+			aria-multiselectable={multiple || undefined}
 			hidden={rows.length === 0}
 		>
 			{#if open}
@@ -194,8 +262,7 @@
 						id={`${id}-${option.id}`}
 						class:active={option === activeResult}
 						role="option"
-						aria-selected={option.id === selected.id}
-						aria-disabled={pending || undefined}
+						aria-selected={selection.some((item) => item.id === option.id)}
 						onmousedown={(event) => event.preventDefault()}
 						onclick={() => choose(option)}
 					>
@@ -205,7 +272,10 @@
 			{/if}
 		</div>
 	</div>
-	<p>Selected project: <strong>{selected.label}</strong></p>
+	<p id={`${id}-selection`}>
+		{multiple ? 'Selected projects' : 'Selected project'}:
+		<strong>{selectionLabels || 'None'}</strong>
+	</p>
 </section>
 
 <style>
@@ -225,6 +295,21 @@
 		border-radius: 4px;
 		background: Canvas;
 		color: CanvasText;
+	}
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-block: 0.25rem;
+	}
+	.chips button {
+		border: 1px solid GrayText;
+		border-radius: 4px;
+		padding: 2px 6px;
+		background: Canvas;
+		color: CanvasText;
+		font: inherit;
+		cursor: pointer;
 	}
 	.input-wrap {
 		position: relative;
@@ -287,10 +372,7 @@
 	[role='option'] {
 		cursor: pointer;
 	}
-	[aria-disabled='true'] {
-		color: GrayText;
-		cursor: default;
-	}
+
 	.active {
 		background: #1e40af;
 		color: white;
