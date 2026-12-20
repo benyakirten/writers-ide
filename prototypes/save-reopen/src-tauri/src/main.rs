@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::ffi::OsString;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use save_reopen_fixture::fixture::{Fixture, SaveReceipt};
-use save_reopen_fixture::incremental_session::{self, BenchmarkSize, IncrementalFixture};
+use save_reopen_fixture::incremental_session::{
+    self, BenchmarkSize, IncrementalFixture, LoadBenchmarkProfile,
+};
 use save_reopen_fixture::project_session;
 use save_reopen_fixture::store::{self, Catalog, Payload, ProjectSnapshot, SaveRequest};
 use serde::Serialize;
@@ -18,6 +21,7 @@ enum FixtureMode {
     ProjectSession,
     IncrementalSession,
     IncrementalBenchmark(BenchmarkSize),
+    IncrementalLoadBenchmark(LoadBenchmarkProfile),
 }
 
 struct SmokeMode {
@@ -189,7 +193,12 @@ fn finish_smoke(
     let fixture_mode = mode.fixture;
     match (fixture_mode, error) {
         (_, Some(cause)) => complete_smoke(app, fixture_mode, Err(cause)),
-        (FixtureMode::IncrementalSession | FixtureMode::IncrementalBenchmark(_), None) => {
+        (
+            FixtureMode::IncrementalSession
+            | FixtureMode::IncrementalBenchmark(_)
+            | FixtureMode::IncrementalLoadBenchmark(_),
+            None,
+        ) => {
             let reader = incremental_owner(&incremental).and_then(|fixture| fixture.reader());
             tauri::async_runtime::spawn_blocking(move || {
                 let result = reader.and_then(|reader| reader.verify_smoke());
@@ -199,6 +208,10 @@ fn finish_smoke(
                         FixtureMode::IncrementalBenchmark(size) => println!(
                             "incremental session benchmark timings ({} points): {timings}",
                             size.points()
+                        ),
+                        FixtureMode::IncrementalLoadBenchmark(profile) => println!(
+                            "incremental load benchmark timings ({}): {timings}",
+                            profile.name()
                         ),
                         _ => println!("incremental session smoke timings: {timings}"),
                     }
@@ -229,6 +242,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                 FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
+                FixtureMode::IncrementalLoadBenchmark(profile) => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
             }
             app.exit(0);
         }
@@ -239,9 +253,8 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
     }
 }
 
-fn main() {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (mode, smoke) = match args.as_slice() {
+fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
+    let mode = match args {
         [] => (FixtureMode::Baseline, false),
         [flag] if flag == "--smoke" => (FixtureMode::Baseline, true),
         [flag] if flag == "--project-session" => (FixtureMode::ProjectSession, false),
@@ -256,12 +269,27 @@ fn main() {
             FixtureMode::IncrementalBenchmark(BenchmarkSize::Points601),
             true,
         ),
-        _ => {
-            eprintln!(
-                "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>]"
-            );
-            std::process::exit(2);
+        [flag, profile] if flag == "--incremental-load-benchmark" => {
+            let profile = match profile.to_str()? {
+                "baseline" => LoadBenchmarkProfile::Baseline,
+                "chapter" => LoadBenchmarkProfile::Chapter,
+                "outline" => LoadBenchmarkProfile::Outline,
+                _ => return None,
+            };
+            (FixtureMode::IncrementalLoadBenchmark(profile), true)
         }
+        _ => return None,
+    };
+    Some(mode)
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some((mode, smoke)) = parse_mode(&args) else {
+        eprintln!(
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline>]"
+        );
+        std::process::exit(2);
     };
     let (fixture, incremental) = match mode {
         FixtureMode::Baseline => (Some(Fixture::start()), None),
@@ -270,6 +298,10 @@ fn main() {
         FixtureMode::IncrementalBenchmark(size) => {
             (None, Some(IncrementalFixture::start_benchmark(size)))
         }
+        FixtureMode::IncrementalLoadBenchmark(profile) => (
+            None,
+            Some(IncrementalFixture::start_load_benchmark(profile)),
+        ),
     };
     let fixture =
         fixture.map(|result| Arc::new(result.expect("start generated save/reopen project")));
@@ -299,6 +331,10 @@ fn main() {
                     )?;
                     Some(format!("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_BENCHMARK__ = {};", size.points()))
                 }
+                FixtureMode::IncrementalLoadBenchmark(profile) => Some(format!(
+                    "globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = '{}';",
+                    profile.name()
+                )),
             };
             if let Some(script) = mode_script {
                 window = window.initialization_script(script);
@@ -348,4 +384,27 @@ fn main() {
     drop(fixture);
     drop(incremental);
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_benchmark_accepts_only_named_profiles_and_enables_smoke() {
+        let flag = OsString::from("--incremental-load-benchmark");
+        for name in ["baseline", "chapter", "outline"] {
+            let args = [flag.clone(), name.into()];
+            let Some((FixtureMode::IncrementalLoadBenchmark(profile), true)) = parse_mode(&args)
+            else {
+                panic!("load benchmark profile not accepted: {name}");
+            };
+            assert_eq!(profile.name(), name);
+        }
+        for invalid in ["Baseline", "61", "601", "", "./chapter"] {
+            assert!(parse_mode(&[flag.clone(), invalid.into()]).is_none());
+        }
+        assert!(parse_mode(std::slice::from_ref(&flag)).is_none());
+        assert!(parse_mode(&[flag, "baseline".into(), "extra".into()]).is_none());
+    }
 }

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::project_session::{self, CHAPTER_ID, CHAPTER_SIX_ID, NOTE_ID};
 use crate::store::MAX_PAYLOAD_BYTES;
 
-use super::{benchmark, message, ms, Action, BenchmarkSize, SaveRequest};
+use super::{benchmark, message, ms, Action, BenchmarkSize, SaveRequest, Seed};
 
 pub(super) const DB_NAME: &str = "incremental.sqlite";
 const MAX_ITEMS: usize = 5;
@@ -59,12 +59,16 @@ pub(super) struct Store {
     item_count: usize,
 }
 
-pub(super) fn item_count(benchmark: Option<BenchmarkSize>) -> usize {
-    benchmark.map_or(MAX_ITEMS, |_| benchmark::ITEM_COUNT)
+pub(super) fn item_count(seed: Seed) -> usize {
+    match seed {
+        Seed::Small => MAX_ITEMS,
+        Seed::Save(_) => benchmark::ITEM_COUNT,
+        Seed::Load(profile) => profile.item_count(),
+    }
 }
 
 impl Store {
-    pub(super) fn seed(root: &Path, benchmark: Option<BenchmarkSize>) -> Result<Self, String> {
+    pub(super) fn seed(root: &Path, seed: Seed) -> Result<Self, String> {
         let mut connection = Connection::open(root.join(DB_NAME)).map_err(message)?;
         connection
             .busy_timeout(Duration::from_secs(2))
@@ -74,17 +78,19 @@ impl Store {
             .map_err(message)?;
         let tx = connection.transaction().map_err(message)?;
         tx.execute_batch(SCHEMA).map_err(message)?;
-        if let Some(size) = benchmark {
-            benchmark::seed(&tx, size)?;
-        } else {
-            tx.execute_batch(SMALL_SEED_METADATA).map_err(message)?;
-            seed_bodies(&tx)?;
-            tx.execute_batch(SEED_REFS).map_err(message)?;
+        match seed {
+            Seed::Small => {
+                tx.execute_batch(SMALL_SEED_METADATA).map_err(message)?;
+                seed_bodies(&tx)?;
+                tx.execute_batch(SEED_REFS).map_err(message)?;
+            }
+            Seed::Save(size) => benchmark::seed(&tx, size, None)?,
+            Seed::Load(profile) => benchmark::seed(&tx, BenchmarkSize::Points61, Some(profile))?,
         }
         tx.commit().map_err(message)?;
         Ok(Self {
             connection,
-            item_count: item_count(benchmark),
+            item_count: item_count(seed),
         })
     }
 

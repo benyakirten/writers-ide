@@ -3,10 +3,11 @@
 	import { keymap } from 'prosemirror-keymap';
 	import { EditorState, type Transaction } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { decodeMarkedContent } from '../../../e2e/fixtures/word-processing/layout-marker-model';
 	import { incrementalNative, type IncrementalPort } from './incremental-protocol';
-	import { IncrementalSession } from './incremental-session';
+	import { IncrementalSession, type ChapterLoadObservation } from './incremental-session';
+	import { runIncrementalLoadBenchmark } from './incremental-load-benchmark';
 	import { runIncrementalSessionBenchmark } from './incremental-session-benchmark';
 	import { runIncrementalSessionSmoke } from './incremental-session-smoke';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -182,19 +183,31 @@
 		}
 	}
 
-	async function previewOld(): Promise<void> {
+	async function previewOld(observation?: ChapterLoadObservation) {
 		if (!session || previewing) {
 			return;
 		}
 		previewing = true;
+		let result: Awaited<ReturnType<IncrementalSession['preview']>>;
+		let renderStart: number | undefined;
 		try {
-			const { doc, point, readMs } = await session.preview(1);
+			result = await session.preview(1, observation);
+			const { doc, point, readMs } = result;
+			renderStart = observation ? performance.now() : undefined;
 			const text = doc.textBetween(0, doc.content.size, '\n');
 			preview = { text, point, readMs };
 		} catch (cause) {
 			actionStatus = String(cause);
+			if (observation) {
+				throw cause;
+			}
+			return;
 		} finally {
 			previewing = false;
+		}
+		if (renderStart !== undefined) {
+			await tick();
+			return { ...result, previewTextAndDomFlushInclusiveMs: performance.now() - renderStart };
 		}
 	}
 
@@ -244,14 +257,18 @@
 
 	onMount(() => {
 		let mounted = true;
-		async function openEditor(port: IncrementalPort) {
-			const opened = await IncrementalSession.open(port, refresh);
+		async function openEditor(port: IncrementalPort, observation?: ChapterLoadObservation) {
+			const opened = await IncrementalSession.open(port, refresh, observation);
 			if (!mounted) {
 				return;
 			}
 			session = opened;
+			const config = { doc: opened.current.doc, plugins: [keymap(baseKeymap)] };
+			const stateStart = observation ? performance.now() : 0;
+			const state = EditorState.create(config);
+			const viewStart = observation ? performance.now() : 0;
 			view = new EditorView(host, {
-				state: EditorState.create({ doc: opened.current.doc, plugins: [keymap(baseKeymap)] }),
+				state,
 				attributes: { 'aria-label': 'Chapter Five', role: 'textbox', 'aria-multiline': 'true' },
 				editable: canEdit,
 				dispatchTransaction: dispatchEditorTransaction,
@@ -259,10 +276,27 @@
 			const mountedAt = performance.now();
 			refresh();
 			actionStatus = 'Chapter Five opened. Other bodies are read on request.';
-			return { session: opened, view, mountedAt };
+			const editor = { session: opened, view, mountedAt };
+			if (!observation) {
+				return editor;
+			}
+			await tick();
+			return {
+				...editor,
+				mountTiming: {
+					editorStateMs: viewStart - stateStart,
+					editorViewMountMs: mountedAt - viewStart,
+					outlineDomFlushInclusiveMs: performance.now() - mountedAt,
+				},
+			};
 		}
 
 		async function start(): Promise<void> {
+			const loadProfile = window.__WIDE_INCREMENTAL_LOAD_BENCHMARK__;
+			if (loadProfile !== undefined) {
+				await runIncrementalLoadBenchmark(loadProfile, openEditor, previewOld);
+				return;
+			}
 			const benchmarkPoints = window.__WIDE_INCREMENTAL_BENCHMARK__;
 			if (benchmarkPoints !== undefined) {
 				await runIncrementalSessionBenchmark(benchmarkPoints, openEditor);
@@ -361,7 +395,7 @@
 <section aria-label="Chapter Five" bind:this={host}></section>
 <section aria-label="Read-only inspection">
 	<div class="controls">
-		<button disabled={!live || previewing} onclick={previewOld}
+		<button disabled={!live || previewing} onclick={() => previewOld()}
 			>Preview Chapter Five at point 1</button
 		>
 		<button disabled={!live || inspecting} onclick={() => inspectDisk()}

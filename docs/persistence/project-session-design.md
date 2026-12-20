@@ -118,4 +118,22 @@ One paused grouped save warms the path and verifies that the chapter, note and p
 
 The report separates frontend capture, synchronous Save call time, native write work and commit. Invoke round-trip time includes the deliberate pause. The reported bridge remainder also includes scheduling and should not be read as pure transfer time. The report gives medians and maximums for the seven samples. Timing is diagnostic. Correctness and the expected counts determine pass or failure.
 
-The runner measures database counts outside the timed sections. Every chapter-only save adds one body and 77 item references. SQLite page size and the main and write-ahead log file lengths are separate measurements. SQLite can reuse space in the log file without changing its length. These measurements are not physical write counts. The [recorded runs](change-log.md) compare different history depths at a fixed item count and chapter size. They do not test much larger individual chapters, more catalog items, an 8 GB baseline or a paginated editor.
+The runner measures database counts outside the timed sections. Every chapter-only save adds one body and 77 item references. SQLite page size and the main and write-ahead log file lengths are separate measurements. SQLite can reuse space in the log file without changing its length. These measurements are not physical write counts. The [recorded runs](change-log.md) compare different history depths at a fixed item count and chapter size. They do not test much larger individual chapters, more catalog items, an 8 GB baseline or a paginated editor. The [load-phase benchmark](#desktop-load-phase-benchmark) varies chapter size and catalog size separately.
+
+### Desktop load-phase benchmark
+
+`--incremental-load-benchmark` opens a generated read-only project through the same Rust store and WebView editor. All profiles have 61 retained Undo points. `baseline` uses 77 catalog items and an authored Chapter Five of about 13 KiB. `chapter` enlarges the active and historical Chapter Five to about 1 MiB without changing the item count. `outline` increases the catalog to 2,077 items without changing either Chapter Five body. The native tests compare the untouched inputs directly. No profile enables pagination or changes the work scheduler.
+
+After the [desktop build](../../prototypes/save-reopen/README.md#build-and-run), run each profile from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark baseline
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark chapter
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark outline
+```
+
+The runner opens the catalog and Chapter Five, constructs the editor state, and mounts the view. After the outline update and two animation-frame callbacks, it previews point 1 through the normal UI. It verifies one catalog and one chapter-body request in each operation. It also verifies the outline row count, the older text and the unchanged live editor. Each process prints a JSON report and exits. The frame waits are preparation and are not part of preview timing.
+
+The report separates time in Rust's reader from each complete frontend invoke. The difference can include marshaling, transfer, scheduling and other bridge overhead. It is not a direct measurement of transfer or of blocked UI time. The synchronous decode timings distinguish JSON parsing, authored validation and model construction, and conversion to the fixture's editor schema. Editor state construction and view mounting are timed separately. The outline and preview DOM timings include the Svelte update flush. They do not measure paint. These are phase timings, not a continuous measurement of main-thread stalls. Adjacent synchronous phases can still compete for the same frame.
+
+In the [recorded runs](change-log.md), the largest cost of opening the 1 MiB chapter was waiting for the body invoke. Enlarging the outline mainly increased the catalog request. The results do not support scheduling a whole load after it crosses a wall-clock threshold. Rust reads already run off the UI thread. The [existing cooperative queue](../pagination/context.md#generic-work-queue) can help only if a measured frontend phase can be split into short steps. The next useful comparison is to reduce or isolate the cost of large bridge responses, then test whether decode or DOM work needs batching.

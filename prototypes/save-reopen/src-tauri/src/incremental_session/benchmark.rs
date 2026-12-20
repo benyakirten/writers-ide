@@ -19,6 +19,9 @@ const CHAPTERS_PER_BOOK: usize = 24;
 const PARAGRAPHS: usize = 24;
 const CHAPTERS: usize = BOOKS.len() * CHAPTERS_PER_BOOK;
 pub(super) const ITEM_COUNT: usize = BOOKS.len() + CHAPTERS + 2;
+const OUTLINE_CHAPTERS: usize = 2_000;
+const EXTRA_PARAGRAPHS: usize = 2_260;
+pub(super) const CURRENT_ENDING: &str = "After the explicit page break.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BenchmarkSize {
@@ -39,7 +42,42 @@ impl BenchmarkSize {
     }
 }
 
-pub(super) fn seed(tx: &Transaction<'_>, size: BenchmarkSize) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadBenchmarkProfile {
+    Baseline,
+    Chapter,
+    Outline,
+}
+
+impl LoadBenchmarkProfile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Chapter => "chapter",
+            Self::Outline => "outline",
+        }
+    }
+
+    pub(super) fn item_count(self) -> usize {
+        match self {
+            Self::Baseline | Self::Chapter => ITEM_COUNT,
+            Self::Outline => ITEM_COUNT + OUTLINE_CHAPTERS,
+        }
+    }
+
+    pub(super) fn chapter_byte_range(self) -> std::ops::RangeInclusive<usize> {
+        match self {
+            Self::Baseline | Self::Outline => 8 * 1024..=13 * 1024,
+            Self::Chapter => 960 * 1024..=1088 * 1024,
+        }
+    }
+}
+
+pub(super) fn seed(
+    tx: &Transaction<'_>,
+    size: BenchmarkSize,
+    profile: Option<LoadBenchmarkProfile>,
+) -> Result<(), String> {
     tx.execute("INSERT INTO points VALUES (1, NULL)", [])
         .map_err(message)?;
     for (position, (id, title)) in BOOKS.into_iter().enumerate() {
@@ -73,7 +111,8 @@ pub(super) fn seed(tx: &Transaction<'_>, size: BenchmarkSize) -> Result<(), Stri
             _ => format!("Chapter {}: {}", position + 1, prose.sample(&PLACES)),
         };
         let parent = BOOKS[slot / CHAPTERS_PER_BOOK].0;
-        let body = initial_chapter(&id, &title, &mut prose)?;
+        let expand = profile == Some(LoadBenchmarkProfile::Chapter) && id == CHAPTER_ID;
+        let body = initial_chapter(&id, &title, &mut prose, expand)?;
         insert_root_item(
             tx,
             &id,
@@ -85,14 +124,38 @@ pub(super) fn seed(tx: &Transaction<'_>, size: BenchmarkSize) -> Result<(), Stri
         )?;
     }
 
+    if profile == Some(LoadBenchmarkProfile::Outline) {
+        seed_outline(tx)?;
+    }
+
+    let item_count = profile.map_or(ITEM_COUNT, LoadBenchmarkProfile::item_count);
     let trunk = size.trunk_edits();
     let mut point = 1;
-    let fork = seed_path(tx, &mut point, 1, 0, trunk)?;
+    let fork = seed_path(tx, &mut point, 1, 0, trunk, item_count)?;
     for branch in 1..=3 {
-        seed_path(tx, &mut point, fork, branch, trunk * 3)?;
+        seed_path(tx, &mut point, fork, branch, trunk * 3, item_count)?;
     }
     tx.execute("INSERT INTO head VALUES (1, ?1, ?1)", [point])
         .map_err(message)?;
+    Ok(())
+}
+
+fn seed_outline(tx: &Transaction<'_>) -> Result<(), String> {
+    for index in 0..OUTLINE_CHAPTERS {
+        let id = format!("outline-chapter-{:04}", index + 1);
+        let title = format!("Shore journal {}", index + 1);
+        let text = format!("{title}. The harbor watch records another tide.");
+        let body = json!([{"type":"paragraph", "content":[{"type":"text", "text":text}]}]);
+        insert_root_item(
+            tx,
+            &id,
+            &title,
+            "chapter",
+            Some("book-c"),
+            CHAPTERS_PER_BOOK + index,
+            Some(&body.to_string()),
+        )?;
+    }
     Ok(())
 }
 
@@ -139,7 +202,12 @@ fn chapter_id(slot: usize) -> String {
     }
 }
 
-fn initial_chapter(id: &str, title: &str, prose: &mut Prose) -> Result<String, String> {
+fn initial_chapter(
+    id: &str,
+    title: &str,
+    prose: &mut Prose,
+    expand: bool,
+) -> Result<String, String> {
     let (opening, page_break, ending) = if id == CHAPTER_ID {
         let mut seed = store::linked_chapter_blocks()?;
         seed[2]["content"][0]["text"] = json!(store::OLDER_DRAFT);
@@ -160,6 +228,13 @@ fn initial_chapter(id: &str, title: &str, prose: &mut Prose) -> Result<String, S
         }
         blocks.push(prose.paragraph(index));
     }
+    if expand {
+        // Keep the original edit positions and the generator for other chapters unchanged.
+        let mut extra_prose = Prose(0xbb67_ae85);
+        for index in 0..EXTRA_PARAGRAPHS {
+            blocks.push(extra_prose.paragraph(index));
+        }
+    }
     blocks.push(ending);
     Ok(Value::Array(blocks).to_string())
 }
@@ -170,6 +245,7 @@ fn seed_path(
     mut parent: i64,
     branch: usize,
     length: usize,
+    item_count: usize,
 ) -> Result<i64, String> {
     for step in 0..length {
         *next += 1;
@@ -194,7 +270,7 @@ fn seed_path(
                 params![point, placement, body, parent],
             )
             .map_err(message)?;
-        if copied != ITEM_COUNT {
+        if copied != item_count {
             return Err("unexpected benchmark base item count".into());
         }
         parent = point;
@@ -223,7 +299,7 @@ fn seed_body_edit(
         let mut blocks: Vec<Value> = serde_json::from_str(&text).map_err(message)?;
         if point == 2 {
             let ending = blocks.last_mut().expect("seeded chapter has an ending");
-            ending["content"][0]["text"] = json!("After the explicit page break.");
+            ending["content"][0]["text"] = json!(CURRENT_ENDING);
         }
         let index = step * 5 % PARAGRAPHS;
         let offset = usize::from(index >= PARAGRAPHS / 2);

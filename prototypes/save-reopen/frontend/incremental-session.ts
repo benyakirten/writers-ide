@@ -5,6 +5,7 @@ import {
 	markerSchema,
 } from '../../../e2e/fixtures/word-processing/layout-marker-model';
 import type {
+	IncrementalBody,
 	IncrementalCatalog,
 	IncrementalItem,
 	IncrementalPort,
@@ -34,7 +35,31 @@ type SaveTiming = IncrementalReceipt &
 		bridgeOverheadMs: number;
 	}>;
 
-async function loadChapter(port: IncrementalPort, catalog: IncrementalCatalog) {
+type ChapterDecodeTiming = Partial<Record<'parse' | 'authored' | 'projection' | 'total', number>>;
+
+export type ChapterLoadObservation = {
+	catalog?: { result: IncrementalCatalog; invokeMs: number };
+	body?: { result: IncrementalBody; invokeMs: number };
+	decodeMs: ChapterDecodeTiming;
+};
+
+function decodeChapter(text: string, timing?: ChapterDecodeTiming): Node {
+	if (!timing) {
+		return decodeMarkedContent(text);
+	}
+	const start = performance.now();
+	const doc = decodeMarkedContent(text, (phase, ms) => {
+		timing[phase] = ms;
+	});
+	timing.total = performance.now() - start;
+	return doc;
+}
+
+async function loadChapter(
+	port: IncrementalPort,
+	catalog: IncrementalCatalog,
+	observation?: ChapterLoadObservation,
+) {
 	const item = catalog.items.find(({ id }) => id === chapterId);
 	const moved = catalog.items.find(({ id }) => id === movedId);
 	if (
@@ -45,11 +70,15 @@ async function loadChapter(port: IncrementalPort, catalog: IncrementalCatalog) {
 	) {
 		throw new Error('The incremental catalog is missing its fixture chapters');
 	}
+	const bodyStart = observation ? performance.now() : 0;
 	const body = await port.body(catalog.point, chapterId);
+	if (observation) {
+		observation.body = { result: body, invokeMs: performance.now() - bodyStart };
+	}
 	if (body.version !== item.bodyVersion) {
 		throw new Error('The chapter body did not match its catalog version');
 	}
-	const doc = decodeMarkedContent(body.text);
+	const doc = decodeChapter(body.text, observation?.decodeMs);
 	const draft: Draft = Object.freeze({ doc, parentId: moved.parentId });
 	return { draft, readMs: body.readMs };
 }
@@ -132,15 +161,22 @@ export class IncrementalSession {
 		this.#storedRevision = catalog.revision;
 	}
 
-	static async open(port: IncrementalPort, onChange: () => void): Promise<IncrementalSession> {
+	static async open(
+		port: IncrementalPort,
+		onChange: () => void,
+		observation?: ChapterLoadObservation,
+	): Promise<IncrementalSession> {
 		const catalogStart = performance.now();
 		const catalog = await port.catalog();
 		const catalogMs = performance.now() - catalogStart;
+		if (observation) {
+			observation.catalog = { result: catalog, invokeMs: catalogMs };
+		}
 		if (catalog.point !== catalog.savedPoint) {
 			throw new Error('Active catalog did not match the saved point');
 		}
 		const bodyStart = performance.now();
-		const { draft, readMs } = await loadChapter(port, catalog);
+		const { draft, readMs } = await loadChapter(port, catalog, observation);
 		const bodyMs = performance.now() - bodyStart;
 		const startup = Object.freeze({
 			catalogMs,
@@ -262,13 +298,19 @@ export class IncrementalSession {
 		return true;
 	}
 
-	async preview(point: number): Promise<{ doc: Node; point: number; readMs: number }> {
+	async preview(
+		point: number,
+		observation?: ChapterLoadObservation,
+	): Promise<{ doc: Node; point: number; readMs: number }> {
 		const start = performance.now();
 		const catalog = await this.port.catalog(point);
+		if (observation) {
+			observation.catalog = { result: catalog, invokeMs: performance.now() - start };
+		}
 		if (catalog.point !== point) {
 			throw new Error('Preview did not return the requested history point');
 		}
-		const { draft } = await loadChapter(this.port, catalog);
+		const { draft } = await loadChapter(this.port, catalog, observation);
 		return { doc: draft.doc, point, readMs: performance.now() - start };
 	}
 

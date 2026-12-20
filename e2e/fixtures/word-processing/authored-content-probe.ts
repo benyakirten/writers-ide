@@ -144,8 +144,9 @@ function checkNodeJSON(value: unknown): void {
 	}
 }
 
-export function decodeAuthoredContent(encoded: string): Node {
+export function decodeAuthoredContent(encoded: string, onParsed?: () => void): Node {
 	const json: unknown = JSON.parse(encoded);
+	onParsed?.();
 	if (!Array.isArray(json) || json.length === 0) {
 		throw new Error('Expected a nonempty array of authored blocks');
 	}

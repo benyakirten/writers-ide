@@ -64,6 +64,23 @@ describe('layout marker model', () => {
 		expect(() => encodeMarkedContent(production)).toThrow(/markerSchema/);
 	});
 
+	it('reports decode phases without changing the decoded chapter', () => {
+		const formatted = markerSchema.text('Inés', [markerSchema.marks.bold.create()]);
+		const input = markedDoc(
+			onPage(paragraph.createChecked(null, formatted), end, prose('After the break')),
+		);
+		const encoded = encodeMarkedContent(input);
+		const timings: { phase: string; ms: number }[] = [];
+		const observed = decodeMarkedContent(encoded, (phase, ms) => timings.push({ phase, ms }));
+		const ordinary = decodeMarkedContent(encoded);
+		expect(observed.eq(ordinary)).toBe(true);
+		expect(encodeMarkedContent(observed)).toBe(encoded);
+		expect(timings.map(({ phase }) => phase)).toEqual(['parse', 'authored', 'projection']);
+		for (const { ms } of timings) {
+			expect(Number.isFinite(ms) && ms >= 0).toBe(true);
+		}
+	});
+
 	it('rejects foreign marks inside a markerSchema document', () => {
 		const bold = schema.marks.bold.create();
 		const text = markerSchema.text('Foreign mark', [bold]);

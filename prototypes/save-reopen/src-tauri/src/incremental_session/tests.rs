@@ -238,7 +238,7 @@ fn rollback_and_stale_or_invalid_requests_leave_history_unchanged() {
 
 #[test]
 fn timeout_and_close_cancel_a_staged_transaction() {
-    let fixture = IncrementalFixture::start_seeded(None, Duration::from_millis(25)).unwrap();
+    let fixture = IncrementalFixture::start_seeded(Seed::Small, Duration::from_millis(25)).unwrap();
     let reader = fixture.reader().unwrap();
     let chapter = changed_chapter(&reader);
     let pending = fixture.submit(grouped(&chapter), true, false).unwrap();
@@ -266,7 +266,7 @@ fn timeout_and_close_cancel_a_staged_transaction() {
     assert!(reader.catalog(Some(3)).is_err());
 }
 
-fn assert_benchmark_continuity(connection: &Connection, points: i64, trunk: i64) {
+fn assert_benchmark_continuity(connection: &Connection, points: i64, trunk: i64, items: i64) {
     let mut statement = connection.prepare(
         "SELECT p.id, p.parent, COUNT(*),
                 SUM(r.body_version IS NOT previous.body_version),
@@ -281,7 +281,7 @@ fn assert_benchmark_continuity(connection: &Connection, points: i64, trunk: i64)
     for point in 1..=points {
         let row = rows.next().unwrap().unwrap();
         assert_eq!(row.get::<_, i64>(0).unwrap(), point);
-        assert_eq!(row.get::<_, i64>(2).unwrap(), 77);
+        assert_eq!(row.get::<_, i64>(2).unwrap(), items);
         let parent = row.get::<_, Option<i64>>(1).unwrap();
         if point == 1 {
             assert_eq!(parent, None);
@@ -310,7 +310,7 @@ fn both_benchmark_sizes_have_manuscript_bodies_and_three_complete_paths() {
         assert_eq!(active(&reader), (points, points, Some(points - 1)));
         assert!(reader.verify_smoke().is_err());
         let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
-        assert_benchmark_continuity(&connection, points, trunk);
+        assert_benchmark_continuity(&connection, points, trunk, 77);
 
         let root = reader.catalog(Some(1)).unwrap();
         let current = reader.catalog(None).unwrap();
@@ -405,6 +405,84 @@ fn both_benchmark_sizes_have_manuscript_bodies_and_three_complete_paths() {
             .unwrap();
         assert_eq!(reader.catalog(None).unwrap().items, current.items);
         assert_eq!(reader.catalog(Some(1)).unwrap().items, root.items);
+    }
+}
+
+#[test]
+fn load_profiles_change_only_their_selected_input() {
+    use LoadBenchmarkProfile::{Baseline, Chapter, Outline};
+
+    let save = IncrementalFixture::start_benchmark(BenchmarkSize::Points61).unwrap();
+    let save_reader = save.reader().unwrap();
+    for (profile, count) in [(Baseline, 77), (Chapter, 77), (Outline, 2_077)] {
+        let fixture = IncrementalFixture::start_load_benchmark(profile).unwrap();
+        let reader = fixture.reader().unwrap();
+        reader.verify_smoke().unwrap();
+        let connection = store::reader(reader.root.path()).unwrap();
+        assert_benchmark_continuity(&connection, 61, 6, count as i64);
+
+        for (requested, point, version) in [(None, 61, 44), (Some(1), 1, 1)] {
+            let catalog = reader.catalog(requested).unwrap();
+            let reference = save_reader.catalog(requested).unwrap();
+            assert_eq!(catalog.point, point);
+            assert_eq!(catalog.items.len(), count);
+            let original_items: Vec<_> = catalog
+                .items
+                .iter()
+                .filter(|item| !item.id.starts_with("outline-chapter-"))
+                .collect();
+            assert!(original_items.into_iter().eq(&reference.items));
+
+            for item in catalog.items.iter().filter(|item| item.kind != "book") {
+                let body = reader.body(point, &item.id).unwrap();
+                assert_eq!(Some(body.version), item.body_version);
+                if item.id.starts_with("outline-chapter-") {
+                    assert_eq!(item.kind, "chapter");
+                    assert_eq!(item.parent_id.as_deref(), Some("book-c"));
+                    assert!(item.position >= 24);
+                    assert_eq!(body.version, 1);
+                    let blocks: Vec<Value> = serde_json::from_str(&body.text).unwrap();
+                    assert_eq!(blocks[0]["type"], "paragraph");
+                    let text = blocks[0]["content"][0]["text"].as_str().unwrap();
+                    assert!(text.starts_with(&item.title));
+                    continue;
+                }
+                let baseline = save_reader.body(point, &item.id).unwrap();
+                assert_eq!(body.version, baseline.version);
+                if item.id == CHAPTER_ID {
+                    assert_eq!(body.version, version);
+                    assert!(body.read_ms >= 0.0);
+                }
+                if profile != Chapter || item.id != CHAPTER_ID {
+                    assert_eq!(body.text.as_bytes(), baseline.text.as_bytes());
+                    continue;
+                }
+                assert!(body.text.len() < crate::store::MAX_PAYLOAD_BYTES);
+                let mut expanded: Vec<Value> = serde_json::from_str(&body.text).unwrap();
+                let normal: Vec<Value> = serde_json::from_str(&baseline.text).unwrap();
+                let extra = expanded.drain(normal.len() - 1..expanded.len() - 1);
+                let paragraphs: Vec<_> = extra.collect();
+                assert_eq!(paragraphs.len(), 2_260);
+                assert!(paragraphs.iter().all(|block| block["type"] == "paragraph"));
+                assert_eq!(
+                    serde_json::to_vec(&expanded).unwrap(),
+                    baseline.text.as_bytes()
+                );
+            }
+        }
+
+        let before = row_counts(&reader);
+        for action in [
+            json!({"kind":"append", "note":"No write."}),
+            json!({"kind":"select", "point":60}),
+        ] {
+            let error = fixture
+                .submit(request(61, 61, action), false, false)
+                .unwrap_err();
+            assert!(error.contains("read-only"));
+        }
+        assert_eq!(row_counts(&reader), before);
+        assert_eq!(active(&reader), (61, 61, Some(60)));
     }
 }
 

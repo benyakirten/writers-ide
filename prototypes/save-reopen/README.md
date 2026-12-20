@@ -92,6 +92,18 @@ After the [desktop build](#build-and-run), run either bounded benchmark from the
 
 Each launch generates three books, 72 chapters and two notes. It opens the active chapter, previews its older version and checks edits during paused saves. It prints timings and logical storage counts, then exits. Do not interact with the window during the timed run. See the [benchmark design and limits](../../docs/persistence/project-session-design.md#manuscript-scale-desktop-benchmark).
 
+## Measure desktop load phases
+
+After the [desktop build](#build-and-run), run the read-only profiles from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark baseline
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark chapter
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark outline
+```
+
+The `chapter` profile increases Chapter Five to about 1 MiB. The `outline` profile increases the catalog to 2,077 items and keeps the chapter unchanged. All profiles open the active chapter and preview the old one. The report shows native reads, complete bridge calls, frontend decode and DOM phases separately. Do not interact with the window during the run. See the [benchmark design](../../docs/persistence/project-session-design.md#desktop-load-phase-benchmark) for timing boundaries and results.
+
 ## Compare history storage
 
 The [history storage comparison](../../docs/persistence/history-storage-comparison.md) runs in Node without building the desktop fixture. It uses the same generated manuscript and Undo tree for full project snapshots and per-item versions. It measures JSON size, preparation, reopen and switching between parsed points.

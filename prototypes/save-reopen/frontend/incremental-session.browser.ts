@@ -252,6 +252,117 @@ test('startup and preview request only the selected Chapter Five body', async ({
 	expect(calls.slice(2)).toStrictEqual(chapterReads(1, true));
 });
 
+test('the outline load benchmark reports both selective reads and real DOM updates', async ({
+	page,
+}) => {
+	const calls: BridgeCall[] = [];
+	const activeEnding = 'After the explicit page break.';
+	const oldEnding = 'An earlier draft ends here, after the explicit page break.';
+	function loadCatalog(point: number): IncrementalCatalog {
+		const books = ['book-a', 'book-b'];
+		const items: IncrementalCatalog['items'][number][] = books.map((id, position) => ({
+			id,
+			title: id,
+			kind: 'book',
+			parentId: null,
+			position,
+			bodyVersion: null,
+		}));
+		for (let index = 0; index < 2075; index++) {
+			const id = ['chapter', 'chapter-6'][index] ?? `chapter-${index + 7}`;
+			items.push({
+				id,
+				title: id,
+				kind: 'chapter',
+				parentId: 'book-a',
+				position: index,
+				bodyVersion: point === 61 ? 44 : 1,
+			});
+		}
+		return {
+			point,
+			savedPoint: 61,
+			revision: 61,
+			parent: point === 61 ? 60 : null,
+			items,
+			readMs: 0.25,
+		};
+	}
+
+	function loadBody(point: number): IncrementalBody {
+		const active = point === 61;
+		const note = {
+			type: 'text',
+			text: 'Research note',
+			marks: [{ type: 'link', attrs: { href: '#research-1' } }],
+		};
+		const prose = {
+			type: 'text',
+			text: `${'The ferry waits. '.repeat(550)}${active ? activeEnding : oldEnding}`,
+		};
+		return {
+			version: active ? 44 : 1,
+			text: JSON.stringify([{ type: 'paragraph', content: [note, prose] }]),
+			readMs: 0.5,
+		};
+	}
+
+	await page.exposeFunction(
+		'invokeIncrementalTestBridge',
+		(command: string, args: Record<string, unknown>) => {
+			calls.push({ command, args });
+			switch (command) {
+				case 'incremental_catalog':
+					return loadCatalog(Number(args.point ?? 61));
+				case 'incremental_body':
+					return loadBody(Number(args.point));
+				case 'finish_smoke':
+					return;
+				default:
+					throw new Error(`Unexpected load benchmark command: ${command}`);
+			}
+		},
+	);
+	await page.addInitScript(() => {
+		window.__WIDE_INCREMENTAL_SESSION__ = true;
+		window.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = 'outline';
+		window.__WIDE_FIXTURE_SMOKE__ = true;
+		window.__TAURI__ = { core: { invoke: window.invokeIncrementalTestBridge } };
+	});
+	await page.goto('/');
+	await expect.poll(() => calls.length).toBe(5);
+	expect(calls.slice(0, 4)).toStrictEqual([...chapterReads(61), ...chapterReads(1, true)]);
+	const [finish] = calls.slice(4);
+	expect(finish).toMatchObject({ command: 'finish_smoke', args: { error: null } });
+	const report = JSON.parse(String(finish.args.measurements));
+	const decodeMs = {
+		total: expect.any(Number),
+		parse: expect.any(Number),
+		authored: expect.any(Number),
+		projection: expect.any(Number),
+	};
+	expect(report).toMatchObject({
+		profile: 'outline',
+		startup: {
+			catalog: { point: 61, items: 2077, readMs: 0.25, invokeMs: expect.any(Number) },
+			body: { point: 61, readMs: 0.5, invokeMs: expect.any(Number) },
+			decodeMs,
+			outlineRows: 2077,
+			editorStateMs: expect.any(Number),
+			editorViewMountMs: expect.any(Number),
+			outlineDomFlushInclusiveMs: expect.any(Number),
+		},
+		preview: {
+			catalog: { point: 1, items: 2077, readMs: 0.25, invokeMs: expect.any(Number) },
+			body: { point: 1, readMs: 0.5, invokeMs: expect.any(Number) },
+			decodeMs,
+			previewTextAndDomFlushInclusiveMs: expect.any(Number),
+		},
+	});
+	await expect(chapterEditor(page)).toContainText(activeEnding);
+	await expect(page.getByRole('heading', { name: 'Chapter Five at point 1' })).toBeVisible();
+});
+
 test('a paused grouped save leaves later keyboard edits, selection and focus in the live editor', async ({
 	page,
 }) => {

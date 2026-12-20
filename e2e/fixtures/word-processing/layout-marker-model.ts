@@ -173,9 +173,33 @@ export function encodeMarkedContent(doc: Node): string {
 	return JSON.stringify(blocks.map(blockToJSON));
 }
 
-export function decodeMarkedContent(encoded: string): Node {
-	const authored = decodeAuthoredContent(encoded);
+function toMarkerSchema(authored: Node): Node {
 	const bootstrap = markerSchema.nodeFromJSON(authored.toJSON());
 	bootstrap.check();
+	return bootstrap;
+}
+
+export type DecodePhase = 'parse' | 'authored' | 'projection';
+interface DecodeObserver {
+	(phase: DecodePhase, ms: number): void;
+}
+
+export function decodeMarkedContent(encoded: string, measure?: DecodeObserver): Node {
+	if (!measure) {
+		const authored = decodeAuthoredContent(encoded);
+		return toMarkerSchema(authored);
+	}
+	const start = performance.now();
+	let parsedAt = start;
+	function recordParse(): void {
+		parsedAt = performance.now();
+	}
+	const authored = decodeAuthoredContent(encoded, recordParse);
+	const authoredAt = performance.now();
+	const bootstrap = toMarkerSchema(authored);
+	const projectedAt = performance.now();
+	measure('parse', parsedAt - start);
+	measure('authored', authoredAt - parsedAt);
+	measure('projection', projectedAt - authoredAt);
 	return bootstrap;
 }
