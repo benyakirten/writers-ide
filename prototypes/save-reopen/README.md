@@ -66,6 +66,15 @@ If the current draft has different text for the same note, the apply stops witho
 
 To try a conflict, make a different Chapter Five edit in the original after export, then review the return. The fixture shows both versions and does not offer Apply. If Chapter Five changes after review, Apply checks again. A different project or a missing starting point is rejected without altering either copy. See the [exchange rules](../../docs/persistence/project-session-design.md#offline-share-copy).
 
+## Compare history storage
+
+The [history storage comparison](../../docs/persistence/history-storage-comparison.md) runs in Node without building the desktop fixture. It uses the same generated manuscript and Undo tree for full project snapshots and per-item versions. It measures JSON size, preparation, reopen and switching between parsed points.
+
+```sh
+node prototypes/save-reopen/history-storage/run.mjs
+node --test prototypes/save-reopen/history-storage/*.test.mjs
+```
+
 ## Validation commands
 
 ```sh
