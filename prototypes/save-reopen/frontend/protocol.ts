@@ -32,6 +32,7 @@ declare global {
 	interface Window {
 		__TAURI__?: { core: { invoke: Invoke } };
 		__WIDE_FIXTURE_SMOKE__?: boolean;
+		__WIDE_PROJECT_SESSION__?: boolean;
 	}
 }
 
@@ -46,6 +47,8 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
 export const native = {
 	readCatalog: () => invoke<Catalog>('read_catalog'),
 	readPayload: (id: string) => invoke<Payload>('read_payload', { id }),
+	readProject: () =>
+		invoke<{ catalog: Catalog; payloads: readonly Payload[] }>('read_project_snapshot'),
 	save: (request: SaveRequest, options: SaveOptions) =>
 		invoke<Receipt>('save_snapshot', { request, ...options }),
 	status: () => invoke<{ paused: boolean }>('save_status'),

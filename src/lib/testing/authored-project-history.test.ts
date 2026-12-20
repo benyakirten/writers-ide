@@ -212,6 +212,36 @@ describe('authored project history', () => {
 		expect(history.current).toBe(after);
 	});
 
+	it('loads initial notes without history and tracks edits to an existing note', () => {
+		const authored = chapter();
+		const input = [{ ...note }];
+		const history = new AuthoredProjectHistory(authored, input);
+		const before = history.current;
+		input[0].text = 'Changed by the caller';
+		input.length = 0;
+		expect(before.notes).toEqual([note]);
+		expect(Object.isFrozen(before.notes)).toBe(true);
+		expect(Object.isFrozen(before.notes[0])).toBe(true);
+		expect(depths(history)).toEqual([0, 0]);
+		expect(history.undo()).toBe(false);
+		expect(history.editNote(note.id, note.text)).toBe(false);
+		expect(() => history.editNote('missing', 'Invalid')).toThrow(/existing/);
+		expect(() => new AuthoredProjectHistory(authored, [note, note])).toThrow(/Duplicate/);
+		expect(history.current).toBe(before);
+
+		expect(history.editNote(note.id, 'Read the map.')).toBe(true);
+		const after = history.current;
+		expect(after.doc).toBe(before.doc);
+		expect(after.selection).toEqual(before.selection);
+		expect(after.notes).toEqual([{ id: note.id, text: 'Read the map.' }]);
+		expect(depths(history)).toEqual([1, 0]);
+		expect(history.undo()).toBe(true);
+		expect(history.current).toBe(before);
+		expect(history.editNote(note.id, note.text)).toBe(false);
+		expect(history.redo()).toBe(true);
+		expect(history.current).toBe(after);
+	});
+
 	it('refuses invalid edits without changing the current snapshot or either stack', () => {
 		const authored = chapter();
 		const layout = splitLayout(authored, 6);

@@ -4,6 +4,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "read_catalog",
             "read_payload",
+            "read_project_snapshot",
             "save_snapshot",
             "save_status",
             "release_save",

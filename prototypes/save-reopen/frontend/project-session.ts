@@ -1,0 +1,404 @@
+import type { Node } from 'prosemirror-model';
+import {
+	AuthoredProjectHistory,
+	type AuthoredSelection,
+	type ProjectNote,
+} from '../../../e2e/fixtures/word-processing/authored-project-history';
+import {
+	decodeMarkedContent,
+	encodeMarkedContent,
+	markerSchema,
+} from '../../../e2e/fixtures/word-processing/layout-marker-model';
+import {
+	MAX_PAYLOAD_BYTES,
+	type Catalog,
+	type Item,
+	type Payload,
+	type Receipt,
+	type SaveOptions,
+	type SaveRequest,
+} from './protocol';
+
+export type ProjectSessionPort = {
+	read: () => Promise<{ catalog: Catalog; payloads: readonly Payload[] }>;
+	save: (request: SaveRequest, options: SaveOptions) => Promise<Receipt>;
+};
+
+type StoredSnapshot = Readonly<{ catalog: Catalog; payloads: readonly Payload[] }>;
+type CurrentProject = Readonly<{
+	revision: number;
+	doc: Node;
+	notes: readonly ProjectNote[];
+	selection: AuthoredSelection;
+}>;
+
+const chapterItem: Item = Object.freeze({
+	id: 'chapter',
+	parentId: null,
+	position: 0,
+	title: 'Chapter One',
+	format: 'application/vnd.wide.fixture-authored-blocks+json',
+	formatVersion: 1,
+});
+const noteItem: Item = Object.freeze({
+	id: 'research-1',
+	parentId: null,
+	position: 1,
+	title: 'Research note',
+	format: 'application/vnd.wide.fixture-note+json',
+	formatVersion: 1,
+});
+const noteReference = Object.freeze({ sourceId: chapterItem.id, targetId: noteItem.id });
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+// A queued intent is a normal save, not a repeat of a pause or failure injection.
+const queuedOptions: SaveOptions = Object.freeze({ pause: false, fail: false });
+
+function matchesItem(item: Item | undefined, expected: Item): boolean {
+	return (
+		item?.id === expected.id &&
+		item.parentId === expected.parentId &&
+		item.position === expected.position &&
+		item.title === expected.title &&
+		item.format === expected.format &&
+		item.formatVersion === expected.formatVersion
+	);
+}
+
+function makeCatalog(revision: number, hasNote: boolean): Catalog {
+	const items = Object.freeze(hasNote ? [chapterItem, noteItem] : [chapterItem]);
+	const references = Object.freeze(hasNote ? [noteReference] : []);
+	return Object.freeze({ revision, items, references });
+}
+
+function readPayload(payloads: readonly Payload[], id: string): Payload {
+	const payload = payloads.find((candidate) => candidate?.id === id);
+	if (!payload || !Array.isArray(payload.bytes) || payload.bytes.length > MAX_PAYLOAD_BYTES) {
+		throw new Error(`Missing or invalid project payload: ${id}`);
+	}
+	const bytes = Array.from(payload.bytes);
+	if (bytes.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
+		throw new Error(`Invalid project payload bytes: ${id}`);
+	}
+	return Object.freeze({ id, bytes: Object.freeze(bytes) });
+}
+
+function readNote(payload: Payload): ProjectNote {
+	const text = decoder.decode(Uint8Array.from(payload.bytes));
+	const value: unknown = JSON.parse(text);
+	if (
+		!value ||
+		typeof value !== 'object' ||
+		!('id' in value) ||
+		value.id !== noteItem.id ||
+		!('text' in value) ||
+		typeof value.text !== 'string' ||
+		Object.keys(value).length !== 2
+	) {
+		throw new Error('Invalid research note payload');
+	}
+	return { id: value.id, text: value.text };
+}
+
+function checkNoteLink(doc: Node, hasNote: boolean): void {
+	let linked = false;
+	function visit(node: Node): boolean {
+		if (!linked) {
+			const link = markerSchema.marks.link.isInSet(node.marks);
+			linked = link?.attrs.href === `#${noteItem.id}`;
+		}
+		return !linked;
+	}
+	doc.descendants(visit);
+	if (linked !== hasNote) {
+		throw new Error('The authored chapter link does not match the research note reference');
+	}
+}
+
+function readSnapshot({ catalog, payloads }: StoredSnapshot) {
+	if (
+		!Number.isSafeInteger(catalog?.revision) ||
+		catalog.revision < 0 ||
+		!Array.isArray(catalog.items) ||
+		(catalog.items.length !== 1 && catalog.items.length !== 2) ||
+		!Array.isArray(catalog.references) ||
+		!Array.isArray(payloads) ||
+		payloads.length !== catalog.items.length
+	) {
+		throw new Error('Invalid project snapshot shape or revision');
+	}
+	const hasNote = catalog.items.length === 2;
+	const chapter = catalog.items.find((item) => item?.id === chapterItem.id);
+	const note = catalog.items.find((item) => item?.id === noteItem.id);
+	const reference = catalog.references[0];
+	if (
+		!matchesItem(chapter, chapterItem) ||
+		(hasNote && !matchesItem(note, noteItem)) ||
+		catalog.references.length !== Number(hasNote) ||
+		(hasNote &&
+			(reference?.sourceId !== noteReference.sourceId ||
+				reference.targetId !== noteReference.targetId))
+	) {
+		throw new Error('Invalid project catalog items or note reference');
+	}
+
+	const chapterPayload = readPayload(payloads, chapterItem.id);
+	const chapterText = decoder.decode(Uint8Array.from(chapterPayload.bytes));
+	const doc = decodeMarkedContent(chapterText);
+	const notePayload = hasNote ? readPayload(payloads, noteItem.id) : undefined;
+	const notes = notePayload ? [readNote(notePayload)] : [];
+	checkNoteLink(doc, hasNote);
+
+	const stored: StoredSnapshot = Object.freeze({
+		catalog: makeCatalog(catalog.revision, hasNote),
+		payloads: Object.freeze(notePayload ? [chapterPayload, notePayload] : [chapterPayload]),
+	});
+	return { stored, doc, notes };
+}
+
+function encodePayload(id: string, text: string): Payload {
+	const encoded = encoder.encode(text);
+	if (encoded.length > MAX_PAYLOAD_BYTES) {
+		throw new Error(`Project payload exceeds the fixture limit: ${id}`);
+	}
+	const bytes = Object.freeze(Array.from(encoded));
+	return Object.freeze({ id, bytes });
+}
+
+function sameSnapshot(left: StoredSnapshot, right: StoredSnapshot): boolean {
+	// Validation fixes all catalog fields other than the revision and whether the note exists.
+	return (
+		left.catalog.revision === right.catalog.revision &&
+		left.payloads.length === right.payloads.length &&
+		left.payloads.every(({ id, bytes }, index) => {
+			const other = right.payloads[index];
+			return (
+				id === other.id &&
+				bytes.length === other.bytes.length &&
+				bytes.every((byte, offset) => byte === other.bytes[offset])
+			);
+		})
+	);
+}
+
+export class ProjectSession {
+	#current: CurrentProject;
+	#busy = false;
+	#pending = false;
+	#needsRetry = false;
+	#message: string;
+	#uncertain: SaveRequest | undefined;
+	#stored: StoredSnapshot;
+
+	private constructor(
+		private readonly port: ProjectSessionPort,
+		private readonly onChange: () => void,
+		private readonly history: AuthoredProjectHistory,
+		stored: StoredSnapshot,
+	) {
+		this.#stored = stored;
+		this.#current = Object.freeze({ revision: this.storedRevision, ...history.current });
+		this.#message = `Opened revision ${this.storedRevision}.`;
+	}
+
+	static async open(port: ProjectSessionPort, onChange: () => void): Promise<ProjectSession> {
+		const { stored, doc, notes } = readSnapshot(await port.read());
+		const history = new AuthoredProjectHistory(doc, notes);
+		return new ProjectSession(port, onChange, history, stored);
+	}
+
+	get current(): CurrentProject {
+		return this.#current;
+	}
+
+	get undoDepth(): number {
+		return this.history.undoDepth;
+	}
+
+	get redoDepth(): number {
+		return this.history.redoDepth;
+	}
+
+	get storedRevision(): number {
+		return this.#stored.catalog.revision;
+	}
+
+	get busy(): boolean {
+		return this.#busy;
+	}
+
+	get pending(): boolean {
+		return this.#pending;
+	}
+
+	get needsRetry(): boolean {
+		return this.#needsRetry;
+	}
+
+	get message(): string {
+		return this.#message;
+	}
+
+	replaceAndAddNote(
+		layout: Node,
+		selection: AuthoredSelection,
+		text: string,
+		note: ProjectNote,
+	): void {
+		this.#checkNextRevision();
+		if (note.id !== noteItem.id || typeof note.text !== 'string') {
+			throw new Error('Expected the fixture research note');
+		}
+		this.history.replaceAndAddNote(layout, selection, text, note);
+		this.#advance();
+	}
+
+	replaceText(layout: Node, selection: AuthoredSelection, text: string): void {
+		const { doc, notes } = this.current;
+		// Validate the bounded edit before touching the live Undo and Redo stacks.
+		const trial = new AuthoredProjectHistory(doc);
+		trial.replaceText(layout, selection, text);
+		const edited = trial.current.doc;
+		if (edited.eq(doc)) {
+			return;
+		}
+		checkNoteLink(edited, notes.length > 0);
+		this.#checkNextRevision();
+		this.history.replaceText(layout, selection, text);
+		this.#advance();
+	}
+
+	editNote(text: string): void {
+		this.#checkNextRevision();
+		if (this.history.editNote(noteItem.id, text)) {
+			this.#advance();
+		}
+	}
+
+	undo(): boolean {
+		if (this.undoDepth === 0) {
+			return false;
+		}
+		this.#checkNextRevision();
+		this.history.undo();
+		this.#advance();
+		return true;
+	}
+
+	redo(): boolean {
+		if (this.redoDepth === 0) {
+			return false;
+		}
+		this.#checkNextRevision();
+		this.history.redo();
+		this.#advance();
+		return true;
+	}
+
+	async save(options: SaveOptions): Promise<void> {
+		if (this.#busy) {
+			this.#pending = true;
+			this.onChange();
+			return;
+		}
+		if (!this.#needsRetry && this.current.revision === this.storedRevision) {
+			return;
+		}
+		let nextOptions = Object.freeze({ ...options });
+		this.#busy = true;
+		try {
+			if (this.#uncertain) {
+				this.#message = 'Checking disk before retry…';
+				this.onChange();
+				await this.#reconcile(this.#uncertain);
+			}
+			this.#needsRetry = false;
+			while (this.current.revision > this.storedRevision) {
+				this.#pending = false;
+				await this.#write(nextOptions);
+				if (!this.#pending) {
+					break;
+				}
+				nextOptions = queuedOptions;
+			}
+			this.#pending = false;
+		} catch (error) {
+			this.#needsRetry = true;
+			this.#message = `Retry required: ${String(error)}`;
+		} finally {
+			this.#busy = false;
+			this.onChange();
+		}
+	}
+
+	async verifyReopen(): Promise<{
+		revision: number;
+		doc: Node;
+		notes: readonly ProjectNote[];
+		undoDepth: number;
+	}> {
+		const reopened = await ProjectSession.open(this.port, () => {});
+		const { revision, doc, notes } = reopened.current;
+		return { revision, doc, notes, undoDepth: reopened.undoDepth };
+	}
+
+	#checkNextRevision(): void {
+		if (this.current.revision >= Number.MAX_SAFE_INTEGER) {
+			throw new Error('Project revision exceeds the fixture limit');
+		}
+	}
+
+	#advance(): void {
+		const revision = this.current.revision + 1;
+		this.#current = Object.freeze({ revision, ...this.history.current });
+		this.onChange();
+	}
+
+	async #write(options: SaveOptions): Promise<void> {
+		const { revision, doc, notes } = this.current;
+		const expectedRevision = this.storedRevision;
+		const catalog = makeCatalog(revision, notes.length > 0);
+		const payloads = [encodePayload(chapterItem.id, encodeMarkedContent(doc))];
+		const note = notes[0];
+		if (note) {
+			payloads.push(encodePayload(note.id, JSON.stringify(note)));
+		}
+		const attempt: SaveRequest = Object.freeze({
+			expectedRevision,
+			catalog,
+			payloads: Object.freeze(payloads),
+		});
+		this.#message = `Saving revision ${revision}…`;
+		this.onChange();
+
+		this.#uncertain = attempt;
+		const receipt = await this.port.save(attempt, options);
+		if (
+			receipt?.revision !== revision ||
+			!Number.isFinite(receipt.writeMs) ||
+			receipt.writeMs < 0
+		) {
+			throw new Error(`Invalid save receipt for revision ${revision}`);
+		}
+		this.#confirm(attempt);
+	}
+
+	async #reconcile(attempt: SaveRequest): Promise<void> {
+		const { stored } = readSnapshot(await this.port.read());
+		if (sameSnapshot(stored, attempt)) {
+			this.#confirm(attempt);
+		} else if (sameSnapshot(stored, this.#stored)) {
+			this.#uncertain = undefined;
+		} else {
+			throw new Error(
+				`Stored revision ${stored.catalog.revision} does not match the confirmed or attempted snapshot`,
+			);
+		}
+	}
+
+	#confirm(attempt: SaveRequest): void {
+		this.#stored = attempt;
+		this.#uncertain = undefined;
+		this.#message = `Saved revision ${this.storedRevision}.`;
+	}
+}

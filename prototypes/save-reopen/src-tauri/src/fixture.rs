@@ -7,6 +7,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
+use crate::project_session;
 use crate::store::{Catalog, Item, Payload, Reference, SaveRequest, Store};
 
 const DOCUMENT_FORMAT: &str = "application/vnd.wide.prosemirror+json";
@@ -66,10 +67,19 @@ pub struct Fixture {
     worker: Option<JoinHandle<()>>,
     gate: Arc<Gate>,
     root: Arc<TempDir>,
+    project_session: bool,
 }
 
 impl Fixture {
     pub fn start() -> Result<Self, String> {
+        Self::start_mode(false)
+    }
+
+    pub fn start_project_session() -> Result<Self, String> {
+        Self::start_mode(true)
+    }
+
+    fn start_mode(project_session: bool) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix("wide-save-reopen-")
             .tempdir()
@@ -83,7 +93,7 @@ impl Fixture {
         let worker = thread::Builder::new()
             .name("save-reopen-sqlite".into())
             .spawn(move || {
-                let result = open_seeded(&worker_root);
+                let result = open_seeded(&worker_root, project_session);
                 let mut store = match result {
                     Ok(store) => store,
                     Err(cause) => {
@@ -92,7 +102,7 @@ impl Fixture {
                     }
                 };
                 if ready.send(Ok(())).is_ok() {
-                    write_jobs(&mut store, receiver, &worker_gate);
+                    write_jobs(&mut store, receiver, &worker_gate, project_session);
                 }
             })
             .map_err(|cause| cause.to_string())?;
@@ -101,6 +111,7 @@ impl Fixture {
             worker: Some(worker),
             gate,
             root,
+            project_session,
         };
         startup.recv().map_err(|cause| cause.to_string())??;
         Ok(fixture)
@@ -108,6 +119,13 @@ impl Fixture {
 
     pub fn project(&self) -> Arc<TempDir> {
         Arc::clone(&self.root)
+    }
+
+    pub fn project_session_root(&self) -> Result<Arc<TempDir>, String> {
+        if !self.project_session {
+            return Err("project session mode is not enabled".into());
+        }
+        Ok(self.project())
     }
 
     pub fn submit(
@@ -162,17 +180,19 @@ impl Drop for Fixture {
     }
 }
 
-fn write_jobs(store: &mut Store, jobs: mpsc::Receiver<Job>, gate: &Gate) {
+fn write_jobs(store: &mut Store, jobs: mpsc::Receiver<Job>, gate: &Gate, project_session: bool) {
     for job in jobs {
         let started = Instant::now();
         let mut pause_time = Duration::ZERO;
-        let result = store.save_with_hook(job.request, || {
-            let hook_started = Instant::now();
-            let result = gate.before_commit(job.pause, job.fail);
-            if job.pause {
-                pause_time = hook_started.elapsed();
-            }
-            result
+        let result = validate_save(&job.request, project_session).and_then(|()| {
+            store.save_with_hook(job.request, || {
+                let hook_started = Instant::now();
+                let result = gate.before_commit(job.pause, job.fail);
+                if job.pause {
+                    pause_time = hook_started.elapsed();
+                }
+                result
+            })
         });
         let write_time = started.elapsed().saturating_sub(pause_time);
         let result = result.map(|revision| SaveReceipt {
@@ -184,9 +204,22 @@ fn write_jobs(store: &mut Store, jobs: mpsc::Receiver<Job>, gate: &Gate) {
     }
 }
 
-fn open_seeded(root: &TempDir) -> Result<Store, String> {
+fn validate_save(request: &SaveRequest, project_session: bool) -> Result<(), String> {
+    if project_session {
+        let has_note = project_session::validate_catalog(&request.catalog)?;
+        project_session::validate_payloads(&request.payloads, has_note)?;
+    }
+    Ok(())
+}
+
+fn open_seeded(root: &TempDir, project_session: bool) -> Result<Store, String> {
     let mut store = Store::open(root.path())?;
-    store.save(sample())?;
+    let seed = if project_session {
+        project_session::seed()
+    } else {
+        sample()
+    };
+    store.save(seed)?;
     Ok(store)
 }
 
@@ -286,7 +319,7 @@ fn sample() -> SaveRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{read_catalog, read_payload};
+    use crate::store::{read_catalog, read_payload, read_project_snapshot};
 
     fn snapshot(catalog: &Catalog, revision: u64) -> SaveRequest {
         let mut next = catalog.clone();
@@ -330,6 +363,63 @@ mod tests {
             .unwrap_err()
             .contains("injected"));
         assert_eq!(read_catalog(project.path()).unwrap(), next);
+    }
+
+    #[test]
+    fn project_session_checks_mode_and_reopens_rollback_commit_and_deletion() {
+        assert!(Fixture::start().unwrap().project_session_root().is_err());
+        let fixture = Fixture::start_project_session().unwrap();
+        let root = fixture.project_session_root().unwrap();
+        let initial = read_project_snapshot(root.path()).unwrap();
+        assert_eq!(initial.catalog, project_session::seed().catalog);
+        assert_eq!(initial.payloads, project_session::seed().payloads);
+
+        let next = project_session::with_note();
+        let mut invalid = next.clone();
+        invalid.catalog.references.clear();
+        let rejected = fixture.submit(invalid, false, false).unwrap();
+        assert!(rejected
+            .blocking_recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("reference"));
+
+        let pending = fixture.submit(next.clone(), true, true).unwrap();
+        wait_for_pause(&fixture);
+        assert_eq!(read_project_snapshot(root.path()).unwrap(), initial);
+        fixture.release().unwrap();
+        assert_eq!(
+            pending.blocking_recv().unwrap().unwrap_err(),
+            "injected pre-commit failure"
+        );
+        assert_eq!(read_project_snapshot(root.path()).unwrap(), initial);
+
+        let pending = fixture.submit(next.clone(), true, false).unwrap();
+        wait_for_pause(&fixture);
+        assert_eq!(read_project_snapshot(root.path()).unwrap(), initial);
+        fixture.release().unwrap();
+        assert_eq!(
+            pending.blocking_recv().unwrap().unwrap().revision,
+            next.catalog.revision
+        );
+        let committed = read_project_snapshot(root.path()).unwrap();
+        assert_eq!(committed.catalog, next.catalog);
+        assert_eq!(committed.payloads, next.payloads);
+        project_session::verify_smoke(root.path()).unwrap();
+
+        let mut deletion = project_session::seed();
+        deletion.expected_revision = committed.catalog.revision;
+        deletion.catalog.revision = committed.catalog.revision + 1;
+        let pending = fixture.submit(deletion.clone(), false, false).unwrap();
+        assert_eq!(
+            pending.blocking_recv().unwrap().unwrap().revision,
+            deletion.catalog.revision
+        );
+        let reopened = read_project_snapshot(root.path()).unwrap();
+        assert_eq!(reopened.catalog, deletion.catalog);
+        assert_eq!(reopened.payloads, deletion.payloads);
+        assert!(read_payload(root.path(), project_session::NOTE_ID).is_err());
+        assert!(project_session::verify_smoke(root.path()).is_err());
     }
 
     #[test]

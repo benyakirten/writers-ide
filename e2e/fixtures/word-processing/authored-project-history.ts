@@ -130,10 +130,14 @@ export class AuthoredProjectHistory {
 	#undo: HistoryEntry[] = [];
 	#redo: HistoryEntry[] = [];
 
-	constructor(doc: Node) {
+	constructor(doc: Node, initialNotes: readonly ProjectNote[] = []) {
 		encodeBootstrap(doc);
 		const { selection } = EditorState.create({ doc });
 		this.#current = snapshot(doc, Object.freeze([]), selection);
+		for (const note of initialNotes) {
+			const notes = this.#withNote(note);
+			this.#current = snapshot(doc, notes, selection);
+		}
 	}
 
 	get current(): ProjectSnapshot {
@@ -166,6 +170,23 @@ export class AuthoredProjectHistory {
 		const notes = this.#withNote(note);
 		const after = snapshot(before.doc, notes, before.selection);
 		this.#record(before, after);
+	}
+
+	editNote(id: string, text: string): boolean {
+		const before = this.#current;
+		const note = before.notes.find((note) => note.id === id);
+		if (!note || typeof text !== 'string') {
+			throw new RangeError('Expected an existing project note and text');
+		}
+		if (note.text === text) {
+			return false;
+		}
+		const notes = before.notes.map((entry) =>
+			entry === note ? Object.freeze({ id, text }) : entry,
+		);
+		const after = snapshot(before.doc, Object.freeze(notes), before.selection);
+		this.#record(before, after);
+		return true;
 	}
 
 	undo(): boolean {

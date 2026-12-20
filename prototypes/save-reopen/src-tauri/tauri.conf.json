@@ -13,7 +13,7 @@
 					"identifier": "save-reopen-fixture",
 					"description": "Permit only the fixed fixture WebView to operate on generated sample data.",
 					"webviews": ["save-reopen"],
-					"permissions": ["allow-read-catalog", "allow-read-payload", "allow-save-snapshot", "allow-save-status", "allow-release-save", "allow-finish-smoke"]
+					"permissions": ["allow-read-catalog", "allow-read-payload", "allow-read-project-snapshot", "allow-save-snapshot", "allow-save-status", "allow-release-save", "allow-finish-smoke"]
 				}
 			]
 		}

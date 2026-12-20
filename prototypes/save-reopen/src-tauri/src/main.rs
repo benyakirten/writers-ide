@@ -4,11 +4,15 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use save_reopen_fixture::fixture::{Fixture, SaveReceipt};
-use save_reopen_fixture::store::{self, Catalog, Payload, SaveRequest};
+use save_reopen_fixture::project_session;
+use save_reopen_fixture::store::{self, Catalog, Payload, ProjectSnapshot, SaveRequest};
 use serde::Serialize;
 use tauri::{webview::PageLoadEvent, AppHandle, State, WebviewWindowBuilder};
 
-struct SmokeMode(bool);
+struct SmokeMode {
+    enabled: bool,
+    project_session: bool,
+}
 
 fn owner(fixture: &State<'_, Weak<Fixture>>) -> Result<Arc<Fixture>, String> {
     fixture.upgrade().ok_or_else(|| "fixture is closed".into())
@@ -26,6 +30,16 @@ async fn read_catalog(fixture: State<'_, Weak<Fixture>>) -> Result<Catalog, Stri
 async fn read_payload(fixture: State<'_, Weak<Fixture>>, id: String) -> Result<Payload, String> {
     let project = owner(&fixture)?.project();
     tauri::async_runtime::spawn_blocking(move || store::read_payload(project.path(), &id))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+#[tauri::command]
+async fn read_project_snapshot(
+    fixture: State<'_, Weak<Fixture>>,
+) -> Result<ProjectSnapshot, String> {
+    let project = owner(&fixture)?.project_session_root()?;
+    tauri::async_runtime::spawn_blocking(move || store::read_project_snapshot(project.path()))
         .await
         .map_err(|cause| cause.to_string())?
 }
@@ -90,16 +104,24 @@ fn finish_smoke(
     fixture: State<'_, Weak<Fixture>>,
     error: Option<String>,
 ) -> Result<(), String> {
-    if !mode.0 {
+    if !mode.enabled {
         return Err("desktop smoke mode is not enabled".into());
     }
     let result = match error {
         Some(cause) => Err(cause),
+        None if mode.project_session => owner(&fixture).and_then(|fixture| {
+            let project = fixture.project_session_root()?;
+            project_session::verify_smoke(project.path())
+        }),
         None => owner(&fixture).and_then(|fixture| verify_smoke(&fixture)),
     };
     match result {
         Ok(()) => {
-            println!("desktop smoke passed: captured revision 2 and committed revision 4");
+            if mode.project_session {
+                println!("project session desktop smoke passed: final authored chapter and note verified on disk");
+            } else {
+                println!("desktop smoke passed: captured revision 2 and committed revision 4");
+            }
             app.exit(0);
         }
         Err(cause) => {
@@ -112,22 +134,38 @@ fn finish_smoke(
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let smoke = match args.as_slice() {
-        [] => false,
-        [flag] if flag == "--smoke" => true,
+    let (project_session, smoke) = match args.as_slice() {
+        [] => (false, false),
+        [flag] if flag == "--smoke" => (false, true),
+        [flag] if flag == "--project-session" => (true, false),
+        [flag] if flag == "--project-session-smoke" => (true, true),
         _ => {
-            eprintln!("usage: save-reopen-fixture [--smoke]");
+            eprintln!(
+                "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke]"
+            );
             std::process::exit(2);
         }
     };
-    let fixture = Fixture::start().expect("start generated save/reopen project");
+    let fixture = if project_session {
+        Fixture::start_project_session()
+    } else {
+        Fixture::start()
+    };
+    let fixture = fixture.expect("start generated save/reopen project");
     let fixture = Arc::new(fixture);
     let app = tauri::Builder::default()
         .manage(Arc::downgrade(&fixture))
-        .manage(SmokeMode(smoke))
+        .manage(SmokeMode {
+            enabled: smoke,
+            project_session,
+        })
         .setup(move |app| {
             let config = &app.config().app.windows[0];
             let mut window = WebviewWindowBuilder::from_config(app, config)?;
+            if project_session {
+                window =
+                    window.initialization_script("globalThis.__WIDE_PROJECT_SESSION__ = true;");
+            }
             if smoke {
                 window = window.initialization_script(
                     "globalThis.__WIDE_FIXTURE_SMOKE__ = true;\n\
@@ -155,6 +193,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_catalog,
             read_payload,
+            read_project_snapshot,
             save_snapshot,
             save_status,
             release_save,

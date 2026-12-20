@@ -24,6 +24,21 @@ On Windows, use `save-reopen-fixture.exe`. If you set a custom Cargo target dire
 
 Select **Unknown timeline** to see the placeholder for an unfamiliar format. Its stored byte preview is available for inspection; the fixture never interprets it as an editable document. The timing display separates frontend preparation, the whole invoke round trip, and native transaction time with the deliberate pause excluded. Neither the invoke round trip nor the fixture size establishes general performance.
 
+## End-to-end project session
+
+After the same desktop build, open the separate mode:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session
+```
+
+1. Select **Replace and add linked note**. Undo and redo the action to see the chapter reference and research note change together.
+2. Select **Pause next native write** and **Save project**. Use **Check native status** until the transaction reports that it is paused.
+3. Select **Try keyboard replacement** and type one printable ASCII character. This replaces a supported selection across an automatic page boundary in the authored chapter. Change the research note and click **Apply note edit**. Both edits advance the live revision while the writer is paused.
+4. **Reopen stored revision for inspection** reads the last committed chapter and note together. **Resume native write**, then reopen again to see the just-saved capture without the later edits. Save once more and reopen to see both later edits. Reopen leaves the live editor and its Undo path alone.
+
+The note field is a draft until **Apply note edit**. The **Inspect live session and reopened revision** display shows revision numbers, authored text and undo depth. The fresh verification model starts with no in-memory Undo history. The mode does not use real project paths, autosave, the application close flow or external plugins. See the [session design](../../docs/persistence/project-session-design.md) for scope and outcomes.
+
 ## Validation commands
 
 ```sh
@@ -38,6 +53,7 @@ After a desktop build, run the bounded WebView smoke check in a desktop session:
 
 ```sh
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --smoke
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-smoke
 ```
 
-The smoke check uses scripted WebView input, the real Tauri bridge, and the actual SQLite database. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.
+The smoke checks use scripted WebView input, the real Tauri bridge, and the actual SQLite database. The project-session smoke pauses a capture, accepts a controlled keyboard edit and a note edit, reopens the old and captured revisions, then verifies both later edits in the final stored revision. The other smoke uses the original narrow editor and scene move scenario. It exits with a pass only after fresh reads observe the captured revision without later changes, followed by the newer revision with both the text edit and the scene move. It also checks that the authored page break, formatting and unknown bytes survived. The watchdog stops the smoke check if it cannot finish. This is not a benchmark, power-loss test, or proof that the main editor can normalize automatic pagination for storage.

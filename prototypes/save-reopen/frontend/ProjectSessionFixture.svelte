@@ -1,0 +1,343 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { EditorState, TextSelection } from 'prosemirror-state';
+	import { EditorView } from 'prosemirror-view';
+	import { projectSelectionToLayout } from '../../../e2e/fixtures/word-processing/authored-project-history';
+	import {
+		encodeMarkedContent,
+		markerSchema,
+	} from '../../../e2e/fixtures/word-processing/layout-marker-model';
+	import { paginateMarkedView } from '../../../e2e/fixtures/word-processing/measured-marker-layout';
+	import { ProjectSession } from './project-session';
+	import { native } from './protocol';
+	import { runProjectSessionSmoke } from './project-session-smoke';
+	import 'prosemirror-view/style/prosemirror.css';
+	import './style.css';
+
+	const initialNote = { id: 'research-1', text: 'Check the harbor map.' };
+	let host: HTMLElement;
+	let view: EditorView | undefined;
+	let session: ProjectSession | undefined;
+	let projected: ProjectSession['current']['doc'] | undefined;
+	let layingOut = false;
+	let armed = $state(false);
+	let status = $state('Opening generated project…');
+	let saveStatus = $state('');
+	let nativeStatus = $state('');
+	let summary = $state('');
+	let reopened = $state('');
+	let ready = $state(false);
+	let busy = $state(false);
+	let hasNote = $state(false);
+	let noteText = $state('');
+	let currentNote = '';
+	let pauseNext = $state(false);
+	let failNext = $state(false);
+
+	function inspect(): void {
+		if (!view || !session) {
+			return;
+		}
+		const { current } = session;
+		const { doc, selection } = view.state;
+		busy = session.busy;
+		hasNote = current.notes.length > 0;
+		const nextNote = current.notes[0]?.text ?? '';
+		if (nextNote !== currentNote) {
+			currentNote = nextNote;
+			noteText = nextNote;
+		}
+		const pending = current.revision !== session.storedRevision ? ' (newer work pending)' : '';
+		const queued = session.pending ? ' (save requested again)' : '';
+		saveStatus = `${session.message}${pending}${queued}`;
+		summary = JSON.stringify({
+			revision: current.revision,
+			stored: session.storedRevision,
+			authored: encodeMarkedContent(current.doc),
+			displayed: encodeMarkedContent(doc),
+			notes: current.notes,
+			undo: session.undoDepth,
+			redo: session.redoDepth,
+			busy,
+			pending: session.pending,
+			needsRetry: session.needsRetry,
+			selection: { anchor: selection.anchor, head: selection.head },
+			pages: doc.childCount,
+		});
+	}
+
+	function refresh(): void {
+		if (view && session && projected !== session.current.doc) {
+			const { doc, selection } = session.current;
+			view.updateState(EditorState.create({ doc }));
+			layingOut = true;
+			try {
+				let boundary = 0;
+				paginateMarkedView(view, () => {
+					boundary++;
+					return `session-page-${boundary}`;
+				});
+				const mapped = projectSelectionToLayout(view.state.doc, doc, selection);
+				const restored = TextSelection.create(view.state.doc, mapped.anchor, mapped.head);
+				view.dispatch(view.state.tr.setSelection(restored));
+				projected = doc;
+			} finally {
+				layingOut = false;
+			}
+		}
+		inspect();
+	}
+
+	function selectAcrossPage(avoidNote = false): boolean {
+		if (!view) {
+			return false;
+		}
+		const { doc } = view.state;
+		for (let index = 1; index < doc.childCount; index++) {
+			const left = doc.child(index - 1).lastChild;
+			const right = doc.child(index).firstChild;
+			if (
+				left?.type !== markerSchema.nodes.paragraph ||
+				right?.attrs.layoutIn == null ||
+				left.attrs.layoutOut !== right.attrs.layoutIn
+			) {
+				continue;
+			}
+			const seam = doc.resolve(0).posAtIndex(index);
+			const from = seam - 2 - Math.min(left.content.size, 4);
+			const to = seam + 2 + Math.min(right.content.size, 4);
+			if (avoidNote && doc.rangeHasMark(from, to, markerSchema.marks.link)) {
+				continue;
+			}
+			view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, to, from)));
+			return true;
+		}
+		status = 'No supported selection across an automatic page boundary.';
+		return false;
+	}
+
+	function perform(action: () => void): void {
+		try {
+			action();
+			status = 'Project action handled.';
+		} catch (cause) {
+			status = String(cause);
+		}
+	}
+
+	function combine(): void {
+		if (view && session && selectAcrossPage()) {
+			const { doc, selection } = view.state;
+			perform(() => session?.replaceAndAddNote(doc, selection, 'See the harbor note', initialNote));
+		}
+	}
+
+	function armKeyboard(): void {
+		if (!view || !selectAcrossPage(true)) {
+			return;
+		}
+		armed = true;
+		view.setProps({ editable: () => armed });
+		view.focus();
+		status = 'Type one printable ASCII character.';
+	}
+
+	function disarmKeyboard(): void {
+		armed = false;
+		view?.setProps({ editable: () => false });
+	}
+
+	function onTextInput(editor: EditorView, from: number, to: number, text: string): boolean {
+		if (!armed) {
+			return false;
+		}
+		const { doc, selection } = editor.state;
+		disarmKeyboard();
+		perform(() => {
+			if (
+				editor.composing ||
+				!/^[ -~]$/.test(text) ||
+				!(selection instanceof TextSelection) ||
+				selection.from !== from ||
+				selection.to !== to ||
+				from === to
+			) {
+				throw new Error('Expected a single printable ASCII replacement');
+			}
+			session?.replaceText(doc, selection, text);
+		});
+		return true;
+	}
+
+	function save(): void {
+		const options = { pause: pauseNext, fail: failNext };
+		pauseNext = false;
+		failNext = false;
+		void session?.save(options);
+	}
+
+	async function checkPause(): Promise<void> {
+		try {
+			nativeStatus = (await native.status()).paused ? 'Native write paused.' : 'No paused write.';
+		} catch (cause) {
+			nativeStatus = String(cause);
+		}
+	}
+
+	async function resume(): Promise<void> {
+		try {
+			await native.release();
+			nativeStatus = 'Native write released.';
+		} catch (cause) {
+			nativeStatus = String(cause);
+		}
+	}
+
+	async function reopen(): Promise<void> {
+		try {
+			const fresh = await session?.verifyReopen();
+			if (fresh) {
+				reopened = JSON.stringify({ ...fresh, doc: encodeMarkedContent(fresh.doc) });
+			}
+		} catch (cause) {
+			reopened = String(cause);
+		}
+	}
+
+	function onHistoryKey(event: KeyboardEvent): void {
+		if (
+			event.altKey ||
+			!(event.metaKey || event.ctrlKey) ||
+			event.key.toLowerCase() !== 'z' ||
+			event.target instanceof HTMLTextAreaElement
+		) {
+			return;
+		}
+		event.preventDefault();
+		perform(() => (event.shiftKey ? session?.redo() : session?.undo()));
+	}
+
+	onMount(() => {
+		let mounted = true;
+		async function start() {
+			try {
+				const opened = await ProjectSession.open(
+					{ read: native.readProject, save: native.save },
+					refresh,
+				);
+				if (!mounted) {
+					return;
+				}
+				session = opened;
+				view = new EditorView(host, {
+					state: EditorState.create({ doc: opened.current.doc }),
+					editable: () => false,
+					handleTextInput: onTextInput,
+					dispatchTransaction(transaction) {
+						if (!view) {
+							return;
+						}
+						if (transaction.docChanged && !layingOut) {
+							status = 'Unsupported native edit. Rebuilding the authored view.';
+							disarmKeyboard();
+							projected = undefined;
+							refresh();
+							return;
+						}
+						view.updateState(view.state.apply(transaction));
+						if (!layingOut) {
+							inspect();
+						}
+					},
+				});
+				refresh();
+				ready = true;
+				status = 'Generated chapter opened.';
+			} catch (cause) {
+				status = String(cause);
+			}
+			if (window.__WIDE_FIXTURE_SMOKE__) {
+				await runProjectSessionSmoke();
+			}
+		}
+		void start();
+		return () => {
+			mounted = false;
+			view?.destroy();
+			view = undefined;
+		};
+	});
+</script>
+
+<svelte:window onkeydown={onHistoryKey} />
+<h1>Project session fixture</h1>
+<p>Generated chapter and note. Manual Save only.</p>
+<p role="status" id="project-action-status">{status}</p>
+<section class="controls" aria-label="Project actions">
+	<button id="project-combine" disabled={!ready || hasNote} onclick={combine}
+		>Replace and add linked note</button
+	>
+	<button id="project-keyboard" disabled={!ready} onclick={armKeyboard}
+		>Try keyboard replacement</button
+	>
+	<button id="project-undo" disabled={!ready} onclick={() => perform(() => session?.undo())}
+		>Undo project action</button
+	>
+	<button id="project-redo" disabled={!ready} onclick={() => perform(() => session?.redo())}
+		>Redo project action</button
+	>
+</section>
+<section class="controls" aria-label="Project save">
+	<button id="project-save" disabled={!ready} onclick={save}>Save project</button>
+	<label
+		><input id="project-pause" type="checkbox" bind:checked={pauseNext} /> Pause next native write</label
+	>
+	<label
+		><input id="project-fail" type="checkbox" bind:checked={failNext} /> Fail next native write</label
+	>
+	<button id="project-check-pause" disabled={!busy} onclick={checkPause}>Check native status</button
+	>
+	<button id="project-release" disabled={!busy} onclick={resume}>Resume native write</button>
+	<button id="project-reopen" disabled={!ready} onclick={reopen}
+		>Reopen stored revision for inspection</button
+	>
+</section>
+<p role="status" id="project-save-status">{saveStatus}</p>
+<p role="status" id="project-native-status">{nativeStatus}</p>
+<section aria-label="Project note">
+	<label for="project-note">Research note</label>
+	<textarea id="project-note" disabled={!hasNote} bind:value={noteText}></textarea>
+	<button
+		id="project-edit-note"
+		disabled={!hasNote}
+		onclick={() => perform(() => session?.editNote(noteText))}>Apply note edit</button
+	>
+</section>
+<details>
+	<summary>Inspect live session and reopened revision</summary>
+	<output id="project-summary">{summary}</output>
+	<output id="project-reopened">{reopened}</output>
+</details>
+<section aria-label="Chapter projection" bind:this={host}></section>
+
+<style>
+	section :global(.ProseMirror) {
+		font: 16px / 20px monospace;
+		white-space: pre-wrap;
+	}
+	section :global(.prosemirror-page) {
+		box-sizing: border-box;
+		width: 360px;
+		height: 256px;
+		padding: 12px;
+		border: 1px solid;
+		margin-bottom: 12px;
+	}
+	section :global(.prosemirror-page > p) {
+		margin: 0;
+	}
+	output {
+		display: block;
+		overflow-wrap: anywhere;
+	}
+</style>

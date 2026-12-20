@@ -14,7 +14,8 @@ const MAX_ITEMS: usize = 2_048;
 const MAX_REFERENCES: usize = 8_192;
 const MAX_IDENTIFIER_BYTES: usize = 128;
 const MAX_TITLE_BYTES: usize = 1_024;
-const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SESSION_CATALOG_BYTES: i64 = 4 * 1024;
 const MAX_TOTAL_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -54,6 +55,12 @@ pub struct Payload {
 #[serde(rename_all = "camelCase")]
 pub struct SaveRequest {
     pub expected_revision: u64,
+    pub catalog: Catalog,
+    pub payloads: Vec<Payload>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ProjectSnapshot {
     pub catalog: Catalog,
     pub payloads: Vec<Payload>,
 }
@@ -224,6 +231,59 @@ pub fn read_payload(root: &Path, id: &str) -> Result<Payload, String> {
         id: id.into(),
         bytes,
     })
+}
+
+pub fn read_project_snapshot(root: &Path) -> Result<ProjectSnapshot, String> {
+    let mut connection = open_reader(root)?;
+    read_project_transaction(&mut connection, || {})
+}
+
+fn read_project_transaction(
+    connection: &mut Connection,
+    after_catalog: impl FnOnce(),
+) -> Result<ProjectSnapshot, String> {
+    use crate::project_session::{self, CHAPTER_ID, NOTE_ID};
+
+    let transaction = connection.transaction().map_err(error)?;
+    let catalog_bytes: Option<Vec<u8>> = transaction
+        .query_row(
+            "SELECT CASE WHEN typeof(snapshot) = 'blob' AND length(snapshot) <= ?1 THEN snapshot END
+             FROM catalog WHERE singleton = 1",
+            [MAX_SESSION_CATALOG_BYTES],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    let catalog_bytes = catalog_bytes.ok_or("project session catalog is not a bounded blob")?;
+    let catalog = serde_json::from_slice(&catalog_bytes).map_err(error)?;
+    let has_note = project_session::validate_catalog(&catalog)?;
+    after_catalog();
+
+    let payloads = {
+        // Bound both the number of rows and the bytes returned to Rust, even for a malformed store.
+        let mut statement = transaction
+            .prepare(
+                "SELECT CASE id WHEN ?1 THEN ?1 WHEN ?2 THEN ?2 END,
+                        CASE WHEN id IN (?1, ?2) AND typeof(bytes) = 'blob'
+                                  AND length(bytes) <= ?3 THEN bytes END
+                 FROM payloads ORDER BY id LIMIT 3",
+            )
+            .map_err(error)?;
+        let mut rows = statement
+            .query(params![CHAPTER_ID, NOTE_ID, MAX_PAYLOAD_BYTES as i64])
+            .map_err(error)?;
+        let mut payloads = Vec::with_capacity(1 + usize::from(has_note));
+        while let Some(row) = rows.next().map_err(error)? {
+            let id: Option<String> = row.get(0).map_err(error)?;
+            let id = id.ok_or("unexpected project session payload ID")?;
+            let bytes: Option<Vec<u8>> = row.get(1).map_err(error)?;
+            let bytes = bytes.ok_or("project session payload is not a bounded blob")?;
+            payloads.push(Payload { id, bytes });
+        }
+        payloads
+    };
+    transaction.commit().map_err(error)?;
+    project_session::validate_payloads(&payloads, has_note)?;
+    Ok(ProjectSnapshot { catalog, payloads })
 }
 
 fn open_reader(root: &Path) -> Result<Connection, String> {
@@ -401,4 +461,89 @@ fn valid_identifier(value: &str) -> bool {
 
 fn error(cause: impl std::fmt::Display) -> String {
     cause.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project_session::{seed, with_note};
+
+    #[test]
+    fn project_read_spans_a_writer_commit_without_mixing_catalog_and_payloads() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = Store::open(root.path()).unwrap();
+        // WAL is only for this test: rollback journaling would block the writer's commit.
+        let journal: String = writer
+            .connection
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        let initial = seed();
+        writer.save(initial.clone()).unwrap();
+        let next = with_note();
+        let reader = || {
+            Connection::open_with_flags(root.path().join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap()
+        };
+        let old = read_project_transaction(&mut reader(), || {
+            assert_eq!(writer.save(next.clone()).unwrap(), next.catalog.revision);
+        })
+        .unwrap();
+        assert_eq!(old.catalog, initial.catalog);
+        assert_eq!(old.payloads, initial.payloads);
+        let new = read_project_transaction(&mut reader(), || {}).unwrap();
+        assert_eq!(new.catalog, next.catalog);
+        assert_eq!(new.payloads, next.payloads);
+    }
+
+    #[test]
+    fn project_read_refuses_oversized_catalog_and_payload_blobs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = Store::open(root.path()).unwrap();
+        writer.save(seed()).unwrap();
+        writer
+            .connection
+            .execute(
+                "UPDATE payloads SET bytes = zeroblob(?1)",
+                [MAX_PAYLOAD_BYTES as i64 + 1],
+            )
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "project session payload is not a bounded blob"
+        );
+        writer
+            .connection
+            .execute(
+                "UPDATE catalog SET snapshot = zeroblob(?1)",
+                [MAX_SESSION_CATALOG_BYTES + 1],
+            )
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "project session catalog is not a bounded blob"
+        );
+    }
+
+    #[test]
+    fn project_read_refuses_an_orphaned_payload_or_invalid_catalog_relationship() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = Store::open(root.path()).unwrap();
+        writer.save(seed()).unwrap();
+        writer
+            .connection
+            .execute("INSERT INTO payloads VALUES ('other', x'00')", [])
+            .unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "unexpected project session payload ID"
+        );
+        let mut invalid = with_note();
+        invalid.catalog.references.clear();
+        writer.save(invalid).unwrap();
+        assert_eq!(
+            read_project_snapshot(root.path()).unwrap_err(),
+            "invalid project session note record or reference"
+        );
+    }
 }

@@ -1,0 +1,397 @@
+import type { Node } from 'prosemirror-model';
+import { describe, expect, it, vi } from 'vitest';
+import {
+	encodeMarkedContent,
+	markerSchema,
+} from '../../../e2e/fixtures/word-processing/layout-marker-model';
+import {
+	ProjectSession,
+	type ProjectSessionPort,
+} from '../../../prototypes/save-reopen/frontend/project-session';
+import type {
+	Payload,
+	Receipt,
+	SaveRequest,
+} from '../../../prototypes/save-reopen/frontend/protocol';
+
+type WireSnapshot = Awaited<ReturnType<ProjectSessionPort['read']>>;
+const { doc, page, paragraph, pageEnd } = markerSchema.nodes;
+const { bold, italic, link } = markerSchema.marks;
+const chapter = {
+	id: 'chapter',
+	title: 'Chapter One',
+	parentId: null,
+	position: 0,
+	format: 'application/vnd.wide.fixture-authored-blocks+json',
+	formatVersion: 1,
+};
+const noteItem = {
+	id: 'research-1',
+	title: 'Research note',
+	parentId: null,
+	position: 1,
+	format: 'application/vnd.wide.fixture-note+json',
+	formatVersion: 1,
+};
+const reference = { sourceId: chapter.id, targetId: noteItem.id };
+const note = { id: noteItem.id, text: 'Check the map.' };
+const normal = { pause: false, fail: false };
+const paused = { pause: true, fail: false };
+const revision = 7;
+
+function authored(href?: string): Node {
+	const linkMarks = href ? [link.create({ href })] : [];
+	const content = [
+		markerSchema.text('abcd', [...linkMarks, bold.create()]),
+		markerSchema.text('efghijklmnop', [...linkMarks, italic.create()]),
+	];
+	const blocks = [paragraph.createChecked(null, content), pageEnd.createChecked()];
+	return doc.createChecked(null, page.createChecked({ index: 0 }, blocks));
+}
+
+function bytes(text: string): number[] {
+	return Array.from(new TextEncoder().encode(text));
+}
+
+function payload(id: string, text: string): Payload {
+	return { id, bytes: bytes(text) };
+}
+
+function snapshot(document = authored(), withNote = false): WireSnapshot {
+	const chapterPayload = payload(chapter.id, encodeMarkedContent(document));
+	return {
+		catalog: {
+			revision,
+			items: withNote ? [chapter, noteItem] : [chapter],
+			references: withNote ? [reference] : [],
+		},
+		payloads: withNote
+			? [chapterPayload, payload(note.id, JSON.stringify(note))]
+			: [chapterPayload],
+	};
+}
+
+function selectionAcross(document: Node, from: number, cut: number, to: number) {
+	const block = document.child(0).child(0);
+	const left = paragraph.createChecked(
+		{ ...block.attrs, layoutOut: 'cut' },
+		block.content.cut(0, cut),
+	);
+	const right = paragraph.createChecked(
+		{ ...block.attrs, indent: 0, peer: true, layoutIn: 'cut' },
+		block.content.cut(cut),
+	);
+	const firstPage = page.createChecked(null, left);
+	const secondPage = page.createChecked({ index: 1 }, [right, document.child(0).child(1)]);
+	const layout = doc.createChecked(null, [firstPage, secondPage]);
+	return { layout, selection: { anchor: from + 2, head: firstPage.nodeSize + to - cut + 2 } };
+}
+
+function addNote(session: ProjectSession): void {
+	const { layout, selection } = selectionAcross(session.current.doc, 2, 4, 6);
+	session.replaceAndAddNote(layout, selection, 'NOTE', note);
+}
+
+function editChapter(session: ProjectSession): void {
+	const { layout, selection } = selectionAcross(session.current.doc, 10, 11, 13);
+	session.replaceText(layout, selection, 'NEW');
+}
+
+function gate() {
+	let release!: () => void;
+	const wait = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { release, wait };
+}
+
+function fakeStore(initial = snapshot()) {
+	let disk = initial;
+	const read = vi.fn(async () => disk);
+	const save = vi.fn<ProjectSessionPort['save']>();
+	function commit(request: SaveRequest): Receipt {
+		expect(request.expectedRevision).toBe(disk.catalog.revision);
+		disk = { catalog: request.catalog, payloads: request.payloads };
+		return { revision: disk.catalog.revision, writeMs: 1 };
+	}
+	save.mockImplementation(async (request) => commit(request));
+	return {
+		read,
+		save,
+		commit,
+		setDisk: (next: WireSnapshot) => {
+			disk = next;
+		},
+	};
+}
+
+function expectChapter(request: SaveRequest, expected: Node): void {
+	expect(request.payloads[0]).toEqual(payload(chapter.id, encodeMarkedContent(expected)));
+}
+
+describe('save/reopen project session', () => {
+	it('captures the old chapter and note during a write and reopens a fresh history', async () => {
+		const store = fakeStore();
+		const capture = gate();
+		store.save.mockImplementationOnce(async (request) => {
+			await capture.wait;
+			return store.commit(request);
+		});
+		const onChange = vi.fn();
+		const session = await ProjectSession.open(store, onChange);
+		addNote(session);
+		const old = session.current;
+		expect(old.revision).toBe(revision + 1);
+		const saving = session.save(paused);
+		const [request, options] = store.save.mock.calls[0];
+		expect(options).toEqual(paused);
+		expect(session.busy).toBe(true);
+		expect(request.catalog).toEqual({
+			revision: old.revision,
+			items: [chapter, noteItem],
+			references: [reference],
+		});
+		expectChapter(request, old.doc);
+		expect(request.payloads[1]).toEqual(payload(note.id, JSON.stringify(note)));
+		expect(Object.isFrozen(request)).toBe(true);
+		expect(Object.isFrozen(request.catalog.items)).toBe(true);
+		expect(Object.isFrozen(request.payloads[1].bytes)).toBe(true);
+
+		editChapter(session);
+		session.editNote('Check both maps.');
+		const latest = session.current;
+		expect(latest.revision).toBe(revision + 3);
+		expect(latest.doc.eq(old.doc)).toBe(false);
+		expect(await session.verifyReopen()).toMatchObject({ revision, notes: [], undoDepth: 0 });
+		capture.release();
+		await saving;
+
+		expect(session.storedRevision).toBe(old.revision);
+		expect(session.current).toBe(latest);
+		expect(session.undoDepth).toBe(3);
+		expect(onChange).toHaveBeenCalled();
+		expectChapter(request, old.doc);
+		expect(request.payloads[1]).toEqual(payload(note.id, JSON.stringify(note)));
+		const reopened = await session.verifyReopen();
+		expect(reopened).toMatchObject({ revision: old.revision, notes: [note], undoDepth: 0 });
+		expect(reopened.doc.eq(old.doc)).toBe(true);
+		expect(reopened.doc).not.toBe(old.doc);
+		expect(reopened.doc.child(0).lastChild?.type).toBe(pageEnd);
+		await session.save(normal);
+		const savedLatest = await session.verifyReopen();
+		expect(savedLatest.doc.eq(latest.doc)).toBe(true);
+		expect(savedLatest.notes).toEqual(latest.notes);
+	});
+
+	it('advances revisions for Undo and Redo and saves deletion of the note payload and reference', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		const before = session.current;
+		expect(session.undo()).toBe(false);
+		expect(session.redo()).toBe(false);
+		expect(() => session.editNote('Missing')).toThrow(/existing/);
+		expect(session.current).toBe(before);
+		addNote(session);
+		const edited = session.current;
+		session.editNote(note.text);
+		expect(session.current).toBe(edited);
+		await session.save(normal);
+
+		expect(session.undo()).toBe(true);
+		expect(session.current).toMatchObject({ revision: revision + 2, notes: [] });
+		expect(session.current.doc.eq(before.doc)).toBe(true);
+		await session.save(normal);
+		const [removed] = store.save.mock.calls[1];
+		expect(removed.catalog).toEqual({ revision: revision + 2, items: [chapter], references: [] });
+		expect(removed.payloads).toHaveLength(1);
+		expectChapter(removed, before.doc);
+		expect(await session.verifyReopen()).toMatchObject({
+			revision: revision + 2,
+			notes: [],
+			undoDepth: 0,
+		});
+		expect(session.redo()).toBe(true);
+		expect(session.current).toEqual({ ...edited, revision: revision + 3 });
+	});
+
+	it('coalesces requests and uses normal options to save the latest accepted revision', async () => {
+		const store = fakeStore();
+		const first = gate();
+		store.save.mockImplementationOnce(async (request) => {
+			await first.wait;
+			return store.commit(request);
+		});
+		const session = await ProjectSession.open(store, () => {});
+		await session.save(normal);
+		expect(store.save).not.toHaveBeenCalled();
+		addNote(session);
+		const saving = session.save(paused);
+		await session.save(paused);
+		session.editNote('Intermediate');
+		await session.save({ pause: true, fail: true });
+		editChapter(session);
+		session.editNote('Latest');
+		expect(session.pending).toBe(true);
+		expect(store.save).toHaveBeenCalledTimes(1);
+		first.release();
+		await saving;
+
+		expect(store.save).toHaveBeenCalledTimes(2);
+		const [queued, options] = store.save.mock.calls[1];
+		expect(options).toEqual(normal);
+		expect(queued.expectedRevision).toBe(revision + 1);
+		expect(queued.catalog.revision).toBe(revision + 4);
+		expectChapter(queued, session.current.doc);
+		expect(queued.payloads[1]).toEqual(
+			payload(note.id, JSON.stringify({ ...note, text: 'Latest' })),
+		);
+		expect(session.storedRevision).toBe(session.current.revision);
+		expect(session.pending).toBe(false);
+		expect(session.busy).toBe(false);
+	});
+
+	it('stops the queue after rollback and retries only after confirming the complete base', async () => {
+		const store = fakeStore();
+		const first = gate();
+		store.save.mockImplementationOnce(async () => {
+			await first.wait;
+			throw new Error('rolled back');
+		});
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		const saving = session.save({ pause: true, fail: true });
+		session.editNote('Live edit');
+		await session.save(normal);
+		first.release();
+		await saving;
+
+		expect(store.save).toHaveBeenCalledTimes(1);
+		expect(session.storedRevision).toBe(revision);
+		expect(session.needsRetry).toBe(true);
+		expect(session.pending).toBe(true);
+		expect(session.message).toContain('rolled back');
+		const live = session.current;
+		await session.save(normal);
+		expect(store.read).toHaveBeenCalledTimes(2);
+		expect(store.save).toHaveBeenCalledTimes(2);
+		expect(session.storedRevision).toBe(live.revision);
+		expect(session.current).toBe(live);
+		expect(session.undoDepth).toBe(2);
+		expect(session.needsRetry).toBe(false);
+		expect(session.pending).toBe(false);
+	});
+
+	it.each([Number.NaN, Infinity, revision + 99])(
+		'will not trust receipt revision %s',
+		async (ack) => {
+			const store = fakeStore();
+			store.save.mockImplementationOnce(async (request) => {
+				store.commit(request);
+				return { revision: ack, writeMs: 1 };
+			});
+			const session = await ProjectSession.open(store, () => {});
+			addNote(session);
+			const captured = session.current;
+			await session.save(normal);
+			expect(session.storedRevision).toBe(revision);
+			expect(session.needsRetry).toBe(true);
+			await session.save(normal);
+			expect(store.save).toHaveBeenCalledTimes(1);
+			expect(session.storedRevision).toBe(captured.revision);
+			expect(session.needsRetry).toBe(false);
+			expect(session.current).toBe(captured);
+		},
+	);
+
+	it.each(['base bytes', 'attempted bytes', 'unexpected revision'])(
+		'refuses to overwrite disk after an uncertain save with mismatched %s',
+		async (mismatch) => {
+			const initial = snapshot();
+			const store = fakeStore(initial);
+			store.save.mockRejectedValueOnce(new Error('lost acknowledgment'));
+			const session = await ProjectSession.open(store, () => {});
+			addNote(session);
+			await session.save(normal);
+			const [attempt] = store.save.mock.calls[0];
+			if (mismatch === 'base bytes') {
+				const changed = payload(chapter.id, ` ${encodeMarkedContent(authored())}`);
+				store.setDisk({ catalog: initial.catalog, payloads: [changed] });
+			} else if (mismatch === 'attempted bytes') {
+				const changed = payload(note.id, JSON.stringify({ ...note, text: 'Other note' }));
+				store.setDisk({ catalog: attempt.catalog, payloads: [attempt.payloads[0], changed] });
+			} else {
+				store.setDisk({ ...initial, catalog: { ...initial.catalog, revision: revision + 100 } });
+			}
+			await session.save(normal);
+			expect(store.save).toHaveBeenCalledTimes(1);
+			expect(session.needsRetry).toBe(true);
+			expect(session.storedRevision).toBe(revision);
+			expect(session.message).toContain('does not match');
+		},
+	);
+
+	it('accepts a note link on several formatted text nodes on reopen', async () => {
+		const document = authored('#research-1');
+		const store = fakeStore(snapshot(document, true));
+		const session = await ProjectSession.open(store, () => {});
+		expect(session.current.doc.eq(document)).toBe(true);
+		expect(session.current.notes).toEqual([note]);
+		expect(session.undoDepth).toBe(0);
+	});
+
+	it('does not advance history for an identical replacement', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		const before = session.current;
+		const { layout, selection } = selectionAcross(before.doc, 10, 11, 13);
+		session.replaceText(layout, selection, 'klm');
+		expect(session.current).toBe(before);
+		expect(session.undoDepth).toBe(0);
+	});
+
+	it('does not change the model or redo path when replacement would remove the only note link', async () => {
+		const store = fakeStore();
+		const session = await ProjectSession.open(store, () => {});
+		addNote(session);
+		session.editNote('Undo this');
+		session.undo();
+		const before = session.current;
+		const { layout, selection } = selectionAcross(before.doc, 1, 4, 7);
+		expect(() => session.replaceText(layout, selection, 'No link')).toThrow(/link/);
+		expect(session.current).toBe(before);
+		expect(session.redoDepth).toBe(1);
+	});
+
+	it('rejects malformed catalogs, payloads, authored blocks and references before opening', async () => {
+		const initial = snapshot();
+		const linked = snapshot(authored('#research-1'), true);
+		const invalid: WireSnapshot[] = [
+			{ ...initial, catalog: { ...initial.catalog, revision: -1 } },
+			{ ...initial, catalog: { ...initial.catalog, items: [{ ...chapter, title: 'Wrong' }] } },
+			{ ...initial, catalog: { ...initial.catalog, items: [{ ...chapter, formatVersion: 2 }] } },
+			{ ...initial, catalog: { ...initial.catalog, items: [{ ...chapter, parentId: note.id }] } },
+			{ ...initial, payloads: [{ id: chapter.id, bytes: [256] }] },
+			{ ...initial, payloads: [{ id: chapter.id, bytes: [0xff] }] },
+			{ ...initial, payloads: [payload(chapter.id, JSON.stringify(authored().toJSON()))] },
+			{ ...linked, catalog: { ...linked.catalog, references: [reference, reference] } },
+			{
+				...linked,
+				catalog: { ...linked.catalog, references: [{ sourceId: note.id, targetId: chapter.id }] },
+			},
+			{ ...linked, payloads: [linked.payloads[0], linked.payloads[0]] },
+			{
+				...linked,
+				payloads: [linked.payloads[0], payload(note.id, '{"id":"wrong","text":"text"}')],
+			},
+			snapshot(authored('#research-1')),
+			snapshot(authored('#research-10'), true),
+		];
+		for (const input of invalid) {
+			const store = fakeStore(input);
+			const notify = vi.fn();
+			await expect(ProjectSession.open(store, notify)).rejects.toThrow();
+			expect(notify).not.toHaveBeenCalled();
+			expect(store.save).not.toHaveBeenCalled();
+		}
+	});
+});

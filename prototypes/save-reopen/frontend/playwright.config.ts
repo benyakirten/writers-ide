@@ -6,7 +6,7 @@ const baseURL = 'http://127.0.0.1:4317';
 
 export default defineConfig({
 	testDir: '.',
-	testMatch: 'save-reopen.browser.ts',
+	testMatch: ['save-reopen.browser.ts', 'project-session.browser.ts'],
 	forbidOnly: Boolean(process.env.CI),
 	use: { baseURL },
 	projects: [
