@@ -152,4 +152,21 @@ Each round requests a tiny control response and two chapter sizes through both r
 
 In the [recorded macOS runs](change-log.md), the same cached 1 MiB chapter took about 32 ms to become available as text over JSON and 1–2 ms over the raw path. This compares response paths, not wire byte counts or pure transfer time. It includes work such as preparing and marshaling the response and resolving the promise. The WebView clock does not resolve work below its timer precision. The trial does not measure typing stalls and has not qualified the raw path on other desktop platforms.
 
-The incremental editor still uses the JSON body command. A follow-up can compare full editor loads through both paths while keeping point and body-version validation. Those checks make sure a request installs the exact chapter the editor expected. The response benchmark does not change the storage format, choose a production transport or change the cooperative queue.
+The regular incremental editor still uses the JSON body command. The [editor load A/B benchmark](#json-and-raw-editor-loads) tests the raw response on the real open and preview paths. The response benchmark does not change the storage format, choose a production transport or change the cooperative queue.
+
+### JSON and raw editor loads
+
+The read-only load benchmark uses JSON by default. Add `--raw` after any profile name to change only how Chapter Five's body is returned. For example, compare the 1 MiB chapter with these two commands after the same desktop build:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark chapter
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark chapter --raw
+```
+
+Both modes request the same catalog and use the same bounded SQLite reader, authored decoder and editor. Raw mode returns an `ArrayBuffer` with a 24-byte header and the UTF-8 chapter body. The header contains the requested history point, the version of the body SQLite returned, and the native read time. The reader checks the header and rejects invalid UTF-8. The session checks the body version against the catalog before constructing a document. An invalid response fails the benchmark rather than falling back to JSON. Only the private raw load mode can call this command.
+
+The report names the transport. The body invoke measurement ends when usable chapter text is ready. Raw also reports when the buffer arrived and how long header validation and UTF-8 decoding took. Authored decoding and editor mounting are still separate, and catalog transport stays JSON in both modes. Both variants keep the same settling frames before preview.
+
+After timing startup and preview, the raw benchmark reads the same versions through JSON and compares the exact text and bytes. These checks are outside the timers and do not feed data into the live editor. The measured startup and preview each still ask for just one chapter body. The historical preview must leave the active editor unchanged.
+
+The [recorded macOS runs](change-log.md) found a shorter open and preview for the 1 MiB chapter. They did not find a comparable improvement for the large outline, which still sends the same JSON metadata. This is evidence about the macOS WebView and these fixtures. It does not qualify the raw path on other desktop platforms, decide how to transfer the catalog or change scheduling.

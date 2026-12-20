@@ -282,6 +282,17 @@ impl Reader {
         store::read_body(self.root.path(), point, item_id)
     }
 
+    pub fn load_body_raw(&self, point: i64, item_id: &str) -> Result<Vec<u8>, String> {
+        if !matches!(self.seed, Seed::Load(_)) {
+            return Err("raw body requires a load benchmark project".into());
+        }
+        if point <= 0 || item_id != CHAPTER_ID {
+            return Err("raw load requires a positive point and the Chapter Five item".into());
+        }
+        let body = self.body(point, item_id)?;
+        encode_load_body_raw(point, body)
+    }
+
     pub fn benchmark_stats(&self) -> Result<BenchmarkStats, String> {
         if !matches!(self.seed, Seed::Save(_)) {
             return Err("incremental session benchmark mode is not enabled".into());
@@ -359,6 +370,18 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+fn encode_load_body_raw(point: i64, body: Body) -> Result<Vec<u8>, String> {
+    if body.version <= 0 || body.text.len() > crate::store::MAX_PAYLOAD_BYTES {
+        return Err("invalid raw load body version or byte length".into());
+    }
+    let mut bytes = Vec::with_capacity(24 + body.text.len());
+    bytes.extend_from_slice(&(point as u64).to_le_bytes());
+    bytes.extend_from_slice(&(body.version as u64).to_le_bytes());
+    bytes.extend_from_slice(&body.read_ms.to_le_bytes());
+    bytes.extend_from_slice(body.text.as_bytes());
+    Ok(bytes)
 }
 
 fn write_jobs(store: &mut Store, jobs: mpsc::Receiver<Job>, gate: &Gate, timeout: Duration) {

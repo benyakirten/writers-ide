@@ -487,6 +487,64 @@ fn load_profiles_change_only_their_selected_input() {
 }
 
 #[test]
+fn raw_load_returns_exact_active_and_older_chapter_bodies() {
+    let fixture = IncrementalFixture::start_load_benchmark(LoadBenchmarkProfile::Chapter).unwrap();
+    let reader = fixture.reader().unwrap();
+    let active = reader.catalog(None).unwrap();
+    for (point, version) in [(active.point, 44), (1, 1)] {
+        let body = reader.body(point, CHAPTER_ID).unwrap();
+        let raw = reader.load_body_raw(point, CHAPTER_ID).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(raw[..8].try_into().unwrap()),
+            point as u64
+        );
+        assert_eq!(u64::from_le_bytes(raw[8..16].try_into().unwrap()), version);
+        assert_eq!(body.version as u64, version);
+        let read_ms = f64::from_le_bytes(raw[16..24].try_into().unwrap());
+        assert!(read_ms.is_finite() && read_ms >= 0.0);
+        assert_eq!(&raw[24..], body.text.as_bytes());
+    }
+    for point in [-1, 0, active.point + 1] {
+        assert!(reader.load_body_raw(point, CHAPTER_ID).is_err());
+    }
+    assert!(reader.body(active.point, NOTE_ID).is_ok());
+    assert!(reader.load_body_raw(active.point, NOTE_ID).is_err());
+
+    let session = IncrementalFixture::start().unwrap();
+    let reader = session.reader().unwrap();
+    assert!(reader.body(1, CHAPTER_ID).is_ok());
+    assert!(reader.load_body_raw(1, CHAPTER_ID).is_err());
+}
+
+#[test]
+fn raw_load_header_preserves_le_fields_and_unescaped_utf8() {
+    let text = "café 📝\n\"quoted\"";
+    let body = Body {
+        version: 0x0201,
+        text: text.into(),
+        read_ms: 1.5,
+    };
+    let raw = encode_load_body_raw(0x0403, body).unwrap();
+    assert_eq!(&raw[..8], &[3, 4, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&raw[8..16], &[1, 2, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&raw[16..24], &[0, 0, 0, 0, 0, 0, 0xf8, 0x3f]);
+    assert_eq!(&raw[24..], text.as_bytes());
+
+    let invalid_version = Body {
+        version: 0,
+        text: text.into(),
+        read_ms: 1.5,
+    };
+    assert!(encode_load_body_raw(1, invalid_version).is_err());
+    let oversized = Body {
+        version: 1,
+        text: "x".repeat(crate::store::MAX_PAYLOAD_BYTES + 1),
+        read_ms: 1.5,
+    };
+    assert!(encode_load_body_raw(1, oversized).is_err());
+}
+
+#[test]
 fn benchmark_group_append_preserves_all_references_and_older_history() {
     let fixture = IncrementalFixture::start_benchmark(BenchmarkSize::Points601).unwrap();
     let reader = fixture.reader().unwrap();

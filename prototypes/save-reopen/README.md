@@ -102,7 +102,7 @@ After the [desktop build](#build-and-run), run the read-only profiles from the r
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-load-benchmark outline
 ```
 
-The `chapter` profile increases Chapter Five to about 1 MiB. The `outline` profile increases the catalog to 2,077 items and keeps the chapter unchanged. All profiles open the active chapter and preview the old one. The report shows native reads, complete bridge calls, frontend decode and DOM phases separately. Do not interact with the window during the run. See the [benchmark design](../../docs/persistence/project-session-design.md#desktop-load-phase-benchmark) for timing boundaries and results.
+The `chapter` profile increases Chapter Five to about 1 MiB. The `outline` profile increases the catalog to 2,077 items and keeps the chapter unchanged. All profiles open the active chapter and preview the old one. The default uses JSON for the body. Add `--raw` after a profile to use the same reader and editor with raw UTF-8 chapter bodies. The report shows native reads, complete bridge calls, frontend decode and DOM phases separately. Do not interact with the window during the run. See the [benchmark design](../../docs/persistence/project-session-design.md#desktop-load-phase-benchmark) for timing boundaries and results.
 
 ## Compare desktop bridge responses
 
@@ -112,7 +112,7 @@ After the [desktop build](#build-and-run), run the isolated response comparison 
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-transfer-benchmark
 ```
 
-The runner sends the same cached small and large chapter bodies as JSON text and as raw UTF-8 bytes. It verifies the text, prints each sample and its timing summary, then exits. It does not open an editor or read SQLite during the timed requests. See the [response benchmark design](../../docs/persistence/project-session-design.md#desktop-bridge-response-benchmark) for timing boundaries and results.
+The runner sends the same cached small and large chapter bodies as JSON text and as raw UTF-8 bytes. It verifies the text, prints each sample and its timing summary, then exits. It does not open an editor or read SQLite during the timed requests. See the [response benchmark design](../../docs/persistence/project-session-design.md#desktop-bridge-response-benchmark) for timing boundaries and results. To measure the complete open and preview, use the [editor load A/B benchmark](../../docs/persistence/project-session-design.md#json-and-raw-editor-loads) instead.
 
 ## Compare history storage
 

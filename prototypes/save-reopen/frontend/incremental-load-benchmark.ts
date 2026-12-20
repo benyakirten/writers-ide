@@ -2,6 +2,7 @@ import type { Node } from 'prosemirror-model';
 import type { EditorView } from 'prosemirror-view';
 import {
 	incrementalNative,
+	type IncrementalBody,
 	type IncrementalLoadProfile,
 	type IncrementalPort,
 } from './incremental-protocol';
@@ -19,6 +20,10 @@ const workloads = {
 	outline: { items: 2077, minBytes: 8 * 1024, maxBytes: 13 * 1024 },
 } as const;
 const encoder = new TextEncoder();
+const rawDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const rawHeaderBytes = 24;
+const maxRawBodyBytes = 4 * 1024 * 1024;
+const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER);
 
 type MountTiming = {
 	editorStateMs: number;
@@ -44,7 +49,10 @@ interface PreviewOld {
 	(observation: ChapterLoadObservation): Promise<PreviewResult | undefined>;
 }
 
-type Read = { kind: 'catalog'; point?: number } | { kind: 'body'; point: number; itemId: string };
+type Transport = 'json' | 'raw';
+type RawBodyRead = { bytes: Uint8Array; receiveMs: number; unpackMs: number };
+type BodyRead = { kind: 'body'; point: number; itemId: string; raw?: RawBodyRead };
+type Read = { kind: 'catalog'; point?: number } | BodyRead;
 
 function check(ok: unknown, message: string): asserts ok {
 	if (!ok) {
@@ -52,7 +60,38 @@ function check(ok: unknown, message: string): asserts ok {
 	}
 }
 
-function recordReads(reads: Read[]): IncrementalPort {
+async function readRawBody(request: BodyRead): Promise<IncrementalBody> {
+	const { point, itemId } = request;
+	check(
+		Number.isSafeInteger(point) && point > 0 && itemId === chapterId,
+		'Raw load requires a positive safe point ID and Chapter Five.',
+	);
+	const start = performance.now();
+	const buffer = await invoke<unknown>('incremental_load_body_raw', { point, itemId });
+	const received = performance.now();
+	check(buffer instanceof ArrayBuffer, 'Expected an ArrayBuffer for the raw Chapter Five body.');
+	check(buffer.byteLength >= rawHeaderBytes, 'Truncated raw Chapter Five body header.');
+	const length = buffer.byteLength - rawHeaderBytes;
+	check(length > 0 && length <= maxRawBodyBytes, 'Invalid raw Chapter Five body length.');
+	const header = new DataView(buffer, 0, rawHeaderBytes);
+	const echoedPoint = header.getBigUint64(0, true);
+	const version = header.getBigUint64(8, true);
+	const readMs = header.getFloat64(16, true);
+	check(echoedPoint === BigInt(point), 'Raw Chapter Five body did not echo the requested point.');
+	check(version > 0n && version <= maxSafeId, 'Invalid raw Chapter Five body version ID.');
+	check(Number.isFinite(readMs) && readMs >= 0, 'Invalid raw Chapter Five body read time.');
+	const bytes = new Uint8Array(buffer, rawHeaderBytes);
+	let text: string;
+	try {
+		text = rawDecoder.decode(bytes);
+	} catch (cause) {
+		throw new Error('Raw Chapter Five body is not valid UTF-8.', { cause });
+	}
+	request.raw = { bytes, receiveMs: received - start, unpackMs: performance.now() - received };
+	return { version: Number(version), text, readMs };
+}
+
+function recordReads(reads: Read[], transport: Transport): IncrementalPort {
 	return {
 		...incrementalNative,
 		catalog(point) {
@@ -60,8 +99,9 @@ function recordReads(reads: Read[]): IncrementalPort {
 			return incrementalNative.catalog(point);
 		},
 		body(point, itemId) {
-			reads.push({ kind: 'body', point, itemId });
-			return incrementalNative.body(point, itemId);
+			const request: BodyRead = { kind: 'body', point, itemId };
+			reads.push(request);
+			return transport === 'raw' ? readRawBody(request) : incrementalNative.body(point, itemId);
 		},
 	};
 }
@@ -88,7 +128,8 @@ function reportRead(
 			bodyRequest.itemId === chapterId,
 		`Expected only a Chapter Five body request for point ${point}.`,
 	);
-	const bodyBytes = encoder.encode(body.result.text).length;
+	const raw = bodyRequest.raw;
+	const bodyBytes = raw?.bytes.length ?? encoder.encode(body.result.text).length;
 	const version = isActive ? 44 : historicalPoint; // Point 44 is the last active Chapter Five edit.
 	check(
 		body.result.version === version &&
@@ -115,9 +156,25 @@ function reportRead(
 			bytes: bodyBytes,
 			readMs: body.result.readMs,
 			invokeMs: body.invokeMs,
+			...(raw && { receiveMs: raw.receiveMs, unpackMs: raw.unpackMs }),
 		},
 		decodeMs,
 	};
+}
+
+async function verifyRawBody(request: Read, observation: ChapterLoadObservation): Promise<void> {
+	check(request.kind === 'body' && request.raw && observation.body, 'Missing measured raw body.');
+	const { point, itemId, raw } = request;
+	const expected = await incrementalNative.body(point, itemId);
+	const expectedBytes = encoder.encode(expected.text);
+	const actual = observation.body.result;
+	check(
+		actual.version === expected.version &&
+			actual.text === expected.text &&
+			raw.bytes.length === expectedBytes.length &&
+			raw.bytes.every((byte, index) => byte === expectedBytes[index]),
+		`Raw Chapter Five body did not match the JSON oracle at point ${point}.`,
+	);
 }
 
 function nextFrame(): Promise<void> {
@@ -126,13 +183,14 @@ function nextFrame(): Promise<void> {
 
 async function measure(
 	profile: IncrementalLoadProfile,
+	transport: Transport,
 	openEditor: OpenEditor,
 	previewOld: PreviewOld,
 ) {
 	check(Object.hasOwn(workloads, profile), 'Unsupported incremental load benchmark profile.');
 	const workload = workloads[profile];
 	const reads: Read[] = [];
-	const port = recordReads(reads);
+	const port = recordReads(reads, transport);
 	const startupLoad: ChapterLoadObservation = { decodeMs: {} };
 	const previewLoad: ChapterLoadObservation = { decodeMs: {} };
 	const start = performance.now();
@@ -198,8 +256,14 @@ async function measure(
 			session.storedPoint === activePoint,
 		'Preview changed the active editor or draft.',
 	);
+	// Oracle reads bypass the measured port and never feed the editor or preview.
+	if (transport === 'raw') {
+		await verifyRawBody(reads[1], startupLoad);
+		await verifyRawBody(reads[startupReads + 1], previewLoad);
+	}
 	return {
 		profile,
+		transport,
 		startup: {
 			...startupRead,
 			...mountTiming,
@@ -222,7 +286,8 @@ export async function runIncrementalLoadBenchmark(
 	let error: string | null = null;
 	let measurements: string | null = null;
 	try {
-		const report = await measure(profile, openEditor, previewOld);
+		const transport = window.__WIDE_INCREMENTAL_LOAD_RAW__ === true ? 'raw' : 'json';
+		const report = await measure(profile, transport, openEditor, previewOld);
 		const json = JSON.stringify(report);
 		check(
 			encoder.encode(json).length <= 4096,

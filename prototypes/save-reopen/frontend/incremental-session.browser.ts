@@ -203,10 +203,13 @@ async function installBridge(page: Page): Promise<BridgeCall[]> {
 	return calls;
 }
 
-function chapterReads(point: number, historical = false): BridgeCall[] {
+function chapterReads(point: number, historical = false, raw = false): BridgeCall[] {
 	return [
 		{ command: 'incremental_catalog', args: historical ? { point } : { point: undefined } },
-		{ command: 'incremental_body', args: { point, itemId: 'chapter' } },
+		{
+			command: raw ? 'incremental_load_body_raw' : 'incremental_body',
+			args: { point, itemId: 'chapter' },
+		},
 	];
 }
 
@@ -252,12 +255,24 @@ test('startup and preview request only the selected Chapter Five body', async ({
 	expect(calls.slice(2)).toStrictEqual(chapterReads(1, true));
 });
 
-test('the outline load benchmark reports both selective reads and real DOM updates', async ({
-	page,
-}) => {
+const activeEnding = 'After the explicit page break.';
+const oldEnding = 'An earlier draft ends here, after the explicit page break.';
+const rawFaults = [
+	['typed-array', 'Expected an ArrayBuffer', 2],
+	['truncated-header', 'Truncated raw Chapter Five body header', 2],
+	['empty-tail', 'Invalid raw Chapter Five body length', 2],
+	['oversized-tail', 'Invalid raw Chapter Five body length', 2],
+	['wrong-point', 'did not echo the requested point', 2],
+	['unsafe-version', 'Invalid raw Chapter Five body version ID', 2],
+	['invalid-read-time', 'Invalid raw Chapter Five body read time', 2],
+	['invalid-utf8', 'Raw Chapter Five body is not valid UTF-8', 2],
+	['wrong-version', 'did not match its catalog version', 4],
+	['different-old-text', 'did not match the JSON oracle at point 1', 6],
+] as const;
+type RawFault = (typeof rawFaults)[number][0];
+
+async function installLoadBenchmarkBridge(page: Page, raw = false, fault?: RawFault) {
 	const calls: BridgeCall[] = [];
-	const activeEnding = 'After the explicit page break.';
-	const oldEnding = 'An earlier draft ends here, after the explicit page break.';
 	function loadCatalog(point: number): IncrementalCatalog {
 		const books = ['book-a', 'book-b'];
 		const items: IncrementalCatalog['items'][number][] = books.map((id, position) => ({
@@ -298,7 +313,7 @@ test('the outline load benchmark reports both selective reads and real DOM updat
 		};
 		const prose = {
 			type: 'text',
-			text: `${'The ferry waits. '.repeat(550)}${active ? activeEnding : oldEnding}`,
+			text: `Élan 🌊 e\u0301. ${'The ferry waits. '.repeat(550)}${active ? activeEnding : oldEnding}`,
 		};
 		return {
 			version: active ? 44 : 1,
@@ -314,6 +329,7 @@ test('the outline load benchmark reports both selective reads and real DOM updat
 			switch (command) {
 				case 'incremental_catalog':
 					return loadCatalog(Number(args.point ?? 61));
+				case 'incremental_load_body_raw':
 				case 'incremental_body':
 					return loadBody(Number(args.point));
 				case 'finish_smoke':
@@ -323,12 +339,74 @@ test('the outline load benchmark reports both selective reads and real DOM updat
 			}
 		},
 	);
-	await page.addInitScript(() => {
-		window.__WIDE_INCREMENTAL_SESSION__ = true;
-		window.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = 'outline';
-		window.__WIDE_FIXTURE_SMOKE__ = true;
-		window.__TAURI__ = { core: { invoke: window.invokeIncrementalTestBridge } };
-	});
+	await page.addInitScript(
+		({ raw, fault, activeEnding, oldEnding }) => {
+			window.__WIDE_INCREMENTAL_SESSION__ = true;
+			window.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = 'outline';
+			window.__WIDE_INCREMENTAL_LOAD_RAW__ = raw;
+			window.__WIDE_FIXTURE_SMOKE__ = true;
+			window.__TAURI__ = { core: { invoke } };
+
+			async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+				if (raw && command === 'incremental_body') {
+					const editor = document.querySelector('.ProseMirror');
+					const preview = document.querySelector(
+						'section[aria-label="Read-only inspection"] pre:not([aria-live])',
+					);
+					if (
+						!editor?.textContent?.endsWith(activeEnding) ||
+						!preview?.textContent?.endsWith(oldEnding)
+					) {
+						throw new Error('The JSON oracle ran before both DOM updates.');
+					}
+				}
+				const result = await window.invokeIncrementalTestBridge<unknown>(command, args);
+				if (command !== 'incremental_load_body_raw') {
+					return result as T;
+				}
+				return rawResponse(Number(args?.point), result as IncrementalBody) as T;
+			}
+
+			function rawResponse(point: number, { text, version, readMs }: IncrementalBody) {
+				const isOld = point === 1;
+				const value = isOld && fault === 'different-old-text' ? text.replace('É', 'È') : text;
+				const bytes = new TextEncoder().encode(value);
+				const buffer = new ArrayBuffer(24 + bytes.length);
+				const header = new DataView(buffer);
+				header.setBigUint64(0, BigInt(fault === 'wrong-point' ? point + 1 : point), true);
+				const versionId =
+					fault === 'unsafe-version'
+						? 2n ** 53n
+						: BigInt(isOld && fault === 'wrong-version' ? version + 1 : version);
+				header.setBigUint64(8, versionId, true);
+				header.setFloat64(16, fault === 'invalid-read-time' ? NaN : readMs, true);
+				if (fault === 'invalid-utf8') {
+					bytes[0] = 0xff;
+				}
+				new Uint8Array(buffer, 24).set(bytes);
+				switch (fault) {
+					case 'typed-array':
+						return new Uint8Array(buffer);
+					case 'truncated-header':
+						return buffer.slice(0, 23);
+					case 'empty-tail':
+						return buffer.slice(0, 24);
+					case 'oversized-tail':
+						return new ArrayBuffer(24 + 4 * 1024 * 1024 + 1);
+					default:
+						return buffer;
+				}
+			}
+		},
+		{ raw, fault, activeEnding, oldEnding },
+	);
+	return calls;
+}
+
+test('the outline load benchmark reports both selective reads and real DOM updates', async ({
+	page,
+}) => {
+	const calls = await installLoadBenchmarkBridge(page);
 	await page.goto('/');
 	await expect.poll(() => calls.length).toBe(5);
 	expect(calls.slice(0, 4)).toStrictEqual([...chapterReads(61), ...chapterReads(1, true)]);
@@ -343,6 +421,7 @@ test('the outline load benchmark reports both selective reads and real DOM updat
 	};
 	expect(report).toMatchObject({
 		profile: 'outline',
+		transport: 'json',
 		startup: {
 			catalog: { point: 61, items: 2077, readMs: 0.25, invokeMs: expect.any(Number) },
 			body: { point: 61, readMs: 0.5, invokeMs: expect.any(Number) },
@@ -359,9 +438,65 @@ test('the outline load benchmark reports both selective reads and real DOM updat
 			previewTextAndDomFlushInclusiveMs: expect.any(Number),
 		},
 	});
+	for (const { body } of [report.startup, report.preview]) {
+		expect(body).not.toHaveProperty('receiveMs');
+		expect(body).not.toHaveProperty('unpackMs');
+	}
 	await expect(chapterEditor(page)).toContainText(activeEnding);
 	await expect(page.getByRole('heading', { name: 'Chapter Five at point 1' })).toBeVisible();
 });
+
+const measuredRawReads = [...chapterReads(61, false, true), ...chapterReads(1, true, true)];
+const oracleReads = [chapterReads(61)[1], chapterReads(1)[1]];
+
+test('raw load mounts and previews Chapter Five before calling the JSON oracle', async ({
+	page,
+}) => {
+	const calls = await installLoadBenchmarkBridge(page, true);
+	await page.goto('/');
+	await expect.poll(() => calls.length).toBe(7);
+	expect(calls.slice(0, -1)).toStrictEqual([...measuredRawReads, ...oracleReads]);
+	const finish = calls.at(-1)!;
+	expect(finish).toMatchObject({ command: 'finish_smoke', args: { error: null } });
+	const report = JSON.parse(String(finish.args.measurements));
+	expect(report).toMatchObject({
+		profile: 'outline',
+		transport: 'raw',
+		startup: { body: { point: 61, version: 44, readMs: 0.5 } },
+		preview: { body: { point: 1, version: 1, readMs: 0.5 } },
+	});
+	for (const { body } of [report.startup, report.preview]) {
+		expect(body.receiveMs).toBeGreaterThanOrEqual(0);
+		expect(body.unpackMs).toBeGreaterThanOrEqual(0);
+		expect(body.invokeMs).toBeGreaterThanOrEqual(Math.max(body.receiveMs, body.unpackMs));
+	}
+	await expect(chapterEditor(page)).toContainText('Élan 🌊 e\u0301');
+	await expect(chapterEditor(page)).toContainText(activeEnding);
+	await expect(chapterEditor(page)).not.toContainText(oldEnding);
+	await expect(page.getByText(oldEnding, { exact: false })).toBeVisible();
+	await expect(
+		page.getByText('Working revision 0 (based on point 61, parent 60).', { exact: false }),
+	).toContainText('No pending edits.');
+});
+
+for (const [fault, message, readCount] of rawFaults) {
+	test(`raw load rejects ${fault} without falling back to JSON`, async ({ page }) => {
+		const calls = await installLoadBenchmarkBridge(page, true, fault);
+		await page.goto('/');
+		await expect.poll(() => calls.at(-1)?.command).toBe('finish_smoke');
+		expect(calls.slice(0, -1)).toStrictEqual(
+			[...measuredRawReads, ...oracleReads].slice(0, readCount),
+		);
+		const { args } = calls.at(-1)!;
+		expect(args.measurements).toBeNull();
+		expect(String(args.error)).toMatch(message);
+		if (readCount === 2) {
+			await expect(chapterEditor(page)).toHaveCount(0);
+		} else {
+			await expect(chapterEditor(page)).toContainText(activeEnding);
+		}
+	});
+}
 
 test('a paused grouped save leaves later keyboard edits, selection and focus in the live editor', async ({
 	page,

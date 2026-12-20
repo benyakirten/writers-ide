@@ -24,11 +24,21 @@ enum FixtureMode {
     ProjectSession,
     IncrementalSession,
     IncrementalBenchmark(BenchmarkSize),
-    IncrementalLoadBenchmark(LoadBenchmarkProfile),
+    IncrementalLoadBenchmark {
+        profile: LoadBenchmarkProfile,
+        raw: bool,
+    },
     IncrementalTransferBenchmark,
 }
 
 impl FixtureMode {
+    fn require_raw_load(self) -> Result<(), String> {
+        if !matches!(self, Self::IncrementalLoadBenchmark { raw: true, .. }) {
+            return Err("raw incremental load benchmark mode is not enabled".into());
+        }
+        Ok(())
+    }
+
     fn prepare_transfer(self) -> Result<TransferBenchmarkState, String> {
         let fixture = match self {
             Self::IncrementalTransferBenchmark => Some(TransferBenchmark::prepare()?),
@@ -140,6 +150,21 @@ async fn incremental_body(
     tauri::async_runtime::spawn_blocking(move || reader.body(point, &item_id))
         .await
         .map_err(|cause| cause.to_string())?
+}
+
+#[tauri::command]
+async fn incremental_load_body_raw(
+    mode: State<'_, SmokeMode>,
+    fixture: State<'_, Weak<IncrementalFixture>>,
+    point: i64,
+    item_id: String,
+) -> Result<Response, String> {
+    mode.fixture.require_raw_load()?;
+    let reader = incremental_owner(&fixture)?.reader()?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || reader.load_body_raw(point, &item_id))
+        .await
+        .map_err(|cause| cause.to_string())??;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
@@ -260,7 +285,7 @@ fn finish_smoke(
         (
             FixtureMode::IncrementalSession
             | FixtureMode::IncrementalBenchmark(_)
-            | FixtureMode::IncrementalLoadBenchmark(_),
+            | FixtureMode::IncrementalLoadBenchmark { .. },
             None,
         ) => {
             let reader = incremental_owner(&incremental).and_then(|fixture| fixture.reader());
@@ -273,7 +298,7 @@ fn finish_smoke(
                             "incremental session benchmark timings ({} points): {timings}",
                             size.points()
                         ),
-                        FixtureMode::IncrementalLoadBenchmark(profile) => println!(
+                        FixtureMode::IncrementalLoadBenchmark { profile, .. } => println!(
                             "incremental load benchmark timings ({}): {timings}",
                             profile.name()
                         ),
@@ -315,7 +340,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                 FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
-                FixtureMode::IncrementalLoadBenchmark(profile) => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
+                FixtureMode::IncrementalLoadBenchmark { profile, .. } => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
                 FixtureMode::IncrementalTransferBenchmark => println!("incremental transfer desktop benchmark passed: cached Chapter Five samples verified"),
             }
             app.exit(0);
@@ -346,14 +371,18 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         [flag] if flag == "--incremental-transfer-benchmark" => {
             (FixtureMode::IncrementalTransferBenchmark, true)
         }
-        [flag, profile] if flag == "--incremental-load-benchmark" => {
+        [flag, profile, rest @ ..]
+            if flag == "--incremental-load-benchmark"
+                && (rest.is_empty() || matches!(rest, [raw] if raw == "--raw")) =>
+        {
             let profile = match profile.to_str()? {
                 "baseline" => LoadBenchmarkProfile::Baseline,
                 "chapter" => LoadBenchmarkProfile::Chapter,
                 "outline" => LoadBenchmarkProfile::Outline,
                 _ => return None,
             };
-            (FixtureMode::IncrementalLoadBenchmark(profile), true)
+            let raw = !rest.is_empty();
+            (FixtureMode::IncrementalLoadBenchmark { profile, raw }, true)
         }
         _ => return None,
     };
@@ -364,7 +393,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline>|--incremental-transfer-benchmark]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark]"
         );
         std::process::exit(2);
     };
@@ -375,7 +404,7 @@ fn main() {
         FixtureMode::IncrementalBenchmark(size) => {
             (None, Some(IncrementalFixture::start_benchmark(size)))
         }
-        FixtureMode::IncrementalLoadBenchmark(profile) => (
+        FixtureMode::IncrementalLoadBenchmark { profile, .. } => (
             None,
             Some(IncrementalFixture::start_load_benchmark(profile)),
         ),
@@ -413,10 +442,21 @@ fn main() {
                     )?;
                     Some(format!("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_BENCHMARK__ = {};", size.points()))
                 }
-                FixtureMode::IncrementalLoadBenchmark(profile) => Some(format!(
-                    "globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = '{}';",
-                    profile.name()
-                )),
+                FixtureMode::IncrementalLoadBenchmark { profile, raw } => {
+                    let mut script = format!(
+                        "globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_LOAD_BENCHMARK__ = '{}';",
+                        profile.name()
+                    );
+                    if raw {
+                        app.add_capability(
+                            CapabilityBuilder::new("save-reopen-raw-load-benchmark")
+                                .webview(&config.label)
+                                .permission("allow-incremental-load-body-raw"),
+                        )?;
+                        script.push_str(" globalThis.__WIDE_INCREMENTAL_LOAD_RAW__ = true;");
+                    }
+                    Some(script)
+                }
                 FixtureMode::IncrementalTransferBenchmark => {
                     app.add_capability(
                         CapabilityBuilder::new("save-reopen-transfer-benchmark")
@@ -465,6 +505,7 @@ fn main() {
             finish_smoke,
             incremental_catalog,
             incremental_body,
+            incremental_load_body_raw,
             incremental_benchmark_stats,
             incremental_save,
             incremental_status,
@@ -506,7 +547,14 @@ mod tests {
             FixtureMode::ProjectSession,
             FixtureMode::IncrementalSession,
             FixtureMode::IncrementalBenchmark(BenchmarkSize::Points61),
-            FixtureMode::IncrementalLoadBenchmark(LoadBenchmarkProfile::Baseline),
+            FixtureMode::IncrementalLoadBenchmark {
+                profile: LoadBenchmarkProfile::Baseline,
+                raw: false,
+            },
+            FixtureMode::IncrementalLoadBenchmark {
+                profile: LoadBenchmarkProfile::Baseline,
+                raw: true,
+            },
         ] {
             assert!(mode.prepare_transfer().unwrap().get().is_err());
         }
@@ -532,20 +580,54 @@ mod tests {
     }
 
     #[test]
-    fn load_benchmark_accepts_only_named_profiles_and_enables_smoke() {
-        let flag = OsString::from("--incremental-load-benchmark");
+    fn load_benchmark_requires_named_profile_and_optional_exact_final_raw_flag() {
+        let flag = "--incremental-load-benchmark";
         for name in ["baseline", "chapter", "outline"] {
-            let args = [flag.clone(), name.into()];
-            let Some((FixtureMode::IncrementalLoadBenchmark(profile), true)) = parse_mode(&args)
-            else {
-                panic!("load benchmark profile not accepted: {name}");
-            };
-            assert_eq!(profile.name(), name);
+            for raw in [false, true] {
+                let mut args = vec![flag.into(), name.into()];
+                if raw {
+                    args.push("--raw".into());
+                }
+                let Some((mode @ FixtureMode::IncrementalLoadBenchmark { profile, .. }, true)) =
+                    parse_mode(&args)
+                else {
+                    panic!("load benchmark arguments not accepted: {args:?}");
+                };
+                assert_eq!(profile.name(), name);
+                assert_eq!(mode.require_raw_load().is_ok(), raw);
+            }
         }
         for invalid in ["Baseline", "61", "601", "", "./chapter"] {
-            assert!(parse_mode(&[flag.clone(), invalid.into()]).is_none());
+            assert!(parse_mode(&[flag.into(), invalid.into()]).is_none());
+            assert!(parse_mode(&[flag.into(), invalid.into(), "--raw".into()]).is_none());
         }
-        assert!(parse_mode(std::slice::from_ref(&flag)).is_none());
-        assert!(parse_mode(&[flag, "baseline".into(), "extra".into()]).is_none());
+        for invalid in ["extra", "raw", "--Raw", "--raw=true", "--raw "] {
+            assert!(parse_mode(&[flag.into(), "chapter".into(), invalid.into()]).is_none());
+        }
+        for invalid in [
+            vec![flag],
+            vec![flag, "--raw"],
+            vec![flag, "--raw", "chapter"],
+            vec![flag, "chapter", "--raw", "--raw"],
+            vec!["--incremental-transfer-benchmark", "--raw"],
+            vec!["--incremental-session-benchmark", "61", "--raw"],
+            vec!["--raw"],
+        ] {
+            let args: Vec<_> = invalid.into_iter().map(OsString::from).collect();
+            assert!(parse_mode(&args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn only_raw_load_mode_passes_state_guard() {
+        for mode in [
+            FixtureMode::Baseline,
+            FixtureMode::ProjectSession,
+            FixtureMode::IncrementalSession,
+            FixtureMode::IncrementalBenchmark(BenchmarkSize::Points61),
+            FixtureMode::IncrementalTransferBenchmark,
+        ] {
+            assert!(mode.require_raw_load().is_err());
+        }
     }
 }

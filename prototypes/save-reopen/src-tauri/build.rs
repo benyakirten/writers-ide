@@ -11,6 +11,7 @@ fn main() {
             "finish_smoke",
             "incremental_catalog",
             "incremental_body",
+            "incremental_load_body_raw",
             "incremental_benchmark_stats",
             "incremental_save",
             "incremental_status",
