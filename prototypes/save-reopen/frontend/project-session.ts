@@ -1,4 +1,4 @@
-import type { Node } from 'prosemirror-model';
+import type { Node, Slice } from 'prosemirror-model';
 import { EditorState } from 'prosemirror-state';
 import { createShareCopy, openShareCopy, SHARED_CHAPTER_ID } from './project-share-copy';
 import {
@@ -299,6 +299,13 @@ export class ProjectSession {
 		this.#replace(layout, selection, text);
 	}
 
+	pasteAcrossAdjacentParagraphs(layout: Node, selection: AuthoredSelection, slice: Slice): void {
+		const { doc, notes } = this.current;
+		const trial = new AuthoredProjectHistory(doc, notes);
+		trial.pasteAcrossAdjacentParagraphs(layout, selection, slice);
+		this.#recordReplacement(trial);
+	}
+
 	editNote(text: string): void {
 		const { doc, notes, selection, secondChapter } = this.current;
 		const note = notes[0];
@@ -487,15 +494,20 @@ export class ProjectSession {
 	}
 
 	#replace(layout: Node, selection: AuthoredSelection, text: string, note?: ProjectNote): void {
-		const { doc, notes, secondChapter } = this.current;
+		const { doc, notes } = this.current;
 		const trial = new AuthoredProjectHistory(doc, notes);
 		if (note) {
 			trial.replaceAndAddNote(layout, selection, text, note);
 		} else {
 			trial.replaceText(layout, selection, text);
 		}
+		this.#recordReplacement(trial);
+	}
+
+	#recordReplacement(trial: AuthoredProjectHistory): void {
+		const { doc, notes, secondChapter } = this.current;
 		const next = trial.current;
-		if (!note && next.doc.eq(doc)) {
+		if (next.notes.length === notes.length && next.doc.eq(doc)) {
 			return;
 		}
 		checkNoteLink(next.doc, next.notes.length > 0);

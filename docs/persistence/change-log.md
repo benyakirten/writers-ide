@@ -120,6 +120,10 @@
 
 - Paste validation: 96 focused model tests and all 94 Chromium and WebKit word-processing cases passed, including four new paste cases. Scoped lint, formatting, Markdown links, and `git diff --check` passed. `pnpm check` still reports the existing keyboard-listener error and five warnings. No desktop rerun was needed for this browser fixture.
 
+- Added the [standalone SQLite paste trial](project-session-design.md#save-and-reopen-a-cross-page-paste). The browser comparison and desktop paste mode share the same generated input chapter and styled HTML. The trial reuses the project history, save lane and storage schema. It records one authored Undo point, verifies that disk is unchanged before Save, then reloads the WebView on the saved project. The fresh session restores the paste and can undo and redo it. A native read verifies the exact saved chapter and both history versions, rejects layout metadata in the chapter, and checks the unchanged Chapter Six. No production or clipboard behavior changed.
+
+- SQLite paste validation: 41 native tests, 72 save/reopen browser cases, eight word-processing save-source cases, and five macOS desktop smokes passed. The new browser cases use a mocked bridge; the new desktop smoke uses the real WebView and SQLite. Standalone TypeScript, scoped lint and formatting, desktop Clippy, Markdown links and `git diff --check` passed. `pnpm check` still reports the existing keyboard-listener error and five warnings.
+
 ## Merged PRs
 
 None recorded.

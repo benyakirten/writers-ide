@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import chapterSample from '../../../e2e/fixtures/word-processing/authored-save-source-chapter.json' with { type: 'json' };
 import type { Catalog, Payload, SaveRequest } from './protocol';
 
 type Live = {
@@ -19,10 +20,12 @@ type Live = {
 
 const secondSeed = 'Chapter Six begins on the far shore.';
 
-async function startProject(page: Page): Promise<Live> {
-	await page.addInitScript((seed) => {
+async function startProject(page: Page, paste = false): Promise<Live> {
+	const options = { seed: secondSeed, pasteSeed: paste ? JSON.stringify(chapterSample) : null };
+	await page.addInitScript(({ seed, pasteSeed }) => {
 		window.__WIDE_PROJECT_SESSION__ = true;
-		const chapter = JSON.stringify([
+		window.__WIDE_PROJECT_SESSION_PASTE__ = pasteSeed !== null;
+		const defaultChapter = JSON.stringify([
 			{
 				type: 'paragraph',
 				attrs: { indent: 2, align: 'start' },
@@ -41,6 +44,7 @@ async function startProject(page: Page): Promise<Live> {
 				content: [{ type: 'text', text: 'After the explicit page break.' }],
 			},
 		]);
+		const chapter = pasteSeed ?? defaultChapter;
 		const initial: { catalog: Catalog; payloads: readonly Payload[]; history?: string } = {
 			catalog: {
 				revision: 11,
@@ -115,7 +119,7 @@ async function startProject(page: Page): Promise<Live> {
 				},
 			},
 		};
-	}, secondSeed);
+	}, options);
 	await page.goto('/');
 	await expect(page.locator('#project-combine')).toBeEnabled();
 	const opened = await snapshot(page);
@@ -148,6 +152,72 @@ async function typeFixtureKey(page: Page, key: string): Promise<void> {
 	await expect(page.locator('.ProseMirror')).toBeFocused();
 	await page.keyboard.type(key);
 }
+
+test('a saved cross-page rich-text paste reopens with its authored Undo and Redo', async ({
+	page,
+}) => {
+	const before = await startProject(page, true);
+	await page.locator('#project-paste-sample').click();
+	await expect.poll(async () => (await snapshot(page)).revision).toBe(before.revision + 1);
+	const after = await snapshot(page);
+	const blocks = JSON.parse(after.authored) as { type: string; content?: unknown }[];
+	expect(blocks.map((block) => block.type)).toEqual([
+		'paragraph',
+		'paragraph',
+		'paragraph',
+		'pageEnd',
+		'paragraph',
+	]);
+	expect(blocks[0].content).toBeUndefined();
+	expect(blocks[1].content).toMatchObject([
+		{ type: 'text', text: 'The lantern glowHarbor order', marks: [{ type: 'bold' }] },
+		{ type: 'text', text: ' stays.' },
+	]);
+	expect(blocks[2].content).toMatchObject([
+		{ type: 'text', text: 'Keep the map', marks: [{ type: 'italic' }] },
+		{ type: 'text', text: ' nearby.' },
+		{
+			type: 'text',
+			text: expect.stringMatching(/^dge in the early mist/),
+			marks: [{ type: 'italic' }],
+		},
+	]);
+	expect(after).toMatchObject({
+		undo: 1,
+		point: 1,
+		displayed: after.authored,
+		secondChapter: before.secondChapter,
+		notes: [],
+	});
+	await expectReopened(page, before);
+	await page.locator('#project-save').click();
+	await expect(page.locator('#project-restart')).toBeEnabled();
+	await expectReopened(page, after);
+	await page.locator('#project-restart').click();
+	await expect(page.locator('#project-action-status')).toHaveText('Generated chapters opened.');
+	await expect.poll(async () => (await snapshot(page)).stored).toBe(after.revision);
+	const opened = await snapshot(page);
+	expect(opened).toMatchObject({
+		authored: after.authored,
+		displayed: after.authored,
+		undo: 1,
+		point: 1,
+	});
+	await page.locator('#project-undo').click();
+	expect(await snapshot(page)).toMatchObject({
+		authored: before.authored,
+		undo: 0,
+		redo: 1,
+		point: 0,
+	});
+	await page.locator('#project-redo').click();
+	expect(await snapshot(page)).toMatchObject({
+		authored: after.authored,
+		undo: 1,
+		redo: 0,
+		point: 1,
+	});
+});
 
 test('a paused save reopens its captured chapter and note without replacing live work', async ({
 	page,

@@ -1,9 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import type { Slice } from 'prosemirror-model';
 	import { EditorState, TextSelection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { projectSelectionToLayout } from '../../../e2e/fixtures/word-processing/authored-project-history';
 	import {
+		pasteChapter,
+		pasteHtml,
+		samplePaste,
+		sampleReplacementRange,
+	} from '../../../e2e/fixtures/word-processing/authored-save-source-sample';
+	import {
+		decodeMarkedContent,
 		encodeMarkedContent,
 		markerSchema,
 	} from '../../../e2e/fixtures/word-processing/layout-marker-model';
@@ -31,6 +39,8 @@
 			'The linked note conflicts with the project. The share copy cannot be applied.',
 	} satisfies Record<ShareReview['status'], string>;
 
+	const pasteMode = window.__WIDE_PROJECT_SESSION_PASTE__ === true;
+	const pasteSeed = pasteMode ? decodeMarkedContent(pasteChapter) : undefined;
 	const initialNote = { id: 'research-1', text: 'Check the harbor map.' };
 	let host: HTMLElement;
 	let view: EditorView | undefined;
@@ -39,6 +49,7 @@
 	let projectedSelection: ProjectSession['current']['selection'] | undefined;
 	let layingOut = false;
 	let armed = $state(false);
+	let pasteArmed = false;
 	let status = $state('Opening generated project…');
 	let saveStatus = $state('');
 	let nativeStatus = $state('');
@@ -218,6 +229,49 @@
 		return true;
 	}
 
+	function pasteSample(): void {
+		if (
+			!view ||
+			!session ||
+			!pasteSeed ||
+			session.historyPoint !== 0 ||
+			!session.current.doc.eq(pasteSeed)
+		) {
+			status = 'The sample paste requires the starting chapter.';
+			return;
+		}
+		const editor = view;
+		perform(() => {
+			const doc = editor.state.doc;
+			const positions = projectSelectionToLayout(doc, pasteSeed, sampleReplacementRange(pasteSeed));
+			const selection = TextSelection.create(doc, positions.anchor, positions.head);
+			if (selection.$anchor.index(0) === selection.$head.index(0)) {
+				throw new Error('Sample paste must cross an automatic page boundary');
+			}
+			editor.dispatch(editor.state.tr.setSelection(selection));
+			pasteArmed = true;
+			try {
+				if (!editor.pasteHTML(pasteHtml)) {
+					throw new Error('The editor did not handle the sample HTML paste');
+				}
+			} finally {
+				pasteArmed = false;
+			}
+		});
+	}
+
+	function onPaste(editor: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
+		if (!pasteArmed || !session) {
+			return false;
+		}
+		if (!slice.eq(samplePaste())) {
+			throw new Error('Unexpected authored blocks from the sample HTML paste');
+		}
+		const { doc, selection } = editor.state;
+		session.pasteAcrossAdjacentParagraphs(doc, selection, slice);
+		return true;
+	}
+
 	function save(): void {
 		const options = { pause: pauseNext, fail: failNext };
 		pauseNext = false;
@@ -378,6 +432,7 @@
 					state: EditorState.create({ doc: opened.current.doc }),
 					editable: () => false,
 					handleTextInput: onTextInput,
+					handlePaste: onPaste,
 					dispatchTransaction(transaction) {
 						if (!view) {
 							return;
@@ -402,7 +457,7 @@
 				status = String(cause);
 			}
 			if (window.__WIDE_FIXTURE_SMOKE__) {
-				await runProjectSessionSmoke();
+				await runProjectSessionSmoke(pasteMode);
 			}
 		}
 		void start();
@@ -425,6 +480,13 @@
 	<button id="project-keyboard" disabled={!ready} onclick={armKeyboard}
 		>Try keyboard replacement</button
 	>
+	{#if pasteMode}
+		<button
+			id="project-paste-sample"
+			disabled={!ready || point !== 0 || armed}
+			onclick={pasteSample}>Paste sample rich text</button
+		>
+	{/if}
 	<button id="project-undo" disabled={!ready} onclick={() => navigateHistory(() => session?.undo())}
 		>Undo project action</button
 	>

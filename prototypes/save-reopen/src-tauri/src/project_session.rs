@@ -44,6 +44,15 @@ fn note_item() -> Item {
     }
 }
 
+const PASTE_CHAPTER: &str =
+    include_str!("../../../../e2e/fixtures/word-processing/authored-save-source-chapter.json");
+
+pub(crate) fn paste_seed() -> SaveRequest {
+    let mut request = seed();
+    request.payloads[0].bytes = PASTE_CHAPTER.as_bytes().to_vec();
+    request
+}
+
 pub(crate) fn seed() -> SaveRequest {
     let paragraph = "The harbor is quiet before the first ferry. ".repeat(34);
     let chapter = json!([
@@ -226,6 +235,82 @@ pub fn verify_smoke(root: &std::path::Path) -> Result<(), String> {
         return Err("final SQLite note is missing its exact edited text".into());
     }
     Ok(())
+}
+
+pub fn verify_paste_smoke(root: &std::path::Path) -> Result<(), String> {
+    let snapshot = crate::store::read_project_snapshot(root)?;
+    if snapshot.catalog.revision != 2 || validate_catalog(&snapshot.catalog)? {
+        return Err("paste smoke did not save exactly one revision without a note".into());
+    }
+    validate_payloads(&snapshot.payloads, false)?;
+    let seed = paste_seed();
+    let second = snapshot
+        .payloads
+        .iter()
+        .find(|payload| payload.id == CHAPTER_SIX_ID);
+    if second != Some(&seed.payloads[1]) {
+        return Err("paste changed Chapter Six on disk".into());
+    }
+    let original: Value = serde_json::from_str(PASTE_CHAPTER).map_err(|cause| cause.to_string())?;
+    let expected = expected_paste(&original)?;
+    let chapter = snapshot
+        .payloads
+        .iter()
+        .find(|payload| payload.id == CHAPTER_ID)
+        .ok_or("missing saved paste chapter")?;
+    let saved: Value = serde_json::from_slice(&chapter.bytes).map_err(|cause| cause.to_string())?;
+    if saved != expected {
+        return Err("saved chapter does not match the expected authored paste".into());
+    }
+    let history = snapshot
+        .history
+        .ok_or("paste smoke is missing stored history")?;
+    let history: Value = serde_json::from_str(&history).map_err(|cause| cause.to_string())?;
+    let points = history["nodes"]
+        .as_array()
+        .ok_or("missing stored paste points")?;
+    if history["active"] != 1
+        || points.len() != 2
+        || !points[0]["parent"].is_null()
+        || points[1]["parent"] != 0
+    {
+        return Err("invalid stored paste history path".into());
+    }
+    for (point, chapter) in points.iter().zip([original, expected]) {
+        let encoded = point["chapter"]
+            .as_str()
+            .ok_or("missing stored paste history chapter")?;
+        let stored_doc: Value = serde_json::from_str(encoded).map_err(|cause| cause.to_string())?;
+        if stored_doc != chapter {
+            return Err("stored paste history chapter differs from its expected version".into());
+        }
+    }
+    Ok(())
+}
+
+fn expected_paste(original: &Value) -> Result<Value, String> {
+    let first = original[1]["content"][0]["text"]
+        .as_str()
+        .ok_or("missing first paste seed paragraph")?;
+    let second = original[2]["content"][0]["text"]
+        .as_str()
+        .ok_or("missing second paste seed paragraph")?;
+    let prefix: String = first.chars().take(16).collect();
+    let suffix: String = second.chars().skip(24).collect();
+    Ok(json!([
+        original[0],
+        {"type":"paragraph", "attrs":{"indent":2,"align":"start"}, "content":[
+            {"type":"text","text":format!("{prefix}Harbor order"),"marks":[{"type":"bold"}]},
+            {"type":"text","text":" stays."}
+        ]},
+        {"type":"paragraph", "attrs":{"indent":0,"align":"left"}, "content":[
+            {"type":"text","text":"Keep the map","marks":[{"type":"italic"}]},
+            {"type":"text","text":" nearby."},
+            {"type":"text","text":suffix,"marks":[{"type":"italic"}]}
+        ]},
+        original[3],
+        original[4]
+    ]))
 }
 
 #[cfg(test)]

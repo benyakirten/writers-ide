@@ -39,6 +39,16 @@ The worker stores the serialized history in a separate SQLite row. It treats the
 
 The frontend serializes the bounded tree before sending it to Rust. Editing can continue during the background write, but capture and transfer have costs. Full copies use more space as drafts and history grow. This trial does not show what a manuscript-scale store can afford. The separate [history storage comparison](history-storage-comparison.md) shows how much repeated content per-item versions can avoid without replaying edits. It measures JSON preparation and loading, not an incremental storage engine. If per-item versions still prove too expensive at realistic scale, a later trial could compare storing changes plus periodic complete copies.
 
+## Save and reopen a cross-page paste
+
+The [paste run](../../prototypes/save-reopen/README.md#save-and-reopen-a-cross-page-paste) uses the same Chapter Five as the [browser paste comparison](authored-content.md#rich-text-paste-across-the-same-boundary). The standalone project session starts with this generated chapter, a separate Chapter Six, and no note. The ordinary project-session seed is unchanged.
+
+**Paste sample rich text** selects across two authored paragraphs in the measured Chapter Five view. The control passes the fixture's styled HTML to ProseMirror. The session maps the parsed fragment's replacement range back to authored positions. It records the edit as one project Undo point and rebuilds the displayed pages. The control is available at the starting point only. It does not read from the system clipboard or add general paste handling.
+
+**Save project** uses the existing captured-revision writer and SQLite transaction. It stores the authored blocks and the root and edited history points. A fresh read before Save still shows the original chapter. A fresh read after Save shows the exact edited chapter, including the two formatted paragraphs, the untouched blank, and the explicit page break. Chapter Six does not change.
+
+The macOS smoke reloads the WebView after Save, so the reopened session reads from SQLite rather than borrowing the old session's state. Undo restores the original chapter in that fresh session. Redo restores the pasted version. Neither operation is saved by the smoke. A separate Rust check reads the database again and compares the saved chapter and both history snapshots with the expected content. It checks that Chapter Six is unchanged and that the authored payload has no layout markers. This does not test a full native process restart, arbitrary clipboard input, or the normal app's editor.
+
 ## Preview and apply an alternate chapter
 
 Each history point has a **Preview Chapter Five** control. It shows the current and selected versions side by side as plain text. It also shows each version's note. Preview does not switch branches, save anything or create an Undo point. The comparison is not a diff. It does not render formatting changes. Applying still uses the complete authored chapter, with its marks and explicit breaks.

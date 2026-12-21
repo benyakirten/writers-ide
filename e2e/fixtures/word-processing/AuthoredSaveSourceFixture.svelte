@@ -1,11 +1,17 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { history, redo, redoDepth, undo, undoDepth } from 'prosemirror-history';
-	import { Fragment, Slice, type Node } from 'prosemirror-model';
+	import type { Node, Slice } from 'prosemirror-model';
 	import { EditorState, TextSelection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { AuthoredProjectHistory, projectSelectionToLayout } from './authored-project-history';
-	import { decodeMarkedContent, encodeMarkedContent, markerSchema } from './layout-marker-model';
+	import {
+		pasteChapter,
+		pasteHtml,
+		samplePaste,
+		sampleReplacementRange,
+	} from './authored-save-source-sample';
+	import { decodeMarkedContent, encodeMarkedContent } from './layout-marker-model';
 	import { layoutMarkerUndoRepair, promoteEditedFiller } from './layout-marker-transactions';
 	import { countOverflowingPages, paginateMarkedView } from './measured-marker-layout';
 
@@ -18,12 +24,9 @@
 		| 'redone'
 		| 'reopened'
 		| 'reopen-refused';
-	const { nodes, marks } = markerSchema;
 	const pasteTrial = new URLSearchParams(window.location.search).get('input') === 'paste';
-	const pasteHtml =
-		'<p style="text-align:left"><strong>Harbor order</strong> stays.</p><p style="text-align:left"><em>Keep the map</em> nearby.</p>';
-	const original = sample();
-	const range = authoredRange(original);
+	const original = decodeMarkedContent(pasteChapter);
+	const range = sampleReplacementRange(original);
 	const reference = EditorState.create({ doc: original, selection: range });
 	const selectedReferenceText = original.textBetween(range.from, range.to, '', '');
 	const before = encodeMarkedContent(original);
@@ -44,38 +47,6 @@
 	let layoutError: string | null = null;
 	let layoutTransactions = 0;
 	let summary = $state('');
-
-	function sample(): Node {
-		const first = 'The lantern glowed over the empty harbor. '.repeat(22).trimEnd();
-		const second = 'The ferry passed the bridge in the early mist. '.repeat(22).trimEnd();
-		const page = nodes.page.createChecked({ index: 0 }, [
-			nodes.paragraph.createChecked(),
-			nodes.paragraph.createChecked({ indent: 2 }, markerSchema.text(first, [marks.bold.create()])),
-			nodes.paragraph.createChecked(null, markerSchema.text(second, [marks.italic.create()])),
-			nodes.pageEnd.createChecked(),
-			nodes.paragraph.createChecked(null, markerSchema.text('Keep this after the explicit break.')),
-		]);
-		return nodes.doc.createChecked(null, page);
-	}
-
-	function samplePaste(): Slice {
-		const first = nodes.paragraph.createChecked({ indent: 0, align: 'left' }, [
-			markerSchema.text('Harbor order', [marks.bold.create()]),
-			markerSchema.text(' stays.'),
-		]);
-		const second = nodes.paragraph.createChecked({ indent: 0, align: 'left' }, [
-			markerSchema.text('Keep the map', [marks.italic.create()]),
-			markerSchema.text(' nearby.'),
-		]);
-		return new Slice(Fragment.fromArray([first, second]), 1, 1);
-	}
-
-	function authoredRange(doc: Node): TextSelection {
-		const page = doc.child(0);
-		const firstStart = 2 + page.child(0).nodeSize;
-		const secondStart = firstStart + page.child(1).nodeSize;
-		return TextSelection.create(doc, secondStart + 24, firstStart + 16);
-	}
 
 	function readSnapshot(editor: EditorView, source = project?.current.doc ?? editor.state.doc) {
 		try {

@@ -48,6 +48,20 @@ The note field is a draft until **Apply note edit**. The **Inspect live session 
 
 The restart control is unavailable while the editor has unsaved work, an unapplied Chapter Six or note draft, an armed keyboard edit or an unfinished write. The fixture has a 16-point limit and does not prune history. See [why this experiment stores full copies](../../docs/persistence/project-session-design.md#durable-undo-experiment).
 
+### Save and reopen a cross-page paste
+
+After the [desktop build](#build-and-run), open the dedicated generated project from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-paste
+```
+
+1. Select **Paste sample rich text**. The fixture replaces a selection that spans two paragraphs and an automatic page boundary. It parses its own sample HTML without reading the clipboard.
+2. Select **Save project**, then **Close and reopen saved editor** once the save completes. This reloads the WebView on the same temporary SQLite project.
+3. Select **Undo project action** to recover the original chapter. Select **Redo project action** to restore the paste. The saved chapter stays at the version from step 2 unless you save again.
+
+Run the same command with `--project-session-paste-smoke` to automate the walkthrough and verify the stored chapter and history. See the [session design](../../docs/persistence/project-session-design.md#save-and-reopen-a-cross-page-paste) for what the smoke checks.
+
 ### Apply Chapter Five without replacing Chapter Six
 
 1. In a fresh project session, choose **Replace and add linked note** to create history point 1. Then choose **Undo project action** to return to the starting point.
@@ -214,6 +228,7 @@ After a desktop build, run the bounded WebView smoke check in a desktop session:
 ```sh
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --smoke
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-smoke
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-paste-smoke
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-session-smoke
 ```
 

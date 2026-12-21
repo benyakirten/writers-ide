@@ -1,3 +1,12 @@
+import { EditorState } from 'prosemirror-state';
+import {
+	samplePaste,
+	sampleReplacementRange,
+} from '../../../e2e/fixtures/word-processing/authored-save-source-sample';
+import {
+	decodeMarkedContent,
+	encodeMarkedContent,
+} from '../../../e2e/fixtures/word-processing/layout-marker-model';
 import { ProjectSession } from './project-session';
 import { appendShareParagraph } from './project-share-copy';
 import { native } from './protocol';
@@ -27,6 +36,7 @@ type Live = {
 
 type RestartStage = { branchA: Live; branchB: Live; parent: Live };
 const restartStageKey = 'project-session-smoke-restart';
+const pasteRestartKey = 'project-session-paste-smoke-restart';
 
 function requireCondition(ok: boolean, message: string): void {
 	if (!ok) {
@@ -328,19 +338,86 @@ async function verifyShareReturn(): Promise<void> {
 	);
 }
 
-export async function runProjectSessionSmoke(): Promise<void> {
+async function pasteRoundTrip(): Promise<'reloading' | 'complete'> {
+	const record = sessionStorage.getItem(pasteRestartKey);
+	if (record) {
+		sessionStorage.removeItem(pasteRestartKey);
+		const { before, after } = JSON.parse(record) as { before: Live; after: Live };
+		const opened = snapshot();
+		requireCondition(
+			opened.revision === after.revision && opened.stored === after.revision,
+			'Fresh editor did not load the pasted revision.',
+		);
+		checkPoint(opened, after, 'Paste after restart');
+		element('project-undo').click();
+		await waitFor(
+			() => snapshot().point === before.point,
+			'Paste Undo did not return to the starting point.',
+		);
+		checkPoint(snapshot(), before, 'Paste Undo after restart');
+		element('project-redo').click();
+		await waitFor(
+			() => snapshot().point === after.point,
+			'Paste Redo did not return to the saved point.',
+		);
+		checkPoint(snapshot(), after, 'Paste Redo after restart');
+		checkReopened(await reopened(), after);
+		return 'complete';
+	}
+
+	const before = snapshot();
+	const doc = decodeMarkedContent(before.authored);
+	const state = EditorState.create({ doc, selection: sampleReplacementRange(doc) });
+	const expected = encodeMarkedContent(state.tr.replaceSelection(samplePaste()).doc);
+	element('project-paste-sample').click();
+	await waitFor(
+		() => snapshot().revision === before.revision + 1,
+		'Cross-page rich-text paste was not accepted.',
+	);
+	const after = snapshot();
+	requireCondition(
+		after.authored === expected &&
+			after.displayed === expected &&
+			after.undo === 1 &&
+			after.point === 1,
+		'Pasted chapter or history did not match the unpaginated reference.',
+	);
+	requireCondition(
+		after.secondChapter === before.secondChapter && after.notes.length === 0,
+		'Paste changed an unrelated project item.',
+	);
+	checkReopened(await reopened(), before);
+	element('project-save').click();
+	const restart = element<HTMLButtonElement>('project-restart');
+	await waitFor(
+		() => !restart.disabled && snapshot().stored === after.revision,
+		'Pasted chapter did not commit.',
+	);
+	checkReopened(await reopened(), after);
+	sessionStorage.setItem(pasteRestartKey, JSON.stringify({ before, after }));
+	restart.click();
+	return 'reloading';
+}
+
+export async function runProjectSessionSmoke(pasteMode = false): Promise<void> {
 	let error: string | null = null;
 	try {
 		await waitFor(() => live() !== null, 'Project did not open.');
-		const stage = sessionStorage.getItem(restartStageKey);
-		if (!stage) {
-			const branchA = await delayedSaveTrial();
-			await commitForkAndRestart(branchA);
-			// Only the new document should report success. The native watchdog bounds reload failures.
-			return;
+		if (pasteMode) {
+			if ((await pasteRoundTrip()) === 'reloading') {
+				return;
+			}
+		} else {
+			const stage = sessionStorage.getItem(restartStageKey);
+			if (!stage) {
+				const branchA = await delayedSaveTrial();
+				await commitForkAndRestart(branchA);
+				// Only the new document should report success. The native watchdog bounds reload failures.
+				return;
+			}
+			sessionStorage.removeItem(restartStageKey);
+			await verifyRestart(JSON.parse(stage) as RestartStage);
 		}
-		sessionStorage.removeItem(restartStageKey);
-		await verifyRestart(JSON.parse(stage) as RestartStage);
 	} catch (cause) {
 		error = String(cause);
 	}

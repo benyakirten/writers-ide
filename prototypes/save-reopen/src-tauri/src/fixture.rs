@@ -72,14 +72,19 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn start() -> Result<Self, String> {
-        Self::start_mode(false)
+        Self::start_mode(None)
     }
 
     pub fn start_project_session() -> Result<Self, String> {
-        Self::start_mode(true)
+        Self::start_mode(Some(project_session::seed()))
     }
 
-    fn start_mode(project_session: bool) -> Result<Self, String> {
+    pub fn start_project_session_paste() -> Result<Self, String> {
+        Self::start_mode(Some(project_session::paste_seed()))
+    }
+
+    fn start_mode(project_seed: Option<SaveRequest>) -> Result<Self, String> {
+        let project_session = project_seed.is_some();
         let root = tempfile::Builder::new()
             .prefix("wide-save-reopen-")
             .tempdir()
@@ -93,7 +98,7 @@ impl Fixture {
         let worker = thread::Builder::new()
             .name("save-reopen-sqlite".into())
             .spawn(move || {
-                let result = open_seeded(&worker_root, project_session);
+                let result = open_seeded(&worker_root, project_seed.unwrap_or_else(sample));
                 let mut store = match result {
                     Ok(store) => store,
                     Err(cause) => {
@@ -214,13 +219,8 @@ fn validate_save(request: &SaveRequest, project_session: bool) -> Result<(), Str
     Ok(())
 }
 
-fn open_seeded(root: &TempDir, project_session: bool) -> Result<Store, String> {
+fn open_seeded(root: &TempDir, seed: SaveRequest) -> Result<Store, String> {
     let mut store = Store::open(root.path())?;
-    let seed = if project_session {
-        project_session::seed()
-    } else {
-        sample()
-    };
     store.save(seed)?;
     Ok(store)
 }
