@@ -146,6 +146,8 @@
 
 - Added [mouse-selection coverage](authored-content.md#mouse-selection-across-the-displayed-pages) for the existing authored save-source fixture. The tests clear the prepared selection and recreate it by dragging across two pages in both directions. The typed replacement matches the unpaginated reference. Undo after reflow restores the selected text and direction. The four new Chromium and WebKit cases passed, and the complete word-processing suite passed all 102 cases. This changes test coverage, not the fixture or editor behavior.
 
+- Added [keyboard-selection coverage](authored-content.md#keyboard-selection-across-the-displayed-pages) in the same fixture. The tests extend the prepared caret with Shift and the horizontal arrows in both directions. Early Chromium runs replaced a different range when typing followed the browser selection without checking the editor model. The fixture's selection readout now lets the tests verify the ProseMirror selection before typing. Once it matches, the replacement agrees with the unpaginated reference and Undo restores the selection after reflow. The four new cases passed in two consecutive focused runs per case. All 106 word-processing cases and scoped lint passed. The readout observes model state and does not change selection handling or the save path.
+
 ## Merged PRs
 
 None recorded.

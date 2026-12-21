@@ -63,6 +63,36 @@ async function dragAcrossPages(page: Page, reversed: boolean): Promise<void> {
 	await page.mouse.up();
 }
 
+async function extendSelectionAcrossPages(page: Page, reversed: boolean): Promise<void> {
+	const reference = await page.evaluate((backward) => {
+		const selection = window.getSelection();
+		if (!selection || selection.isCollapsed) {
+			throw new Error('Expected the fixture reference range');
+		}
+		const text = selection.toString();
+		if (backward) {
+			selection.collapseToEnd();
+		} else {
+			selection.collapseToStart();
+		}
+		return text;
+	}, reversed);
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(true);
+	const key = reversed ? 'Shift+ArrowLeft' : 'Shift+ArrowRight';
+	const maxSteps = reference.length + 20;
+	let selected: string | undefined;
+	for (let step = 0; step < maxSteps; step++) {
+		await page.keyboard.press(key);
+		selected = await page.evaluate(() => window.getSelection()?.toString());
+		if (selected === reference) {
+			break;
+		}
+	}
+	expect(selected, `${key} should reach the prepared range without setting its end`).toBe(
+		reference,
+	);
+}
+
 async function pasteRichText(page: Page): Promise<void> {
 	const editor = page.locator('.ProseMirror[contenteditable="true"]');
 	const prevented = await editor.evaluate((element) => {
@@ -138,35 +168,55 @@ function checkMarkedRefusal(marked: Trial, authored: Trial): void {
 	expect(marked.reopened).toMatchObject({ phase: 'reopen-refused', width: 260, undo: 1, redo: 0 });
 }
 
-for (const reversed of [false, true]) {
-	const direction = reversed ? 'backward' : 'forward';
-	test(`replace a ${direction} mouse selection across two displayed pages`, async ({ page }) => {
-		await page.setViewportSize({ width: 1100, height: 950 });
-		await page.goto('/?case=authored-save-source');
-		const prepared = await action(page, 'Keep authored at 520');
-		expect(prepared.selectedPages[0]).not.toBe(prepared.selectedPages[1]);
-		await dragAcrossPages(page, reversed);
-		await expect.poll(() => page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(false);
+const selectionGestures = { mouse: dragAcrossPages, keyboard: extendSelectionAcrossPages };
+for (const [device, selectRange] of Object.entries(selectionGestures)) {
+	for (const reversed of [false, true]) {
+		const direction = reversed ? 'backward' : 'forward';
+		test(`replace a ${direction} ${device} selection across two displayed pages`, async ({
+			page,
+		}) => {
+			await page.setViewportSize({ width: 1100, height: 950 });
+			await page.goto('/?case=authored-save-source');
+			const prepared = await action(page, 'Keep authored at 520');
+			expect(prepared.selectedPages[0]).not.toBe(prepared.selectedPages[1]);
+			await selectRange(page, reversed);
+			const readSelection = page.getByRole('button', { name: 'Read current selection' });
+			const [lastPage, firstPage] = prepared.selectedPages;
+			const selectedPages = reversed ? [lastPage, firstPage] : [firstPage, lastPage];
+			await expect
+				.poll(async () => {
+					await readSelection.dispatchEvent('click');
+					return inspect(page);
+				})
+				.toMatchObject({
+					selectedText: prepared.selectedReferenceText,
+					selectionReversed: reversed,
+					selectedPages,
+					snapshot: prepared.snapshot,
+					undo: 0,
+				});
+			await expect.poll(() => page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(false);
 
-		await page.keyboard.press('x');
-		const edited = await inspect(page);
-		expect(edited).toMatchObject({ phase: 'edited', editError: null, undo: 1, redo: 0 });
-		expect(edited.snapshot).toEqual({ content: prepared.after, error: null });
-		expect(edited.displayed).toEqual(edited.snapshot);
+			await page.keyboard.press('x');
+			const edited = await inspect(page);
+			expect(edited).toMatchObject({ phase: 'edited', editError: null, undo: 1, redo: 0 });
+			expect(edited.snapshot).toEqual({ content: prepared.after, error: null });
+			expect(edited.displayed).toEqual(edited.snapshot);
 
-		const narrowed = await action(page, 'Use narrower pages');
-		expect(narrowed).toMatchObject({ width: 260, undo: 1, redo: 0, snapshot: edited.snapshot });
-		const undone = await action(page, 'Undo');
-		expect(undone).toMatchObject({
-			undo: 0,
-			redo: 1,
-			selectionReversed: reversed,
-			selectedText: prepared.selectedReferenceText,
-			snapshot: { content: prepared.before, error: null },
+			const narrowed = await action(page, 'Use narrower pages');
+			expect(narrowed).toMatchObject({ width: 260, undo: 1, redo: 0, snapshot: edited.snapshot });
+			const undone = await action(page, 'Undo');
+			expect(undone).toMatchObject({
+				undo: 0,
+				redo: 1,
+				selectionReversed: reversed,
+				selectedText: prepared.selectedReferenceText,
+				snapshot: { content: prepared.before, error: null },
+			});
+			const redone = await action(page, 'Redo');
+			expect(redone).toMatchObject({ undo: 1, redo: 0, snapshot: edited.snapshot });
 		});
-		const redone = await action(page, 'Redo');
-		expect(redone).toMatchObject({ undo: 1, redo: 0, snapshot: edited.snapshot });
-	});
+	}
 }
 
 for (const width of [520, 360]) {

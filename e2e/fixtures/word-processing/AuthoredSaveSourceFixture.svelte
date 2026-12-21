@@ -285,6 +285,14 @@
 <button onclick={() => navigate('undo')}>Undo</button>
 <button onclick={() => navigate('redo')}>Redo</button>
 <button onclick={reopen}>Reopen chapter</button>
+<button
+	onmousedown={(event) => event.preventDefault()}
+	onclick={() => {
+		if (view) {
+			inspect(view);
+		}
+	}}>Read current selection</button
+>
 <details>
 	<summary>Inspect save-source comparison</summary>
 	<output data-testid="authored-save-source-result">{summary}</output>
