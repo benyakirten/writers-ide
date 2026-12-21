@@ -142,13 +142,19 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 	]);
 });
 
-for (const presentation of ['mounted', 'detached', 'state-only', 'layout-capped'] as const) {
+for (const presentation of [
+	'mounted',
+	'detached',
+	'state-only',
+	'layout-capped',
+	'scroll-layout',
+] as const) {
 	test(`Bulk Undo benchmark restores the same chapter with presentation ${presentation}`, async ({
 		page,
 	}) => {
 		const reports: Record<string, unknown>[] = [];
-		const extraParagraphs = 45;
-		const mounted = presentation === 'mounted' || presentation === 'layout-capped';
+		const extraParagraphs = 85;
+		const mounted = presentation !== 'detached' && presentation !== 'state-only';
 		await page.exposeFunction(
 			'invokeBulkUndoTestBridge',
 			(command: string, args: Record<string, unknown>) => {
@@ -188,7 +194,16 @@ for (const presentation of ['mounted', 'detached', 'state-only', 'layout-capped'
 			undoToMountMs: mounted ? expect.any(Number) : null,
 			reveal:
 				presentation === 'layout-capped'
-					? expect.objectContaining({ initialBlocksLaidOut: 40, totalBlocks: 46 })
+					? expect.objectContaining({ initialBlocksLaidOut: 40, totalBlocks: 86 })
+					: null,
+			scrollReveal:
+				presentation === 'scroll-layout'
+					? expect.objectContaining({
+							initialBlocks: 40,
+							totalBlocks: 86,
+							batches: 2,
+							blocksPerBatch: 40,
+						})
 					: null,
 			editorViewConstructMs: presentation === 'state-only' ? null : expect.any(Number),
 			editorElements: presentation === 'state-only' ? null : expect.any(Number),
@@ -197,8 +212,13 @@ for (const presentation of ['mounted', 'detached', 'state-only', 'layout-capped'
 		await expect(pane).toHaveAttribute('data-point', '61');
 		await expect(pane.locator('.ProseMirror')).toHaveCount(mounted ? 1 : 0);
 		if (presentation === 'layout-capped') {
-			await expect(pane.getByText('Extra paragraph 45.')).toBeVisible();
+			await expect(pane.getByText('Extra paragraph 85.')).toBeVisible();
 			await expect(pane.locator('.bulk-undo-layout-capped')).toHaveCount(0);
+		}
+		if (presentation === 'scroll-layout') {
+			const scroller = pane.getByRole('region', { name: 'Scrollable chapter text' });
+			await expect(scroller).toHaveAttribute('data-revealed-blocks', '86');
+			await expect(scroller.getByText('Extra paragraph 85.')).toBeVisible();
 		}
 		await expect(pane.locator('[data-chapter-presentation="state-only"]')).toHaveCount(
 			presentation === 'state-only' ? 1 : 0,

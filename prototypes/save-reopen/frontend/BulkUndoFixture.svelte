@@ -4,6 +4,7 @@
 	import { EditorView } from 'prosemirror-view';
 	import { onMount, tick } from 'svelte';
 	import type { ObserveChapterView, ObserveUndo } from './bulk-undo-benchmark';
+	import { enableScrollLayout } from './bulk-undo-scroll-layout';
 	import { BulkUndoSession } from './bulk-undo-session';
 	import { incrementalNative, type IncrementalItem } from './incremental-protocol';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -70,6 +71,8 @@
 		if (presentation === 'layout-capped') {
 			host.classList.add('bulk-undo-layout-capped');
 		}
+		const disposeScrollLayout =
+			presentation === 'scroll-layout' ? enableScrollLayout(host) : undefined;
 		const parent = presentation === 'detached' ? host.ownerDocument.createElement('div') : host;
 		const observer = historical ? observeChapter : undefined;
 		const hostConnected = parent.isConnected;
@@ -84,7 +87,12 @@
 			},
 		});
 		observer?.({ editor, hostConnected, constructMs: performance.now() - started });
-		return { destroy: () => editor.destroy() };
+		return {
+			destroy() {
+				disposeScrollLayout?.();
+				editor.destroy();
+			},
+		};
 	}
 
 	async function open(
@@ -233,6 +241,11 @@
 
 <style>
 	.outline-items {
+		max-block-size: 28rem;
+		overflow-y: auto;
+	}
+
+	:global(.bulk-undo-scroll-layout) {
 		max-block-size: 28rem;
 		overflow-y: auto;
 	}

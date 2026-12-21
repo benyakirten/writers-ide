@@ -1,5 +1,6 @@
 import type { EditorView } from 'prosemirror-view';
 import { tick } from 'svelte';
+import { scrollLayoutBatchSize } from './bulk-undo-scroll-layout';
 import type { BulkUndoSession } from './bulk-undo-session';
 import {
 	incrementalNative,
@@ -18,7 +19,7 @@ const layoutCapBlocks = 40;
 
 export type BulkUndoBenchmarkOptions = {
 	profile: IncrementalLoadProfile;
-	presentation: 'mounted' | 'detached' | 'state-only' | 'layout-capped';
+	presentation: 'mounted' | 'detached' | 'state-only' | 'layout-capped' | 'scroll-layout';
 };
 
 type ViewConstruction = {
@@ -258,6 +259,108 @@ async function measureReveal(editor: EditorView) {
 	}
 }
 
+function anchorOffset(host: HTMLElement, block: Element): number {
+	return block.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop;
+}
+
+async function measureScrollBatch(host: HTMLElement, anchor: Element) {
+	const top = host.scrollHeight - host.clientHeight;
+	const before = anchorOffset(host, anchor);
+	const start = performance.now();
+	const finishProbe = startTimerProbe(start);
+	try {
+		host.scrollTop = top;
+		const first = await nextFrame();
+		const second = await nextFrame();
+		const timers = await finishProbe();
+		const offsetChangePx = Math.abs(anchorOffset(host, anchor) - before);
+		const scrollChangePx = Math.abs(host.scrollTop - top);
+		check(
+			offsetChangePx <= 1 && scrollChangePx <= 1,
+			'Revealing the tail moved previously visible text.',
+		);
+		return {
+			firstFrameMs: first - start,
+			secondFrameMs: second - start,
+			maxTimerOvershootMs: timers.maxOvershootMs,
+			offsetChangePx,
+			scrollChangePx,
+		};
+	} finally {
+		await finishProbe();
+	}
+}
+
+async function measureScrollLayout(editor: EditorView) {
+	const host = editor.dom.parentElement;
+	const page = editor.dom.querySelector(':scope > .prosemirror-page');
+	check(
+		host && host.classList.contains('bulk-undo-scroll-layout') && page,
+		'The scroll trial needs a capped, attached pane.',
+	);
+	const totalBlocks = page.childElementCount;
+	const initialBlocks = Math.min(scrollLayoutBatchSize, totalBlocks);
+	const last = page.lastElementChild;
+	const initialBoundary = page.children[initialBlocks - 1];
+	check(
+		last && initialBoundary?.getClientRects().length,
+		'The initial chapter prefix has no layout.',
+	);
+	const initialHidden = page.children[initialBlocks];
+	if (initialHidden) {
+		check(
+			!initialHidden.getClientRects().length,
+			'The chapter tail was laid out before scrolling.',
+		);
+		host.scrollTop = 64;
+		await settleFrames();
+		check(
+			Number(host.dataset.revealedBlocks) === initialBlocks,
+			'Scrolling away from the end revealed a batch.',
+		);
+	}
+
+	const doc = editor.state.doc;
+	const batches: Awaited<ReturnType<typeof measureScrollBatch>>[] = [];
+	for (let revealed = initialBlocks; revealed < totalBlocks; revealed += scrollLayoutBatchSize) {
+		const anchor = page.children[revealed - 1];
+		const next = Math.min(revealed + scrollLayoutBatchSize, totalBlocks);
+		const timing = await measureScrollBatch(host, anchor);
+		check(
+			Number(host.dataset.revealedBlocks) === next,
+			'Scroll did not reveal exactly one bounded batch.',
+		);
+		check(
+			page.children[next - 1]?.getClientRects().length,
+			'The newly revealed boundary has no layout.',
+		);
+		check(
+			!page.children[next]?.getClientRects().length,
+			'A block beyond the revealed batch was laid out.',
+		);
+		batches.push(timing);
+	}
+	check(
+		editor.state.doc === doc &&
+			page.childElementCount === totalBlocks &&
+			page.lastElementChild === last &&
+			last.getClientRects().length,
+		'Bounded reveal did not preserve the model and DOM through the end of the chapter.',
+	);
+	return {
+		initialBlocks,
+		totalBlocks,
+		batches: batches.length,
+		blocksPerBatch: scrollLayoutBatchSize,
+		firstBatch: batches[0] ?? null,
+		lastBatch: batches.at(-1) ?? null,
+		worstFirstFrameMs: Math.max(0, ...batches.map((batch) => batch.firstFrameMs)),
+		worstTimerOvershootMs: Math.max(0, ...batches.map((batch) => batch.maxTimerOvershootMs)),
+		maxAnchorShiftPx: Math.max(0, ...batches.map((batch) => batch.offsetChangePx)),
+		maxScrollShiftPx: Math.max(0, ...batches.map((batch) => batch.scrollChangePx)),
+	};
+}
+
 function checkResult(
 	root: HTMLElement,
 	session: BulkUndoSession,
@@ -317,7 +420,7 @@ function checkResult(
 
 async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoBenchmarkOptions) {
 	const { profile, presentation } = options;
-	const mounted = presentation === 'mounted' || presentation === 'layout-capped';
+	const mounted = presentation !== 'detached' && presentation !== 'state-only';
 	const reads = auditReads();
 	const observer = observeParent();
 	let construction: ViewConstruction | undefined;
@@ -343,6 +446,11 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 	if (presentation === 'layout-capped') {
 		check(construction, 'Cannot reveal a missing EditorView.');
 		reveal = await measureReveal(construction.editor);
+	}
+	let scrollReveal = null;
+	if (presentation === 'scroll-layout') {
+		check(construction, 'Cannot scroll a missing EditorView.');
+		scrollReveal = await measureScrollLayout(construction.editor);
 	}
 	const { catalogPhase, bodyPhase } = reads;
 	check(catalogPhase && bodyPhase, 'Missing timed parent reads.');
@@ -379,6 +487,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 		idleTimers,
 		undoTimers: undo.timers,
 		reveal,
+		scrollReveal,
 		frameCallbacksAtMs: undo.callbacksAtMs,
 		webViewTimingSupport: {
 			longTask: PerformanceObserver.supportedEntryTypes.includes('longtask'),

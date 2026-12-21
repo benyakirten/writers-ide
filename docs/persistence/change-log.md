@@ -106,6 +106,11 @@
 
 - Layout-cap validation: 41 native tests, 68 Chromium and WebKit fixture cases, 20 macOS comparison launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
+- Added the [bounded scroll-reveal benchmark](project-session-design.md#reveal-more-chapter-blocks-while-scrolling). It starts with 40 laid-out blocks in a read-only pane and reveals at most 40 more on a downward scroll near the end. It keeps the full chapter model and DOM. The runner checks the revealed and hidden boundaries, the old block's position and the scroll offset, and verifies that no extra reads occurred. It does not change the editor, paginator or scheduler used by the normal app.
+- Five alternating macOS runs each of the one-shot and scroll-driven variants passed on the same Apple M2 Max. The 1 MiB chapter reached all 2,287 blocks in 57 scroll reveals per run, without movement in the checked block position or scroll offset. The median of the worst timer delay per run was 14 ms (12–16) over the scroll reveals, versus 39 ms (25–43) for the one-shot reveal. The worst delay to the first animation callback across batches was 18–20 ms per run. Both variants had a median 4 ms to the first callback following the initial Undo update. A short-chapter control had 27 blocks and needed no reveals. The comparison uses scripted scrolls and different scroll containers. It is not a measure of physical input, dropped frames, or total rendering work.
+
+- Scroll-reveal validation: 41 native tests, 70 Chromium and WebKit fixture cases, 11 macOS benchmark launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
+
 ## Merged PRs
 
 None recorded.

@@ -131,6 +131,14 @@ Use `--cap-layout` to keep the full chapter in the editor but initially lay out 
 
 Compare the initial Undo measurements with the same profile without the flag. The `reveal` section reports a separate measurement for laying out the rest of the chapter in one operation. See the [layout cap design](../../docs/persistence/project-session-design.md#cap-the-initial-chapter-layout) for how the benchmark separates the two phases.
 
+Use `--scroll-layout` to lay out the same chapter in batches as a scroll pane reaches the end of the currently visible blocks:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark chapter --scroll-layout
+```
+
+The runner performs the scrolls, checks that each batch keeps the previously visible text in place, and prints the `scrollReveal` measurements. See the [scroll comparison](../../docs/persistence/project-session-design.md#reveal-more-chapter-blocks-while-scrolling) for the workload and its limits.
+
 ## Measure the desktop session with a longer history
 
 After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:
