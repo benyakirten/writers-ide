@@ -7,6 +7,8 @@ declare global {
 	}
 }
 
+test.use({ reducedMotion: 'reduce' });
+
 const titles = { chapter: 'Chapter Five', 'chapter-6': 'Chapter Six' };
 const olderSix = 'This is the earlier Chapter Six.';
 
@@ -95,8 +97,16 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 	const view = page.getByRole('region', { name: 'Chapter Six' });
 	const editor = view.locator('.ProseMirror');
 	try {
-		await expect(view.getByRole('status')).toHaveText('Loading Chapter Six…');
+		const status = view.getByRole('status');
+		const spinner = status.locator('.loading-spinner');
+		await expect(status).toHaveText('Loading Chapter Six…');
+		await expect(spinner).toBeVisible();
+		await expect(spinner).toHaveCSS('transform', 'none');
 		await expect(editor).toHaveCount(0);
+		const screenshot = await status.screenshot();
+		await test
+			.info()
+			.attach('chapter-loading-before-delivery', { body: screenshot, contentType: 'image/png' });
 	} finally {
 		releaseSix();
 	}
@@ -106,6 +116,7 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 	const report: unknown = JSON.parse(String(measurements));
 	expect(report).toEqual({
 		changedChapterVersions: 72,
+		loadingIndicators: ['outline', 'chapter'],
 		bodyRequests: [
 			[62, 'chapter'],
 			[61, 'chapter'],
@@ -117,6 +128,7 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 		savedPoint: 62,
 	});
 	await expect(editor).toHaveText(olderSix);
+	await expect(page.locator('.loading-spinner')).toHaveCount(0);
 	expect(calls).toEqual([
 		['incremental_catalog', null],
 		['incremental_body', 62, 'chapter'],

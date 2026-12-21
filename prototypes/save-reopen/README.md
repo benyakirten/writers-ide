@@ -91,7 +91,9 @@ After the [desktop build](#build-and-run), run:
 
 Chapter Five opens at saved point 62 and shows the paragraph added by the bulk edit. Choose **Undo** to return to point 61. The outline switches to the parent versions of all 72 chapters. The editor loads only the selected chapter. Choose a different chapter to load it from the same parent point. The fixture is read-only on disk, so the saved point stays at 62.
 
-Run `--incremental-bulk-undo-smoke` in place of the interactive flag to hold the Chapter Five response, switch to Chapter Six and verify that the late response is ignored. See the [bulk Undo design](../../docs/persistence/project-session-design.md#bulk-undo-and-late-chapter-loads) for the read boundary and the difference between ignoring and cancelling a read.
+A status label appears during each read. If it is still pending after 150 ms, a spinner appears next to the label. With reduced motion enabled, it stays still. The outline stays visible and no overlay covers the window.
+
+Run `--incremental-bulk-undo-smoke` in place of the interactive flag to hold the parent outline and Chapter Five responses. The smoke checks that both loading indicators become visible, then switches to Chapter Six and checks that the late body is ignored. See the [bulk Undo design](../../docs/persistence/project-session-design.md#bulk-undo-and-late-chapter-loads) for where the smoke holds the responses.
 
 ### Measure Undo responsiveness
 
@@ -103,7 +105,7 @@ After the same build, run these commands from the repository root. Each launches
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark chapter
 ```
 
-The `outline` profile adds 2,000 unchanged rows. The `chapter` profile enlarges only Chapter Five. All profiles undo the same 72-chapter edit. The report separates time to mount the chapter from delays in running a WebView timer. Keep the fixture window visible during each run. See the [measurement design](../../docs/persistence/project-session-design.md#bulk-undo-responsiveness) for how to interpret the results.
+The `outline` profile adds 2,000 unchanged rows. The `chapter` profile enlarges only Chapter Five. All profiles undo the same 72-chapter edit. The report separates time to mount the chapter from delays in running a WebView timer. It also records animation-frame callbacks before and after mount. Keep the fixture window visible during each run. See the [measurement design](../../docs/persistence/project-session-design.md#bulk-undo-responsiveness) for how to interpret the results.
 
 ## Measure the desktop session with a longer history
 

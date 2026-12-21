@@ -50,6 +50,11 @@ function click(root: HTMLElement, selector: string): void {
 function auditReads() {
 	const bodyRequests: [point: number, itemId: string][] = [];
 	const catalogRequests: (number | null)[] = [];
+	let heldCatalog = false;
+	let releaseCatalog!: () => void;
+	const catalogGate = new Promise<void>((resolve) => {
+		releaseCatalog = resolve;
+	});
 	let heldFive: IncrementalBody | undefined;
 	let loadedSix: IncrementalBody | undefined;
 	let releaseFive!: () => void;
@@ -57,9 +62,14 @@ function auditReads() {
 		releaseFive = resolve;
 	});
 	const port: ReadPort = {
-		catalog(point) {
+		async catalog(point) {
 			catalogRequests.push(point ?? null);
-			return incrementalNative.catalog(point);
+			const catalog = await incrementalNative.catalog(point);
+			if (point === parentPoint) {
+				heldCatalog = true;
+				await catalogGate;
+			}
+			return catalog;
 		},
 		async body(point, itemId) {
 			bodyRequests.push([point, itemId]);
@@ -78,7 +88,11 @@ function auditReads() {
 		port,
 		bodyRequests,
 		catalogRequests,
+		releaseCatalog,
 		releaseFive,
+		get heldCatalog() {
+			return heldCatalog;
+		},
 		get heldFive() {
 			return heldFive;
 		},
@@ -150,6 +164,25 @@ function checkChapterSix(root: HTMLElement, body: IncrementalBody): void {
 	);
 }
 
+async function checkLoadingIndicator(container: HTMLElement, label: string): Promise<void> {
+	function isVisible(): boolean {
+		const status = container.querySelector('[role="status"]');
+		const spinner = status?.querySelector('.loading-spinner');
+		return (
+			status?.textContent?.trim() === label &&
+			spinner !== null &&
+			spinner !== undefined &&
+			getComputedStyle(spinner).visibility === 'visible' &&
+			spinner.getBoundingClientRect().width > 0
+		);
+	}
+	await waitFor(isVisible, `Loading indicator did not become visible: ${label}`);
+	for (let frame = 0; frame < 2; frame++) {
+		await new Promise((resolve) => window.requestAnimationFrame(resolve));
+	}
+	check(isVisible(), `Loading indicator disappeared before delivery: ${label}`);
+}
+
 async function exercise(root: HTMLElement, open: OpenFixture, audit: ReadAudit) {
 	const session = await open(audit.port);
 	check(session, 'Bulk Undo fixture did not open.');
@@ -176,6 +209,15 @@ async function exercise(root: HTMLElement, open: OpenFixture, audit: ReadAudit) 
 	checkBodyRequests(audit, 1);
 
 	click(root, '#bulk-undo');
+	await checkLoadingIndicator(root, 'Reading the parent outline…');
+	await waitFor(() => audit.heldCatalog, 'The parent catalog did not reach the delivery gate.');
+	const stillActive = chapterView(root, activePoint, five, 'ready');
+	check(
+		stillActive.textContent?.includes(marker),
+		'The active chapter disappeared before the catalog arrived.',
+	);
+	checkBodyRequests(audit, 1);
+	audit.releaseCatalog();
 	await waitFor(
 		() => audit.heldFive !== undefined,
 		'The parent Chapter Five read did not reach the delivery gate.',
@@ -201,6 +243,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, audit: ReadAudit) 
 		'The parent Chapter Five response still contains the bulk edit.',
 	);
 	checkBodyRequests(audit, 2);
+	await checkLoadingIndicator(loading, 'Loading Chapter Five…');
 
 	click(root, `#outline [data-item-id="${six}"] button`);
 	await waitFor(
@@ -220,6 +263,10 @@ async function exercise(root: HTMLElement, open: OpenFixture, audit: ReadAudit) 
 		'Expected exactly one ignored body response.',
 	);
 	checkChapterSix(root, body);
+	check(
+		!root.querySelector('.loading-spinner'),
+		'A loading indicator survived the chapter switch.',
+	);
 	checkBodyRequests(audit, 3);
 
 	// This read verifies the saved head without entering the session's request audit.
@@ -237,6 +284,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, audit: ReadAudit) 
 	);
 	return {
 		changedChapterVersions,
+		loadingIndicators: ['outline', 'chapter'],
 		bodyRequests: audit.bodyRequests,
 		catalogRequests: audit.catalogRequests,
 		ignoredLoads: session.current.ignoredLoads,
@@ -259,6 +307,7 @@ export async function runBulkUndoSmoke(root: HTMLElement, open: OpenFixture): Pr
 		error = String(cause);
 		measurements = null;
 	} finally {
+		audit.releaseCatalog();
 		audit.releaseFive();
 	}
 	await invoke('finish_smoke', { error, measurements });

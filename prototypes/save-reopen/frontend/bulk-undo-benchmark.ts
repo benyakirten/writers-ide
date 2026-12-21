@@ -41,6 +41,21 @@ async function settleFrames(): Promise<void> {
 	}
 }
 
+function startFrameProbe(origin: number) {
+	const callbacksAtMs: number[] = [];
+	let frame = window.requestAnimationFrame(sample);
+
+	function sample(): void {
+		callbacksAtMs.push(performance.now() - origin);
+		frame = window.requestAnimationFrame(sample);
+	}
+
+	return function stopFrames() {
+		window.cancelAnimationFrame(frame);
+		return callbacksAtMs;
+	};
+}
+
 function startTimerProbe(origin: number) {
 	let stopping = false;
 	let samples = 0;
@@ -134,6 +149,7 @@ function observeParent() {
 async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeof observeParent>) {
 	const start = performance.now();
 	const finishProbe = startTimerProbe(start);
+	const stopFrames = startFrameProbe(start);
 	let timeout: number | undefined;
 	const deadline = new Promise<never>((_resolve, reject) => {
 		timeout = window.setTimeout(() => reject(new Error('Undo view did not mount')), 5000);
@@ -144,8 +160,10 @@ async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeo
 		const outlineFlushed = await observer.outlineFlushed();
 		check(outlineFlushed !== undefined, 'Did not observe the parent outline switch.');
 		await settleFrames();
-		return { start, ...ready, outlineFlushed, timers: await finishProbe() };
+		const callbacksAtMs = stopFrames();
+		return { start, ...ready, outlineFlushed, callbacksAtMs, timers: await finishProbe() };
 	} finally {
+		stopFrames();
 		window.clearTimeout(timeout);
 		await finishProbe();
 	}
@@ -216,6 +234,11 @@ async function exercise(root: HTMLElement, open: OpenFixture, profile: Increment
 		modelReadyToMountMs: undo.mounted - undo.published,
 		idleTimers,
 		undoTimers: undo.timers,
+		frameCallbacksAtMs: undo.callbacksAtMs,
+		webViewTimingSupport: {
+			longTask: PerformanceObserver.supportedEntryTypes.includes('longtask'),
+			longAnimationFrame: PerformanceObserver.supportedEntryTypes.includes('long-animation-frame'),
+		},
 		catalogRequests: reads.catalogRequests,
 		bodyRequests: reads.bodyRequests,
 	};

@@ -122,6 +122,10 @@
 	});
 </script>
 
+{#snippet spinner()}
+	<span class="loading-spinner" aria-hidden="true"></span>
+{/snippet}
+
 {#snippet outlineItems(parentId: string | null)}
 	{@const items = outline.get(parentId)}
 	{#if items}
@@ -164,7 +168,7 @@
 				>Undo</button
 			>
 			{#if live.undoPending}
-				<span role="status">Reading the parent outline…</span>
+				<span role="status">{@render spinner()}Reading the parent outline…</span>
 			{/if}
 		</div>
 		<div class="workspace">
@@ -182,7 +186,12 @@
 			>
 				<h2 id="bulk-undo-chapter-title">{live.view.target.title}</h2>
 				{#if live.view.kind === 'loading'}
-					<p role="status">Loading {live.view.target.title}…</p>
+					<p role="status">
+						{#key live.view.target}
+							{@render spinner()}
+						{/key}
+						Loading {live.view.target.title}…
+					</p>
 				{:else if live.view.kind === 'error'}
 					<p role="alert">{live.view.message}</p>
 				{:else if live.view.doc}
@@ -193,7 +202,7 @@
 			</section>
 		</div>
 	{:else if !failure}
-		<p role="status">Opening the catalog and Chapter Five…</p>
+		<p role="status">{@render spinner()}Opening the catalog and Chapter Five…</p>
 	{/if}
 </div>
 
@@ -201,5 +210,41 @@
 	.outline-items {
 		max-block-size: 28rem;
 		overflow-y: auto;
+	}
+
+	.loading-spinner {
+		display: inline-block;
+		inline-size: 0.8em;
+		block-size: 0.8em;
+		margin-inline-end: 0.45em;
+		box-sizing: border-box;
+		border: 0.12em solid currentColor;
+		border-inline-end-color: transparent;
+		border-radius: 50%;
+		visibility: hidden;
+		animation: loading-spin 850ms linear 150ms infinite;
+	}
+
+	@keyframes loading-spin {
+		from {
+			visibility: visible;
+			transform: rotate(0deg);
+		}
+		to {
+			visibility: visible;
+			transform: rotate(360deg);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.loading-spinner {
+			animation: loading-reveal 1ms 150ms forwards;
+		}
+	}
+
+	@keyframes loading-reveal {
+		to {
+			visibility: visible;
+		}
 	}
 </style>
