@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { Selection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
 	import { createSampleDraft } from './draft';
+	import { isDesktopSaveTrial } from './desktop-mode';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SampleSaveTrial from './SampleSaveTrial.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
@@ -12,6 +14,19 @@
 	let draft = $state.raw(createSampleDraft());
 	let revision = $state(0);
 	let editorHost: HTMLDivElement;
+	const desktop = isDesktopSaveTrial();
+	let desktopEditor: EditorView | undefined;
+
+	function prepend(text: string): void {
+		const view = desktopEditor;
+		if (!view) {
+			throw new Error('The desktop sample editor is not mounted.');
+		}
+		view.focus();
+		const selection = Selection.atStart(view.state.doc);
+		view.dispatch(view.state.tr.setSelection(selection));
+		view.pasteText(text);
+	}
 
 	function capture(): DraftSnapshot {
 		return { revision, doc: draft.doc };
@@ -40,7 +55,13 @@
 				this.updateState(draft);
 			},
 		});
-		return () => view.destroy();
+		if (desktop) {
+			desktopEditor = view;
+		}
+		return () => {
+			desktopEditor = undefined;
+			view.destroy();
+		};
 	});
 </script>
 
@@ -65,7 +86,13 @@
 		<h3>Authored chapter</h3>
 		<div class="draft" bind:this={editorHost}></div>
 	</section>
-	<SampleSaveTrial {revision} {capture} />
+	{#if desktop}
+		{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
+			<DesktopSaveTrial {revision} {capture} {prepend} />
+		{/await}
+	{:else}
+		<SampleSaveTrial {revision} {capture} />
+	{/if}
 	{#if tabs.active === id}
 		{#key draft.doc}
 			<SamplePagePreview {id} doc={draft.doc} />

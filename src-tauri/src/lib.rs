@@ -18,6 +18,9 @@ mod plugin_registry;
 #[allow(dead_code)]
 mod plugin_management;
 
+#[cfg(feature = "project-save-trial")]
+mod project_save_trial;
+
 #[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
 mod startup_evidence;
 #[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
@@ -31,7 +34,7 @@ mod startup_status_linux;
 mod startup_work;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[cfg(not(feature = "session-close-safety"))]
+#[cfg(not(any(feature = "session-close-safety", feature = "project-save-trial")))]
 #[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
@@ -48,13 +51,18 @@ pub fn run() {
     run_mode(context);
 }
 
-#[cfg(not(feature = "session-close-safety"))]
+#[cfg(not(any(feature = "session-close-safety", feature = "project-save-trial")))]
 fn run_mode(context: tauri::Context<tauri::Wry>) {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![greet])
         .run(context)
         .expect("error while running tauri application");
+}
+
+#[cfg(feature = "project-save-trial")]
+fn run_mode(context: tauri::Context<tauri::Wry>) {
+    project_save_trial::run(context);
 }
 
 #[cfg(all(feature = "session-close-safety", target_os = "linux"))]

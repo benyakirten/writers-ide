@@ -68,7 +68,7 @@ The [sample tab](../../src/lib/editor/project-workspace-trial/SampleProjectTab.s
 
 The preview rebuilds on authored document changes while the sample is active. It uses a bounded synchronous pass with both a document size limit and a pagination step limit. Exceeding either limit hides the pages without stopping draft edits. Neither view is registered with the normal editor provider or uses the shared pagination queue. The [browser test](../../e2e/project-workspace-trial.test.ts) checks draft edits, preview isolation, pane switching, and session reset in the real workspace.
 
-The default route and managed close-verification startup do not load the trial. The trial does not open folders or write files. It adds no project Undo, native Close behavior, or public plugin API. It does not select a storage schema. The original editor still cannot reliably distinguish [authored content from calculated layout](authored-content.md#where-the-live-model-is-ambiguous), so do not use its paginated tree as a save source. Direct editing on pages needs separate review. The [limited replacement trial](authored-content.md#browser-and-model-selection-at-the-replacement-hook) does not establish general typing, selection, or input settlement on displayed pages.
+The default route and managed close-verification startup do not load the trial. The browser simulation does not open folders or write files. It adds no project Undo, native Close behavior, or public plugin API. It does not select a storage schema. The original editor still cannot reliably distinguish [authored content from calculated layout](authored-content.md#where-the-live-model-is-ambiguous), so do not use its paginated tree as a save source. Direct editing on pages needs separate review. The [limited replacement trial](authored-content.md#browser-and-model-selection-at-the-replacement-hook) does not establish general typing, selection, or input settlement on displayed pages.
 
 ### Simulate a save while editing
 
@@ -78,7 +78,24 @@ The default route and managed close-verification startup do not load the trial. 
 
 The sample tab counts document changes, not selection changes. At the start of a simulated write, it captures the current revision number and a reference to the immutable ProseMirror document. Later edits produce a different document. The [simulated writer](../../src/lib/editor/project-workspace-trial/simulated-writer.ts) only receives that captured snapshot. It cannot read the live draft or the preview. Completion updates the save status and receipt, not the editor. The optional JSON receipt is a diagnostic, not a storage format. Snapshot capture does not serialize the document.
 
-This checks revision capture, acknowledgement, and failure handling at the workspace boundary. It does not measure serialization, transfer, or disk-write latency. Folder access, native commit and recovery, and overlapping Save and autosave requests need separate review.
+This checks revision capture, acknowledgement, and failure handling at the workspace boundary. It does not measure serialization, transfer, or disk-write latency.
+
+### Desktop workspace save trial
+
+**Implemented behind the `project-save-trial` feature.** The [desktop harness](../../tooling/project-save-trial/verify.py) starts the packaged workspace with one generated chapter. It creates a fresh temporary folder and gives its path to the native process only. The WebView sends an authored chapter and revision number, never a path. The [native writer](../../src-tauri/src/project_save_trial.rs) holds one SQLite write transaction at a time and runs it off the UI thread. The browser simulation remains available separately.
+
+From the repository root, build and run the automated trial on a desktop with Tauri prerequisites installed:
+
+```sh
+pnpm exec tauri build --debug --no-bundle --ci --config src-tauri/tauri.project-save-trial.conf.json -- --offline --locked
+python3 tooling/project-save-trial/verify.py --binary src-tauri/target/debug/writers-ide
+```
+
+The build command assumes Cargo dependencies are already cached. Omit `--offline` if Cargo needs to fetch them. The command shown uses the macOS executable path. On Windows, use `writers-ide.exe`. The harness drives the workspace automatically; there is no folder to choose or button to press.
+
+The workspace pastes a controlled edit, captures revision A, and serializes the captured document in the WebView for the bridge. Rust validates and stages it in SQLite, then pauses before commit. The workspace switches to the original editor and back, pastes a second edit, and confirms that the working chapter and preview show B. The harness opens a fresh read-only SQLite connection at each checkpoint. It verifies that there is no saved chapter during the first pause, A is committed while B is pending, A remains committed during the second pause, and B is committed after release. Both saved documents include the authored break and no calculated page wrappers. The harness stops the child and removes the temporary folder.
+
+The one-row test database is not a project format. Only the dedicated local trial window has the three test commands. The regular desktop build does not expose them. This trial does not load a saved chapter back into the workspace, choose a folder, add autosave or project Undo, or change native Close. It verifies a small save through the real bridge, not manuscript-scale responsiveness, crash recovery, or other desktop platforms. Reopening through the workspace and access to real project folders need separate review.
 
 ## Acceptance evidence
 

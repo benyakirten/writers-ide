@@ -16,6 +16,7 @@ name = "writers_ide_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+project-save-trial = ["tauri/custom-protocol"]
 session-close-safety = ["dep:gtk", "dep:webkit2gtk", "tauri/custom-protocol"]
 
 [build-dependencies]

@@ -8,6 +8,7 @@
 		type BundledSessionLease,
 	} from '$lib/plugins/bundled-application-session';
 	import Editor from '$lib/editor/Editor.svelte';
+	import { isDesktopSaveTrial } from '$lib/editor/project-workspace-trial/desktop-mode';
 
 	import Shortcuts from '$lib/services/shortcuts.svelte';
 	import TabRegistry from '$lib/editor/state/tab-state-registry.svelte';
@@ -105,7 +106,8 @@
 				showProjectTrial =
 					!managedStartup &&
 					!nativeManaged &&
-					new URLSearchParams(window.location.search).get('project-workspace-trial') === '1';
+					(isDesktopSaveTrial() ||
+						new URLSearchParams(window.location.search).get('project-workspace-trial') === '1');
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
