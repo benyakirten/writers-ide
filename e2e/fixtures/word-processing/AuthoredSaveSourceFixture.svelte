@@ -22,6 +22,7 @@
 	type Candidate = 'marked' | 'authored';
 	type Phase =
 		| 'selected'
+		| 'selection-refused'
 		| 'edited'
 		| 'narrowed'
 		| 'undone'
@@ -47,6 +48,8 @@
 	let token = 0;
 	let armed = false;
 	let editError: string | null = null;
+	let refusedSelection: { browser: AuthoredSelection | null } | undefined;
+	let selectionStatus = $state('');
 	let inputSelection: { model: AuthoredSelection; browser: AuthoredSelection | null } | null = null;
 	let pastedSlice: unknown = null;
 	let layoutError: string | null = null;
@@ -159,6 +162,7 @@
 		const focusNode = selection?.focusNode;
 		if (
 			!selection ||
+			selection.rangeCount !== 1 ||
 			!anchorNode ||
 			!focusNode ||
 			!editor.dom.contains(anchorNode) ||
@@ -176,15 +180,48 @@
 		}
 	}
 
+	function sameSelection(left: AuthoredSelection, right: AuthoredSelection): boolean {
+		return left.anchor === right.anchor && left.head === right.head;
+	}
+
+	function observeSelectionChange(): void {
+		if (!view || !refusedSelection) {
+			return;
+		}
+		const current = readBrowserSelection(view);
+		const { browser } = refusedSelection;
+		if (current && (!browser || !sameSelection(current, browser))) {
+			refusedSelection = undefined;
+		}
+	}
+
+	function refuseSelection(editor: EditorView): true {
+		phase = 'selection-refused';
+		selectionStatus = 'The selection could not be verified. Select the text again, then press x.';
+		editError = selectionStatus;
+		inspect(editor);
+		return true;
+	}
+
 	function acceptReplacement(editor: EditorView, from: number, to: number, text: string): boolean {
 		if (!armed) {
 			return false;
 		}
 		const { selection, doc, tr } = editor.state;
-		inputSelection = {
-			model: { anchor: selection.anchor, head: selection.head },
-			browser: readBrowserSelection(editor),
-		};
+		const browser = readBrowserSelection(editor);
+		const model = { anchor: selection.anchor, head: selection.head };
+		inputSelection = { model, browser };
+		if (project && !pasteTrial && text === 'x' && !editor.composing) {
+			if (!browser || !sameSelection(browser, model)) {
+				refusedSelection = { browser };
+				return refuseSelection(editor);
+			}
+			if (refusedSelection) {
+				return refuseSelection(editor);
+			}
+		}
+		selectionStatus = '';
+		editError = null;
 		return finishInput(editor, () => {
 			if (
 				pasteTrial ||
@@ -239,6 +276,8 @@
 		token = 0;
 		armed = true;
 		editError = null;
+		refusedSelection = undefined;
+		selectionStatus = '';
 		inputSelection = null;
 		pastedSlice = null;
 		project = source === 'authored' ? new AuthoredProjectHistory(original) : undefined;
@@ -304,6 +343,8 @@
 	onDestroy(() => view?.destroy());
 </script>
 
+<svelte:document onselectionchange={observeSelectionChange} />
+
 <h1>Authored chapter save-source comparison</h1>
 {#each [520, 360] as width (width)}
 	<button onclick={() => start('marked', width)}>Mark layout at {width}</button>
@@ -327,6 +368,7 @@
 		}
 	}}>Read current selection</button
 >
+<p role="status">{selectionStatus}</p>
 <details>
 	<summary>Inspect save-source comparison</summary>
 	<output data-testid="authored-save-source-result">{summary}</output>

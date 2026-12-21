@@ -223,11 +223,13 @@ for (const [device, selectRange] of Object.entries(selectionGestures)) {
 	}
 }
 
-test('records a browser and model range disagreement at the replacement hook', async ({ page }) => {
+test('refuses a mismatched range and requires a new selection before retrying', async ({
+	page,
+}) => {
 	await page.goto('/?case=authored-save-source');
 	const prepared = await action(page, 'Keep authored at 520');
 	const editor = page.locator('.ProseMirror[contenteditable="true"]');
-	const prevented = await editor.evaluate((element) => {
+	const outcome = await editor.evaluate((element) => {
 		const selection = window.getSelection();
 		const anchor = selection?.anchorNode;
 		const head = selection?.focusNode;
@@ -240,14 +242,22 @@ test('records a browser and model range disagreement at the replacement hook', a
 			throw new Error('Expected the prepared selection to end inside a text node');
 		}
 		// Deliver the key in the same turn, before the browser can deliver selectionchange.
-		selection.setBaseAndExtent(anchor, selection.anchorOffset, head, selection.focusOffset + 1);
+		const anchorOffset = selection.anchorOffset;
+		const headOffset = selection.focusOffset + 1;
+		selection.setBaseAndExtent(anchor, anchorOffset, head, headOffset);
 		const key = new KeyboardEvent('keypress', { key: 'x', bubbles: true, cancelable: true });
 		Object.defineProperty(key, 'charCode', { value: 'x'.charCodeAt(0) });
-		return !element.dispatchEvent(key);
+		const prevented = !element.dispatchEvent(key);
+		const unchanged =
+			selection.anchorNode === anchor &&
+			selection.anchorOffset === anchorOffset &&
+			selection.focusNode === head &&
+			selection.focusOffset === headOffset;
+		return { prevented, unchanged };
 	});
-	expect(prevented).toBe(true);
-	const edited = await inspect(page);
-	const observed = edited.inputSelection;
+	expect(outcome).toEqual({ prevented: true, unchanged: true });
+	const refused = await inspect(page);
+	const observed = refused.inputSelection;
 	if (!observed) {
 		throw new Error('The replacement hook did not record its selection');
 	}
@@ -255,8 +265,63 @@ test('records a browser and model range disagreement at the replacement hook', a
 		anchor: observed.model.anchor,
 		head: observed.model.head + 1,
 	});
+	const unchanged = {
+		phase: 'selection-refused',
+		undo: 0,
+		redo: 0,
+		snapshot: prepared.snapshot,
+		displayed: prepared.displayed,
+	};
+	expect(refused).toMatchObject(unchanged);
+	const status = page.getByRole('status');
+	await expect(status).toContainText('Select the text again');
+	await expect(editor).toBeFocused();
+
+	const readSelection = page.getByRole('button', { name: 'Read current selection' });
+	async function read(): Promise<Snapshot> {
+		await readSelection.dispatchEvent('click');
+		return inspect(page);
+	}
+	await expect
+		.poll(read)
+		.toMatchObject({ ...unchanged, selectedText: prepared.selectedReferenceText.slice(1) });
+	await page.keyboard.press('x');
+	const sameSelection = await inspect(page);
+	expect(sameSelection).toMatchObject({
+		...unchanged,
+		inputSelection: { model: observed.browser, browser: observed.browser },
+	});
+
+	await page.keyboard.press('Shift+ArrowLeft');
+	await expect
+		.poll(read)
+		.toMatchObject({ ...unchanged, selectedText: prepared.selectedReferenceText });
+	await page.keyboard.press('x');
+	const edited = await inspect(page);
 	expect(edited).toMatchObject({ phase: 'edited', editError: null, undo: 1 });
 	expect(edited.snapshot).toEqual({ content: prepared.after, error: null });
+	await expect(status).toBeEmpty();
+});
+
+test('refuses replacement when the browser has no in-editor selection', async ({ page }) => {
+	await page.goto('/?case=authored-save-source');
+	const prepared = await action(page, 'Keep authored at 520');
+	const editor = page.locator('.ProseMirror[contenteditable="true"]');
+	const prevented = await editor.evaluate((element) => {
+		window.getSelection()?.removeAllRanges();
+		const key = new KeyboardEvent('keypress', { key: 'x', bubbles: true, cancelable: true });
+		Object.defineProperty(key, 'charCode', { value: 'x'.charCodeAt(0) });
+		return !element.dispatchEvent(key);
+	});
+	expect(prevented).toBe(true);
+	expect(await inspect(page)).toMatchObject({
+		phase: 'selection-refused',
+		undo: 0,
+		redo: 0,
+		inputSelection: { browser: null },
+		snapshot: prepared.snapshot,
+		displayed: prepared.displayed,
+	});
 });
 
 for (const width of [520, 360]) {
