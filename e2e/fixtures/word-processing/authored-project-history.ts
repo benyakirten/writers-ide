@@ -12,6 +12,7 @@ type ProjectSnapshot = Readonly<{
 }>;
 
 type HistoryEntry = { before: ProjectSnapshot; after: ProjectSnapshot };
+type ReplacementOptions = { adjacentParagraphs?: true; note?: ProjectNote };
 
 type TextFragment = {
 	blockIndex: number;
@@ -156,13 +157,17 @@ export class AuthoredProjectHistory {
 		this.#replace(layout, selection, text);
 	}
 
+	replaceAcrossAdjacentParagraphs(layout: Node, selection: AuthoredSelection, text: string): void {
+		this.#replace(layout, selection, text, { adjacentParagraphs: true });
+	}
+
 	replaceAndAddNote(
 		layout: Node,
 		selection: AuthoredSelection,
 		text: string,
 		note: ProjectNote,
 	): void {
-		this.#replace(layout, selection, text, note);
+		this.#replace(layout, selection, text, { note });
 	}
 
 	addNote(note: ProjectNote): void {
@@ -209,8 +214,14 @@ export class AuthoredProjectHistory {
 		return true;
 	}
 
-	#replace(layout: Node, selection: AuthoredSelection, text: string, note?: ProjectNote): void {
+	#replace(
+		layout: Node,
+		selection: AuthoredSelection,
+		text: string,
+		options: ReplacementOptions = {},
+	): void {
 		const { doc, notes } = this.#current;
+		const { note, adjacentParagraphs } = options;
 		const nextNotes = note ? this.#withNote(note) : notes;
 		if (text.length === 0) {
 			throw new RangeError('Expected nonempty replacement text');
@@ -218,8 +229,14 @@ export class AuthoredProjectHistory {
 		const fragments = mapTextFragments(layout, doc);
 		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
 		const head = locateLayoutEndpoint(fragments, selection.head);
-		if (anchor.pageIndex === head.pageIndex || anchor.blockIndex !== head.blockIndex) {
-			throw new RangeError('Expected a selection across pages in one logical paragraph');
+		const blockDistance = Math.abs(anchor.blockIndex - head.blockIndex);
+		const expectedDistance = adjacentParagraphs ? 1 : 0;
+		if (anchor.pageIndex === head.pageIndex || blockDistance !== expectedDistance) {
+			throw new RangeError(
+				adjacentParagraphs
+					? 'Expected a selection across pages in two adjacent logical paragraphs'
+					: 'Expected a selection across pages in one logical paragraph',
+			);
 		}
 
 		const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);

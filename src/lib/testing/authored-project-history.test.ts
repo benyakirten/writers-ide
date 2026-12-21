@@ -174,6 +174,21 @@ describe('authored project history', () => {
 		expect(depths(history)).toEqual([2, 0]);
 	});
 
+	it('refuses an adjacent-paragraph trial that would cross an authored page break', () => {
+		const first = paragraph.createChecked(null, markerSchema.text('First paragraph'));
+		const last = paragraph.createChecked(null, markerSchema.text('Last paragraph'));
+		const explicit = pageEnd.createChecked();
+		const authored = doc.createChecked(null, onPage(first, explicit, last));
+		const layout = doc.createChecked(null, [onPage(first, explicit), onPage(last)]);
+		const history = new AuthoredProjectHistory(authored);
+		const range = { anchor: pos(layout, 1, 0, 2), head: pos(layout, 0, 0, 2) };
+		expect(() => history.replaceAcrossAdjacentParagraphs(layout, range, 'x')).toThrow(
+			'two adjacent logical paragraphs',
+		);
+		expect(history.current.doc).toBe(authored);
+		expect(depths(history)).toEqual([0, 0]);
+	});
+
 	it('projects split endpoints into the range without reversing anchor and head', () => {
 		const authored = chapter();
 		const layout = splitLayout(authored, 4, 9);

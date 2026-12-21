@@ -38,15 +38,20 @@ The project needs one source that can say exactly what the writer authored at a 
 
 Raw paginated JSON can help compare results or inspect a failed save. It is not a third source for layout-independent history. An isolated experiment can compare the candidates without changing the normal editor, selecting a storage format, or choosing a threading model.
 
-### Proposed comparison for approval
+### Two-paragraph save-source comparison
 
-Start with one ordinary replacement across two adjacent authored paragraphs. Arrange for an automatic page boundary between the selected endpoints. Keep a deliberate empty paragraph and an explicit page break outside the selection. Use the same authored input and replacement for both candidates. This extends the earlier single-paragraph keyboard test without also introducing paste or composition.
+The [browser fixture](../../e2e/fixtures/word-processing/README.md#authored-save-source-comparison) builds the same chapter for both candidates. It selects across two adjacent logical paragraphs and an automatic page boundary. The browser presses `x` to replace that text. A deliberately empty paragraph and an explicit page break sit outside the selection. The fixture applies the same operation directly to the unpaginated ProseMirror document to get the expected saved content. The expected result preserves the leading bold text, the trailing italic text, the empty paragraph, and the explicit break.
 
-- Apply the replacement directly to the unpaginated document using ProseMirror. Use that result as the expected saved content. Check the replacement text, preserved marks, untouched blank, and untouched explicit break.
-- Repeat the edit through the paginated fixture at widths that place the automatic splits differently. Change the width before Undo and Redo. Compare each normalized or authored result with its expected version. Width changes alone must not create history points.
-- Reopen the resulting chapter at another width and compare authored content. If a candidate cannot represent the edit or verify its result, record what failed. Do not guess a repair during save or report an unverifiable snapshot as saved.
+The trial starts at 520 or 360 CSS pixels, then narrows the pages to 260 pixels before Undo and Redo. It uses real browser measurements and fixture-only pagination transactions. Both candidates keep one history item for the replacement. Narrowing does not create another one.
 
-A passing case would justify testing the same approach with rich-text paste, block operations, and composition. It would not by itself qualify a production save path. A failing case would identify whether marker maintenance or mapping from the paginated view is the next problem to solve. No approach is selected yet.
+| Step                       | Marked paginated editor                                                                                       | Separate authored document                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Replace and narrow         | The visible text matches the reference. The save reader refuses an outgoing split token with no matching end. | The authored snapshot and the displayed content match the reference.                                   |
+| Undo at the narrower width | The save reader recovers the original authored content.                                                       | The authored snapshot matches the original.                                                            |
+| Redo at the narrower width | The unmatched token returns. The save reader refuses again.                                                   | The authored snapshot matches the reference again.                                                     |
+| Reopen at 450 pixels       | The fixture refuses to reopen from an unverified snapshot. It leaves the edited view intact.                  | The fixture decodes the saved content into a fresh editor. The repaginated view matches the reference. |
+
+The authored candidate adds one private input route for two adjacent logical paragraphs on different pages. It verifies that the projection matches the authored content before mapping the endpoints. It refuses nonadjacent paragraphs, including a range across a deliberate page break. It rebuilds the projection rather than editing the page layout first. The trial does not cover general selection, rich-text paste, composition, or incremental layout. Reopen reads the fixture's serialized chapter in memory, not from SQLite. No production save source is selected.
 
 ## Run the evidence
 
@@ -54,7 +59,7 @@ From the repository root:
 
 ```sh
 pnpm exec vitest run src/lib/testing/authored-content-probe.test.ts
-pnpm test:word-processing e2e/word-processing-authored-content.test.ts
+pnpm test:word-processing e2e/word-processing-authored-content.test.ts e2e/word-processing-authored-save-source.test.ts
 ```
 
-The browser command builds the standalone word-processing fixture and runs both Chromium and WebKit. On that fixture server, open `/?case=authored-content` and select **Compare layouts** or **Check split heading** to see the pages. See the [change log](change-log.md) for verified results.
+The browser command builds the standalone word-processing fixture and runs both Chromium and WebKit. On that fixture server, open `/?case=authored-content` and select **Compare layouts** or **Check split heading** to see the pages. For the two-paragraph comparison, see the [fixture controls](../../e2e/fixtures/word-processing/README.md#authored-save-source-comparison). The [change log](change-log.md) records verified results.

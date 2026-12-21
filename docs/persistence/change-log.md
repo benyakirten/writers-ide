@@ -111,7 +111,10 @@
 
 - Scroll-reveal validation: 41 native tests, 70 Chromium and WebKit fixture cases, 11 macOS benchmark launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
-- Recorded the [authored save-source decision](authored-content.md#next-decision-where-saved-chapters-come-from). The storage and rendering trials do not establish that the paginated model can produce a layout-independent chapter. Proposed an isolated two-paragraph replacement comparison against an unpaginated ProseMirror reference, with reflow, Undo, Redo, and reopen checks. The comparison is pending approval. No editing architecture or storage format was selected, and no application or fixture behavior changed.
+- Recorded the [authored save-source decision](authored-content.md#next-decision-where-saved-chapters-come-from). The storage and rendering trials do not establish that the paginated model can produce a layout-independent chapter. No editing architecture or storage format was selected.
+- Added the [two-paragraph save-source comparison](authored-content.md#two-paragraph-save-source-comparison). Both candidates use real browser measurements and input at two starting widths, then narrow before Undo and Redo. An unpaginated ProseMirror replacement supplies the expected chapter. The marked path displays the edited text but refuses normalization after replacement and Redo because of an unmatched outgoing token. Undo recovers the original. The authored path maps endpoints in two adjacent paragraphs and matches the reference through reflow, Undo, Redo, and in-memory reopen. It retains the original one-paragraph behavior for existing trials. Neither the app nor the project store uses the new route.
+
+- Save-source validation: 95 focused model tests and all 90 Chromium and WebKit word-processing cases passed, including four new browser cases at the two starting widths. Scoped lint, formatting, Markdown links, and `git diff --check` passed. `pnpm check` still reports the existing keyboard-listener error and five warnings. No desktop rerun was needed for this browser fixture.
 
 ## Merged PRs
 

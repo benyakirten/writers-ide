@@ -11,6 +11,7 @@ export default defineConfig({
 		'word-processing-authored-content.test.ts',
 		'word-processing-layout-markers.test.ts',
 		'word-processing-authored-project-history.test.ts',
+		'word-processing-authored-save-source.test.ts',
 	],
 	forbidOnly: Boolean(process.env.CI),
 	workers: process.env.CI ? 2 : undefined,

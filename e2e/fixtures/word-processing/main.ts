@@ -4,6 +4,7 @@ import DiscardFence from './DiscardFence.svelte';
 import AuthoredContentFixture from './AuthoredContentFixture.svelte';
 import LayoutMarkersFixture from './LayoutMarkersFixture.svelte';
 import AuthoredProjectHistoryFixture from './AuthoredProjectHistoryFixture.svelte';
+import AuthoredSaveSourceFixture from './AuthoredSaveSourceFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
@@ -19,6 +20,9 @@ switch (fixtureCase) {
 		break;
 	case 'layout-markers':
 		mount(LayoutMarkersFixture, { target });
+		break;
+	case 'authored-save-source':
+		mount(AuthoredSaveSourceFixture, { target });
 		break;
 	case 'authored-project-history':
 		mount(AuthoredProjectHistoryFixture, { target });
