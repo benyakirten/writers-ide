@@ -53,6 +53,12 @@ The trial starts at 520 or 360 CSS pixels, then narrows the pages to 260 pixels 
 
 The authored candidate adds one private input route for two adjacent logical paragraphs on different pages. It verifies that the projection matches the authored content before mapping the endpoints. It refuses nonadjacent paragraphs, including a range across a deliberate page break. It rebuilds the projection rather than editing the page layout first. The keyboard trial does not cover general selection, composition, or incremental layout. Reopen in this comparison reads the fixture's serialized chapter in memory. A [separate SQLite paste trial](project-session-design.md#save-and-reopen-a-cross-page-paste) verifies the authored paste and project history after a fresh session opens from disk. No production save source is selected.
 
+### Mouse selection across the displayed pages
+
+The [browser tests](../../e2e/word-processing-authored-save-source.test.ts) also recreate the same two-paragraph selection with the mouse at 520 CSS pixels. The test uses the prepared range only to measure the endpoint coordinates. It clears that selection before dragging from one page to the other. It tests forward and backward drags in Chromium and WebKit.
+
+Typing `x` after either drag produces the same authored snapshot as the unpaginated reference. After narrowing the pages to 260 pixels, Undo restores the original text, selected text, and selection direction. Redo restores the edited snapshot. This tests one measured range in the fixture's one-character edit mode. It does not test keyboard selection, dragging while scrolling, general editing on pages, or composition.
+
 ### Rich-text paste across the same boundary
 
 The paste comparison uses the same two starting widths and the same selection. It sends a synthetic browser paste event with two HTML paragraphs. One has bold text and the other has italic text. ProseMirror parses the HTML and passes the fragment to the fixture's `handlePaste` hook. The fixture verifies the fragment against the independently constructed ProseMirror slice used for the unpaginated reference. A slice is a piece of a document; this sample leaves both paragraph edges open so they can join the text around the selection. The test does not read the system clipboard or perform a native paste gesture.

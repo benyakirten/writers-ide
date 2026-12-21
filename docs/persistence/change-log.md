@@ -144,6 +144,8 @@
 - Implemented the approved [authored editor and paginated preview experiment](authored-content.md#authored-editor-and-paginated-preview) in the word-processing browser fixture. The editable authored document has no automatic page wrappers or continuation attributes. The read-only preview runs the existing paginator on a separate document. A real Enter key inserts a paragraph between a heading and a blockquote. Preview reflow changes page count without changing the authored bytes or the Undo position. Undo, Redo and a fresh in-memory reopen preserve the expected authored structure, including a deliberate blank, formatted text, image attributes and an explicit page break. This does not change editing in the app or qualify save input, disk durability or editing on pages.
 - Authored preview validation: full word-processing suite passed all 98 Chromium and WebKit cases, including both new fixture runs. Scoped lint passed. `pnpm check` still reports the existing keyboard-listener error and five warnings.
 
+- Added [mouse-selection coverage](authored-content.md#mouse-selection-across-the-displayed-pages) for the existing authored save-source fixture. The tests clear the prepared selection and recreate it by dragging across two pages in both directions. The typed replacement matches the unpaginated reference. Undo after reflow restores the selected text and direction. The four new Chromium and WebKit cases passed, and the complete word-processing suite passed all 102 cases. This changes test coverage, not the fixture or editor behavior.
+
 ## Merged PRs
 
 None recorded.
