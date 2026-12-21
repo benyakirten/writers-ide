@@ -11,6 +11,7 @@ type ViewSnapshot = {
 	plugins: number;
 	baselinePlugins: number;
 	editable: boolean;
+	composing: boolean;
 	mounted: boolean;
 	sameDOM: boolean;
 	capturedDoc: boolean;
@@ -74,29 +75,44 @@ async function modelContains(page: Page, index: number, text: string) {
 
 // Synthetic events exercise ProseMirror's DOM-observer ordering. They do not
 // emulate an OS input method or establish native composition settlement.
-async function compositionDOM(editor: Locator, text: string) {
-	await editor.evaluate((element, value) => {
-		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-		const node = walker.nextNode();
-		if (!node) {
-			throw new Error('Expected sample text');
-		}
-		node.textContent = value + node.textContent;
-		const range = document.createRange();
-		range.setStart(node, value.length);
-		range.collapse(true);
-		const selection = window.getSelection()!;
-		selection.removeAllRanges();
-		selection.addRange(range);
-		element.dispatchEvent(
-			new InputEvent('input', {
-				bubbles: true,
-				inputType: 'insertCompositionText',
-				data: value,
-				isComposing: true,
-			}),
-		);
-	}, text);
+async function compositionDOM(editor: Locator, text: string, sampleAtEnd = false) {
+	await editor.evaluate(
+		(element, { value, sampleAtEnd }) => {
+			const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+			const node = walker.nextNode();
+			if (!node) {
+				throw new Error('Expected sample text');
+			}
+			node.textContent = value + node.textContent;
+			const range = document.createRange();
+			range.setStart(node, value.length);
+			range.collapse(true);
+			const selection = window.getSelection()!;
+			selection.removeAllRanges();
+			selection.addRange(range);
+			element.dispatchEvent(
+				new InputEvent('input', {
+					bubbles: true,
+					inputType: 'insertCompositionText',
+					data: value,
+					isComposing: true,
+				}),
+			);
+			if (sampleAtEnd) {
+				element.dispatchEvent(
+					new CompositionEvent('compositionend', { bubbles: true, data: value }),
+				);
+				const inspect = document.querySelector<HTMLButtonElement>(
+					'[data-testid="inspect-discard-fence"]',
+				);
+				if (!inspect) {
+					throw new Error('Missing model inspection control');
+				}
+				inspect.click();
+			}
+		},
+		{ value: text, sampleAtEnd },
+	);
 }
 async function endComposition(editor: Locator, text: string) {
 	await editor.dispatchEvent('compositionend', { data: text });
@@ -217,6 +233,36 @@ test('confirmation captures both views once, removes pagination jobs and rejects
 	expect(after.handlers).toBe(captured.handlersAtCutoff);
 	expect(after.appends).toBe(captured.appendsAtCutoff);
 	expect(after.jobs).toBe(0);
+});
+
+test('ending synthetic composition can precede model acceptance without a close cutoff', async ({
+	page,
+}) => {
+	await settle(page);
+	await click(page, 'Focus first start');
+	const editor = editors(page).nth(0);
+	const output = page.getByTestId('discard-fence-state');
+	const inspectModel = page.getByTestId('inspect-discard-fence');
+	const marker = 'COMPOSITION-NOT-YET-IN-MODEL';
+	await editor.dispatchEvent('compositionstart', { data: '' });
+	await inspectModel.dispatchEvent('click');
+	const started: Snapshot = JSON.parse((await output.textContent()) ?? 'null');
+	expect(started.views[0].composing).toBe(true);
+
+	// Sample in the same JS turn, after compositionend handlers return and without blurring.
+	await compositionDOM(editor, marker, true);
+	const atEnd: Snapshot = JSON.parse((await output.textContent()) ?? 'null');
+	expect(atEnd).toMatchObject({ prepared: false, confirmed: false });
+	expect(atEnd.views[0].composing).toBe(false);
+	expect(atEnd.views[0].text).not.toContain(marker);
+	await expect(editor).toContainText(marker);
+	await expect
+		.poll(async () => {
+			await inspectModel.dispatchEvent('click');
+			const later: Snapshot = JSON.parse((await output.textContent()) ?? 'null');
+			return later.views[0].text;
+		})
+		.toContain(marker);
 });
 
 test('synthetic composition accepted before confirmation is captured; events delivered after cutoff cannot change the model', async ({

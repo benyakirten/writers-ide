@@ -122,6 +122,14 @@ The [macOS smoke](../../prototypes/save-reopen/frontend/project-session-smoke.ts
 
 This tests a close decision against accepted revisions. It does not settle pending input in a general browser editor or establish normal window close, OS Quit, crash recovery or public plugin lifecycle behavior.
 
+### Input settlement evidence
+
+The paginated editor can receive an end-of-composition event before the composed text is in its model. The [browser test](../../e2e/word-processing-discard-fence.test.ts) uses the app's editor with sample text and no active close attempt. It simulates a composition update in the editable DOM and dispatches `compositionend`. Immediately after the event handlers return, `view.composing` is false, but the model still lacks the inserted text. A later model read includes it. The sample does not change focus, invoke Save, or install a discard cutoff. This ordering was observed in Chromium and WebKit.
+
+This is a counterexample to using `compositionend` or `view.composing === false` as a save boundary. It is not a real input method editor (IME) test. It does not establish how long acceptance takes, what a native window close does, or whether all edits have reached the model after any fixed wait.
+
+**Open investigation:** Start with an observation-only test in the macOS Tauri WebView and use a real IME. Use generated text. Compare explicit candidate confirmation, explicit cancellation, a keyboard close request while the candidate is visible, and a click that moves focus. Keep the window open in every case. Record the order of the request, browser input events, and accepted editor transactions. Check that confirmed text appears exactly once in the final model and that explicit cancellation leaves the original text intact. Record the platform, WebView and input method with each result. Repeat on other supported desktop platforms before drawing cross-platform conclusions. Use the findings to decide how close should respond when the editor cannot confirm acceptance. Do not force a composition to commit or treat an observation deadline as permission to close.
+
 ## Acceptance walkthrough
 
 Use Chapter Five for the delayed-save and fork steps. Label the revisions in the test from the opened state instead of relying on specific seed numbers.

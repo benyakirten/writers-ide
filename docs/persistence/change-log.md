@@ -135,6 +135,8 @@
 - Implemented the approved [Save and close trial](project-session-design.md#save-and-close) in the default standalone project session. It distinguishes pending fixture input, the accepted working revision, and the revision confirmed on disk. It keeps editing available and cancels the reload if work resumes rather than blocking edits or silently changing the close target. It reuses the save lane and requires an explicit retry after failure or uncertainty. It reloads only the WebView and does not define general browser input settlement, native window close or Quit.
 - Save and close validation: all 92 Chromium and WebKit fixture cases passed, including 18 new cases for pending input, overlapping saves, resumed editing, rollback and lost receipts. The macOS project-session smoke verified rollback, a queued close during a paused retry, and reopening the accepted Undo fork through SQLite. The paste and autosave desktop smokes, 33 focused session tests, native tests, standalone TypeScript, scoped lint and desktop Clippy passed. `pnpm check` still reports the existing keyboard-listener error and five warnings.
 
+- Added an [input settlement counterexample](project-session-design.md#input-settlement-evidence) in the existing paginated editor test fixture. The synchronous sample after synthetic `compositionend` reports `view.composing` false while the model still lacks the inserted text. The model accepts the text afterward. All 10 discard-fence cases passed across Chromium and WebKit. The new case does not install the fence or change editor behavior. Real OS input methods and native Close remain untested by this counterexample.
+
 ## Merged PRs
 
 None recorded.
