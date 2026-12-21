@@ -1,9 +1,36 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { EditorView } from 'prosemirror-view';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
+	import { createSampleDraft } from './draft';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import { sampleProject } from './sample';
 
 	const { id, tabs }: TabComponentProps = $props();
+	let draft = $state.raw(createSampleDraft());
+	let editorHost: HTMLDivElement;
+
+	onMount(() => {
+		const view = new EditorView(editorHost, {
+			state: draft,
+			attributes: {
+				role: 'textbox',
+				'aria-multiline': 'true',
+				'aria-label': 'Edit Chapter Five',
+			},
+			handleDOMEvents: {
+				focus() {
+					tabs.activate(id);
+					return false;
+				},
+			},
+			dispatchTransaction(this: EditorView, transaction) {
+				draft = draft.apply(transaction);
+				this.updateState(draft);
+			},
+		});
+		return () => view.destroy();
+	});
 </script>
 
 <section class="sample" aria-label="Sample project">
@@ -25,18 +52,12 @@
 	</nav>
 	<section aria-label="Authored chapter">
 		<h3>Authored chapter</h3>
-		{#each sampleProject.blocks as block}
-			{#if block.kind === 'heading'}
-				<h4>{block.text}</h4>
-			{:else if block.kind === 'paragraph'}
-				<p>{block.text}</p>
-			{:else}
-				<hr aria-label="Explicit page break" />
-			{/if}
-		{/each}
+		<div class="draft" bind:this={editorHost}></div>
 	</section>
 	{#if tabs.active === id}
-		<SamplePagePreview {id} />
+		{#key draft.doc}
+			<SamplePagePreview {id} doc={draft.doc} />
+		{/key}
 	{/if}
 </section>
 
@@ -62,7 +83,13 @@
 		font-weight: bold;
 	}
 
-	hr {
+	.draft :global(.ProseMirror) {
+		border: 1px solid hsl(var(--border));
+		padding: 0.5rem;
+	}
+
+	.draft :global([data-authored-page-break]) {
 		margin-block: 0.5rem;
+		border-block-start: 1px dashed currentColor;
 	}
 </style>

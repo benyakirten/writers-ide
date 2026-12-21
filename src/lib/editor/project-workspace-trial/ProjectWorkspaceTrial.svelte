@@ -5,6 +5,7 @@
 	import SampleProjectTab from './SampleProjectTab.svelte';
 
 	const trialId = 'project-workspace-trial';
+	const closeDescription = $props.id();
 	let disposeTab = $state.raw<(() => void) | undefined>();
 	const active = $derived(tabState.active === trialId);
 	let launcher = $state<HTMLButtonElement>();
@@ -41,13 +42,19 @@
 <div class="trial-controls">
 	{#if !active}
 		<button type="button" bind:this={launcher} onclick={showSample}>
-			{disposeTab ? 'Show sample project preview' : 'Open sample project preview'}
+			{disposeTab ? 'Show sample project' : 'Open sample project'}
 		</button>
 	{/if}
 	{#if disposeTab}
-		<button type="button" bind:this={closeButton} onclick={closeSample}>
-			Close sample project preview
+		<button
+			type="button"
+			bind:this={closeButton}
+			aria-describedby={closeDescription}
+			onclick={closeSample}
+		>
+			Close sample project
 		</button>
+		<span id={closeDescription}>Closing the sample discards its edits. Nothing is saved.</span>
 	{/if}
 </div>
 
@@ -55,6 +62,7 @@
 	.trial-controls {
 		display: flex;
 		flex-wrap: wrap;
+		align-items: center;
 		gap: 0.5rem;
 		padding: 0.5rem;
 	}

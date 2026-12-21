@@ -1,40 +1,29 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { EditorState } from 'prosemirror-state';
+	import type { Node } from 'prosemirror-model';
 	import { EditorView } from 'prosemirror-view';
 	import { PAGINATION_TRANSACTION_META_KEY } from '../prosemirror/view/constants';
-	import { schema } from '../prosemirror/view/schema';
 	import { PageLayoutManager } from '../state/page-layout.svelte';
-	import { sampleProject } from './sample';
+	import { createPreviewState } from './draft';
 
-	const { id }: { id: string } = $props();
+	const { id, doc }: { id: string; doc: Node } = $props();
 	const stepLimit = 8;
+	const sizeLimit = 2000;
 	let host: HTMLDivElement;
-	let failed = $state(false);
-
-	function createPreviewState(): EditorState {
-		const nodes = schema.nodes;
-		const blocks = sampleProject.blocks.map((block) => {
-			if (block.kind === 'page-break') {
-				return nodes.pageEnd.create();
-			}
-			const text = schema.text(block.text);
-			return block.kind === 'heading'
-				? nodes.heading.create({ level: 2 }, text)
-				: nodes.paragraph.create(null, text);
-		});
-		const page = nodes.page.create({ index: 0 }, blocks);
-		const doc = nodes.doc.create(null, page);
-		return EditorState.create({ doc });
-	}
+	let message = $state('');
 
 	onMount(() => {
+		if (doc.content.size > sizeLimit) {
+			message = 'The chapter is too long for this sample preview. You can still edit it.';
+			return;
+		}
 		const layout = new PageLayoutManager();
 		let view: EditorView | undefined;
 		try {
 			view = new EditorView(host, {
-				state: createPreviewState(),
+				state: createPreviewState(doc),
 				editable: () => false,
+				attributes: { tabindex: '0' },
 				dispatchTransaction(this: EditorView, transaction) {
 					if (transaction.getMeta(PAGINATION_TRANSACTION_META_KEY)) {
 						this.updateState(this.state.apply(transaction));
@@ -46,12 +35,14 @@
 			for (const _page of pages) {
 				steps++;
 				if (steps >= stepLimit) {
-					throw new Error('Sample preview reached its pagination step limit');
+					view.destroy();
+					message = 'The chapter is too long for this sample preview. You can still edit it.';
+					return;
 				}
 			}
 		} catch (error) {
 			view?.destroy();
-			failed = true;
+			message = 'Could not build the sample page preview.';
 			console.error('Sample page preview unavailable', error);
 			return;
 		}
@@ -61,7 +52,7 @@
 
 <section aria-label="Page preview">
 	<h3>Page preview</h3>
-	{#if failed}<p role="alert">Could not build the sample page preview.</p>{/if}
+	{#if message}<p role="status">{message}</p>{/if}
 	<div class="preview" bind:this={host}></div>
 </section>
 
