@@ -61,6 +61,12 @@ For HTML paste, open `/?case=authored-save-source&input=paste` instead. Select a
 
 Run `pnpm test:word-processing e2e/word-processing-authored-save-source.test.ts` to repeat both comparisons in Chromium and WebKit. See the [design and results](../../../docs/persistence/authored-content.md#two-paragraph-save-source-comparison) for the evidence and limits.
 
+## Authored editor and paginated preview
+
+Open `/?case=authored-preview` on the dedicated fixture server. In **Authored chapter**, place the caret at the end of **Harbor approach** and press Enter. The new paragraph appears before the quote in the read-only **Page preview**. Choose **Narrow preview** or **Wide preview** to reflow the copy at 280 or 520 pixels. Use **Undo edit** and **Redo edit** to change the authored document and refresh the preview.
+
+Choose **Save snapshot**, make another edit, then choose **Reopen snapshot** to load the saved text in a fresh editor and rebuild the preview. The snapshot stays in memory, and reopening starts a new local Undo history. The preview does not accept edits. Run `pnpm test:word-processing e2e/word-processing-authored-preview.test.ts` to verify the snapshot and history checks in Chromium and WebKit. See the [design and limits](../../../docs/persistence/authored-content.md#authored-editor-and-paginated-preview).
+
 ## Choose a scenario
 
 Without a `case` query, [`main.ts`](main.ts) mounts [`WordProcessingFixture.svelte`](WordProcessingFixture.svelte). Its initial scenario uses a small schema with `paragraph` nodes and `strong` marks. It provides two independent editor views, history, public API controls, and worker examples. Views are not synchronized copies of one document.

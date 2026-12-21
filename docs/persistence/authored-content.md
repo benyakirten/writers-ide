@@ -61,13 +61,25 @@ The marked candidate applies the parsed slice to the paginated view. The authore
 
 The sample supplies explicit paragraph alignment. In an exploratory run, an unstyled HTML paragraph parsed with an empty alignment value, which the paragraph schema does not accept as valid. The fixture did not change that parser. The comparison covers these two styled paragraphs, not arbitrary clipboard HTML, paste across more blocks, composition, or paste from a native application.
 
+### Authored editor and paginated preview
+
+The [incremental desktop trial](project-session-design.md#incremental-desktop-mode) already accepts ordinary edits in an unpaginated ProseMirror view and commits them to SQLite. The [Close observation trial](project-session-design.md#input-settlement-evidence) also shows that a real input method can put provisional text into ProseMirror before the writer confirms it. These outcomes leave two separate questions. What model should saving read? When is input ready to save? A choice about the model does not resolve input settlement.
+
+**Implemented in the [word-processing browser fixture](../../e2e/fixtures/word-processing/README.md#authored-editor-and-paginated-preview).** One unpaginated ProseMirror editor owns the authored document and its local Undo history. The fixture uses selected node and mark definitions from the [app schema](../../src/lib/editor/prosemirror/view/schema.ts). Its authored schema has no page wrapper or paragraph continuation attribute. The read-only preview converts the authored blocks to a separate paginated document and runs the existing paginator on that copy. It refreshes after every document change, including Undo and Redo. It does not write back to the editor or its history.
+
+The browser test presses Enter at the end of a heading, before a blockquote. It compares the entire authored snapshot against the sample with the expected new blank paragraph. The sample also contains a deliberate blank, bold and italic text, an inline image with attributes, and an explicit page break. At 280 CSS pixels, the preview produces more pages than at 520. The authored snapshot is byte-for-byte identical at the same edit state. Undo restores the original snapshot, and Redo restores the edited one. The preview reflects both changes.
+
+**Save snapshot** captures the authored JSON in memory. **Reopen snapshot** opens it in a fresh editor and regenerates the preview. The test reopens after undoing the live edit and verifies that the saved structure, image attributes, and explicit break return. The fresh editor starts with empty local history. This does not save to disk or test durable history.
+
+The fixture does not test editing directly on displayed pages, page headers, unfamiliar plugin content, asset storage, or pending input. Direct editing on pages would need a separate decision about selection mapping and input. The current app paginator, storage format, Undo grouping policy, input settlement and native Close behavior are unchanged.
+
 ## Run the evidence
 
 From the repository root:
 
 ```sh
 pnpm exec vitest run src/lib/testing/authored-content-probe.test.ts
-pnpm test:word-processing e2e/word-processing-authored-content.test.ts e2e/word-processing-authored-save-source.test.ts
+pnpm test:word-processing e2e/word-processing-authored-content.test.ts e2e/word-processing-authored-save-source.test.ts e2e/word-processing-authored-preview.test.ts
 ```
 
 The browser command builds the standalone word-processing fixture and runs both Chromium and WebKit. On that fixture server, open `/?case=authored-content` and select **Compare layouts** or **Check split heading** to see the pages. For the two-paragraph comparison, see the [fixture controls](../../e2e/fixtures/word-processing/README.md#authored-save-source-comparison). The [change log](change-log.md) records verified results.

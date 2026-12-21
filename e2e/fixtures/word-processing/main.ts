@@ -5,6 +5,7 @@ import AuthoredContentFixture from './AuthoredContentFixture.svelte';
 import LayoutMarkersFixture from './LayoutMarkersFixture.svelte';
 import AuthoredProjectHistoryFixture from './AuthoredProjectHistoryFixture.svelte';
 import AuthoredSaveSourceFixture from './AuthoredSaveSourceFixture.svelte';
+import AuthoredPreviewFixture from './AuthoredPreviewFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
@@ -20,6 +21,9 @@ switch (fixtureCase) {
 		break;
 	case 'layout-markers':
 		mount(LayoutMarkersFixture, { target });
+		break;
+	case 'authored-preview':
+		mount(AuthoredPreviewFixture, { target });
 		break;
 	case 'authored-save-source':
 		mount(AuthoredSaveSourceFixture, { target });
