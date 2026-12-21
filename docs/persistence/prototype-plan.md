@@ -91,11 +91,19 @@ pnpm exec tauri build --debug --no-bundle --ci --config src-tauri/tauri.project-
 python3 tooling/project-save-trial/verify.py --binary src-tauri/target/debug/writers-ide
 ```
 
-The build command assumes Cargo dependencies are already cached. Omit `--offline` if Cargo needs to fetch them. The command shown uses the macOS executable path. On Windows, use `writers-ide.exe`. The harness drives the workspace automatically; there is no folder to choose or button to press.
+The build command assumes Cargo dependencies are already cached. Omit `--offline` if Cargo needs to fetch them. The command shown uses the macOS executable path. On Windows, use `writers-ide.exe`. The harness drives the workspace automatically. It runs a save, a read-only reopen, and two refusal cases. There is no folder to choose or button to press.
 
-The workspace pastes a controlled edit, captures revision A, and serializes the captured document in the WebView for the bridge. Rust validates and stages it in SQLite, then pauses before commit. The workspace switches to the original editor and back, pastes a second edit, and confirms that the working chapter and preview show B. The harness opens a fresh read-only SQLite connection at each checkpoint. It verifies that there is no saved chapter during the first pause, A is committed while B is pending, A remains committed during the second pause, and B is committed after release. Both saved documents include the authored break and no calculated page wrappers. The harness stops the child and removes the temporary folder.
+The workspace pastes a controlled edit, captures revision A, and serializes the captured document in the WebView for the bridge. Rust validates and stages it in SQLite, then pauses before commit. The workspace switches to the original editor and back, pastes a second edit, and confirms that the working chapter and preview show B. The harness opens a fresh read-only SQLite connection at each checkpoint. It verifies that there is no saved chapter during the first pause, A is committed while B is pending, A remains committed during the second pause, and B is committed after release. Both saved documents include the authored break and no calculated page wrappers.
 
-The one-row test database is not a project format. Only the dedicated local trial window has the three test commands. The regular desktop build does not expose them. This trial does not load a saved chapter back into the workspace, choose a folder, add autosave or project Undo, or change native Close. It verifies a small save through the real bridge, not manuscript-scale responsiveness, crash recovery, or other desktop platforms. Reopening through the workspace and access to real project folders need separate review.
+After B commits, the workspace makes a third edit, C, and leaves it pending. The harness checks that only B is on disk. It stops the writer process and waits for it to exit before launching a second process against the same temporary folder.
+
+### Reopen the saved chapter
+
+The second process does not create a writer. Rust opens the existing database read-only, checks the expected chapter row and revision, and validates the authored payload. The WebView checks the document against the sample editor's schema. It then mounts a read-only chapter and builds a separate page preview. Both show B, not the unsaved edit C. The explicit break still starts the next page.
+
+The harness checks the database again after the workspace acknowledges reopening. It compares the project folder entries and file bytes before and after the launch. Two isolated refusal cases cover a missing chapter row and an invalid payload. The workspace displays an error without loading the generated chapter or a preview. The harness confirms that neither refusal changes the project folder. It removes the temporary folders when the run ends.
+
+The one-row test database is not a project format. Only the dedicated local trial window has the test commands, and Rust refuses writes in the reopen phase. The regular desktop build does not expose the commands. This trial does not choose a folder, add autosave or project Undo, or change native Close. Stopping the first process after a confirmed commit is not a crash-recovery test. The trial verifies the save and load bridge for a small chapter, not manuscript-scale responsiveness or other desktop platforms. Opening user projects needs separate review.
 
 ## Acceptance evidence
 

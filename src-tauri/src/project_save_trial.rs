@@ -1,7 +1,8 @@
 use std::{
     error::Error,
-    fs::{self, OpenOptions},
-    io::ErrorKind,
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering},
@@ -11,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use serde::Deserialize;
+use rusqlite::{limits::Limit, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::{
     utils::config::{AppConfig, FrontendDist},
@@ -23,7 +24,18 @@ use tokio::sync::Mutex;
 
 const LABEL: &str = "project-save-trial";
 const DIRECTORY_ENV: &str = "WIDE_PROJECT_SAVE_TRIAL_DIR";
+const PHASE_ENV: &str = "WIDE_PROJECT_SAVE_TRIAL_PHASE";
 const DATABASE: &str = "trial.sqlite3";
+const SIDECARS: [&str; 3] = [
+    "trial.sqlite3-journal",
+    "trial.sqlite3-wal",
+    "trial.sqlite3-shm",
+];
+const SAVED_REVISION: u32 = 2;
+const SAVE_TRIAL_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeProjectSaveTrial', { value: true });";
+const REOPEN_TRIAL_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeProjectReopenTrial', { value: true });";
 const WAIT_LIMIT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const DOCUMENT_LIMIT: usize = 1024 * 1024;
@@ -31,28 +43,79 @@ const OPT_IN: &str = include_str!("../tauri.project-save-trial.conf.json");
 
 type TrialResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Save,
+    Reopen,
+}
+
+impl Phase {
+    fn parse(value: Option<&OsStr>) -> TrialResult<Self> {
+        match value {
+            None => Ok(Self::Save),
+            Some(value) if value == "save" => Ok(Self::Save),
+            Some(value) if value == "reopen" => Ok(Self::Reopen),
+            _ => Err(format!("{PHASE_ENV} must be 'save' or 'reopen'").into()),
+        }
+    }
+}
+
+enum TrialMode {
+    Save(Arc<Trial>),
+    Reopen(PathBuf),
+}
+
+impl TrialMode {
+    fn start(phase: Phase, directory: PathBuf) -> TrialResult<Self> {
+        match phase {
+            Phase::Save => Ok(Self::Save(Arc::new(Trial::initialize(&directory)?))),
+            Phase::Reopen => Ok(Self::Reopen(directory)),
+        }
+    }
+
+    fn save(&self) -> Result<&Arc<Trial>, String> {
+        match self {
+            Self::Save(trial) => Ok(trial),
+            Self::Reopen(_) => Err("project save trial is read-only in the reopen phase".into()),
+        }
+    }
+
+    fn reopen(&self) -> Result<&Path, String> {
+        match self {
+            Self::Reopen(directory) => Ok(directory),
+            Self::Save(_) => {
+                Err("this project save trial command requires the reopen phase".into())
+            }
+        }
+    }
+}
+
 pub(super) fn run(context: Context<Wry>) {
     check_config(&context).expect("invalid project save trial mode");
-    let directory = std::env::var_os(DIRECTORY_ENV).expect(
-        "project save trial needs an absolute, empty folder in WIDE_PROJECT_SAVE_TRIAL_DIR",
-    );
-    let trial = Trial::initialize(Path::new(&directory)).expect("initialize project save trial");
+    let phase_env = std::env::var_os(PHASE_ENV);
+    let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
+    let directory = std::env::var_os(DIRECTORY_ENV)
+        .expect("project save trial requires a folder in WIDE_PROJECT_SAVE_TRIAL_DIR");
+    let mode = TrialMode::start(phase, directory.into()).expect("initialize project save trial");
+    let script = match phase {
+        Phase::Save => SAVE_TRIAL_FLAG.to_owned(),
+        Phase::Reopen => format!("{SAVE_TRIAL_FLAG}\n{REOPEN_TRIAL_FLAG}"),
+    };
 
     tauri::Builder::default()
-        .manage(Arc::new(trial))
+        .manage(mode)
         .invoke_handler(tauri::generate_handler![
             project_save_trial_write,
             project_save_trial_paused,
+            project_save_trial_load,
             project_save_trial_checkpoint
         ])
-        .setup(|app| {
+        .setup(move |app| {
             WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
                 .title("Writer's IDE — Project Save Trial")
                 .inner_size(1200.0, 800.0)
                 .devtools(false)
-                .initialization_script(
-                    "Object.defineProperty(window, '__writersIdeProjectSaveTrial', { value: true });",
-                )
+                .initialization_script(script)
                 .on_navigation(|url| {
                     matches!(
                         url.as_str(),
@@ -100,20 +163,7 @@ struct Trial {
 
 impl Trial {
     fn initialize(directory: &Path) -> TrialResult<Self> {
-        if !directory.is_absolute()
-            || directory
-                .components()
-                .any(|part| part == Component::ParentDir)
-        {
-            return Err("project save trial folder must be an absolute path without '..'".into());
-        }
-        // Strip trailing separators and '.' before checking the folder itself for links.
-        let directory: PathBuf = directory.components().collect();
-        let metadata = fs::symlink_metadata(&directory)?;
-        if !metadata.is_dir() || is_link(&metadata) {
-            return Err("project save trial path must be a directory, not a link".into());
-        }
-        let directory = directory.canonicalize()?;
+        let directory = checked_directory(directory)?;
         if let Some(entry) = directory.read_dir()?.next() {
             entry?;
             return Err("project save trial folder must be empty".into());
@@ -159,7 +209,7 @@ impl Trial {
             .optional()?;
         let (paused, release) = match (previous, revision) {
             (None, 1) => ("paused-1", "release-1"),
-            (Some(1), 2) => ("paused-2", "release-2"),
+            (Some(1), SAVED_REVISION) => ("paused-2", "release-2"),
             _ => {
                 return Err(
                     "project save trial accepts only revision 1 followed by revision 2".into(),
@@ -189,7 +239,9 @@ impl Trial {
             Stage::ObservedFirstCommit if self.committed.load(Ordering::Acquire) == 1 => {
                 "observed-first-commit"
             }
-            Stage::Finished if self.committed.load(Ordering::Acquire) == 2 => "finished",
+            Stage::Finished if self.committed.load(Ordering::Acquire) == SAVED_REVISION => {
+                "finished"
+            }
             _ => {
                 return Err(
                     "project save trial checkpoint does not match the current save state".into(),
@@ -218,15 +270,27 @@ enum Stage {
     EditedWhilePaused,
     ObservedFirstCommit,
     Finished,
+    Reopened,
+    ReopenRefused,
+}
+
+impl Stage {
+    fn reopen_line(&self) -> Option<&'static str> {
+        match self {
+            Self::Reopened => Some("project-save-trial:reopened"),
+            Self::ReopenRefused => Some("project-save-trial:reopen-refused"),
+            _ => None,
+        }
+    }
 }
 
 #[tauri::command]
 async fn project_save_trial_write(
-    state: State<'_, Arc<Trial>>,
+    state: State<'_, TrialMode>,
     revision: u32,
     document: String,
 ) -> Result<u32, String> {
-    let trial = Arc::clone(state.inner());
+    let trial = Arc::clone(state.save()?);
     let mut writer = Arc::clone(&trial.writer)
         .try_lock_owned()
         .map_err(|_| "project save trial already has a write in progress".to_string())?;
@@ -239,23 +303,132 @@ async fn project_save_trial_write(
 }
 
 #[tauri::command]
-fn project_save_trial_paused(state: State<'_, Arc<Trial>>) -> Option<u32> {
-    match state.paused.load(Ordering::Acquire) {
-        0 => None,
-        revision => Some(revision),
-    }
+fn project_save_trial_paused(state: State<'_, TrialMode>) -> Result<Option<u32>, String> {
+    let trial = state.save()?;
+    let revision = trial.paused.load(Ordering::Acquire);
+    Ok((revision != 0).then_some(revision))
+}
+
+#[tauri::command]
+async fn project_save_trial_load(state: State<'_, TrialMode>) -> Result<SavedChapter, String> {
+    let directory = state.reopen()?.to_owned();
+    tauri::async_runtime::spawn_blocking(move || load_saved_chapter(&directory))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("project save trial reopen refused: {error}"))
 }
 
 #[tauri::command]
 async fn project_save_trial_checkpoint(
-    state: State<'_, Arc<Trial>>,
+    state: State<'_, TrialMode>,
     stage: Stage,
 ) -> Result<(), String> {
-    let trial = Arc::clone(state.inner());
+    if let Some(line) = stage.reopen_line() {
+        state.reopen()?;
+        println!("{line}");
+        return Ok(());
+    }
+    let trial = Arc::clone(state.save()?);
     tauri::async_runtime::spawn_blocking(move || trial.checkpoint(stage))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Serialize)]
+struct SavedChapter {
+    revision: u32,
+    document: String,
+}
+
+fn load_saved_chapter(directory: &Path) -> TrialResult<SavedChapter> {
+    let path = checked_reopen_database(directory)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let reader = Connection::open_with_flags(&path, flags)?;
+    // Allow room for the row header, id and revision in addition to the document limit.
+    reader.set_limit(Limit::SQLITE_LIMIT_LENGTH, DOCUMENT_LIMIT as i32 + 64)?;
+    let chapter_is_table: bool = reader.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+                        WHERE name = 'chapter' AND type = 'table' AND rootpage > 0)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !chapter_is_table {
+        return Err("trial.sqlite3 is missing the saved chapter table".into());
+    }
+
+    let mut statement =
+        reader.prepare("SELECT id, revision, document FROM main.chapter LIMIT 2")?;
+    let mut rows = statement.query([])?;
+    let row = rows.next()?.ok_or("trial.sqlite3 has no saved chapter")?;
+    if row.get::<_, i64>(0)? != 1 {
+        return Err("trial.sqlite3 must contain saved chapter id 1".into());
+    }
+    let revision = row.get::<_, u32>(1)?;
+    if revision != SAVED_REVISION {
+        return Err(format!(
+            "trial.sqlite3 must contain saved revision {SAVED_REVISION}, found {revision}"
+        )
+        .into());
+    }
+    let document = row.get_ref(2)?.as_str()?;
+    validate_document(document)?;
+    let document = document.to_owned();
+    if rows.next()?.is_some() {
+        return Err("trial.sqlite3 must contain exactly one saved chapter".into());
+    }
+    Ok(SavedChapter { revision, document })
+}
+
+fn checked_directory(directory: &Path) -> TrialResult<PathBuf> {
+    if !directory.is_absolute()
+        || directory
+            .components()
+            .any(|part| part == Component::ParentDir)
+    {
+        return Err("project save trial folder must be an absolute path without '..'".into());
+    }
+    // Strip trailing separators and '.' before checking the folder itself for links.
+    let directory: PathBuf = directory.components().collect();
+    let metadata = fs::symlink_metadata(&directory)
+        .map_err(|error| format!("cannot inspect project save trial folder: {error}"))?;
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Err("project save trial path must be a directory, not a link".into());
+    }
+    Ok(directory.canonicalize()?)
+}
+
+fn checked_reopen_database(directory: &Path) -> TrialResult<PathBuf> {
+    let directory = checked_directory(directory)?;
+    let path = directory.join(DATABASE);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| format!("cannot inspect existing {DATABASE}: {error}"))?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(format!("{DATABASE} must be a regular file, not a link").into());
+    }
+    for sidecar in SIDECARS {
+        match fs::symlink_metadata(directory.join(sidecar)) {
+            Ok(_) => return Err(format!("refusing SQLite sidecar {sidecar}").into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("cannot inspect SQLite sidecar {sidecar}: {error}").into())
+            }
+        }
+    }
+
+    // The harness hands off a stopped writer's database. Reject WAL mode even if
+    // its sidecars are absent: SQLite can create them on a read-only WAL open.
+    let mut header = [0; 20];
+    File::open(&path)?
+        .read_exact(&mut header)
+        .map_err(|error| format!("cannot read the {DATABASE} SQLite header: {error}"))?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return Err(format!("{DATABASE} is not a SQLite database").into());
+    }
+    if header[18..20] != [1, 1] {
+        return Err(format!("{DATABASE} must use rollback journal format, not WAL").into());
+    }
+    Ok(path)
 }
 
 fn create_marker(directory: &Path, marker: &str) -> TrialResult<()> {
@@ -392,6 +565,25 @@ mod tests {
             .unwrap()
     }
 
+    fn folder_snapshot(path: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+        let mut entries: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        entries.sort_unstable();
+        entries
+    }
+
+    fn expect_reopen_refusal(directory: &Path, message: &str) {
+        let before = folder_snapshot(directory);
+        let error = load_saved_chapter(directory).unwrap_err().to_string();
+        assert!(error.contains(message), "unexpected error: {error}");
+        assert_eq!(folder_snapshot(directory), before);
+    }
+
     #[test]
     fn requires_the_opt_in_packaged_config() {
         let mut context = crate::startup_context();
@@ -448,6 +640,188 @@ mod tests {
         let mut writer = trial.writer.try_lock().unwrap();
         assert!(trial.write(&mut writer, 1, FIRST, Duration::ZERO).is_err());
         assert_eq!(read_from_disk(&database), Some((2, SECOND.into())));
+        drop(writer);
+        drop(trial);
+
+        let before = folder_snapshot(directory.path());
+        let mode = TrialMode::start(Phase::Reopen, directory.path().to_owned()).unwrap();
+        let chapter = load_saved_chapter(mode.reopen().unwrap()).unwrap();
+        assert_eq!(chapter.revision, 2);
+        assert_eq!(chapter.document, SECOND);
+        assert_eq!(folder_snapshot(directory.path()), before);
+    }
+
+    #[test]
+    fn phase_defaults_to_save_and_only_accepts_exact_values() {
+        assert_eq!(Phase::parse(None).unwrap(), Phase::Save);
+        assert_eq!(Phase::parse(Some(OsStr::new("save"))).unwrap(), Phase::Save);
+        assert_eq!(
+            Phase::parse(Some(OsStr::new("reopen"))).unwrap(),
+            Phase::Reopen
+        );
+        for invalid in ["", "Save", "reopen ", "load"] {
+            assert!(Phase::parse(Some(OsStr::new(invalid))).is_err());
+        }
+    }
+
+    #[test]
+    fn reopen_starts_without_storage_and_refuses_save_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("missing");
+        let mode = TrialMode::start(Phase::Reopen, folder.clone()).unwrap();
+        assert!(mode.save().is_err());
+        let error = load_saved_chapter(mode.reopen().unwrap()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("cannot inspect project save trial folder"));
+        assert!(!folder.exists());
+        expect_reopen_refusal(directory.path(), "cannot inspect existing trial.sqlite3");
+
+        let save = TrialMode::start(Phase::Save, directory.path().to_owned()).unwrap();
+        assert!(save.reopen().is_err());
+        let trial = save.save().unwrap();
+        assert!(trial.checkpoint(Stage::Reopened).is_err());
+        assert!(trial.checkpoint(Stage::ReopenRefused).is_err());
+        assert_eq!(
+            Stage::Reopened.reopen_line(),
+            Some("project-save-trial:reopened")
+        );
+        assert_eq!(
+            Stage::ReopenRefused.reopen_line(),
+            Some("project-save-trial:reopen-refused")
+        );
+        assert_eq!(Stage::Finished.reopen_line(), None);
+    }
+
+    #[test]
+    fn reopen_refuses_corrupt_and_non_file_databases_without_replacing_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join(DATABASE);
+        fs::write(&database, b"not a SQLite database at all").unwrap();
+        expect_reopen_refusal(directory.path(), "is not a SQLite database");
+
+        fs::remove_file(&database).unwrap();
+        fs::create_dir(&database).unwrap();
+        let error = load_saved_chapter(directory.path()).unwrap_err();
+        assert!(error.to_string().contains("must be a regular file"));
+        assert!(database.is_dir());
+        assert_eq!(fs::read_dir(&database).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn reopen_requires_the_expected_table_row_revision_and_authored_payload() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join(DATABASE);
+        let fixtures = [
+            (
+                "CREATE TABLE other (id)",
+                vec![],
+                "missing the saved chapter table",
+            ),
+            (
+                "CREATE TABLE chapter (id, revision, document)",
+                vec![],
+                "has no saved chapter",
+            ),
+            (
+                "CREATE TABLE chapter (id, revision, document)",
+                vec![(9, 2, SECOND)],
+                "must contain saved chapter id 1",
+            ),
+            (
+                "CREATE TABLE chapter (id, revision, document)",
+                vec![(1, 1, FIRST)],
+                "must contain saved revision 2",
+            ),
+            (
+                "CREATE TABLE chapter (id, revision, document)",
+                vec![(1, 2, SECOND), (1, 2, SECOND)],
+                "exactly one saved chapter",
+            ),
+            (
+                "CREATE TABLE chapter (id, revision, document)",
+                vec![(1, 2, r#"{"type":"doc","content":[{"type":"page"}]}"#)],
+                "needs authored chapter JSON",
+            ),
+        ];
+        for (schema, chapters, message) in fixtures {
+            let writer = Connection::open(&database).unwrap();
+            writer.execute_batch(schema).unwrap();
+            for (id, revision, document) in chapters {
+                writer
+                    .execute(
+                        "INSERT INTO chapter VALUES (?1, ?2, ?3)",
+                        rusqlite::params![id, revision, document],
+                    )
+                    .unwrap();
+            }
+            drop(writer);
+            expect_reopen_refusal(directory.path(), message);
+            fs::remove_file(&database).unwrap();
+        }
+    }
+
+    #[test]
+    fn reopen_refuses_oversized_text_in_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let trial = Trial::initialize(directory.path()).unwrap();
+        let document = "é".repeat(DOCUMENT_LIMIT / 2) + "X";
+        let writer = trial.writer.try_lock().unwrap();
+        writer
+            .execute("INSERT INTO chapter VALUES (1, 2, ?1)", [&document])
+            .unwrap();
+        drop(writer);
+        drop(trial);
+        expect_reopen_refusal(directory.path(), "document exceeds 1 MiB");
+    }
+
+    #[test]
+    fn reopen_refuses_sqlite_sidecars_and_wal_mode_without_mutating_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let trial = Trial::initialize(directory.path()).unwrap();
+        drop(trial);
+        for sidecar in SIDECARS {
+            let path = directory.path().join(sidecar);
+            fs::write(&path, b"existing sidecar").unwrap();
+            expect_reopen_refusal(directory.path(), sidecar);
+            fs::remove_file(path).unwrap();
+        }
+        let database = directory.path().join(DATABASE);
+        let writer = Connection::open(&database).unwrap();
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(writer);
+        for sidecar in SIDECARS {
+            assert!(!directory.path().join(sidecar).exists());
+        }
+        expect_reopen_refusal(directory.path(), "must use rollback journal format");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reopen_refuses_a_database_symlink_and_a_dangling_sidecar_symlink() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let trial = Trial::initialize(target.path()).unwrap();
+        drop(trial);
+        let database = directory.path().join(DATABASE);
+        std::os::unix::fs::symlink(target.path().join(DATABASE), &database).unwrap();
+        let error = load_saved_chapter(directory.path()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("must be a regular file, not a link"));
+        assert!(fs::symlink_metadata(&database).unwrap().is_symlink());
+
+        fs::remove_file(&database).unwrap();
+        fs::copy(target.path().join(DATABASE), &database).unwrap();
+        let sidecar = directory.path().join("trial.sqlite3-wal");
+        std::os::unix::fs::symlink(directory.path().join("absent"), &sidecar).unwrap();
+        let error = load_saved_chapter(directory.path()).unwrap_err();
+        assert!(error.to_string().contains("refusing SQLite sidecar"));
+        assert!(fs::symlink_metadata(&sidecar).unwrap().is_symlink());
+        assert!(!directory.path().join("absent").exists());
     }
 
     #[test]

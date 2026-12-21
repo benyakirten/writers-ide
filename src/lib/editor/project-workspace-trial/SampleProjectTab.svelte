@@ -4,17 +4,18 @@
 	import { EditorView } from 'prosemirror-view';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
 	import { createSampleDraft } from './draft';
-	import { isDesktopSaveTrial } from './desktop-mode';
+	import { isDesktopReopenTrial, isDesktopSaveTrial } from './desktop-mode';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SampleSaveTrial from './SampleSaveTrial.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
 	import { sampleProject } from './sample';
 
 	const { id, tabs }: TabComponentProps = $props();
-	let draft = $state.raw(createSampleDraft());
-	let revision = $state(0);
-	let editorHost: HTMLDivElement;
 	const desktop = isDesktopSaveTrial();
+	const reopen = isDesktopReopenTrial();
+	let draft = $state.raw(reopen ? null : createSampleDraft());
+	let revision = $state(0);
+	let editorHost = $state<HTMLDivElement>();
 	let desktopEditor: EditorView | undefined;
 
 	function prepend(text: string): void {
@@ -29,10 +30,20 @@
 	}
 
 	function capture(): DraftSnapshot {
+		if (!draft) {
+			throw new Error('No editable sample draft is open.');
+		}
 		return { revision, doc: draft.doc };
 	}
 
+	function activate(): void {
+		tabs.activate(id);
+	}
+
 	onMount(() => {
+		if (!draft || !editorHost) {
+			return;
+		}
 		const view = new EditorView(editorHost, {
 			state: draft,
 			attributes: {
@@ -42,13 +53,13 @@
 			},
 			handleDOMEvents: {
 				focus() {
-					tabs.activate(id);
+					activate();
 					return false;
 				},
 			},
 			dispatchTransaction(this: EditorView, transaction) {
-				const next = draft.apply(transaction);
-				if (next.doc !== draft.doc) {
+				const next = this.state.apply(transaction);
+				if (next.doc !== this.state.doc) {
 					revision++;
 				}
 				draft = next;
@@ -82,21 +93,27 @@
 			</li>
 		</ul>
 	</nav>
-	<section aria-label="Authored chapter">
-		<h3>Authored chapter</h3>
-		<div class="draft" bind:this={editorHost}></div>
-	</section>
-	{#if desktop}
-		{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
-			<DesktopSaveTrial {revision} {capture} {prepend} />
+	{#if reopen}
+		{#await import('./DesktopReopenTrial.svelte') then { default: DesktopReopenTrial }}
+			<DesktopReopenTrial {id} active={tabs.active === id} {activate} />
 		{/await}
-	{:else}
-		<SampleSaveTrial {revision} {capture} />
-	{/if}
-	{#if tabs.active === id}
-		{#key draft.doc}
-			<SamplePagePreview {id} doc={draft.doc} />
-		{/key}
+	{:else if draft}
+		<section aria-label="Authored chapter">
+			<h3>Authored chapter</h3>
+			<div class="draft" bind:this={editorHost}></div>
+		</section>
+		{#if desktop}
+			{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
+				<DesktopSaveTrial {revision} {capture} {prepend} />
+			{/await}
+		{:else}
+			<SampleSaveTrial {revision} {capture} />
+		{/if}
+		{#if tabs.active === id}
+			{#key draft.doc}
+				<SamplePagePreview {id} doc={draft.doc} />
+			{/key}
+		{/if}
 	{/if}
 </section>
 

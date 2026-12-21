@@ -42,6 +42,16 @@ export function createSampleDraft(): EditorState {
 	return EditorState.create({ doc, plugins: [keymap(baseKeymap)] });
 }
 
+export function decodeAuthoredChapter(document: string): Node {
+	const json: unknown = JSON.parse(document);
+	const doc = authoredSchema.nodeFromJSON(json);
+	if (doc.type !== authoredSchema.topNodeType) {
+		throw new Error('The saved chapter must have a document root.');
+	}
+	doc.check();
+	return doc;
+}
+
 export function createPreviewState(draft: Node): EditorState {
 	const blocks: Node[] = [];
 	draft.forEach((block) => blocks.push(pageSchema.nodeFromJSON(block.toJSON())));

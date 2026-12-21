@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Verify the opt-in desktop save trial against its committed SQLite state."""
+"""Verify the opt-in desktop save and read-only reopen trial."""
 
 import argparse
+import hashlib
 import json
 import os
+import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -17,6 +20,9 @@ POLL_INTERVAL = 0.05
 SQLITE_TIMEOUT = 1
 STOP_TIMEOUT = 3
 LOG_TAIL_BYTES = 32 * 1024
+DATABASE = "trial.sqlite3"
+REOPENED = b"project-save-trial:reopened"
+REOPEN_REFUSED = b"project-save-trial:reopen-refused"
 
 
 class TrialError(Exception):
@@ -64,6 +70,38 @@ def send_marker(child, directory, name):
     with stage(f"send {name}"):
         require_running(child)
         (directory / name).touch(exist_ok=False)
+
+
+def wait_for_log_checkpoint(child, log_path, expected):
+    with stage(f"wait for {expected.decode('ascii')}"):
+        deadline = time.monotonic() + MARKER_TIMEOUT
+        at_line_start = True
+        with log_path.open("rb") as log:
+            while True:
+                require_running(child)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TrialError(
+                        f"checkpoint did not appear within {MARKER_TIMEOUT}s"
+                    )
+
+                line = log.readline(LOG_TAIL_BYTES)
+                if line.endswith(b"\n"):
+                    checkpoint = line[:-2] if line.endswith(b"\r\n") else line[:-1]
+                    if at_line_start and checkpoint == expected:
+                        require_running(child)
+                        return
+                    if at_line_start and checkpoint in (REOPENED, REOPEN_REFUSED):
+                        raise TrialError(
+                            f"unexpected checkpoint: {checkpoint.decode('ascii')}"
+                        )
+                    at_line_start = True
+                elif len(line) == LOG_TAIL_BYTES:
+                    at_line_start = False
+                else:
+                    # Retry an incomplete line when more bytes have arrived.
+                    log.seek(-len(line), os.SEEK_CUR)
+                    time.sleep(min(POLL_INTERVAL, remaining))
 
 
 def text_block(kind, text, **fields):
@@ -115,8 +153,8 @@ def check_chapter(child, database, label, revision=None, prefix=None):
         require_running(child)
 
 
-def exercise_trial(child, directory):
-    database = directory / "trial.sqlite3"
+def exercise_save(child, directory):
+    database = directory / DATABASE
     wait_for_marker(child, directory, "paused-1")
     wait_for_marker(child, directory, "edited-while-paused")
     check_chapter(child, database, "read before first commit")
@@ -131,7 +169,9 @@ def exercise_trial(child, directory):
     send_marker(child, directory, "release-2")
 
     wait_for_marker(child, directory, "finished")
-    check_chapter(child, database, "read after second commit", 2, "B: A: ")
+    check_chapter(
+        child, database, "read committed B after the pending edit C", 2, "B: A: "
+    )
 
 
 def stop_child(child):
@@ -144,6 +184,88 @@ def stop_child(child):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=STOP_TIMEOUT)
+
+
+@contextmanager
+def application(binary, directory, phase, log_path):
+    with stage(f"launch application in {phase} phase"):
+        env = os.environ.copy()
+        env["WIDE_PROJECT_SAVE_TRIAL_DIR"] = str(directory)
+        env["WIDE_PROJECT_SAVE_TRIAL_PHASE"] = phase
+        with log_path.open("wb") as log:
+            child = subprocess.Popen(
+                [str(binary)],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+    try:
+        yield child
+    finally:
+        stop_child(child)
+
+
+def snapshot_directory(directory):
+    entries = {}
+
+    def visit(folder):
+        for entry in folder.iterdir():
+            relative = entry.relative_to(directory)
+            mode = entry.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                entries[relative] = None
+                visit(entry)
+            elif stat.S_ISREG(mode):
+                digest = hashlib.sha256()
+                with entry.open("rb") as file:
+                    for chunk in iter(lambda: file.read(64 * 1024), b""):
+                        digest.update(chunk)
+                entries[relative] = digest.digest()
+            else:
+                raise TrialError(f"unexpected non-regular project entry: {relative}")
+
+    visit(directory)
+    return entries
+
+
+def require_unchanged(directory, before, label):
+    with stage(label):
+        after = snapshot_directory(directory)
+        added = sorted(after.keys() - before.keys())
+        removed = sorted(before.keys() - after.keys())
+        common = before.keys() & after.keys()
+        changed = sorted(path for path in common if before[path] != after[path])
+        if added or removed or changed:
+            raise TrialError(
+                f"project changed: added={added}, removed={removed}, changed={changed}"
+            )
+
+
+def exercise_reopen(binary, directory, log_path, expected):
+    with stage("snapshot project before read-only launch"):
+        before = snapshot_directory(directory)
+    with application(binary, directory, "reopen", log_path) as child:
+        wait_for_log_checkpoint(child, log_path, expected)
+        require_unchanged(directory, before, "check project at reopen checkpoint")
+        if expected == REOPENED:
+            database = directory / DATABASE
+            check_chapter(child, database, "read committed B after reopen", 2, "B: A: ")
+    require_unchanged(
+        directory, before, "check project after read-only application stops"
+    )
+
+
+def prepare_refusal(source, directory, statement, parameters=()):
+    with stage("prepare isolated refusal database"):
+        directory.mkdir()
+        database = directory / DATABASE
+        shutil.copyfile(source, database)
+        with closing(sqlite3.connect(database, timeout=SQLITE_TIMEOUT)) as connection:
+            with connection:
+                cursor = connection.execute(statement, parameters)
+                if cursor.rowcount != 1:
+                    raise TrialError("expected to change exactly one saved row")
 
 
 def print_log(log_path):
@@ -159,33 +281,54 @@ def print_log(log_path):
     print(f"{label}:\n{output.rstrip() or '(empty)'}", file=sys.stderr)
 
 
+@contextmanager
+def scenario(name, log_path):
+    print(f"Project save trial: {name}", flush=True)
+    try:
+        with stage(name):
+            yield
+    except TrialError as error:
+        print(f"Project save trial failed: {error}", file=sys.stderr)
+        print_log(log_path)
+        raise
+
+
 def run(binary):
+    binary = binary.resolve()
     with TemporaryDirectory(prefix="wide-project-save-trial-") as temporary:
         root = Path(temporary).resolve()
         directory = root / "project"
-        log_path = root / "application.log"
+        save_log = root / "save.log"
+        reopen_log = root / "reopen.log"
         try:
-            with stage("launch application"):
+            with scenario("save revisions A and B", save_log):
                 directory.mkdir()
-                env = os.environ.copy()
-                env["WIDE_PROJECT_SAVE_TRIAL_DIR"] = str(directory)
-                with log_path.open("wb") as log:
-                    child = subprocess.Popen(
-                        [str(binary.resolve())],
-                        env=env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                    )
-            try:
-                exercise_trial(child, directory)
-            finally:
-                stop_child(child)
-        except TrialError as error:
-            print(f"Project save trial failed: {error}", file=sys.stderr)
-            print_log(log_path)
+                with application(binary, directory, "save", save_log) as child:
+                    exercise_save(child, directory)
+
+            with scenario("reopen committed B, not pending C", reopen_log):
+                exercise_reopen(binary, directory, reopen_log, REOPENED)
+
+            source = directory / DATABASE
+            refusals = (
+                ("missing-row", "DELETE FROM chapter WHERE id = 1", ()),
+                (
+                    "invalid-payload",
+                    "UPDATE chapter SET document = ? WHERE id = 1",
+                    ('{"type":"doc","content":[]}',),
+                ),
+            )
+            for name, statement, parameters in refusals:
+                refusal_dir = root / name
+                refusal_log = root / f"{name}.log"
+                with scenario(f"refuse reopen: {name}", refusal_log):
+                    prepare_refusal(source, refusal_dir, statement, parameters)
+                    exercise_reopen(binary, refusal_dir, refusal_log, REOPEN_REFUSED)
+        except TrialError:
             return 1
-    print("Project save trial passed: both commits and both paused states verified.")
+    print(
+        "Project save trial passed: commits, read-only reopen, and both refusals verified."
+    )
     return 0
 
 

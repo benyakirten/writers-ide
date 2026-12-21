@@ -112,7 +112,19 @@
 				panel.textContent?.includes('Draft revision 2 has no pending edits.'),
 			'The second commit did not acknowledge the current revision.',
 		);
-		message = 'Desktop save trial completed.';
+		prepend('C: ');
+		await tick();
+		signal.throwIfAborted();
+		const unsaved = capture();
+		const unsavedHeading = `C: ${laterHeading}`;
+		check(
+			unsaved.revision === 3 &&
+				unsaved.doc.firstChild?.textContent === unsavedHeading &&
+				previewHeading() === unsavedHeading &&
+				panel.textContent?.includes('Draft revision 3 is pending.'),
+			'The final edit was not left pending in the workspace.',
+		);
+		message = 'Desktop save trial completed. The final edit was not saved.';
 		await invoke('project_save_trial_checkpoint', { stage: 'finished' });
 	}
 
