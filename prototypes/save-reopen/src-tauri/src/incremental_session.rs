@@ -127,7 +127,7 @@ enum Seed {
     Small,
     Save(BenchmarkSize),
     Load(LoadBenchmarkProfile),
-    BulkUndo,
+    BulkUndo(LoadBenchmarkProfile),
 }
 
 pub struct IncrementalFixture {
@@ -152,8 +152,8 @@ impl IncrementalFixture {
         Self::start_seeded(Seed::Load(profile), PAUSE_TIMEOUT)
     }
 
-    pub fn start_bulk_undo() -> Result<Self, String> {
-        Self::start_seeded(Seed::BulkUndo, PAUSE_TIMEOUT)
+    pub fn start_bulk_undo(profile: LoadBenchmarkProfile) -> Result<Self, String> {
+        Self::start_seeded(Seed::BulkUndo(profile), PAUSE_TIMEOUT)
     }
 
     fn start_seeded(seed: Seed, timeout: Duration) -> Result<Self, String> {
@@ -170,7 +170,7 @@ impl IncrementalFixture {
         let worker = thread::Builder::new()
             .name("incremental-session-sqlite".into())
             .spawn(move || match Store::seed(worker_root.path(), seed) {
-                Ok(store) if matches!(seed, Seed::BulkUndo) => {
+                Ok(store) if matches!(seed, Seed::BulkUndo(_)) => {
                     drop(store);
                     let _ = ready.send(Ok(()));
                 }
@@ -215,7 +215,7 @@ impl IncrementalFixture {
     ) -> Result<oneshot::Receiver<Result<SaveReceipt, String>>, String> {
         match self.seed {
             Seed::Load(_) => return Err("incremental load benchmark is read-only".into()),
-            Seed::BulkUndo => return Err("incremental bulk undo fixture is read-only".into()),
+            Seed::BulkUndo(_) => return Err("incremental bulk undo fixture is read-only".into()),
             _ => {}
         }
         let submitted = Instant::now();
@@ -317,7 +317,7 @@ impl Reader {
             Seed::Small => 2,
             Seed::Save(size) => size.points(),
             Seed::Load(profile) => return self.verify_load_smoke(profile),
-            Seed::BulkUndo => return bulk_undo::verify(self.root.path()),
+            Seed::BulkUndo(profile) => return bulk_undo::verify(self.root.path(), profile),
         };
         let previous = self.catalog(Some(seeded_point))?;
         let committed = self.catalog(Some(seeded_point + 1))?;

@@ -93,6 +93,18 @@ Chapter Five opens at saved point 62 and shows the paragraph added by the bulk e
 
 Run `--incremental-bulk-undo-smoke` in place of the interactive flag to hold the Chapter Five response, switch to Chapter Six and verify that the late response is ignored. See the [bulk Undo design](../../docs/persistence/project-session-design.md#bulk-undo-and-late-chapter-loads) for the read boundary and the difference between ignoring and cancelling a read.
 
+### Measure Undo responsiveness
+
+After the same build, run these commands from the repository root. Each launches a fresh generated project, runs one Undo in the desktop WebView, prints a JSON report and exits.
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark baseline
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark outline
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark chapter
+```
+
+The `outline` profile adds 2,000 unchanged rows. The `chapter` profile enlarges only Chapter Five. All profiles undo the same 72-chapter edit. The report separates time to mount the chapter from delays in running a WebView timer. Keep the fixture window visible during each run. See the [measurement design](../../docs/persistence/project-session-design.md#bulk-undo-responsiveness) for how to interpret the results.
+
 ## Measure the desktop session with a longer history
 
 After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:

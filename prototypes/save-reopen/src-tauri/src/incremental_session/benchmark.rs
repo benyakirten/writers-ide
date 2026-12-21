@@ -52,6 +52,16 @@ pub enum LoadBenchmarkProfile {
 }
 
 impl LoadBenchmarkProfile {
+    #[cfg(feature = "desktop")]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "baseline" => Some(Self::Baseline),
+            "chapter" => Some(Self::Chapter),
+            "outline" => Some(Self::Outline),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Baseline => "baseline",

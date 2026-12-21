@@ -62,8 +62,8 @@ pub(super) struct Store {
 pub(super) fn item_count(seed: Seed) -> usize {
     match seed {
         Seed::Small => MAX_ITEMS,
-        Seed::Save(_) | Seed::BulkUndo => benchmark::ITEM_COUNT,
-        Seed::Load(profile) => profile.item_count(),
+        Seed::Save(_) => benchmark::ITEM_COUNT,
+        Seed::Load(profile) | Seed::BulkUndo(profile) => profile.item_count(),
     }
 }
 
@@ -86,7 +86,7 @@ impl Store {
             }
             Seed::Save(size) => benchmark::seed(&tx, size, None)?,
             Seed::Load(profile) => benchmark::seed(&tx, BenchmarkSize::Points61, Some(profile))?,
-            Seed::BulkUndo => bulk_undo::seed(&tx)?,
+            Seed::BulkUndo(profile) => bulk_undo::seed(&tx, profile)?,
         }
         tx.commit().map_err(message)?;
         Ok(Self {

@@ -1,9 +1,11 @@
 import { mount } from 'svelte';
+import type { IncrementalLoadProfile } from './incremental-protocol';
 import './protocol';
 
 declare global {
 	interface Window {
 		__WIDE_INCREMENTAL_BULK_UNDO__?: boolean;
+		__WIDE_BULK_UNDO_BENCHMARK__?: IncrementalLoadProfile;
 	}
 }
 

@@ -29,7 +29,7 @@ enum FixtureMode {
         raw: bool,
     },
     IncrementalTransferBenchmark,
-    IncrementalBulkUndo,
+    IncrementalBulkUndo(Option<LoadBenchmarkProfile>),
 }
 
 impl FixtureMode {
@@ -287,13 +287,21 @@ fn finish_smoke(
             FixtureMode::IncrementalSession
             | FixtureMode::IncrementalBenchmark(_)
             | FixtureMode::IncrementalLoadBenchmark { .. }
-            | FixtureMode::IncrementalBulkUndo,
+            | FixtureMode::IncrementalBulkUndo(_),
             None,
         ) => {
             let reader = incremental_owner(&incremental).and_then(|fixture| fixture.reader());
             tauri::async_runtime::spawn_blocking(move || {
                 let result = reader.and_then(|reader| reader.verify_smoke());
-                let measurements = measurements.filter(|text| text.len() <= 4096);
+                let measurements =
+                    measurements.filter(|text| !text.is_empty() && text.len() <= 4096);
+                let result = if matches!(fixture_mode, FixtureMode::IncrementalBulkUndo(Some(_)))
+                    && measurements.is_none()
+                {
+                    result.and(Err("missing or oversized bulk Undo benchmark report".into()))
+                } else {
+                    result
+                };
                 if let (true, Some(timings)) = (result.is_ok(), measurements) {
                     match fixture_mode {
                         FixtureMode::IncrementalBenchmark(size) => println!(
@@ -304,7 +312,11 @@ fn finish_smoke(
                             "incremental load benchmark timings ({}): {timings}",
                             profile.name()
                         ),
-                        FixtureMode::IncrementalBulkUndo => {
+                        FixtureMode::IncrementalBulkUndo(Some(profile)) => println!(
+                            "incremental bulk undo benchmark timings ({}): {timings}",
+                            profile.name()
+                        ),
+                        FixtureMode::IncrementalBulkUndo(None) => {
                             println!("incremental bulk undo smoke report: {timings}")
                         }
                         _ => println!("incremental session smoke timings: {timings}"),
@@ -347,12 +359,13 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
                 FixtureMode::IncrementalLoadBenchmark { profile, .. } => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
                 FixtureMode::IncrementalTransferBenchmark => println!("incremental transfer desktop benchmark passed: cached Chapter Five samples verified"),
-                FixtureMode::IncrementalBulkUndo => println!("incremental bulk undo smoke passed: stored point 62 and 72 chapter edits verified"),
+                FixtureMode::IncrementalBulkUndo(None) => println!("incremental bulk undo smoke passed: stored point 62 and 72 chapter edits verified"),
+                                FixtureMode::IncrementalBulkUndo(Some(_)) => println!("incremental bulk undo benchmark passed: stored point 62 and 72 chapter edits verified"),
             }
             app.exit(0);
         }
         Err(cause) => {
-            if matches!(mode, FixtureMode::IncrementalBulkUndo) {
+            if matches!(mode, FixtureMode::IncrementalBulkUndo(_)) {
                 eprintln!("incremental bulk undo smoke failed: {cause}");
             } else {
                 eprintln!("desktop smoke failed: {cause}");
@@ -370,9 +383,15 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         [flag] if flag == "--project-session-smoke" => (FixtureMode::ProjectSession, true),
         [flag] if flag == "--incremental-session" => (FixtureMode::IncrementalSession, false),
         [flag] if flag == "--incremental-session-smoke" => (FixtureMode::IncrementalSession, true),
-        [flag] if flag == "--incremental-bulk-undo" => (FixtureMode::IncrementalBulkUndo, false),
+        [flag] if flag == "--incremental-bulk-undo" => {
+            (FixtureMode::IncrementalBulkUndo(None), false)
+        }
         [flag] if flag == "--incremental-bulk-undo-smoke" => {
-            (FixtureMode::IncrementalBulkUndo, true)
+            (FixtureMode::IncrementalBulkUndo(None), true)
+        }
+        [flag, profile] if flag == "--incremental-bulk-undo-benchmark" => {
+            let profile = LoadBenchmarkProfile::from_name(profile.to_str()?)?;
+            (FixtureMode::IncrementalBulkUndo(Some(profile)), true)
         }
         [flag, size] if flag == "--incremental-session-benchmark" && size == "61" => (
             FixtureMode::IncrementalBenchmark(BenchmarkSize::Points61),
@@ -389,12 +408,7 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
             if flag == "--incremental-load-benchmark"
                 && (rest.is_empty() || matches!(rest, [raw] if raw == "--raw")) =>
         {
-            let profile = match profile.to_str()? {
-                "baseline" => LoadBenchmarkProfile::Baseline,
-                "chapter" => LoadBenchmarkProfile::Chapter,
-                "outline" => LoadBenchmarkProfile::Outline,
-                _ => return None,
-            };
+            let profile = LoadBenchmarkProfile::from_name(profile.to_str()?)?;
             let raw = !rest.is_empty();
             (FixtureMode::IncrementalLoadBenchmark { profile, raw }, true)
         }
@@ -407,7 +421,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline>]"
         );
         std::process::exit(2);
     };
@@ -423,7 +437,12 @@ fn main() {
             Some(IncrementalFixture::start_load_benchmark(profile)),
         ),
         FixtureMode::IncrementalTransferBenchmark => (None, None),
-        FixtureMode::IncrementalBulkUndo => (None, Some(IncrementalFixture::start_bulk_undo())),
+        FixtureMode::IncrementalBulkUndo(profile) => (
+            None,
+            Some(IncrementalFixture::start_bulk_undo(
+                profile.unwrap_or(LoadBenchmarkProfile::Baseline),
+            )),
+        ),
     };
     let transfer = mode
         .prepare_transfer()
@@ -482,8 +501,15 @@ fn main() {
                     )?;
                     Some("globalThis.__WIDE_INCREMENTAL_TRANSFER_BENCHMARK__ = true;".into())
                 }
-                FixtureMode::IncrementalBulkUndo => {
-                    Some("globalThis.__WIDE_INCREMENTAL_BULK_UNDO__ = true;".into())
+                FixtureMode::IncrementalBulkUndo(profile) => {
+                    let mut script = "globalThis.__WIDE_INCREMENTAL_BULK_UNDO__ = true;".to_owned();
+                    if let Some(profile) = profile {
+                        script.push_str(&format!(
+                            "globalThis.__WIDE_BULK_UNDO_BENCHMARK__ = '{}';",
+                            profile.name()
+                        ));
+                    }
+                    Some(script)
                 }
             };
             if let Some(script) = mode_script {
@@ -643,7 +669,7 @@ mod tests {
             ("--incremental-bulk-undo-smoke", true),
         ] {
             let flag = OsString::from(flag);
-            let Some((mode @ FixtureMode::IncrementalBulkUndo, actual_smoke)) =
+            let Some((mode @ FixtureMode::IncrementalBulkUndo(None), actual_smoke)) =
                 parse_mode(std::slice::from_ref(&flag))
             else {
                 panic!("bulk undo mode not accepted");
@@ -655,6 +681,28 @@ mod tests {
                 assert!(parse_mode(&[flag.clone(), extra.into()]).is_none());
             }
         }
+    }
+
+    #[test]
+    fn bulk_undo_benchmark_requires_exact_profile_and_is_not_raw_mode() {
+        let flag = OsString::from("--incremental-bulk-undo-benchmark");
+        for profile in [
+            LoadBenchmarkProfile::Baseline,
+            LoadBenchmarkProfile::Chapter,
+            LoadBenchmarkProfile::Outline,
+        ] {
+            let args = [flag.clone(), profile.name().into()];
+            let Some((mode @ FixtureMode::IncrementalBulkUndo(Some(parsed)), true)) =
+                parse_mode(&args)
+            else {
+                panic!("bulk Undo benchmark profile not accepted");
+            };
+            assert_eq!(parsed, profile);
+            assert!(mode.require_raw_load().is_err());
+        }
+        assert!(parse_mode(std::slice::from_ref(&flag)).is_none());
+        assert!(parse_mode(&[flag.clone(), "unknown".into()]).is_none());
+        assert!(parse_mode(&[flag, "chapter".into(), "--raw".into()]).is_none());
     }
 
     #[test]

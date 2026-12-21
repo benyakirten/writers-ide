@@ -187,3 +187,21 @@ After the [desktop build](../../prototypes/save-reopen/README.md#build-and-run),
 ```
 
 The smoke holds delivery of the parent Chapter Five response after Rust has read it. It switches to Chapter Six, checks the restored text, and then delivers the held response. It verifies three session body requests in order: active Chapter Five, parent Chapter Five, then parent Chapter Six. No other chapter or note body enters the session. The native verifier separately inspects the database after the scenario and confirms that point 62 and all 72 edits remain stored. This is a test of selective loading and stale response handling, not a timing or memory benchmark. The bulk fixture rejects writes. The small incremental mode still demonstrates saving an Undo pointer explicitly.
+
+### Bulk Undo responsiveness
+
+The [desktop benchmark](../../prototypes/save-reopen/README.md#measure-undo-responsiveness) uses the same read-only bulk editor and the same JSON bridge. It does not hold or reorder responses. Each fresh launch opens point 62 and mounts Chapter Five. After the initial view settles, the runner clicks Undo once. All three profiles restore the same 72 chapter references:
+
+| Profile    | Outline rows | Chapter Five at point 61 |
+| ---------- | ------------ | ------------------------ |
+| `baseline` | 77           | 12,975 bytes             |
+| `outline`  | 2,077        | 12,975 bytes             |
+| `chapter`  | 77           | 1,048,604 bytes          |
+
+The added outline entries are short journal documents. Their versions do not change between the two points. The larger-chapter profile changes only the size of Chapter Five. The runner checks the displayed point and chapter version, the number of outline rows and the exact requests. The session reads one catalog and one body during Undo. The native verifier checks that the stored point and its 72 edits remain intact.
+
+The runner records elapsed time from clicking Undo until two milestones: the parent outline finishes its Svelte update, and ProseMirror mounts the historical chapter. Neither milestone measures paint. The view remains read-only. The report separates the complete catalog and body requests from the time Rust reports for its SQLite reads. The difference can include response preparation, transfer and scheduling. It is not a direct bridge measurement. The report also records body response to model publication and model publication to view mount. The catalog response to outline flush is an inclusive timing. It includes other Svelte work in that update, such as removing the old editor.
+
+A repeating 8 ms timer measures how late its callbacks run compared with their requested deadlines. The runner samples an idle period before Undo and again from the click through two animation callbacks after mount. It also waits for the last scheduled timer. Each report includes the largest delay and when that timer was due and actually ran. This is a sign that the WebView could not service a timer on time. It does not identify the operation responsible, measure physical keyboard latency or establish the length of a single JavaScript task. Browser scheduling and timer precision also affect it. A 50 ms request is not by itself a reason to schedule frontend work differently.
+
+In the [macOS runs](change-log.md), the large outline and large chapter took about the same time to reach mount. They did not delay timers in the same way. Most of the outline's added time appeared before the catalog response or during the following Svelte update. For the large chapter, the worst timer in each run fired after mount. Chapter decoding and mounting were much shorter than that delay. The benchmark does not tell us whether the browser was doing layout, paint or other work after mount. Profile that interval before deciding whether to split frontend work or use the cooperative scheduler.

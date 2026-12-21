@@ -619,7 +619,7 @@ fn benchmark_stats_are_refused_in_small_mode() {
 fn bulk_undo_adds_one_group_to_the_generated_baseline() {
     let baseline = IncrementalFixture::start_benchmark(BenchmarkSize::Points61).unwrap();
     let baseline = baseline.reader().unwrap();
-    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let fixture = IncrementalFixture::start_bulk_undo(LoadBenchmarkProfile::Baseline).unwrap();
     let reader = fixture.reader().unwrap();
     let (points, bodies, placements, references) = row_counts(&baseline);
     assert_eq!(
@@ -685,7 +685,7 @@ fn bulk_undo_adds_one_group_to_the_generated_baseline() {
 
 #[test]
 fn bulk_undo_parent_catalog_does_not_require_bodies_or_change_the_head() {
-    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let fixture = IncrementalFixture::start_bulk_undo(LoadBenchmarkProfile::Baseline).unwrap();
     let reader = fixture.reader().unwrap();
     let head = reader.catalog(None).unwrap();
     let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
@@ -711,7 +711,7 @@ fn bulk_undo_parent_catalog_does_not_require_bodies_or_change_the_head() {
 
 #[test]
 fn bulk_undo_refuses_commands_that_could_write_or_use_raw_mode() {
-    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let fixture = IncrementalFixture::start_bulk_undo(LoadBenchmarkProfile::Baseline).unwrap();
     let reader = fixture.reader().unwrap();
     for action in [
         json!({"kind":"select", "point":61}),
@@ -732,7 +732,7 @@ fn bulk_undo_refuses_commands_that_could_write_or_use_raw_mode() {
 
 #[test]
 fn bulk_undo_smoke_detects_a_changed_head_or_note_reference() {
-    let fixture = IncrementalFixture::start_bulk_undo().unwrap();
+    let fixture = IncrementalFixture::start_bulk_undo(LoadBenchmarkProfile::Baseline).unwrap();
     let reader = fixture.reader().unwrap();
     let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
     connection
@@ -746,6 +746,43 @@ fn bulk_undo_smoke_detects_a_changed_head_or_note_reference() {
         )
         .unwrap();
     assert!(reader.verify_smoke().unwrap_err().contains("references"));
+}
+
+#[test]
+fn bulk_undo_benchmark_profiles_isolate_the_outline_and_selected_body() {
+    use LoadBenchmarkProfile::{Baseline, Chapter, Outline};
+
+    let base_fixture = IncrementalFixture::start_bulk_undo(Baseline).unwrap();
+    let base = base_fixture.reader().unwrap();
+    for profile in [Chapter, Outline] {
+        let fixture = IncrementalFixture::start_bulk_undo(profile).unwrap();
+        let reader = fixture.reader().unwrap();
+        reader.verify_smoke().unwrap();
+        for point in [61, 62] {
+            let catalog = reader.catalog(Some(point)).unwrap();
+            let expected = base.catalog(Some(point)).unwrap();
+            assert_eq!(catalog.items.len(), profile.item_count());
+            let manuscript = catalog
+                .items
+                .iter()
+                .filter(|entry| !entry.id.starts_with("outline-chapter-"));
+            assert!(manuscript.eq(&expected.items));
+            for entry in expected
+                .items
+                .iter()
+                .filter(|entry| entry.body_version.is_some())
+            {
+                let before = base.body(point, &entry.id).unwrap();
+                let actual = reader.body(point, &entry.id).unwrap();
+                assert_eq!(before.version, actual.version);
+                if profile == Chapter && entry.id == CHAPTER_ID {
+                    assert!(profile.chapter_byte_range().contains(&actual.text.len()));
+                } else {
+                    assert_eq!(before.text, actual.text);
+                }
+            }
+        }
+    }
 }
 
 #[test]

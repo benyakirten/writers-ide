@@ -3,6 +3,7 @@
 	import { EditorState } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { onMount, tick } from 'svelte';
+	import type { ObserveUndo } from './bulk-undo-benchmark';
 	import { BulkUndoSession } from './bulk-undo-session';
 	import { incrementalNative, type IncrementalItem } from './incremental-protocol';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -10,6 +11,7 @@
 
 	let root: HTMLDivElement;
 	let session: BulkUndoSession | undefined;
+	let observeUndo: ObserveUndo | undefined;
 	let live = $state.raw<BulkUndoSession['current']>();
 	let failure = $state('');
 	let mounted = false;
@@ -31,6 +33,7 @@
 	function refresh(): void {
 		if (mounted && session) {
 			live = session.current;
+			observeUndo?.(live);
 		}
 	}
 
@@ -68,7 +71,8 @@
 		return { destroy: () => editor.destroy() };
 	}
 
-	async function open(port: Parameters<typeof BulkUndoSession.open>[0]) {
+	async function open(port: Parameters<typeof BulkUndoSession.open>[0], observe?: ObserveUndo) {
+		observeUndo = observe;
 		try {
 			const opened = await BulkUndoSession.open(port, refresh);
 			if (!mounted) {
@@ -86,6 +90,14 @@
 	}
 
 	async function start(): Promise<void> {
+		const profile = window.__WIDE_BULK_UNDO_BENCHMARK__;
+		if (profile) {
+			const { runBulkUndoBenchmark } = await import('./bulk-undo-benchmark');
+			if (mounted) {
+				await runBulkUndoBenchmark(root, open, profile);
+			}
+			return;
+		}
 		if (window.__WIDE_FIXTURE_SMOKE__) {
 			const { runBulkUndoSmoke } = await import('./bulk-undo-smoke');
 			if (mounted) {
