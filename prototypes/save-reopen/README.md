@@ -107,6 +107,14 @@ After the same build, run these commands from the repository root. Each launches
 
 The `outline` profile adds 2,000 unchanged rows. The `chapter` profile enlarges only Chapter Five. All profiles undo the same 72-chapter edit. The report separates time to mount the chapter from delays in running a WebView timer. It also records animation-frame callbacks before and after mount. Keep the fixture window visible during each run. See the [measurement design](../../docs/persistence/project-session-design.md#bulk-undo-responsiveness) for how to interpret the results.
 
+To compare the same Undo without mounting the restored chapter, add `--skip-mount` after the profile. For example:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark chapter --skip-mount
+```
+
+This still opens the saved chapter normally. After Undo, it reads and decodes the older chapter and prepares its ProseMirror editor state, but leaves the pane empty below the title. Compare the frame and timer measurements with the same profile without `--skip-mount`. See the [controlled comparison](../../docs/persistence/project-session-design.md#compare-mounting-with-editor-state-only) for what stays the same and what the results can tell us.
+
 ## Measure the desktop session with a longer history
 
 After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:

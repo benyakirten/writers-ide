@@ -91,6 +91,11 @@
 
 - Loading feedback validation: all 60 Chromium and WebKit fixture cases, all four macOS desktop smokes, and nine macOS frame-timing runs passed. The browser smoke captures the still-visible loading status with reduced motion enabled before releasing the chapter. Standalone TypeScript, scoped lint and formatting, local Markdown links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
+- Added a [controlled bulk Undo comparison](project-session-design.md#compare-mounting-with-editor-state-only). The `--skip-mount` variant keeps the same starting editor, outline update, SQLite reads, JSON transport, decoder and ProseMirror editor-state construction. It leaves out only the historical `EditorView` and the browser work that follows from displaying it. The runner verifies that it did not mount the historical view. The paired runs agreed on requests, chapter version, payload size and model size for each profile.
+- Five alternating fresh macOS launches per variant for both baseline and 1 MiB chapter profiles passed on the same Apple M2 Max. For the 1 MiB chapter, median body request time was 40 ms with a view and 43 ms without. Model preparation after response was 4 ms in both. The first frame callback after the view flush took 51 ms (51–53) with a view and 1 ms (0–2) without. The worst timer delay was 59 ms (44–62) and 13 ms (13–13), respectively. Baseline timer delays overlapped at 4–6 ms in both variants. The large-outline variant passed once with each presentation as a regression check, not a performance comparison. The extra large-chapter delay depends on displaying the view in this fixture. These timings do not separate view construction from layout, paint or browser scheduling.
+
+- Controlled comparison validation: 41 native tests, 64 Chromium and WebKit fixture cases, 22 macOS comparison launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
+
 ## Merged PRs
 
 None recorded.

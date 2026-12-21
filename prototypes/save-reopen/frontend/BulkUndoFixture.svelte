@@ -9,6 +9,7 @@
 	import 'prosemirror-view/style/prosemirror.css';
 	import './style.css';
 
+	const benchmark = window.__WIDE_BULK_UNDO_BENCHMARK__;
 	let root: HTMLDivElement;
 	let session: BulkUndoSession | undefined;
 	let observeUndo: ObserveUndo | undefined;
@@ -58,9 +59,14 @@
 		}
 	}
 
-	function showChapter(host: HTMLElement, doc: Node) {
+	function showChapter(host: HTMLElement, { doc, skipMount }: { doc: Node; skipMount: boolean }) {
+		const state = EditorState.create({ doc });
+		if (skipMount) {
+			host.dataset.chapterPresentation = 'state-only';
+			return;
+		}
 		const editor = new EditorView(host, {
-			state: EditorState.create({ doc }),
+			state,
 			editable: () => false,
 			dispatchTransaction(transaction) {
 				if (!transaction.docChanged) {
@@ -90,11 +96,10 @@
 	}
 
 	async function start(): Promise<void> {
-		const profile = window.__WIDE_BULK_UNDO_BENCHMARK__;
-		if (profile) {
+		if (benchmark) {
 			const { runBulkUndoBenchmark } = await import('./bulk-undo-benchmark');
 			if (mounted) {
-				await runBulkUndoBenchmark(root, open, profile);
+				await runBulkUndoBenchmark(root, open, benchmark);
 			}
 			return;
 		}
@@ -196,7 +201,13 @@
 					<p role="alert">{live.view.message}</p>
 				{:else if live.view.doc}
 					{#key live.view.doc}
-						<div use:showChapter={live.view.doc}></div>
+						<div
+							use:showChapter={{
+								doc: live.view.doc,
+								skipMount:
+									benchmark?.skipMount === true && live.catalog.point !== live.catalog.savedPoint,
+							}}
+						></div>
 					{/key}
 				{/if}
 			</section>

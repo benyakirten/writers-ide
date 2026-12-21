@@ -14,6 +14,11 @@ const selected = 'chapter';
 const marker = 'Bulk edit at point 62.';
 const timerIntervalMs = 8;
 
+export type BulkUndoBenchmarkOptions = {
+	profile: IncrementalLoadProfile;
+	skipMount: boolean;
+};
+
 export interface ObserveUndo {
 	(state: BulkUndoSession['current']): void;
 }
@@ -35,10 +40,16 @@ function wait(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-async function settleFrames(): Promise<void> {
-	for (let frame = 0; frame < 2; frame++) {
-		await new Promise((resolve) => window.requestAnimationFrame(resolve));
-	}
+function nextFrame(): Promise<number> {
+	return new Promise((resolve) => {
+		window.requestAnimationFrame(() => resolve(performance.now()));
+	});
+}
+
+async function settleFrames(): Promise<number> {
+	const firstFrame = await nextFrame();
+	await nextFrame();
+	return firstFrame;
 }
 
 function startFrameProbe(origin: number) {
@@ -122,11 +133,11 @@ function auditReads() {
 
 function observeParent() {
 	let outlineFlush: Promise<number> | undefined;
-	let resolveMounted!: (value: { published: number; mounted: number }) => void;
-	let rejectMounted!: (cause: Error) => void;
-	const mounted = new Promise<{ published: number; mounted: number }>((resolve, reject) => {
-		resolveMounted = resolve;
-		rejectMounted = reject;
+	let resolveFlushed!: (value: { published: number; viewFlushed: number }) => void;
+	let rejectFlushed!: (cause: Error) => void;
+	const flushed = new Promise<{ published: number; viewFlushed: number }>((resolve, reject) => {
+		resolveFlushed = resolve;
+		rejectFlushed = reject;
 	});
 
 	function observe({ view }: BulkUndoSession['current']): void {
@@ -137,13 +148,13 @@ function observeParent() {
 			outlineFlush = tick().then(() => performance.now());
 		} else if (view.kind === 'ready') {
 			const published = performance.now();
-			void tick().then(() => resolveMounted({ published, mounted: performance.now() }));
+			void tick().then(() => resolveFlushed({ published, viewFlushed: performance.now() }));
 		} else if (view.kind === 'error') {
-			rejectMounted(new Error(view.message));
+			rejectFlushed(new Error(view.message));
 		}
 	}
 
-	return { observe, mounted, outlineFlushed: () => outlineFlush };
+	return { observe, flushed, outlineFlushed: () => outlineFlush };
 }
 
 async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeof observeParent>) {
@@ -152,16 +163,23 @@ async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeo
 	const stopFrames = startFrameProbe(start);
 	let timeout: number | undefined;
 	const deadline = new Promise<never>((_resolve, reject) => {
-		timeout = window.setTimeout(() => reject(new Error('Undo view did not mount')), 5000);
+		timeout = window.setTimeout(() => reject(new Error('Undo chapter did not become ready')), 5000);
 	});
 	try {
 		button.click();
-		const ready = await Promise.race([observer.mounted, deadline]);
+		const ready = await Promise.race([observer.flushed, deadline]);
 		const outlineFlushed = await observer.outlineFlushed();
 		check(outlineFlushed !== undefined, 'Did not observe the parent outline switch.');
-		await settleFrames();
+		const firstFrame = await settleFrames();
 		const callbacksAtMs = stopFrames();
-		return { start, ...ready, outlineFlushed, callbacksAtMs, timers: await finishProbe() };
+		return {
+			start,
+			...ready,
+			outlineFlushed,
+			firstFrame,
+			callbacksAtMs,
+			timers: await finishProbe(),
+		};
 	} finally {
 		stopFrames();
 		window.clearTimeout(timeout);
@@ -169,7 +187,11 @@ async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeo
 	}
 }
 
-function checkResult(root: HTMLElement, session: BulkUndoSession, profile: IncrementalLoadProfile) {
+function checkResult(
+	root: HTMLElement,
+	session: BulkUndoSession,
+	{ profile, skipMount }: BulkUndoBenchmarkOptions,
+) {
 	const { catalog, view } = session.current;
 	const dom = root.querySelector<HTMLElement>('#bulk-undo-chapter-view');
 	const editor = dom?.querySelector('.ProseMirror[contenteditable="false"]');
@@ -184,18 +206,40 @@ function checkResult(root: HTMLElement, session: BulkUndoSession, profile: Incre
 	check(
 		dom?.dataset.point === String(parentPoint) &&
 			dom.dataset.bodyVersion === String(view.target.bodyVersion) &&
-			editor?.textContent &&
-			!editor.textContent.includes(marker),
-		'The editor did not mount the parent chapter.',
+			dom.dataset.state === 'ready',
+		'The chapter pane did not select the parent version.',
 	);
-	return outlineRows;
+	const stateOnly = dom.querySelector('[data-chapter-presentation="state-only"]');
+	if (skipMount) {
+		check(
+			stateOnly && !dom.querySelector('.ProseMirror'),
+			'State-only mode mounted a view or skipped state creation.',
+		);
+	} else {
+		check(
+			!stateOnly && editor?.textContent && !editor.textContent.includes(marker),
+			'The editor did not mount the parent chapter.',
+		);
+	}
+	check(view.doc.content.size > 0, 'The restored chapter model is empty.');
+	return {
+		outlineRows,
+		chapterVersion: view.target.bodyVersion,
+		chapterModelSize: view.doc.content.size,
+	};
 }
 
-async function exercise(root: HTMLElement, open: OpenFixture, profile: IncrementalLoadProfile) {
+async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoBenchmarkOptions) {
+	const { profile, skipMount } = options;
 	const reads = auditReads();
 	const observer = observeParent();
 	const session = await open(reads.port, observer.observe);
 	check(session?.current.catalog.point === activePoint, 'Bulk Undo benchmark did not open.');
+	const activeEditor = root.querySelector('#bulk-undo-chapter-view .ProseMirror');
+	check(
+		activeEditor?.textContent?.includes(marker),
+		'The starting chapter must mount in both variants.',
+	);
 	const button = root.querySelector<HTMLButtonElement>('#bulk-undo');
 	check(button && !button.disabled, 'Missing Bulk Undo control.');
 	await settleFrames();
@@ -211,7 +255,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, profile: Increment
 		JSON.stringify(reads.bodyRequests) === '[[62,"chapter"],[61,"chapter"]]',
 		'Unexpected body requests.',
 	);
-	const outlineRows = checkResult(root, session, profile);
+	const restored = checkResult(root, session, options);
 	const chapterBytes = new TextEncoder().encode(bodyPhase.body.text).length;
 	check(
 		profile === 'chapter' ? chapterBytes > 1_000_000 : chapterBytes < 14_000,
@@ -219,10 +263,12 @@ async function exercise(root: HTMLElement, open: OpenFixture, profile: Increment
 	);
 	return {
 		profile,
-		outlineRows,
+		presentation: skipMount ? 'state-only' : 'mounted',
+		...restored,
 		chapterBytes,
 		undoToOutlineFlushMs: undo.outlineFlushed - undo.start,
-		undoToMountMs: undo.mounted - undo.start,
+		undoToViewFlushMs: undo.viewFlushed - undo.start,
+		undoToMountMs: skipMount ? null : undo.viewFlushed - undo.start,
 		catalogResponseAtMs: catalogPhase.end - undo.start,
 		catalogInvokeMs: catalogPhase.end - catalogPhase.start,
 		catalogNativeReadMs: catalogPhase.readMs,
@@ -231,7 +277,9 @@ async function exercise(root: HTMLElement, open: OpenFixture, profile: Increment
 		bodyInvokeMs: bodyPhase.end - bodyPhase.start,
 		bodyNativeReadMs: bodyPhase.body.readMs,
 		bodyResponseToModelReadyMs: undo.published - bodyPhase.end,
-		modelReadyToMountMs: undo.mounted - undo.published,
+		modelReadyToViewFlushMs: undo.viewFlushed - undo.published,
+		modelReadyToMountMs: skipMount ? null : undo.viewFlushed - undo.published,
+		firstFrameAfterViewFlushMs: undo.firstFrame - undo.viewFlushed,
 		idleTimers,
 		undoTimers: undo.timers,
 		frameCallbacksAtMs: undo.callbacksAtMs,
@@ -247,12 +295,12 @@ async function exercise(root: HTMLElement, open: OpenFixture, profile: Increment
 export async function runBulkUndoBenchmark(
 	root: HTMLElement,
 	open: OpenFixture,
-	profile: IncrementalLoadProfile,
+	options: BulkUndoBenchmarkOptions,
 ): Promise<void> {
 	let error: string | null = null;
 	let measurements: string | null = null;
 	try {
-		const report = await exercise(root, open, profile);
+		const report = await exercise(root, open, options);
 		measurements = JSON.stringify(report);
 	} catch (cause) {
 		error = String(cause);

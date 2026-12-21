@@ -29,7 +29,13 @@ enum FixtureMode {
         raw: bool,
     },
     IncrementalTransferBenchmark,
-    IncrementalBulkUndo(Option<LoadBenchmarkProfile>),
+    IncrementalBulkUndo(Option<BulkUndoBenchmark>),
+}
+
+#[derive(Clone, Copy)]
+struct BulkUndoBenchmark {
+    profile: LoadBenchmarkProfile,
+    skip_mount: bool,
 }
 
 impl FixtureMode {
@@ -312,9 +318,9 @@ fn finish_smoke(
                             "incremental load benchmark timings ({}): {timings}",
                             profile.name()
                         ),
-                        FixtureMode::IncrementalBulkUndo(Some(profile)) => println!(
+                        FixtureMode::IncrementalBulkUndo(Some(benchmark)) => println!(
                             "incremental bulk undo benchmark timings ({}): {timings}",
-                            profile.name()
+                            benchmark.profile.name()
                         ),
                         FixtureMode::IncrementalBulkUndo(None) => {
                             println!("incremental bulk undo smoke report: {timings}")
@@ -389,9 +395,16 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         [flag] if flag == "--incremental-bulk-undo-smoke" => {
             (FixtureMode::IncrementalBulkUndo(None), true)
         }
-        [flag, profile] if flag == "--incremental-bulk-undo-benchmark" => {
+        [flag, profile, rest @ ..]
+            if flag == "--incremental-bulk-undo-benchmark"
+                && (rest.is_empty() || matches!(rest, [skip] if skip == "--skip-mount")) =>
+        {
             let profile = LoadBenchmarkProfile::from_name(profile.to_str()?)?;
-            (FixtureMode::IncrementalBulkUndo(Some(profile)), true)
+            let benchmark = BulkUndoBenchmark {
+                profile,
+                skip_mount: !rest.is_empty(),
+            };
+            (FixtureMode::IncrementalBulkUndo(Some(benchmark)), true)
         }
         [flag, size] if flag == "--incremental-session-benchmark" && size == "61" => (
             FixtureMode::IncrementalBenchmark(BenchmarkSize::Points61),
@@ -421,7 +434,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline>]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount]]"
         );
         std::process::exit(2);
     };
@@ -437,10 +450,12 @@ fn main() {
             Some(IncrementalFixture::start_load_benchmark(profile)),
         ),
         FixtureMode::IncrementalTransferBenchmark => (None, None),
-        FixtureMode::IncrementalBulkUndo(profile) => (
+        FixtureMode::IncrementalBulkUndo(benchmark) => (
             None,
             Some(IncrementalFixture::start_bulk_undo(
-                profile.unwrap_or(LoadBenchmarkProfile::Baseline),
+                benchmark.map_or(LoadBenchmarkProfile::Baseline, |benchmark| {
+                    benchmark.profile
+                }),
             )),
         ),
     };
@@ -501,12 +516,12 @@ fn main() {
                     )?;
                     Some("globalThis.__WIDE_INCREMENTAL_TRANSFER_BENCHMARK__ = true;".into())
                 }
-                FixtureMode::IncrementalBulkUndo(profile) => {
+                FixtureMode::IncrementalBulkUndo(benchmark) => {
                     let mut script = "globalThis.__WIDE_INCREMENTAL_BULK_UNDO__ = true;".to_owned();
-                    if let Some(profile) = profile {
+                    if let Some(benchmark) = benchmark {
                         script.push_str(&format!(
-                            "globalThis.__WIDE_BULK_UNDO_BENCHMARK__ = '{}';",
-                            profile.name()
+                            "globalThis.__WIDE_BULK_UNDO_BENCHMARK__ = {{ profile: '{}', skipMount: {} }};",
+                            benchmark.profile.name(), benchmark.skip_mount
                         ));
                     }
                     Some(script)
@@ -691,18 +706,32 @@ mod tests {
             LoadBenchmarkProfile::Chapter,
             LoadBenchmarkProfile::Outline,
         ] {
-            let args = [flag.clone(), profile.name().into()];
-            let Some((mode @ FixtureMode::IncrementalBulkUndo(Some(parsed)), true)) =
-                parse_mode(&args)
-            else {
-                panic!("bulk Undo benchmark profile not accepted");
-            };
-            assert_eq!(parsed, profile);
-            assert!(mode.require_raw_load().is_err());
+            for skip_mount in [false, true] {
+                let mut args = vec![flag.clone(), profile.name().into()];
+                if skip_mount {
+                    args.push("--skip-mount".into());
+                }
+                let Some((mode @ FixtureMode::IncrementalBulkUndo(Some(parsed)), true)) =
+                    parse_mode(&args)
+                else {
+                    panic!("bulk Undo benchmark profile not accepted");
+                };
+                assert_eq!(parsed.profile, profile);
+                assert_eq!(parsed.skip_mount, skip_mount);
+                assert!(mode.require_raw_load().is_err());
+            }
         }
         assert!(parse_mode(std::slice::from_ref(&flag)).is_none());
         assert!(parse_mode(&[flag.clone(), "unknown".into()]).is_none());
-        assert!(parse_mode(&[flag, "chapter".into(), "--raw".into()]).is_none());
+        assert!(parse_mode(&[flag.clone(), "chapter".into(), "--raw".into()]).is_none());
+        assert!(parse_mode(&[flag.clone(), "--skip-mount".into(), "chapter".into()]).is_none());
+        assert!(parse_mode(&[
+            flag,
+            "chapter".into(),
+            "--skip-mount".into(),
+            "--raw".into()
+        ])
+        .is_none());
     }
 
     #[test]

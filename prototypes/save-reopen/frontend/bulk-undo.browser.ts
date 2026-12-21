@@ -138,3 +138,55 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 		['incremental_catalog', null],
 	]);
 });
+
+for (const skipMount of [false, true]) {
+	const presentation = skipMount ? 'state-only' : 'mounted';
+	test(`Bulk Undo benchmark restores the same chapter with presentation ${presentation}`, async ({
+		page,
+	}) => {
+		const reports: Record<string, unknown>[] = [];
+		await page.exposeFunction(
+			'invokeBulkUndoTestBridge',
+			(command: string, args: Record<string, unknown>) => {
+				switch (command) {
+					case 'incremental_catalog':
+						return catalog(Number(args.point ?? 62));
+					case 'incremental_body':
+						return chapterBody(Number(args.point), String(args.itemId));
+					case 'finish_smoke':
+						reports.push(args);
+						return;
+					default:
+						throw new Error(`Unexpected command: ${command}`);
+				}
+			},
+		);
+		await page.addInitScript((skipMount) => {
+			window.__WIDE_INCREMENTAL_BULK_UNDO__ = true;
+			window.__WIDE_BULK_UNDO_BENCHMARK__ = { profile: 'baseline', skipMount };
+			window.__TAURI__ = { core: { invoke: window.invokeBulkUndoTestBridge } };
+		}, skipMount);
+		await page.goto('/');
+		await expect.poll(() => reports.length).toBe(1);
+		const { error, measurements } = reports[0];
+		expect(error).toBeNull();
+		const report: unknown = JSON.parse(String(measurements));
+		expect(report).toMatchObject({
+			presentation,
+			chapterVersion: 1,
+			chapterBytes: new TextEncoder().encode(chapterBody(61, 'chapter').text).length,
+			catalogRequests: [null, 61],
+			bodyRequests: [
+				[62, 'chapter'],
+				[61, 'chapter'],
+			],
+			undoToMountMs: skipMount ? null : expect.any(Number),
+		});
+		const pane = page.getByRole('region', { name: 'Chapter Five' });
+		await expect(pane).toHaveAttribute('data-point', '61');
+		await expect(pane.locator('.ProseMirror')).toHaveCount(skipMount ? 0 : 1);
+		await expect(pane.locator('[data-chapter-presentation="state-only"]')).toHaveCount(
+			skipMount ? 1 : 0,
+		);
+	});
+}
