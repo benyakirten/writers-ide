@@ -57,7 +57,9 @@ Run `pnpm test:word-processing e2e/word-processing-authored-project-history.test
 
 Open `/?case=authored-save-source`. Select **Mark layout at 520** to edit the paginated model, or **Keep authored at 520** to edit the authored model through the page view. The buttons for 360 use a narrower starting width. Each button prepares a selection across two paragraphs. Press `x`, then choose **Use narrower pages**, **Undo**, **Redo**, and **Reopen chapter**. Expand **Inspect save-source comparison** to see the authored snapshots, expected output and any refusal to save. The fixture uses no storage commands.
 
-Run `pnpm test:word-processing e2e/word-processing-authored-save-source.test.ts` to repeat the comparison in Chromium and WebKit. See the [design and results](../../../docs/persistence/authored-content.md#two-paragraph-save-source-comparison) for the evidence and limits.
+For HTML paste, open `/?case=authored-save-source&input=paste` instead. Select a candidate and starting width, then choose **Paste sample rich text**. The button sends the fixture's HTML through ProseMirror without reading the clipboard. The browser tests exercise the same input hook using a synthetic paste event. Use the same resize, Undo, Redo, and reopen controls.
+
+Run `pnpm test:word-processing e2e/word-processing-authored-save-source.test.ts` to repeat both comparisons in Chromium and WebKit. See the [design and results](../../../docs/persistence/authored-content.md#two-paragraph-save-source-comparison) for the evidence and limits.
 
 ## Choose a scenario
 

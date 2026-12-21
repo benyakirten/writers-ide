@@ -1,5 +1,5 @@
-import type { Node } from 'prosemirror-model';
-import { EditorState, TextSelection } from 'prosemirror-state';
+import type { Node, Slice } from 'prosemirror-model';
+import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import { encodeMarkedContent, markerSchema } from './layout-marker-model';
 
 export type AuthoredSelection = Readonly<{ anchor: number; head: number }>;
@@ -161,6 +161,27 @@ export class AuthoredProjectHistory {
 		this.#replace(layout, selection, text, { adjacentParagraphs: true });
 	}
 
+	pasteAcrossAdjacentParagraphs(layout: Node, selection: AuthoredSelection, slice: Slice): void {
+		if (slice.openStart !== 1 || slice.openEnd !== 1 || slice.content.childCount !== 2) {
+			throw new RangeError('Expected a paste slice with two open paragraphs');
+		}
+		slice.content.forEach((block) => {
+			const { layoutIn, layoutOut, layoutFiller, peer } = block.attrs;
+			if (
+				block.type !== markerSchema.nodes.paragraph ||
+				layoutIn != null ||
+				layoutOut != null ||
+				layoutFiller ||
+				peer
+			) {
+				throw new RangeError('Expected authored paragraphs without layout markers');
+			}
+		});
+		const state = this.#replacementState(layout, selection, true);
+		const tr = state.tr.replaceSelection(slice);
+		this.#recordReplacement(state, tr, this.#current.notes);
+	}
+
 	replaceAndAddNote(
 		layout: Node,
 		selection: AuthoredSelection,
@@ -220,12 +241,27 @@ export class AuthoredProjectHistory {
 		text: string,
 		options: ReplacementOptions = {},
 	): void {
-		const { doc, notes } = this.#current;
+		const { notes } = this.#current;
 		const { note, adjacentParagraphs } = options;
 		const nextNotes = note ? this.#withNote(note) : notes;
 		if (text.length === 0) {
 			throw new RangeError('Expected nonempty replacement text');
 		}
+		const state = this.#replacementState(layout, selection, adjacentParagraphs);
+		const tr = state.tr.insertText(text);
+		if (note) {
+			const link = markerSchema.marks.link.create({ href: `#${note.id}` });
+			tr.addMark(state.selection.from, tr.selection.head, link);
+		}
+		this.#recordReplacement(state, tr, nextNotes);
+	}
+
+	#replacementState(
+		layout: Node,
+		selection: AuthoredSelection,
+		adjacentParagraphs = false,
+	): EditorState {
+		const { doc } = this.#current;
 		const fragments = mapTextFragments(layout, doc);
 		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
 		const head = locateLayoutEndpoint(fragments, selection.head);
@@ -245,15 +281,12 @@ export class AuthoredProjectHistory {
 			throw new RangeError('The layout selection contains no authored content');
 		}
 		const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
-		const state = EditorState.create({ doc, selection: authoredSelection });
-		const tr = state.tr.insertText(text);
-		if (note) {
-			const link = markerSchema.marks.link.create({ href: `#${note.id}` });
-			tr.addMark(authoredSelection.from, tr.selection.head, link);
-		}
-		tr.doc.check();
+		return EditorState.create({ doc, selection: authoredSelection });
+	}
 
-		const before = snapshot(doc, notes, authoredSelection);
+	#recordReplacement(state: EditorState, tr: Transaction, nextNotes: readonly ProjectNote[]): void {
+		tr.doc.check();
+		const before = snapshot(state.doc, this.#current.notes, state.selection);
 		const after = snapshot(tr.doc, nextNotes, tr.selection);
 		this.#record(before, after);
 	}

@@ -1,4 +1,4 @@
-import { Fragment, type Node } from 'prosemirror-model';
+import { Fragment, type Node, Slice } from 'prosemirror-model';
 import { describe, expect, it } from 'vitest';
 import {
 	AuthoredProjectHistory,
@@ -184,6 +184,25 @@ describe('authored project history', () => {
 		const range = { anchor: pos(layout, 1, 0, 2), head: pos(layout, 0, 0, 2) };
 		expect(() => history.replaceAcrossAdjacentParagraphs(layout, range, 'x')).toThrow(
 			'two adjacent logical paragraphs',
+		);
+		expect(history.current.doc).toBe(authored);
+		expect(depths(history)).toEqual([0, 0]);
+	});
+
+	it('refuses clipboard layout markers without adding a project history point', () => {
+		const first = paragraph.createChecked(null, markerSchema.text('First paragraph'));
+		const last = paragraph.createChecked(null, markerSchema.text('Last paragraph'));
+		const authored = doc.createChecked(null, onPage(first, last));
+		const layout = doc.createChecked(null, [onPage(first), onPage(last)]);
+		const history = new AuthoredProjectHistory(authored);
+		const range = { anchor: pos(layout, 1, 0, 2), head: pos(layout, 0, 0, 2) };
+		const marked = paragraph.createChecked(
+			{ layoutOut: 'clipboard-split' },
+			markerSchema.text('Pasted text'),
+		);
+		const slice = new Slice(Fragment.fromArray([marked, last]), 1, 1);
+		expect(() => history.pasteAcrossAdjacentParagraphs(layout, range, slice)).toThrow(
+			'without layout markers',
 		);
 		expect(history.current.doc).toBe(authored);
 		expect(depths(history)).toEqual([0, 0]);

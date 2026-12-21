@@ -116,6 +116,10 @@
 
 - Save-source validation: 95 focused model tests and all 90 Chromium and WebKit word-processing cases passed, including four new browser cases at the two starting widths. Scoped lint, formatting, Markdown links, and `git diff --check` passed. `pnpm check` still reports the existing keyboard-listener error and five warnings. No desktop rerun was needed for this browser fixture.
 
+- Added the [rich-text paste comparison](authored-content.md#rich-text-paste-across-the-same-boundary) at both starting widths. ProseMirror parses the styled HTML from a synthetic browser paste before either candidate applies it. The separate authored document preserves both paragraph blocks, bold and italic text, the untouched blank and the explicit break through narrowing, Undo, Redo, and in-memory reopen. The marked view displays the text but refuses normalization after paste and Redo because of an unmatched token. Undo recovers the original. The authored route rejects clipboard fragments carrying layout markers. The sample uses explicit alignment because the current HTML parser returned an empty alignment value for a bare paragraph. No parser, app or storage behavior changed.
+
+- Paste validation: 96 focused model tests and all 94 Chromium and WebKit word-processing cases passed, including four new paste cases. Scoped lint, formatting, Markdown links, and `git diff --check` passed. `pnpm check` still reports the existing keyboard-listener error and five warnings. No desktop rerun was needed for this browser fixture.
+
 ## Merged PRs
 
 None recorded.
