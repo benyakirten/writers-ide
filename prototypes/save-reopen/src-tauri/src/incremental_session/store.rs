@@ -1,3 +1,7 @@
+#[cfg(test)]
+use std::fs::{File, OpenOptions, TryLockError};
+#[cfg(test)]
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,6 +17,12 @@ use crate::store::MAX_PAYLOAD_BYTES;
 use super::{benchmark, bulk_undo, message, ms, Action, BenchmarkSize, SaveRequest, Seed};
 
 pub(super) const DB_NAME: &str = "incremental.sqlite";
+#[cfg(test)]
+pub(super) const RESTART_LOCK_NAME: &str = "writer.lock";
+#[cfg(test)]
+const RESTART_APPLICATION_ID: u32 = 0x5749_5254; // WIRT
+#[cfg(test)]
+const RESTART_SCHEMA_VERSION: u32 = 1;
 const MAX_ITEMS: usize = 5;
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
@@ -57,6 +67,9 @@ pub(super) struct Changes {
 pub(super) struct Store {
     connection: Connection,
     item_count: usize,
+    // Rust drops fields in declaration order. Release the lock after closing SQLite.
+    #[cfg(test)]
+    _restart_lock: Option<File>,
 }
 
 pub(super) fn item_count(seed: Seed) -> usize {
@@ -69,7 +82,11 @@ pub(super) fn item_count(seed: Seed) -> usize {
 
 impl Store {
     pub(super) fn seed(root: &Path, seed: Seed) -> Result<Self, String> {
-        let mut connection = Connection::open(root.join(DB_NAME)).map_err(message)?;
+        let connection = Connection::open(root.join(DB_NAME)).map_err(message)?;
+        Self::seed_connection(connection, seed)
+    }
+
+    fn seed_connection(mut connection: Connection, seed: Seed) -> Result<Self, String> {
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(message)?;
@@ -92,6 +109,71 @@ impl Store {
         Ok(Self {
             connection,
             item_count: item_count(seed),
+            #[cfg(test)]
+            _restart_lock: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn create_restart_fixture(root: &Path) -> Result<Self, String> {
+        let mut entries = root.read_dir().map_err(message)?;
+        if entries.next().transpose().map_err(message)?.is_some() {
+            return Err("incremental restart fixture needs an empty folder".into());
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(root.join(RESTART_LOCK_NAME))
+            .map_err(message)?;
+        lock_restart_writer(&lock)?;
+
+        let path = root.join(DB_NAME);
+        let database = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(message)?;
+        drop(database);
+        let connection = open_restart_database(&path)?;
+        // Initialize the fixed header fields before switching this database to WAL mode.
+        connection
+            .pragma_update(None, "application_id", RESTART_APPLICATION_ID)
+            .map_err(message)?;
+        connection
+            .pragma_update(None, "user_version", RESTART_SCHEMA_VERSION)
+            .map_err(message)?;
+        let mut store = Self::seed_connection(connection, Seed::Small)?;
+        store._restart_lock = Some(lock);
+        Ok(store)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reopen_restart_fixture(root: &Path) -> Result<Self, String> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join(RESTART_LOCK_NAME))
+            .map_err(|cause| match cause.kind() {
+                ErrorKind::NotFound => "missing incremental fixture writer lock".into(),
+                _ => message(cause),
+            })?;
+        lock_restart_writer(&lock)?;
+        let path = root.join(DB_NAME);
+        check_restart_header(&path)?;
+        let connection = open_restart_database(&path)?;
+        connection
+            .busy_timeout(Duration::from_secs(2))
+            .map_err(message)?;
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .map_err(message)?;
+        let (_, point) = head(&connection)?;
+        parent(&connection, point)?;
+        Ok(Self {
+            connection,
+            item_count: item_count(Seed::Small),
+            _restart_lock: Some(lock),
         })
     }
 
@@ -143,6 +225,43 @@ impl Store {
         .map_err(message)?;
         Ok((tx, changes))
     }
+}
+
+#[cfg(test)]
+fn lock_restart_writer(lock: &File) -> Result<(), String> {
+    match lock.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err("project is busy: another writer owns it".into()),
+        Err(TryLockError::Error(cause)) => Err(format!("cannot lock incremental fixture: {cause}")),
+    }
+}
+
+#[cfg(test)]
+fn check_restart_header(path: &Path) -> Result<(), String> {
+    // Read the fixed header fields without involving SQLite or touching its WAL sidecars.
+    let mut database = File::open(path).map_err(|cause| match cause.kind() {
+        ErrorKind::NotFound => "missing incremental fixture database".into(),
+        _ => message(cause),
+    })?;
+    let mut header = [0; 100];
+    database
+        .read_exact(&mut header)
+        .map_err(|cause| format!("cannot read incremental fixture database header: {cause}"))?;
+    if &header[..16] != b"SQLite format 3\0"
+        || header[68..72] != RESTART_APPLICATION_ID.to_be_bytes()
+    {
+        return Err("not an incremental restart fixture".into());
+    }
+    if header[60..64] != RESTART_SCHEMA_VERSION.to_be_bytes() {
+        return Err("unsupported incremental fixture schema version".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn open_restart_database(path: &Path) -> Result<Connection, String> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags).map_err(message)
 }
 
 fn next_number(value: i64) -> Result<i64, String> {

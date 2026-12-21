@@ -165,6 +165,16 @@ After the [desktop build](#build-and-run), launch the opt-in incremental scenari
 
 The image is a placeholder. The sample's attributes are stored, but the fixture does not load or import image data. Run `--incremental-writing-preview-smoke` instead to automate the walkthrough with the macOS WebView and SQLite. See the [trial design and coverage](../../docs/persistence/project-session-design.md#desktop-writing-trial).
 
+## Check incremental folder restart
+
+Run the native subprocess tests from the repository root. They do not need a WebView or desktop build.
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml --lib incremental_session::restart_tests::
+```
+
+The harness creates a temporary folder and starts a writer. Another process checks that the lock prevents a second writer even when the owner is idle. After the owner exits, a new process reopens that folder, verifies the stored chapter and its parent, and appends another revision. Separate tests check that an invalid folder stays unchanged. See the [folder restart design](../../docs/persistence/prototype-plan.md#incremental-folder-restart-trial). The desktop fixture still opens a new generated project on launch.
+
 ## Try bulk Undo with selective chapter loads
 
 After the [desktop build](#build-and-run), run:

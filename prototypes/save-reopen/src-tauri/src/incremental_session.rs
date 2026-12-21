@@ -3,6 +3,9 @@ mod bulk_undo;
 mod store;
 mod transfer_benchmark;
 
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -132,11 +135,27 @@ enum Seed {
     BulkUndo(LoadBenchmarkProfile),
 }
 
+enum ProjectRoot {
+    Temporary(TempDir),
+    #[cfg(test)]
+    RestartHarness(PathBuf),
+}
+
+impl ProjectRoot {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Temporary(root) => root.path(),
+            #[cfg(test)]
+            Self::RestartHarness(path) => path,
+        }
+    }
+}
+
 pub struct IncrementalFixture {
     jobs: Option<mpsc::SyncSender<Job>>,
     worker: Option<JoinHandle<()>>,
     gate: Arc<Gate>,
-    root: Arc<TempDir>,
+    root: Arc<ProjectRoot>,
     readers: Arc<Semaphore>,
     seed: Seed,
 }
@@ -167,6 +186,37 @@ impl IncrementalFixture {
             .prefix("wide-incremental-session-")
             .tempdir()
             .map_err(message)?;
+        Self::start_worker(ProjectRoot::Temporary(root), seed, timeout, move |path| {
+            Store::seed(path, seed)
+        })
+    }
+
+    #[cfg(test)]
+    fn create_restart_fixture(root: &Path) -> Result<Self, String> {
+        Self::start_worker(
+            ProjectRoot::RestartHarness(root.to_path_buf()),
+            Seed::Small,
+            PAUSE_TIMEOUT,
+            Store::create_restart_fixture,
+        )
+    }
+
+    #[cfg(test)]
+    fn reopen_restart_fixture(root: &Path) -> Result<Self, String> {
+        Self::start_worker(
+            ProjectRoot::RestartHarness(root.to_path_buf()),
+            Seed::Small,
+            PAUSE_TIMEOUT,
+            Store::reopen_restart_fixture,
+        )
+    }
+
+    fn start_worker(
+        root: ProjectRoot,
+        seed: Seed,
+        timeout: Duration,
+        open_store: impl FnOnce(&Path) -> Result<Store, String> + Send + 'static,
+    ) -> Result<Self, String> {
         let root = Arc::new(root);
         let worker_root = Arc::clone(&root);
         let gate = Arc::new(Gate::default());
@@ -175,7 +225,7 @@ impl IncrementalFixture {
         let (ready, startup) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("incremental-session-sqlite".into())
-            .spawn(move || match Store::seed(worker_root.path(), seed) {
+            .spawn(move || match open_store(worker_root.path()) {
                 Ok(store) if matches!(seed, Seed::BulkUndo(_)) => {
                     drop(store);
                     let _ = ready.send(Ok(()));
@@ -276,7 +326,7 @@ impl Drop for IncrementalFixture {
 }
 
 pub struct Reader {
-    root: Arc<TempDir>,
+    root: Arc<ProjectRoot>,
     seed: Seed,
     _permit: OwnedSemaphorePermit,
 }
@@ -506,5 +556,7 @@ fn message(cause: impl std::fmt::Display) -> String {
     cause.to_string()
 }
 
+#[cfg(test)]
+mod restart_tests;
 #[cfg(test)]
 mod tests;
