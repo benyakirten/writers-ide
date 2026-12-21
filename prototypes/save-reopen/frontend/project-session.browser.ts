@@ -20,13 +20,21 @@ type Live = {
 
 const secondSeed = 'Chapter Six begins on the far shore.';
 
-async function startProject(page: Page, paste = false, autosave = false): Promise<Live> {
+type SaveProbe = { holdRevisionOffset?: number; loseReceipt?: boolean };
+
+async function startProject(
+	page: Page,
+	paste = false,
+	autosave = false,
+	saveProbe: SaveProbe = {},
+): Promise<Live> {
 	const options = {
 		seed: secondSeed,
 		pasteSeed: paste ? JSON.stringify(chapterSample) : null,
 		autosave,
+		saveProbe,
 	};
-	await page.addInitScript(({ seed, pasteSeed, autosave }) => {
+	await page.addInitScript(({ seed, pasteSeed, autosave, saveProbe }) => {
 		window.__WIDE_PROJECT_SESSION__ = true;
 		window.__WIDE_PROJECT_SESSION_PASTE__ = pasteSeed !== null;
 		window.__WIDE_PROJECT_SESSION_AUTOSAVE__ = autosave;
@@ -93,7 +101,8 @@ async function startProject(page: Page, paste = false, autosave = false): Promis
 							if (release || request.expectedRevision !== stored.catalog.revision) {
 								throw new Error('Invalid overlapping or stale write');
 							}
-							if (args?.pause) {
+							const heldRevision = initial.catalog.revision + (saveProbe.holdRevisionOffset ?? -1);
+							if (args?.pause || request.catalog.revision === heldRevision) {
 								await new Promise<void>((resolve) => {
 									release = resolve;
 								});
@@ -108,6 +117,9 @@ async function startProject(page: Page, paste = false, autosave = false): Promis
 							};
 							sessionStorage.setItem(storageKey, JSON.stringify(next));
 							stored = next;
+							if (saveProbe.loseReceipt) {
+								throw new Error('Injected lost receipt after commit');
+							}
 							return { revision: stored.catalog.revision, writeMs: 0 } as T;
 						}
 						case 'save_status':
@@ -156,6 +168,154 @@ async function typeFixtureKey(page: Page, key: string): Promise<void> {
 	await page.locator('#project-keyboard').click();
 	await expect(page.locator('.ProseMirror')).toBeFocused();
 	await page.keyboard.type(key);
+}
+
+async function expectPaused(page: Page): Promise<void> {
+	await expect
+		.poll(async () => {
+			await page.locator('#project-check-pause').click();
+			return page.locator('#project-native-status').textContent();
+		})
+		.toBe('Native write paused.');
+}
+
+async function saveWithPause(page: Page): Promise<void> {
+	await page.locator('#project-pause').check();
+	await page.locator('#project-save').click();
+	await expectPaused(page);
+}
+
+async function expectCloseReload(page: Page, control: string, expected: Live): Promise<void> {
+	await Promise.all([
+		page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+		page.locator(control).click(),
+	]);
+	await expect(page.locator('#project-action-status')).toHaveText('Generated chapters opened.');
+	expect(await snapshot(page)).toMatchObject({
+		revision: expected.revision,
+		stored: expected.revision,
+		authored: expected.authored,
+		secondChapter: expected.secondChapter,
+		notes: expected.notes,
+		point: expected.point,
+		undo: expected.undo,
+	});
+}
+
+for (const blocker of ['Chapter Five', 'Chapter Six', 'note'] as const) {
+	test(`Save and close refuses pending ${blocker} input`, async ({ page }) => {
+		const initial = await startProject(page);
+		await page.locator('#project-combine').click();
+		const field = page.locator(blocker === 'note' ? '#project-note' : '#project-second-chapter');
+		if (blocker === 'Chapter Five') {
+			await page.locator('#project-keyboard').click();
+		} else {
+			await field.fill('Unapplied draft.');
+		}
+		await page.locator('#project-save-close').click();
+		await expect(page.locator('#project-close-status')).toContainText('before closing');
+		if (blocker === 'Chapter Five') {
+			await expect(page.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'true');
+		} else {
+			await expect(field).toHaveValue('Unapplied draft.');
+		}
+		expect(await snapshot(page)).toMatchObject({
+			revision: initial.revision + 1,
+			stored: initial.revision,
+			busy: false,
+		});
+		await expectReopened(page, initial);
+	});
+}
+
+test('Save and close waits for the queued revision and reopens its Undo fork', async ({ page }) => {
+	const initial = await startProject(page, false, false, { holdRevisionOffset: 4 });
+	await typeFixtureKey(page, 'Z');
+	const alternate = await snapshot(page);
+	await page.locator('#project-undo').click();
+	await page.locator('#project-combine').click();
+	const captured = await snapshot(page);
+	await saveWithPause(page);
+	await page.locator('#project-second-chapter').fill('Chapter Six accepted during save.');
+	await page.locator('#project-edit-second').click();
+	const target = await snapshot(page);
+	expect(target.revision).toBe(initial.revision + 4);
+	await page.locator('#project-save-close').click();
+	await expect(page.locator('#project-save-close')).toBeDisabled();
+	await page.locator('#project-release').click();
+	await expect.poll(async () => (await snapshot(page)).stored).toBe(captured.revision);
+	await expectPaused(page);
+	await expect(page.locator('#project-close-status')).toContainText(
+		`Waiting for revision ${target.revision}`,
+	);
+	await expectReopened(page, captured);
+	await expectCloseReload(page, '#project-release', target);
+	await page.locator(`#project-history-${alternate.point}`).click();
+	expect(await snapshot(page)).toMatchObject({
+		authored: alternate.authored,
+		notes: [],
+		point: alternate.point,
+	});
+});
+
+for (const reason of ['accepted edit', 'temporary draft', 'temporary armed input'] as const) {
+	test(`Save and close cancels reload after ${reason}`, async ({ page }) => {
+		await startProject(page);
+		await page.locator('#project-combine').click();
+		await saveWithPause(page);
+		const draft = page.locator('#project-second-chapter');
+		await draft.fill('Accepted before requesting close.');
+		await page.locator('#project-edit-second').click();
+		await page.locator('#project-save-close').click();
+		if (reason === 'accepted edit') {
+			await page.locator('#project-undo').click();
+		} else if (reason === 'temporary draft') {
+			await draft.fill('Unapplied draft.');
+			await draft.fill('Accepted before requesting close.');
+		} else {
+			await page.locator('#project-keyboard').click();
+			const current = await snapshot(page);
+			await page.locator(`#project-history-${current.point}`).click();
+			await expect(page.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'false');
+			expect((await snapshot(page)).revision).toBe(current.revision);
+		}
+		const latest = await snapshot(page);
+		await page.locator('#project-release').click();
+		await expect(page.locator('#project-restart')).toBeEnabled();
+		await expect(page.locator('#project-close-status')).toContainText('editing resumed');
+		await expectReopened(page, latest);
+		await expectCloseReload(page, '#project-save-close', latest);
+	});
+}
+
+for (const lostReceipt of [false, true]) {
+	test(`Save and close requires retry after ${lostReceipt ? 'a lost receipt' : 'rollback'}`, async ({
+		page,
+	}) => {
+		const initial = await startProject(page, false, false, { loseReceipt: lostReceipt });
+		await page.locator('#project-combine').click();
+		const target = await snapshot(page);
+		if (!lostReceipt) {
+			await page.locator('#project-fail').check();
+		}
+		const close = page.locator('#project-save-close');
+		await close.click();
+		await expect(close).toHaveText('Retry Save and close');
+		await expect(page.locator('#project-close-status')).toContainText(
+			'Project stayed open. Retry required',
+		);
+		expect(await snapshot(page)).toMatchObject({
+			revision: target.revision,
+			stored: initial.revision,
+			needsRetry: true,
+		});
+		await expectReopened(page, lostReceipt ? target : initial);
+		if (!lostReceipt) {
+			await page.locator('#project-note').fill('A later accepted edit before retry.');
+			await page.locator('#project-edit-note').click();
+		}
+		await expectCloseReload(page, '#project-save-close', await snapshot(page));
+	});
 }
 
 test('autosave ignores a Chapter Six draft until the project accepts it', async ({ page }) => {

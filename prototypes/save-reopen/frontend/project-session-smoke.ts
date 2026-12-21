@@ -215,6 +215,23 @@ async function commitForkAndRestart(branchA: Live): Promise<void> {
 	await waitFor(() => snapshot().point === 0, 'Could not return to the fork parent.');
 	const parent = snapshot();
 	requireCondition(parent.notes.length === 0, 'The fork parent unexpectedly has a note.');
+	const close = element<HTMLButtonElement>('project-save-close');
+	checkOption('project-fail');
+	close.click();
+	await waitFor(() => snapshot().needsRetry, 'Save and close did not report rollback.');
+	checkPoint(snapshot(), parent, 'Live after rollback');
+	const disk = await native.readProject();
+	requireCondition(
+		disk.catalog.revision === branchA.revision,
+		'Rollback changed the saved revision.',
+	);
+
+	checkOption('project-pause');
+	element('project-save').click();
+	await waitFor(
+		async () => (await native.status()).paused,
+		'Retry did not pause the native write.',
+	);
 	const text = 'Chapter Six continues inland.';
 	const second = element<HTMLTextAreaElement>('project-second-chapter');
 	second.value = text;
@@ -233,15 +250,18 @@ async function commitForkAndRestart(branchA: Live): Promise<void> {
 		'Chapter Six edit did not create an independent alternate point.',
 	);
 
-	const restart = element<HTMLButtonElement>('project-restart');
-	element('project-save').click();
+	close.click();
 	await waitFor(
-		() => !restart.disabled && snapshot().stored === branchB.revision,
-		'Alternate point did not commit or the project was not clean for restart.',
+		() => snapshot().pending && close.disabled,
+		'Close did not queue behind the retry.',
+	);
+	requireCondition(
+		snapshot().stored === branchA.revision,
+		'Close treated a pending write as stored.',
 	);
 	const stage: RestartStage = { branchA, branchB, parent };
 	sessionStorage.setItem(restartStageKey, JSON.stringify(stage));
-	restart.click();
+	await native.release();
 }
 
 function checkPoint(actual: Live, expected: Live, label: string): void {

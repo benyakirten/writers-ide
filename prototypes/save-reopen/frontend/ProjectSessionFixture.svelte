@@ -77,6 +77,9 @@
 	let canExport = $state(false);
 	let pauseNext = $state(false);
 	let failNext = $state(false);
+	let closeTarget = $state<number>();
+	let closeStatus = $state('');
+	let needsRetry = $state(false);
 
 	function inspect(): void {
 		if (!view || !session) {
@@ -87,7 +90,8 @@
 		busy = session.busy;
 		point = session.historyPoint;
 		pointCount = session.historyCount;
-		clean = current.revision === session.storedRevision && !busy && !session.needsRetry;
+		needsRetry = session.needsRetry;
+		clean = current.revision === session.storedRevision && !busy && !needsRetry;
 		canExport = session.canExportShareCopy;
 		hasNote = current.notes.length > 0;
 		const nextNote = current.notes[0]?.text ?? '';
@@ -151,6 +155,7 @@
 			}
 		}
 		inspect();
+		checkClose();
 	}
 
 	function selectAcrossPage(avoidNote = false): boolean {
@@ -202,6 +207,7 @@
 			return;
 		}
 		armed = true;
+		cancelClose();
 		view.setProps({ editable: () => armed });
 		view.focus();
 		status = 'Type one printable ASCII character.';
@@ -392,6 +398,72 @@
 		}
 	}
 
+	function updateDraft(field: 'note' | 'chapter', text: string): void {
+		if (field === 'note') {
+			noteText = text;
+		} else {
+			secondText = text;
+		}
+		if (hasDraft) {
+			cancelClose();
+		}
+	}
+
+	function cancelClose(): void {
+		if (closeTarget !== undefined) {
+			closeTarget = undefined;
+			closeStatus = 'Project stayed open because editing resumed. Request close again when ready.';
+		}
+	}
+
+	function requestClose(): void {
+		if (!session || closeTarget !== undefined) {
+			return;
+		}
+		if (armed) {
+			closeStatus = 'Finish the armed Chapter Five input before closing.';
+			return;
+		}
+		if (hasDraft) {
+			closeStatus = 'Apply or clear the pending Chapter Six or note draft before closing.';
+			return;
+		}
+		closeTarget = session.current.revision;
+		closeStatus = `Waiting for revision ${closeTarget} to be saved before closing…`;
+		if (
+			!session.busy &&
+			!session.pending &&
+			!session.needsRetry &&
+			session.storedRevision === closeTarget
+		) {
+			checkClose();
+			return;
+		}
+		save();
+	}
+
+	function checkClose(): void {
+		if (!session || closeTarget === undefined) {
+			return;
+		}
+		if (session.current.revision !== closeTarget || armed || hasDraft) {
+			cancelClose();
+			return;
+		}
+		if (session.busy) {
+			return;
+		}
+		if (session.needsRetry) {
+			closeTarget = undefined;
+			closeStatus = `Project stayed open. ${session.message}`;
+			return;
+		}
+		if (!session.pending && session.storedRevision === closeTarget) {
+			closeTarget = undefined;
+			window.location.reload();
+		}
+	}
+
 	function restart(): void {
 		if (clean && !armed && !hasDraft) {
 			window.location.reload();
@@ -544,6 +616,13 @@
 {/if}
 <section class="controls" aria-label="Project save">
 	<button id="project-save" disabled={!ready} onclick={save}>Save project</button>
+	{#if !autosave && !pasteMode}
+		<button
+			id="project-save-close"
+			disabled={!ready || closeTarget !== undefined}
+			onclick={requestClose}>{needsRetry ? 'Retry Save and close' : 'Save and close'}</button
+		>
+	{/if}
 	<label
 		><input id="project-pause" type="checkbox" bind:checked={pauseNext} /> Pause next native write</label
 	>
@@ -561,10 +640,17 @@
 	>
 </section>
 <p role="status" id="project-save-status">{saveStatus}</p>
+{#if !autosave && !pasteMode}
+	<p role="status" id="project-close-status">{closeStatus}</p>
+{/if}
 <p role="status" id="project-native-status">{nativeStatus}</p>
 <section aria-label="Project note">
 	<label for="project-note">Research note</label>
-	<textarea id="project-note" disabled={!hasNote} bind:value={noteText}></textarea>
+	<textarea
+		id="project-note"
+		disabled={!hasNote}
+		value={noteText}
+		oninput={(event) => updateDraft('note', event.currentTarget.value)}></textarea>
 	<button
 		id="project-edit-note"
 		disabled={!hasNote}
@@ -573,7 +659,11 @@
 </section>
 <section aria-label="Chapter Six">
 	<label for="project-second-chapter">Chapter Six</label>
-	<textarea id="project-second-chapter" disabled={!ready} bind:value={secondText}></textarea>
+	<textarea
+		id="project-second-chapter"
+		disabled={!ready}
+		value={secondText}
+		oninput={(event) => updateDraft('chapter', event.currentTarget.value)}></textarea>
 	<button
 		id="project-edit-second"
 		disabled={!ready}

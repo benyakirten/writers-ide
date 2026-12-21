@@ -39,6 +39,18 @@ After the same desktop build, open the separate mode:
 
 The note field is a draft until **Apply note edit**. The **Inspect live session and reopened revision** display shows revision numbers, authored text and undo depth. The fresh verification model reports the Undo depth captured on disk. The mode does not use real project paths, autosave, the application close flow or external plugins. See the [session design](../../docs/persistence/project-session-design.md) for scope and outcomes.
 
+### Try Save and close
+
+Use the default `--project-session` mode. Edit Chapter Six and select **Apply Chapter Six edit**. Select **Save and close** to save the accepted revision and reload the editor from the same temporary project folder.
+
+To see why the editor might stay open, try these cases:
+
+- Leave an unapplied Chapter Six or note draft, or arm Chapter Five keyboard input. **Save and close** explains what needs attention and preserves the pending input.
+- Select **Pause next native write**, then **Save and close**. While the write is paused, make another edit. Select **Resume native write**. The write can finish, but the fixture stays open because editing resumed. Select **Save and close** again when ready.
+- With an accepted edit pending, select **Fail next native write**, then **Save and close**. The fixture keeps the editor and its history. Select **Retry Save and close** to check which revision is on disk and save any remaining accepted changes before reloading.
+
+This does not close the native window or handle Quit. See the [close rules and test coverage](../../docs/persistence/project-session-design.md#save-and-close).
+
 ### Try autosave in the project session
 
 After the [desktop build](#build-and-run), run the opt-in mode from the repository root:

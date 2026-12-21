@@ -87,7 +87,40 @@ A read-only review shows the starting, current and returned chapters and their n
 4. **Read one coherent snapshot.** The fixture's private project snapshot command reads both fixed chapters and the optional note. On a fresh read-only SQLite connection, read the revision, relevant catalog records, bounded payloads and history in one read transaction. Return owned results together. Validate both chapters, the optional note and the reference before constructing the new session. A reader sees either the previous complete state or the new complete state, not a catalog from one commit and text from another. Retain the existing split catalog and payload inspection commands for their original scenario.
 5. **Use a fresh session to verify reopen.** A fixture control can build a separate read-only verification model from the real database read. It restores the captured Undo tree from disk without borrowing the live session. A separate **Close and reopen saved editor** control reloads the WebView and starts a fresh editable session from the same temporary folder. It is available only when the fixture is saved, no write is running and no chapter input, Chapter Six draft or note draft is pending in the controls. It does not close or restart the native process. Launching the binary again still creates a new temporary project.
 
-Manual Save remains the default in the project-session fixture. The opt-in [autosave trial](autosave-trial.md) requests the same operation after an idle interval or a maximum request wait. Neither mode implements the normal close or Quit flow or uses the discard fence. A fixture result that proves accepted-model capture is not evidence for **Save and close**. The [current close investigation](../plugins/enablement-bundled-durable-review.md#discard-confirmation-cutoff-and-model-capture) still requires a separate way to settle pending input before closing a real editor.
+Manual Save remains the default in the project-session fixture. The opt-in [autosave trial](autosave-trial.md) requests the same operation after an idle interval or a maximum request wait. The default mode also tests the [Save and close action](#save-and-close). Neither mode implements normal window close or Quit, or settles general browser input.
+
+## Save and close
+
+**Implemented in the standalone project-session fixture's default manual-save mode.** **Save and close** is separate from **Close and reopen saved editor**, which only reloads an already saved project. Here, closing means reloading the WebView into a fresh editable session from the same temporary folder. It does not mean closing a native window, restarting the process or handling OS Quit.
+
+Three states matter:
+
+- **Pending input:** Chapter Five's one-shot keyboard input is armed, or a Chapter Six or note draft has not been applied. These inputs are not part of a saved snapshot.
+- **Accepted working revision:** The project has applied these changes to its model. The revision can advance while a previous snapshot is being written.
+- **Confirmed stored revision:** The save coordinator has verified which revision committed. A queued request or an awaited `save()` call does not by itself confirm a commit.
+
+### Close rules
+
+1. **Refuse to start when input is pending.** Keep the editor open and explain what needs attention. Do not apply or clear a draft, disarm the chapter input, or try to force browser composition to finish. The fixture flags identify only the cases this experiment controls. They are not a general test for whether browser or input method editor (IME) input has reached the model.
+2. **Target the working revision at the request.** Use the existing save lane, including its single pending request if a write is active. Do not take an extra snapshot. A save for an older revision does not satisfy the close request. If the requested revision is already confirmed and the lane is idle, no new write is needed.
+3. **Keep editing available while waiting.** Cancel the automatic reload if a new project revision is accepted, a draft is created, or chapter input is armed. Cancel even if the draft is cleared or the input is no longer armed before the write finishes. This keeps the fixture from closing at an unexpected time after the writer resumes work. Explain that the project stayed open and require a new close request. Canceling the close does not roll back a write or remove an intent already handed to the save lane. The lane can still save normally.
+4. **Check at the point of reload.** Reload only if the close request is still active, the target equals both the current working revision and the confirmed stored revision, the lane has no active or pending write, no retry is required, and none of the fixture input flags are set. Check and initiate reload together without awaiting another operation between them. Use the coordinator's validated receipt or its coherent read of the exact snapshot after a lost receipt, not a timing guess or a match on chapter text alone.
+5. **Stay open on failure or uncertainty.** End that attempt and keep the live editor and history. Explain the save problem. Offer explicit **Retry Save and close** as a new request, with the same pending-input checks and a target taken from the then-current working revision. Use the existing retry path to confirm disk state before writing again. A normal Save retry does not revive an earlier close request. Recovery copies are part of the product direction, but not this first test.
+
+Canceling the close lets the writer keep working and choose when to try again. The [discard cutoff](../plugins/enablement-bundled-durable-review.md#discard-confirmation-cutoff-and-model-capture) is not a save boundary: it can reject later input but cannot prove that the model accepted it.
+
+### What the tests cover
+
+The [browser tests](../../prototypes/save-reopen/frontend/project-session.browser.ts) control the responses from a mocked bridge:
+
+- Request close separately with Chapter Five armed and with each draft unapplied. Verify that it stays open, preserves the draft or armed state, reports the blocker and starts no save for that request.
+- Hold the save for revision A. Accept revision B and request close. Release A but hold the write for B. Verify that A is readable on disk and the editor has not reloaded. Release B. Verify that a fresh session opens B with both chapters, the note and its link, and the expected active Undo point and alternate history.
+- Repeat with a later accepted edit while waiting. Also test arming input or starting a draft during the wait, then clearing that condition before the receipt. Verify that no automatic reload occurs even if the lane eventually saves the latest accepted revision.
+- Force a rollback during a close request. Verify that the editor stays open with its live work and a fresh read sees the last committed revision. Then explicitly retry and verify that only the confirmed current revision reloads. In a separate lost-receipt case, verify that the editor stays open until explicit retry checks the complete stored snapshot. If the target already committed and matches exactly, no duplicate write is needed.
+
+The [macOS smoke](../../prototypes/save-reopen/frontend/project-session-smoke.ts) uses the real Tauri bridge and SQLite. It forces a rollback, confirms disk still has the earlier revision, and pauses a manual retry. It accepts a later edit and queues **Save and close** behind that retry. A fresh WebView then reopens the later revision and checks both Undo paths. The lost-receipt injection is browser-only.
+
+This tests a close decision against accepted revisions. It does not settle pending input in a general browser editor or establish normal window close, OS Quit, crash recovery or public plugin lifecycle behavior.
 
 ## Acceptance walkthrough
 

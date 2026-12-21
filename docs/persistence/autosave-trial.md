@@ -28,7 +28,7 @@ Manual Save requests a save now. It uses the same lane and covers only the revis
 
 Reopen the last committed project revision. If SQLite committed a save before the process exited, the new revision can be present even though the editor never got the receipt. Edits that existed only in memory are not recoverable by this experiment. Keep `Saving` distinct from `Saved` and keep pending edits visible when a prior revision commits.
 
-An additional recovery log could protect some work between commits. It would need its own rules for what is recorded, how a recovered draft is presented, and when a record can be removed. The fixture does not write a separate recovery log. Normal close still has the approved requirement to save pending edits and stay open on failure. It needs separate tests for settling pending browser input and closing, and is not part of this trial.
+An additional recovery log could protect some work between commits. It would need its own rules for what is recorded, how a recovered draft is presented, and when a record can be removed. The fixture does not write a separate recovery log. Normal close still has the approved requirement to save pending edits and stay open on failure. It is not part of this trial. The default manual-save mode has a separate [Save and close trial](project-session-design.md#save-and-close). It reloads the fixture after confirming the requested accepted revision. Settling pending browser input and closing a native window still need separate tests.
 
 ## What the tests cover
 
