@@ -24,6 +24,7 @@
 
 	let lease = $state.raw<BundledSessionLease | null>(null);
 	let startupError = $state('');
+	let showProjectTrial = $state(false);
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -101,6 +102,10 @@
 				if (!tabState.active) {
 					tabState.create('prosemirror');
 				}
+				showProjectTrial =
+					!managedStartup &&
+					!nativeManaged &&
+					new URLSearchParams(window.location.search).get('project-workspace-trial') === '1';
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
@@ -173,7 +178,17 @@
 				{/if}
 			</aside>
 		{/if}
-		<Editor onplugins={openPluginManager} />
+		<Editor onplugins={openPluginManager}>
+			{#snippet workspaceControls()}
+				{#if showProjectTrial}
+					{#await import('$lib/editor/project-workspace-trial/ProjectWorkspaceTrial.svelte') then { default: ProjectWorkspaceTrial }}
+						<ProjectWorkspaceTrial />
+					{:catch}
+						<p role="alert">Could not load the sample project preview.</p>
+					{/await}
+				{/if}
+			{/snippet}
+		</Editor>
 	</TooltipProvider>
 {:else}
 	<p>Starting workspace…</p>

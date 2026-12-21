@@ -54,6 +54,20 @@ The smoke passed on macOS. It does not test normal window Close, OS Quit, an int
 
 Native tests save and reopen the sample and verify that refusal leaves existing files intact. The macOS launch check opens windows through both commands and checks missing-folder, duplicate-create, and busy refusals. In a separate manual run, the owner edited the heading, saved, and reopened the same folder after quitting. The edit survived. Undo removed it in the working editor. Quitting again without saving the Undo left the edited heading on disk. The desktop restart smoke covers a separate scripted edit and reopen. The manual fixture does not support untrusted project folders, concurrent external changes, network shares, or real manuscripts. A native picker and the app's project format, migrations, and recovery remain open.
 
+## Read-only workspace trial
+
+**Implemented as an opt-in path in the main workspace.** This trial checks how a project outline, authored chapter, and page preview fit beside the existing editor. It uses a small generated sample in memory. The [manual sample workflow](#manual-sample-project-workflow) verifies disk persistence separately, in the standalone fixture.
+
+To try it, run `pnpm dev` from the repository root and open `/?project-workspace-trial=1` on the local URL printed by Vite. Select **Open sample project preview**. The new pane shows _Harbor series → Book One → Chapter Five_, the authored text, and a separate read-only page preview. The explicit chapter break starts the next passage on a new page.
+
+Focus the original editor to switch back. The outline and authored text stay mounted, but the preview is removed. Select **Show sample project preview** to rebuild it. Select **Close sample project preview** to remove the sample pane and return focus to its launcher. The original editor stays mounted and keeps its edits throughout.
+
+The [sample source](../../src/lib/editor/project-workspace-trial/sample.ts) holds authored blocks with no calculated page wrappers. The [preview component](../../src/lib/editor/project-workspace-trial/SamplePagePreview.svelte) builds a separate ProseMirror document and runs a bounded, synchronous pagination pass for this small sample. It does not register an editable document or schedule work on the shared pagination queue. The component destroys the view when the preview is removed. The [browser test](../../e2e/project-workspace-trial.test.ts) exercises open, switch, close, and reopen in the real workspace.
+
+The default route and managed close-verification startup do not load the trial. It adds no project folder access, Save, project Undo, native Close behavior, or public plugin API. The sample does not select a storage format. The current editable document still cannot reliably distinguish [authored content from calculated layout](authored-content.md#where-the-live-model-is-ambiguous), so do not use its paginated tree as a save source.
+
+A separate editable slice needs decisions about who owns the active project session, how it gets access to a folder, which changes enter project Undo, and when Save captures an authored revision. Direct editing on pages also needs its own review. The [limited replacement trial](authored-content.md#browser-and-model-selection-at-the-replacement-hook) does not establish general typing, selection, or input settlement.
+
 ## Acceptance evidence
 
 | Check                          | Evidence to collect                                                                                                                                                                                                                                                                                                                                                          |
