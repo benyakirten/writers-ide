@@ -111,6 +111,8 @@
 
 - Scroll-reveal validation: 41 native tests, 70 Chromium and WebKit fixture cases, 11 macOS benchmark launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
+- Recorded the [authored save-source decision](authored-content.md#next-decision-where-saved-chapters-come-from). The storage and rendering trials do not establish that the paginated model can produce a layout-independent chapter. Proposed an isolated two-paragraph replacement comparison against an unpaginated ProseMirror reference, with reflow, Undo, Redo, and reopen checks. The comparison is pending approval. No editing architecture or storage format was selected, and no application or fixture behavior changed.
+
 ## Merged PRs
 
 None recorded.

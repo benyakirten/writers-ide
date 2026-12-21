@@ -27,6 +27,27 @@ If production history must ignore automatic reflow, the save path needs informat
 
 The separate [layout marker experiment](pagination-provenance-design.md) tests explicit filler and matched pairs for split boundaries. These markers let the fixture recover split headings and distinguish temporary blanks from authored ones. It also exposes a stale marker when Undo follows reflow of the block that was edited. A narrow history repair handles the verified split chain, including multiple boundaries. An ordinary replacement across a page boundary can still leave an orphaned marker, including on Redo. Neither probe is a production codec. Do not add a rule that guesses which blanks or headings to merge.
 
+## Next decision: where saved chapters come from
+
+The project needs one source that can say exactly what the writer authored at a history point. SQLite can store and reopen a chapter version, but it cannot determine whether a blank paragraph or page break came from the writer or the layout engine. The [selective loading](project-session-design.md#bulk-undo-and-late-chapter-loads) and [bounded layout](project-session-design.md#reveal-more-chapter-blocks-while-scrolling) trials do not answer this question. They start from known authored content.
+
+| Candidate                                                                  | What saving reads                                                                                             | Main risk                                                                                                                                                                |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Keep paginated ProseMirror as the editing source and record layout markers | An immutable copy of the live document. The save code removes layout-only nodes and joins verified fragments. | Every accepted edit, including Undo and Redo, must leave the markers meaningful. An ordinary cross-page replacement already exposes an orphaned marker in the fixture.   |
+| Keep authored content as the editing source and project pages from it      | The authored ProseMirror document at the selected history point. Layout is not an input to saving.            | Editing the displayed pages requires reliable mapping back to the authored document. The existing keyboard fixture only maps a replacement inside one logical paragraph. |
+
+Raw paginated JSON can help compare results or inspect a failed save. It is not a third source for layout-independent history. An isolated experiment can compare the candidates without changing the normal editor, selecting a storage format, or choosing a threading model.
+
+### Proposed comparison for approval
+
+Start with one ordinary replacement across two adjacent authored paragraphs. Arrange for an automatic page boundary between the selected endpoints. Keep a deliberate empty paragraph and an explicit page break outside the selection. Use the same authored input and replacement for both candidates. This extends the earlier single-paragraph keyboard test without also introducing paste or composition.
+
+- Apply the replacement directly to the unpaginated document using ProseMirror. Use that result as the expected saved content. Check the replacement text, preserved marks, untouched blank, and untouched explicit break.
+- Repeat the edit through the paginated fixture at widths that place the automatic splits differently. Change the width before Undo and Redo. Compare each normalized or authored result with its expected version. Width changes alone must not create history points.
+- Reopen the resulting chapter at another width and compare authored content. If a candidate cannot represent the edit or verify its result, record what failed. Do not guess a repair during save or report an unverifiable snapshot as saved.
+
+A passing case would justify testing the same approach with rich-text paste, block operations, and composition. It would not by itself qualify a production save path. A failing case would identify whether marker maintenance or mapping from the paginated view is the next problem to solve. No approach is selected yet.
+
 ## Run the evidence
 
 From the repository root:
