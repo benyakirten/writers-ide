@@ -314,6 +314,10 @@ fn expected_paste(original: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[path = "project_session_recovery_tests.rs"]
+mod recovery_tests;
+
+#[cfg(test)]
 pub(crate) fn with_note() -> SaveRequest {
     let mut request = seed();
     request.expected_revision = request.catalog.revision;

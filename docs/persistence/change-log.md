@@ -124,6 +124,10 @@
 
 - SQLite paste validation: 41 native tests, 72 save/reopen browser cases, eight word-processing save-source cases, and five macOS desktop smokes passed. The new browser cases use a mocked bridge; the new desktop smoke uses the real WebView and SQLite. Standalone TypeScript, scoped lint and formatting, desktop Clippy, Markdown links and `git diff --check` passed. `pnpm check` still reports the existing keyboard-listener error and five warnings.
 
+- Added a [native process reopen test](project-session-design.md#reopen-the-paste-after-a-native-writer-exits) for a prepared authored paste and its history. A writer exits without running destructors after staging the update. A fresh native process can reopen only the original chapter and stored root. A second writer exits immediately after commit. A fresh native process reopens the complete pasted chapter and both history points. It also checks unchanged Chapter Six and confirms that the stored versions match the expected authored chapters. The harness uses only disposable project data. It does not change how the WebView smoke, editor, or store operate.
+
+- Native reopen validation: all 42 native cases passed with the desktop feature enabled. The two ignored subprocess helpers run through their parent tests. Rust formatting, desktop Clippy, scoped documentation formatting, local links and `git diff --check` passed. No desktop or browser rerun was needed for the native-test-only change.
+
 ## Merged PRs
 
 None recorded.

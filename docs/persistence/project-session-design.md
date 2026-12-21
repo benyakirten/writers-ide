@@ -47,7 +47,15 @@ The [paste run](../../prototypes/save-reopen/README.md#save-and-reopen-a-cross-p
 
 **Save project** uses the existing captured-revision writer and SQLite transaction. It stores the authored blocks and the root and edited history points. A fresh read before Save still shows the original chapter. A fresh read after Save shows the exact edited chapter, including the two formatted paragraphs, the untouched blank, and the explicit page break. Chapter Six does not change.
 
-The macOS smoke reloads the WebView after Save, so the reopened session reads from SQLite rather than borrowing the old session's state. Undo restores the original chapter in that fresh session. Redo restores the pasted version. Neither operation is saved by the smoke. A separate Rust check reads the database again and compares the saved chapter and both history snapshots with the expected content. It checks that Chapter Six is unchanged and that the authored payload has no layout markers. This does not test a full native process restart, arbitrary clipboard input, or the normal app's editor.
+The macOS smoke reloads the WebView after Save, so the reopened session reads from SQLite rather than borrowing the old session's state. Undo restores the original chapter in that fresh session. Redo restores the pasted version. Neither operation is saved by the smoke. A separate Rust check reads the database again and compares the saved chapter and both history snapshots with the expected content. It checks that Chapter Six is unchanged and that the authored payload has no layout markers. This smoke reloads the WebView, not the whole desktop process. It does not test arbitrary clipboard input or the normal app's editor.
+
+### Reopen the paste after a native writer exits
+
+A [native process test](../../prototypes/save-reopen/README.md#check-paste-recovery-across-native-processes) uses the same generated chapter and expected paste result. It gives a native writer a prepared revision with the pasted chapter and both history points. The starting revision already has its own stored history root. No WebView or clipboard participates in this test.
+
+The writer exits inside the transaction hook in the first case, after staging the update but before commit. A different native process opens the same temporary folder and checks that the original catalog, both chapter payloads, and original history are unchanged. In the second case, the writer exits right after commit without closing the store normally or returning a UI acknowledgment. A different native process opens the pasted revision. It checks the complete catalog, both chapters, and the history payload, then verifies that the stored original and pasted chapters match their expected contents.
+
+This distinguishes an interrupted save from a committed save whose acknowledgment did not arrive. It tests process exit with no Rust destructors, not power loss or shutdown behavior in the desktop app. It does not test recovery of edits that were never submitted.
 
 ## Preview and apply an alternate chapter
 

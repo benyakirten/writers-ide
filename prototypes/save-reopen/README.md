@@ -62,6 +62,16 @@ After the [desktop build](#build-and-run), open the dedicated generated project 
 
 Run the same command with `--project-session-paste-smoke` to automate the walkthrough and verify the stored chapter and history. See the [session design](../../docs/persistence/project-session-design.md#save-and-reopen-a-cross-page-paste) for what the smoke checks.
 
+### Check paste recovery across native processes
+
+From the repository root, run:
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml paste_snapshot_and_history_reopen_together_after_writer_exit
+```
+
+This native test writes a prepared paste snapshot in an owned temporary folder. It exits the writer once before commit and once just after commit. For each case, a fresh native process opens the project and checks the chapter and its history together. It does not launch a WebView or simulate power loss. See the [recovery design](../../docs/persistence/project-session-design.md#reopen-the-paste-after-a-native-writer-exits) for the exact boundaries.
+
 ### Apply Chapter Five without replacing Chapter Six
 
 1. In a fresh project session, choose **Replace and add linked note** to create history point 1. Then choose **Undo project action** to return to the starting point.
