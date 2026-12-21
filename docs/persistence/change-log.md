@@ -128,6 +128,8 @@
 
 - Native reopen validation: all 42 native cases passed with the desktop feature enabled. The two ignored subprocess helpers run through their parent tests. Rust formatting, desktop Clippy, scoped documentation formatting, local links and `git diff --check` passed. No desktop or browser rerun was needed for the native-test-only change.
 
+- Documented a [proposed autosave trial](autosave-trial.md) for the standalone project session. It distinguishes a due save request from a confirmed commit, uses the existing coalescing save lane, and keeps automatic save suspended after a failed or uncertain write until explicit retry. The trial would test a short idle wait and a maximum request wait without adding a recovery log or changing close behavior. This is pending owner approval. No code or product settings changed.
+
 ## Merged PRs
 
 None recorded.
