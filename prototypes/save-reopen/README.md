@@ -150,6 +150,21 @@ After the [same desktop build](#build-and-run), open the opt-in incremental mode
 
 **Startup and save measurements** separates capture, native work and the full invoke round trip. See the [session design](../../docs/persistence/project-session-design.md#incremental-desktop-mode) for how to interpret the timings. The mode uses generated data and manual Save. Launching a fresh process creates a new temporary project.
 
+## Try the desktop writing preview
+
+After the [desktop build](#build-and-run), launch the opt-in incremental scenario from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-writing-preview
+```
+
+1. Select **Narrow page preview** and **Wide page preview**. The preview reflows while the project stays clean. Only the unpaginated Chapter Five editor accepts edits.
+2. Type `A` at the start of the heading. Select **Pause next native write**, then **Save**. Use **Check native pause** to confirm that the writer is paused.
+3. Change the preview width and type `B` before `A`. **Read disk Chapter Five** still shows the original chapter. Select **Release native write** and read again. Disk now shows `A`, while the editor and preview still show `BA`.
+4. Select **Save** and then **Reopen fresh editor**. The editor and preview open with `BA`. Select **Undo** to open the stored parent with `A`. This changes only the working draft until you save again.
+
+The image is a placeholder. The sample's attributes are stored, but the fixture does not load or import image data. Run `--incremental-writing-preview-smoke` instead to automate the walkthrough with the macOS WebView and SQLite. See the [trial design and coverage](../../docs/persistence/project-session-design.md#desktop-writing-trial).
+
 ## Try bulk Undo with selective chapter loads
 
 After the [desktop build](#build-and-run), run:

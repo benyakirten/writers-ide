@@ -5,6 +5,7 @@ export type IncrementalLoadProfile = 'baseline' | 'chapter' | 'outline';
 declare global {
 	interface Window {
 		__WIDE_INCREMENTAL_SESSION__?: boolean;
+		__WIDE_INCREMENTAL_WRITING_PREVIEW__?: boolean;
 		__WIDE_INCREMENTAL_BENCHMARK__?: number;
 		__WIDE_INCREMENTAL_LOAD_BENCHMARK__?: IncrementalLoadProfile;
 		__WIDE_INCREMENTAL_LOAD_RAW__?: boolean;

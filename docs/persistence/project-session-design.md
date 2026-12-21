@@ -168,6 +168,18 @@ A freshly opened session can Undo the saved group by reading its parent catalog 
 
 The timings distinguish frontend capture, the full invoke round trip, native processing, the SQLite commit call and reopening. Native processing includes the deliberate pause. The displayed write time excludes it. The difference between the round trip and native time is an estimate of bridge and scheduling overhead, not a direct measurement of transfer. Startup reports catalog and body requests separately, including a body count. The macOS smoke checks the real bridge and SQLite with controlled WebView input. Chromium and WebKit tests exercise actual keyboard input through a mocked bridge. These checks use the small fixture. The [manuscript-scale benchmark](#manuscript-scale-desktop-benchmark) measures two larger generated histories. Neither run tests IME.
 
+### Desktop writing trial
+
+**Implemented in the standalone fixture.** The [`--incremental-writing-preview` mode](../../prototypes/save-reopen/README.md#try-the-desktop-writing-preview) uses the existing incremental SQLite path and an unpaginated ProseMirror editor. The editor starts with the [richer generated chapter](authored-content.md#authored-editor-and-paginated-preview), including a heading, quote, marked text, deliberate blank, and explicit break. It preserves the sample image attributes and renders a placeholder without loading the image. The read-only preview runs the existing paginator on a separate document derived from that chapter. It never writes back to the editor or store.
+
+The Chromium and WebKit tests type two edits and use a mocked native bridge. The macOS smoke uses controlled paste events, the real WebView, and SQLite. They check these outcomes:
+
+1. Narrowing the preview adds pages without making the chapter dirty. The macOS smoke checks that the working revision and serialized authored bytes are unchanged.
+2. While Save for edit A is paused, widening the preview and accepting edit B leave the earlier capture intact. A separate read still sees the last committed chapter during the pause. After release, SQLite holds only edit A. The working editor and preview retain edit B. The saved body contains the authored blocks, not the preview's automatic splits or width.
+3. A second Save commits B. A fresh WebView reopens B with its full structure and rebuilds the preview. Undo reads the stored parent and restores A in the editor and preview. Disk stays at B. The native verifier reads and compares the seed and both saved bodies. The trial uses the existing Save grouping and adds no branch navigation.
+
+The scenario does not change the app editor, file format, or native Close. It does not test pending input, editing directly on pages, autosave, crash recovery, or image import. The [page replacement guard](authored-content.md#browser-and-model-selection-at-the-replacement-hook) remains a separate, bounded experiment.
+
 ### Manuscript-scale desktop benchmark
 
 The `--incremental-session-benchmark` mode runs the same Rust writer and unpaginated ProseMirror editor with a generated manuscript. The Rust seed follows the [Node workload's structure](history-storage-comparison.md#workload-and-measurements). It does not reuse its encoded chapter bytes. Both desktop variants have three books, 72 chapters and two notes. A trunk leads to three divergent paths. `61` and `601` select the number of seeded points. Each launch uses a new temporary database.

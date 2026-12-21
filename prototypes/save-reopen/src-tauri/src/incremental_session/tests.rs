@@ -106,6 +106,101 @@ fn catalog_is_body_independent_and_body_lookup_is_exact() {
 }
 
 #[test]
+fn writing_preview_seed_only_replaces_active_chapter_five() {
+    let fixture = IncrementalFixture::start_writing_preview().unwrap();
+    let reader = fixture.reader().unwrap();
+    let baseline_fixture = IncrementalFixture::start().unwrap();
+    let baseline = baseline_fixture.reader().unwrap();
+    assert_eq!(active(&reader), (2, 2, Some(1)));
+    for point in [1, 2] {
+        let catalog = reader.catalog(Some(point)).unwrap();
+        assert_eq!(catalog.items, baseline.catalog(Some(point)).unwrap().items);
+        for item_id in [CHAPTER_ID, CHAPTER_SIX_ID, NOTE_ID] {
+            let body = reader.body(point, item_id).unwrap();
+            if (point, item_id) == (2, CHAPTER_ID) {
+                let blocks: Value = serde_json::from_str(&body.text).unwrap();
+                assert_eq!(body.version, 2);
+                assert_eq!(blocks, store::writing_preview_blocks().unwrap());
+                assert_eq!(blocks[0]["content"][0]["text"], "Harbor approach");
+            } else {
+                let original = baseline.body(point, item_id).unwrap();
+                assert_eq!((body.version, body.text), (original.version, original.text));
+            }
+        }
+    }
+}
+
+#[test]
+fn writing_preview_smoke_requires_both_exact_edits_and_saved_head() {
+    let fixture = IncrementalFixture::start_writing_preview().unwrap();
+    let reader = fixture.reader().unwrap();
+    let seed = reader.body(2, CHAPTER_ID).unwrap();
+    let mut blocks: Value = serde_json::from_str(&seed.text).unwrap();
+    blocks[1]["content"][0]["attrs"]["peer"] = json!(false);
+    for (base, prefix) in [(2, 'A'), (3, 'B')] {
+        let text = &mut blocks[0]["content"][0]["text"];
+        let heading = text.as_str().unwrap();
+        *text = json!(format!("{prefix}{heading}"));
+        let action = json!({"kind":"append", "chapter":blocks.to_string()});
+        let receipt = complete(&fixture, request(base, base, action)).unwrap();
+        assert_eq!(
+            (receipt.revision, receipt.point, receipt.parent),
+            (base + 1, base + 1, Some(base))
+        );
+        assert_eq!((receipt.body_writes, receipt.placement_writes), (1, 0));
+    }
+    reader.verify_smoke().unwrap();
+
+    let connection = Connection::open(reader.root.path().join(store::DB_NAME)).unwrap();
+    let marked_text = "/1/content/0/content/0";
+    let nested_attrs = "/1/content/0/attrs";
+    for (point, path, key, value) in [
+        (2, marked_text, "marks", json!([])),
+        (3, marked_text, "marks", json!([])),
+        (4, marked_text, "marks", json!([])),
+        (2, nested_attrs, "peer", json!(false)),
+        (3, nested_attrs, "peer", json!(true)),
+        (4, "/2/attrs", "peer", json!(false)),
+    ] {
+        let original = reader.body(point, CHAPTER_ID).unwrap().text;
+        let mut altered: Value = serde_json::from_str(&original).unwrap();
+        altered.pointer_mut(path).unwrap()[key] = value;
+        let update = "UPDATE bodies SET text = ?1 WHERE item_id = 'chapter' AND version = ?2";
+        connection
+            .execute(update, rusqlite::params![altered.to_string(), point])
+            .unwrap();
+        assert_eq!(
+            reader.verify_smoke().unwrap_err(),
+            format!("unexpected writing preview Chapter Five at point {point}")
+        );
+        connection
+            .execute(update, rusqlite::params![original, point])
+            .unwrap();
+    }
+    connection
+        .execute_batch(
+            "UPDATE point_items SET body_version = 1 WHERE point = 4 AND item_id = 'research-1';",
+        )
+        .unwrap();
+    assert_eq!(
+        reader.verify_smoke().unwrap_err(),
+        "unexpected writing preview catalog at point 4"
+    );
+    connection
+        .execute_batch(
+            "UPDATE point_items SET body_version = 2 WHERE point = 4 AND item_id = 'research-1';",
+        )
+        .unwrap();
+    reader.verify_smoke().unwrap();
+
+    complete(&fixture, request(4, 4, json!({"kind":"select", "point":3}))).unwrap();
+    assert_eq!(
+        reader.verify_smoke().unwrap_err(),
+        "writing preview smoke expected saved edit B at revision and point 4"
+    );
+}
+
+#[test]
 fn grouped_save_is_invisible_until_commit_and_undo_only_moves_the_pointer() {
     let fixture = IncrementalFixture::start().unwrap();
     let reader = fixture.reader().unwrap();

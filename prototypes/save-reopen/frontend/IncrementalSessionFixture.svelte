@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { baseKeymap } from 'prosemirror-commands';
 	import { keymap } from 'prosemirror-keymap';
+	import type { Node } from 'prosemirror-model';
 	import { EditorState, type Transaction } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { onMount, tick } from 'svelte';
@@ -10,9 +11,14 @@
 	import { runIncrementalLoadBenchmark } from './incremental-load-benchmark';
 	import { runIncrementalSessionBenchmark } from './incremental-session-benchmark';
 	import { runIncrementalSessionSmoke } from './incremental-session-smoke';
+	import { runIncrementalWritingPreviewSmoke } from './incremental-writing-preview-smoke';
+	import WritingPagePreview from './WritingPagePreview.svelte';
+	import { writingPreviewNodeViews } from './writing-preview-image';
 	import 'prosemirror-view/style/prosemirror.css';
 	import './style.css';
 
+	const writingPreview = window.__WIDE_INCREMENTAL_WRITING_PREVIEW__ === true;
+	let writingDocument = $state.raw<Node>();
 	let host: HTMLElement;
 	let view: EditorView | undefined;
 	let session: IncrementalSession | undefined;
@@ -61,6 +67,9 @@
 			view.updateState(EditorState.create({ doc, plugins: view.state.plugins }));
 		}
 		updateEditability();
+		if (writingPreview) {
+			writingDocument = doc;
+		}
 		live = summarize(session);
 	}
 
@@ -272,6 +281,7 @@
 				attributes: { 'aria-label': 'Chapter Five', role: 'textbox', 'aria-multiline': 'true' },
 				editable: canEdit,
 				dispatchTransaction: dispatchEditorTransaction,
+				nodeViews: writingPreview ? writingPreviewNodeViews : undefined,
 			});
 			const mountedAt = performance.now();
 			refresh();
@@ -308,7 +318,11 @@
 				actionStatus = String(cause);
 			}
 			if (mounted && window.__WIDE_FIXTURE_SMOKE__) {
-				await runIncrementalSessionSmoke(session, view, actionStatus);
+				if (writingPreview) {
+					await runIncrementalWritingPreviewSmoke(session, view, actionStatus);
+				} else {
+					await runIncrementalSessionSmoke(session, view, actionStatus);
+				}
 			}
 		}
 		void start();
@@ -372,7 +386,9 @@
 	>
 		Stage both edits and move Chapter Six to Book Two
 	</button>
-	<button disabled={!live?.canUndo || live.busy || navigating} onclick={undo}>Undo</button>
+	<button id="incremental-undo" disabled={!live?.canUndo || live.busy || navigating} onclick={undo}
+		>Undo</button
+	>
 </section>
 <section class="controls" aria-label="Save controls">
 	<button id="incremental-save" disabled={!live || live.busy || clean || navigating} onclick={save}
@@ -386,13 +402,18 @@
 	>
 	<button disabled={!live?.busy} onclick={checkPause}>Check native pause</button>
 	<button disabled={!live?.busy} onclick={release}>Release native write</button>
-	<button disabled={!live || live.busy || !clean || navigating} onclick={reopen}
-		>Reopen fresh editor</button
+	<button
+		id="incremental-reopen"
+		disabled={!live || live.busy || !clean || navigating}
+		onclick={reopen}>Reopen fresh editor</button
 	>
 </section>
 <p id="incremental-save-status" role="status">{saveStatus}</p>
 <p role="status">{nativeStatus}</p>
 <section aria-label="Chapter Five" bind:this={host}></section>
+{#if writingDocument}
+	<WritingPagePreview doc={writingDocument} />
+{/if}
 <section aria-label="Read-only inspection">
 	<div class="controls">
 		<button disabled={!live || previewing} onclick={() => previewOld()}

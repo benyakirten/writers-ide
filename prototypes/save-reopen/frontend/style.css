@@ -57,6 +57,13 @@ input {
 	color: CanvasText;
 }
 
+.writing-preview-image {
+	display: inline-block;
+	width: 24px;
+	height: 16px;
+	text-align: center;
+}
+
 .ProseMirror hr {
 	margin-block: 1.5rem;
 	border: 0;

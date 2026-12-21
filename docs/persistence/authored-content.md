@@ -91,7 +91,7 @@ The browser test presses Enter at the end of a heading, before a blockquote. It 
 
 **Save snapshot** captures the authored JSON in memory. **Reopen snapshot** opens it in a fresh editor and regenerates the preview. The test reopens after undoing the live edit and verifies that the saved structure, image attributes, and explicit break return. The fresh editor starts with empty local history. This does not save to disk or test durable history.
 
-The fixture does not test editing directly on displayed pages, page headers, unfamiliar plugin content, asset storage, or pending input. Direct editing on pages would need a separate decision about selection mapping and input. The current app paginator, storage format, Undo grouping policy, input settlement and native Close behavior are unchanged.
+The fixture does not test editing directly on displayed pages, page headers, unfamiliar plugin content, asset storage, or pending input. Direct editing on pages would need a separate decision about selection mapping and input. The current app paginator, storage format, Undo grouping policy, input settlement and native Close behavior are unchanged. The [desktop writing trial](project-session-design.md#desktop-writing-trial) verifies that a read-only preview can reflow while SQLite saves an earlier accepted edit. Reopening the stored chapter rebuilds the preview without using it as a save source.
 
 ## Run the evidence
 

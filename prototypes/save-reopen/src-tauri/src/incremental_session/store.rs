@@ -27,7 +27,7 @@ pub struct Catalog {
     pub read_ms: f64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub id: String,
@@ -61,7 +61,7 @@ pub(super) struct Store {
 
 pub(super) fn item_count(seed: Seed) -> usize {
     match seed {
-        Seed::Small => MAX_ITEMS,
+        Seed::Small | Seed::WritingPreview => MAX_ITEMS,
         Seed::Save(_) => benchmark::ITEM_COUNT,
         Seed::Load(profile) | Seed::BulkUndo(profile) => profile.item_count(),
     }
@@ -79,9 +79,9 @@ impl Store {
         let tx = connection.transaction().map_err(message)?;
         tx.execute_batch(SCHEMA).map_err(message)?;
         match seed {
-            Seed::Small => {
+            Seed::Small | Seed::WritingPreview => {
                 tx.execute_batch(SMALL_SEED_METADATA).map_err(message)?;
-                seed_bodies(&tx)?;
+                seed_bodies(&tx, seed)?;
                 tx.execute_batch(SEED_REFS).map_err(message)?;
             }
             Seed::Save(size) => benchmark::seed(&tx, size, None)?,
@@ -406,9 +406,26 @@ pub(super) fn linked_chapter_blocks() -> Result<Value, String> {
     Ok(blocks)
 }
 
-fn seed_bodies(tx: &Transaction<'_>) -> Result<(), String> {
+pub(super) fn writing_preview_blocks() -> Result<Value, String> {
+    let mut sample: Value = serde_json::from_str(include_str!(
+        "../../../../../e2e/fixtures/word-processing/authored-preview-chapter.json"
+    ))
+    .map_err(message)?;
+    sample
+        .get_mut("content")
+        .filter(|blocks| blocks.is_array())
+        .map(Value::take)
+        .ok_or_else(|| "writing preview sample is missing its authored block array".into())
+}
+
+fn seed_bodies(tx: &Transaction<'_>, seed: Seed) -> Result<(), String> {
     let mut blocks = linked_chapter_blocks()?;
-    insert_body(tx, CHAPTER_ID, 2, &blocks.to_string())?;
+    let active = if matches!(seed, Seed::WritingPreview) {
+        writing_preview_blocks()?.to_string()
+    } else {
+        blocks.to_string()
+    };
+    insert_body(tx, CHAPTER_ID, 2, &active)?;
     blocks[2]["content"][0]["text"] = json!(OLDER_DRAFT);
     insert_body(tx, CHAPTER_ID, 1, &blocks.to_string())?;
     blocks[0]["content"] = json!([{"type":"text", "text":"Chapter Six begins on the far shore.", "marks":[{"type":"bold"}]}]);

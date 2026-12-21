@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import writingChapter from '../../../e2e/fixtures/word-processing/authored-preview-chapter.json' with { type: 'json' };
 import type {
 	IncrementalBody,
 	IncrementalCatalog,
@@ -31,13 +32,16 @@ function chapterBody(text: string, version: number): IncrementalBody {
 }
 
 // Keep the fake disk in the test process so a page reload creates a fresh client only.
-async function installBridge(page: Page): Promise<BridgeCall[]> {
+async function installBridge(page: Page, writingPreview = false): Promise<BridgeCall[]> {
 	const calls: BridgeCall[] = [];
 	const note = { version: 1, text: 'Check the old timetable.', readMs: 0 };
 	const six = chapterBody('Chapter Six stays unchanged.', 1);
+	const activeChapter = writingPreview
+		? { version: 2, readMs: 0, text: JSON.stringify(writingChapter.content) }
+		: chapterBody(activeText, 2);
 	const points = new Map<number, SavedPoint>([
 		[1, { parent: null, chapter: chapterBody(historicalText, 1), note, sixParent: 'book-a' }],
-		[2, { parent: 1, chapter: chapterBody(activeText, 2), note, sixParent: 'book-a' }],
+		[2, { parent: 1, chapter: activeChapter, note, sixParent: 'book-a' }],
 	]);
 	let savedPoint = 2;
 	let revision = 2;
@@ -196,10 +200,11 @@ async function installBridge(page: Page): Promise<BridgeCall[]> {
 	}
 
 	await page.exposeFunction('invokeIncrementalTestBridge', invoke);
-	await page.addInitScript(() => {
+	await page.addInitScript((preview) => {
 		window.__WIDE_INCREMENTAL_SESSION__ = true;
+		window.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = preview;
 		window.__TAURI__ = { core: { invoke: window.invokeIncrementalTestBridge } };
-	});
+	}, writingPreview);
 	return calls;
 }
 
@@ -253,6 +258,105 @@ test('startup and preview request only the selected Chapter Five body', async ({
 	await expect(editor).toHaveText(activeText);
 	await expect(state).toContainText('No pending edits.');
 	expect(calls.slice(2)).toStrictEqual(chapterReads(1, true));
+});
+
+function expectedWritingBlocks(prefix: string) {
+	const [heading, quote, ...rest] = writingChapter.content;
+	const paragraph = quote.content?.[0];
+	if (!paragraph || !('attrs' in paragraph)) {
+		throw new Error('Missing authored quote paragraph attributes');
+	}
+	return [
+		{ ...heading, content: [{ type: 'text', text: `${prefix}Harbor approach` }] },
+		{ ...quote, content: [{ ...paragraph, attrs: { ...paragraph.attrs, peer: false } }] },
+		...rest,
+	];
+}
+
+async function typeAtHeadingStart(page: Page, editor: Locator, text: string): Promise<void> {
+	const heading = editor.locator('h2');
+	await heading.click();
+	await heading.evaluate((element) => {
+		window.getSelection()?.collapse(element.firstChild, 0);
+	});
+	await page.keyboard.type(text);
+}
+
+test('writing page preview reflows during save and reopens the accepted chapter history', async ({
+	page,
+}) => {
+	const calls = await installBridge(page, true);
+	await page.goto('/');
+	const editor = chapterEditor(page);
+	const preview = page.getByRole('region', { name: 'Writing page preview' });
+	const heading = preview.locator('h2').filter({ hasText: 'Harbor approach' });
+	const pages = preview.locator('.prosemirror-page');
+	const save = page.getByRole('button', { name: 'Save', exact: true });
+	await expect(heading).toHaveText('Harbor approach');
+	await expect(preview.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'false');
+	const wide = await pages.count();
+	await preview.getByRole('button', { name: 'Narrow page preview' }).click();
+	await expect.poll(() => pages.count()).toBeGreaterThan(wide);
+	await expect(save).toBeDisabled();
+	expect(calls).toStrictEqual(chapterReads(2));
+
+	await typeAtHeadingStart(page, editor, 'A');
+	await expect(heading).toHaveText('AHarbor approach');
+	await page.getByLabel('Pause next native write').check();
+	await save.click();
+	await page.getByRole('button', { name: 'Check native pause' }).click();
+	await expect(page.getByText('Native write paused before commit.')).toBeVisible();
+	await preview.getByRole('button', { name: 'Wide page preview' }).click();
+	await expect(pages).toHaveCount(wide);
+	await typeAtHeadingStart(page, editor, 'B');
+	await expect(heading).toHaveText('BAHarbor approach');
+	const readDisk = page.getByRole('button', { name: 'Read disk Chapter Five' });
+	const disk = page.getByRole('region', { name: 'Read-only inspection' }).locator('pre[aria-live]');
+	await readDisk.click();
+	await expect(disk).toContainText('Disk point 2');
+	await expect(disk).not.toContainText('AHarbor approach');
+
+	await page.getByRole('button', { name: 'Release native write' }).click();
+	await expect(
+		page.getByText('Captured revision saved. Newer edits still need Save.'),
+	).toBeVisible();
+	await readDisk.click();
+	await expect(disk).toContainText('AHarbor approach');
+	await expect(disk).not.toContainText('BAHarbor approach');
+	await expect(editor.locator('h2')).toHaveText('BAHarbor approach');
+	await expect(heading).toHaveText('BAHarbor approach');
+
+	await save.click();
+	const reopen = page.getByRole('button', { name: 'Reopen fresh editor' });
+	await expect(reopen).toBeEnabled();
+	const writes = calls.filter((call) => call.command === 'incremental_save');
+	expect(writes).toHaveLength(2);
+	for (const [index, prefix] of ['A', 'BA'].entries()) {
+		const request = writes[index].args.request as IncrementalRequest;
+		const action = request.action;
+		expect(action).toEqual({ kind: 'append', chapter: expect.any(String) });
+		if (action.kind !== 'append' || action.chapter === undefined) {
+			throw new Error('Expected a chapter-only append');
+		}
+		expect(JSON.parse(action.chapter)).toEqual(expectedWritingBlocks(prefix));
+	}
+
+	await Promise.all([
+		page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+		reopen.click(),
+	]);
+	await expect(editor.locator('h2')).toHaveText('BAHarbor approach');
+	await expect(heading).toHaveText('BAHarbor approach');
+	await expect(preview.getByRole('img', { name: 'Harbor chart' })).toHaveAttribute(
+		'title',
+		'North inlet',
+	);
+	await expect(preview.locator('.prosemirror-page-end')).toHaveCount(1);
+	await page.getByRole('button', { name: 'Undo', exact: true }).click();
+	await expect(editor.locator('h2')).toHaveText('AHarbor approach');
+	await expect(heading).toHaveText('AHarbor approach');
+	await readDisk.click();
+	await expect(disk).toContainText('BAHarbor approach');
 });
 
 const activeEnding = 'After the explicit page break.';

@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
@@ -125,6 +126,7 @@ impl Gate {
 #[derive(Clone, Copy)]
 enum Seed {
     Small,
+    WritingPreview,
     Save(BenchmarkSize),
     Load(LoadBenchmarkProfile),
     BulkUndo(LoadBenchmarkProfile),
@@ -142,6 +144,10 @@ pub struct IncrementalFixture {
 impl IncrementalFixture {
     pub fn start() -> Result<Self, String> {
         Self::start_seeded(Seed::Small, PAUSE_TIMEOUT)
+    }
+
+    pub fn start_writing_preview() -> Result<Self, String> {
+        Self::start_seeded(Seed::WritingPreview, PAUSE_TIMEOUT)
     }
 
     pub fn start_benchmark(size: BenchmarkSize) -> Result<Self, String> {
@@ -281,7 +287,7 @@ impl Reader {
     }
 
     pub fn body(&self, point: i64, item_id: &str) -> Result<Body, String> {
-        if matches!(self.seed, Seed::Small)
+        if matches!(self.seed, Seed::Small | Seed::WritingPreview)
             && !matches!(
                 item_id,
                 crate::project_session::CHAPTER_ID
@@ -315,6 +321,7 @@ impl Reader {
     pub fn verify_smoke(&self) -> Result<(), String> {
         let seeded_point = match self.seed {
             Seed::Small => 2,
+            Seed::WritingPreview => return self.verify_writing_preview_smoke(),
             Seed::Save(size) => size.points(),
             Seed::Load(profile) => return self.verify_load_smoke(profile),
             Seed::BulkUndo(profile) => return bulk_undo::verify(self.root.path(), profile),
@@ -335,6 +342,71 @@ impl Reader {
                 || !body.text.contains(store::OLDER_DRAFT)
             {
                 return Err("incremental benchmark is missing its older Chapter Five".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_writing_preview_smoke(&self) -> Result<(), String> {
+        let current = self.catalog(None)?;
+        if (
+            current.revision,
+            current.saved_point,
+            current.point,
+            current.parent,
+        ) != (4, 4, 4, Some(3))
+        {
+            return Err(
+                "writing preview smoke expected saved edit B at revision and point 4".into(),
+            );
+        }
+        let edit_a = self.catalog(Some(3))?;
+        let seed = self.catalog(Some(2))?;
+        if edit_a.parent != Some(2) || seed.parent != Some(1) {
+            return Err(
+                "writing preview smoke expected edit B to descend from edit A and the seed".into(),
+            );
+        }
+
+        let mut expected = store::writing_preview_blocks()?;
+        let mut expected_items = seed.items.clone();
+        let chapter_index = expected_items
+            .iter()
+            .position(|item| item.id == CHAPTER_ID)
+            .ok_or("writing preview seed has no Chapter Five catalog entry")?;
+        for (catalog, heading) in [
+            (&seed, None),
+            (&edit_a, Some("AHarbor approach")),
+            (&current, Some("BAHarbor approach")),
+        ] {
+            let point = catalog.point;
+            expected_items[chapter_index].body_version = Some(point);
+            if catalog.items != expected_items {
+                return Err(format!(
+                    "unexpected writing preview catalog at point {point}"
+                ));
+            }
+            if let Some(heading) = heading {
+                let text = expected
+                    .pointer_mut("/0/content/0/text")
+                    .ok_or("writing preview sample has no opening heading text")?;
+                *text = Value::from(heading);
+
+                // The marker codec keeps the default peer attribute on the nested paragraph.
+                let attrs = expected
+                    .pointer_mut("/1/content/0/attrs")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("writing preview sample has no blockquote paragraph attributes")?;
+                attrs.insert("peer".into(), Value::Bool(false));
+            }
+            let body = self.body(point, CHAPTER_ID)?;
+            let blocks: Value = serde_json::from_str(&body.text).map_err(|cause| {
+                format!("invalid writing preview Chapter Five JSON at point {point}: {cause}")
+            })?;
+            if body.version != point || blocks != expected {
+                return Err(format!(
+                    "unexpected writing preview Chapter Five at point {point}"
+                ));
             }
         }
         Ok(())

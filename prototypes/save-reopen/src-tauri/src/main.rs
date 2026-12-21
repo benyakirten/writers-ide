@@ -26,6 +26,7 @@ enum FixtureMode {
     ProjectSessionAutosave,
     InputObservation,
     IncrementalSession,
+    IncrementalWritingPreview,
     IncrementalBenchmark(BenchmarkSize),
     IncrementalLoadBenchmark {
         profile: LoadBenchmarkProfile,
@@ -315,6 +316,7 @@ fn finish_smoke(
         (_, Some(cause)) => complete_smoke(app, fixture_mode, Err(cause)),
         (
             FixtureMode::IncrementalSession
+            | FixtureMode::IncrementalWritingPreview
             | FixtureMode::IncrementalBenchmark(_)
             | FixtureMode::IncrementalLoadBenchmark { .. }
             | FixtureMode::IncrementalBulkUndo(_),
@@ -405,6 +407,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                                 FixtureMode::ProjectSessionPaste => println!("project session paste smoke passed: authored chapter and both history versions verified on disk"),
                                                 FixtureMode::ProjectSessionAutosave => println!("project session autosave smoke passed: final authored chapter and note verified on disk"),
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
+                FixtureMode::IncrementalWritingPreview => println!("incremental writing preview desktop smoke passed: seed and both authored edits verified on disk"),
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
                 FixtureMode::IncrementalLoadBenchmark { profile, .. } => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
                 FixtureMode::IncrementalTransferBenchmark => println!("incremental transfer desktop benchmark passed: cached Chapter Five samples verified"),
@@ -443,6 +446,12 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         }
         [flag] if flag == "--incremental-session" => (FixtureMode::IncrementalSession, false),
         [flag] if flag == "--incremental-session-smoke" => (FixtureMode::IncrementalSession, true),
+        [flag] if flag == "--incremental-writing-preview" => {
+            (FixtureMode::IncrementalWritingPreview, false)
+        }
+        [flag] if flag == "--incremental-writing-preview-smoke" => {
+            (FixtureMode::IncrementalWritingPreview, true)
+        }
         [flag] if flag == "--incremental-bulk-undo" => {
             (FixtureMode::IncrementalBulkUndo(None), false)
         }
@@ -493,7 +502,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--input-observation|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--project-session-autosave|--project-session-autosave-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
+            "usage: save-reopen-fixture [--smoke|--input-observation|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--project-session-autosave|--project-session-autosave-smoke|--incremental-session|--incremental-session-smoke|--incremental-writing-preview|--incremental-writing-preview-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
         );
         std::process::exit(2);
     };
@@ -504,6 +513,9 @@ fn main() {
         }
         FixtureMode::ProjectSessionPaste => (Some(Fixture::start_project_session_paste()), None),
         FixtureMode::IncrementalSession => (None, Some(IncrementalFixture::start())),
+        FixtureMode::IncrementalWritingPreview => {
+            (None, Some(IncrementalFixture::start_writing_preview()))
+        }
         FixtureMode::IncrementalBenchmark(size) => {
             (None, Some(IncrementalFixture::start_benchmark(size)))
         }
@@ -548,6 +560,7 @@ fn main() {
                 FixtureMode::IncrementalSession => {
                     Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;".into())
                 }
+                FixtureMode::IncrementalWritingPreview => Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = true;".into()),
                 FixtureMode::IncrementalBenchmark(size) => {
                     app.add_capability(
                         CapabilityBuilder::new("save-reopen-benchmark-stats")
@@ -672,6 +685,27 @@ mod tests {
             Some((FixtureMode::InputObservation, false))
         ));
         assert!(parse_mode(&[flag, "--smoke".into()]).is_none());
+    }
+
+    #[test]
+    fn writing_preview_flags_select_the_opt_in_mode_and_optional_smoke() {
+        for (flag, smoke) in [
+            ("--incremental-writing-preview", false),
+            ("--incremental-writing-preview-smoke", true),
+        ] {
+            let flag = OsString::from(flag);
+            let Some((FixtureMode::IncrementalWritingPreview, enabled)) =
+                parse_mode(std::slice::from_ref(&flag))
+            else {
+                panic!("writing preview flag not accepted: {flag:?}");
+            };
+            assert_eq!(enabled, smoke);
+            assert!(parse_mode(&[flag, "--smoke".into()]).is_none());
+        }
+        assert!(matches!(
+            parse_mode(&["--incremental-session".into()]),
+            Some((FixtureMode::IncrementalSession, false))
+        ));
     }
 
     #[test]
