@@ -31,7 +31,7 @@ test('the default route has the editable editor and no project trial controls', 
 		const button = page.getByRole('button', { name, exact: true, includeHidden: true });
 		await expect(button).toHaveCount(0);
 	}
-	for (const name of ['Sample project', 'Authored chapter', 'Page preview']) {
+	for (const name of ['Sample project', 'Authored chapter', 'Page preview', 'Simulated save']) {
 		const region = page.getByRole('region', { name, exact: true, includeHidden: true });
 		await expect(region).toHaveCount(0);
 	}
@@ -180,4 +180,104 @@ test('a chapter beyond the preview size limit remains editable', async ({ page }
 	await expect(draft).toContainText(longEdit.trim());
 	await page.keyboard.insertText('Still editing. ');
 	await expect(draft).toContainText('Still editing.');
+});
+
+test('a paused simulated save receives the captured chapter while editing continues', async ({
+	page,
+}) => {
+	await page.goto('/?project-workspace-trial=1');
+	await page.getByRole('button', { name: openLabel, exact: true }).click();
+	const original = page.locator(editableEditor).filter({ hasText: 'CASE 01' });
+	const draft = page.getByRole('textbox', { name: 'Edit Chapter Five', exact: true });
+	const preview = page.getByRole('region', { name: 'Page preview', exact: true });
+	const save = page.getByRole('region', { name: 'Simulated save', exact: true });
+	const start = save.getByRole('button', { name: 'Start simulated save' });
+	const complete = save.getByRole('button', { name: 'Complete simulated save' });
+	const status = save.getByRole('status');
+	const receipt = save.getByLabel('Captured authored document');
+
+	await draft.focus();
+	await page.keyboard.insertText('A: ');
+	await expect(status).toContainText('Draft revision 1 is pending.');
+	await start.click();
+	await expect(status).toContainText('Simulated write paused at revision 1.');
+	await expect(start).toBeDisabled();
+
+	await original.focus();
+	await expect(preview).toHaveCount(0);
+	await expect(status).toContainText('Simulated write paused at revision 1.');
+	await draft.focus();
+	await page.keyboard.insertText('B: ');
+	const laterHeading = 'A: B: Harbor approach';
+	await expectPaginatedPreview(preview, laterHeading);
+	await expect(status).toContainText('Draft revision 2 is pending.');
+
+	// Resolve the simulated writer without the pointer click itself moving focus.
+	await complete.evaluate((button: HTMLButtonElement) => button.click());
+	await expect(draft).toBeFocused();
+	await expect(status).toContainText('Simulated write completed for revision 1.');
+	await expect(status).toContainText('Draft revision 2 is pending.');
+	await expectPaginatedPreview(preview, laterHeading);
+	await save.getByText('Last simulated write: revision 1', { exact: true }).click();
+	const captured = await receipt.innerText();
+	expect(JSON.parse(captured)).toEqual({
+		type: 'doc',
+		content: [
+			{
+				type: 'heading',
+				attrs: { level: 2 },
+				content: [{ type: 'text', text: 'A: Harbor approach' }],
+			},
+			{
+				type: 'paragraph',
+				content: [{ type: 'text', text: 'The harbor lights came into view just before dawn.' }],
+			},
+			{ type: 'pageEnd' },
+			{ type: 'paragraph', content: [{ type: 'text', text: 'The next passage starts here.' }] },
+		],
+	});
+
+	await start.click();
+	await complete.click();
+	await expect(status).toContainText('Simulated write completed for revision 2.');
+	await expect(status).toContainText('Draft revision 2 has no pending edits.');
+	await expect(receipt).toContainText(laterHeading);
+});
+
+test('a simulated failure is retryable and closing cancels a paused request', async ({ page }) => {
+	await page.goto('/?project-workspace-trial=1');
+	const open = page.getByRole('button', { name: openLabel, exact: true });
+	const close = page.getByRole('button', { name: closeLabel, exact: true });
+	const draft = page.getByRole('textbox', { name: 'Edit Chapter Five', exact: true });
+	const save = page.getByRole('region', { name: 'Simulated save', exact: true });
+	const start = save.getByRole('button', { name: 'Start simulated save' });
+	const complete = save.getByRole('button', { name: 'Complete simulated save' });
+	const status = save.getByRole('status');
+
+	await open.click();
+	await start.click();
+	await complete.click();
+	await expect(status).toContainText('Simulated write completed for revision 0.');
+
+	await draft.focus();
+	await page.keyboard.insertText('Retry this edit. ');
+	await start.click();
+	await save.getByRole('button', { name: 'Fail simulated save' }).click();
+	await expect(status).toContainText('Simulated write failed for revision 1.');
+	await expect(status).toContainText('Draft revision 1 is pending.');
+	await expect(save.getByText('Last simulated write: revision 0', { exact: true })).toBeVisible();
+	await expect(draft).toContainText('Retry this edit.');
+
+	await start.click();
+	await complete.click();
+	await expect(status).toContainText('Simulated write completed for revision 1.');
+	await start.click();
+	await expect(status).toContainText('Simulated write paused at revision 1.');
+	await close.click();
+	await expect(open).toBeFocused();
+	await open.click();
+	await expect(status).toContainText('No simulated write has completed.');
+	await expect(status).toContainText('Draft revision 0 has no pending edits.');
+	await expect(complete).toHaveCount(0);
+	await expect(draft.locator('h2')).toHaveText(originalHeading);
 });

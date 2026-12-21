@@ -4,11 +4,18 @@
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
 	import { createSampleDraft } from './draft';
 	import SamplePagePreview from './SamplePagePreview.svelte';
+	import SampleSaveTrial from './SampleSaveTrial.svelte';
+	import type { DraftSnapshot } from './simulated-writer';
 	import { sampleProject } from './sample';
 
 	const { id, tabs }: TabComponentProps = $props();
 	let draft = $state.raw(createSampleDraft());
+	let revision = $state(0);
 	let editorHost: HTMLDivElement;
+
+	function capture(): DraftSnapshot {
+		return { revision, doc: draft.doc };
+	}
 
 	onMount(() => {
 		const view = new EditorView(editorHost, {
@@ -25,7 +32,11 @@
 				},
 			},
 			dispatchTransaction(this: EditorView, transaction) {
-				draft = draft.apply(transaction);
+				const next = draft.apply(transaction);
+				if (next.doc !== draft.doc) {
+					revision++;
+				}
+				draft = next;
 				this.updateState(draft);
 			},
 		});
@@ -54,6 +65,7 @@
 		<h3>Authored chapter</h3>
 		<div class="draft" bind:this={editorHost}></div>
 	</section>
+	<SampleSaveTrial {revision} {capture} />
 	{#if tabs.active === id}
 		{#key draft.doc}
 			<SamplePagePreview {id} doc={draft.doc} />

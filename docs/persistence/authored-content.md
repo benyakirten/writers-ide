@@ -93,7 +93,7 @@ The browser test presses Enter at the end of a heading, before a blockquote. It 
 
 The fixture does not test editing directly on displayed pages, page headers, unfamiliar plugin content, asset storage, or pending input. Direct editing on pages would need a separate decision about selection mapping and input. The current app paginator, storage format, Undo grouping policy, input settlement and native Close behavior are unchanged. The [desktop writing trial](project-session-design.md#desktop-writing-trial) verifies that a read-only preview can reflow while SQLite saves an earlier accepted edit. Reopening the stored chapter rebuilds the preview without using it as a save source.
 
-The [editable workspace trial](prototype-plan.md#editable-workspace-trial) tests the same separation in the main workspace with a smaller generated chapter. The trial session owns the authored draft, and the read-only preview derives pages from it. The draft stays available when the preview is removed during a tab switch. This trial does not capture or save a revision.
+The [editable workspace trial](prototype-plan.md#editable-workspace-trial) tests the same separation in the main workspace with a smaller generated chapter. The trial session owns the authored draft, and the read-only preview derives pages from it. The draft stays available when the preview is removed during a tab switch. The [simulated save](prototype-plan.md#simulate-a-save-while-editing) captures the authored revision from the draft, not the preview. It does not write to disk.
 
 ## Run the evidence
 

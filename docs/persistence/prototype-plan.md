@@ -68,9 +68,17 @@ The [sample tab](../../src/lib/editor/project-workspace-trial/SampleProjectTab.s
 
 The preview rebuilds on authored document changes while the sample is active. It uses a bounded synchronous pass with both a document size limit and a pagination step limit. Exceeding either limit hides the pages without stopping draft edits. Neither view is registered with the normal editor provider or uses the shared pagination queue. The [browser test](../../e2e/project-workspace-trial.test.ts) checks draft edits, preview isolation, pane switching, and session reset in the real workspace.
 
-The default route and managed close-verification startup do not load the trial. The trial does not add folder access, Save, project Undo, native Close behavior, or a public plugin API. It does not select a storage schema. The original editor still cannot reliably distinguish [authored content from calculated layout](authored-content.md#where-the-live-model-is-ambiguous), so do not use its paginated tree as a save source.
+The default route and managed close-verification startup do not load the trial. The trial does not open folders or write files. It adds no project Undo, native Close behavior, or public plugin API. It does not select a storage schema. The original editor still cannot reliably distinguish [authored content from calculated layout](authored-content.md#where-the-live-model-is-ambiguous), so do not use its paginated tree as a save source. Direct editing on pages needs separate review. The [limited replacement trial](authored-content.md#browser-and-model-selection-at-the-replacement-hook) does not establish general typing, selection, or input settlement on displayed pages.
 
-The next decision is how Save captures an authored revision without stopping later edits. Folder access, project Undo, and direct editing on pages need separate review. The [limited replacement trial](authored-content.md#browser-and-model-selection-at-the-replacement-hook) does not establish general typing, selection, or input settlement on displayed pages.
+### Simulate a save while editing
+
+1. Make a change in **Authored chapter**, then select **Start simulated save**. The status names the captured revision. The write stays paused until you choose an outcome.
+2. Keep editing or switch panes. Only another save request is blocked. Selecting **Complete simulated save** acknowledges the captured revision. The preview still reflects the working draft, and any newer revision is still pending. Expand **Last simulated write** to inspect the captured authored document for a small draft.
+3. Select **Fail simulated save** on a subsequent request to test failure. The draft and the last completed receipt are unchanged. Starting another simulated save captures the current draft. Closing the sample cancels a paused request and discards the session, including its receipt.
+
+The sample tab counts document changes, not selection changes. At the start of a simulated write, it captures the current revision number and a reference to the immutable ProseMirror document. Later edits produce a different document. The [simulated writer](../../src/lib/editor/project-workspace-trial/simulated-writer.ts) only receives that captured snapshot. It cannot read the live draft or the preview. Completion updates the save status and receipt, not the editor. The optional JSON receipt is a diagnostic, not a storage format. Snapshot capture does not serialize the document.
+
+This checks revision capture, acknowledgement, and failure handling at the workspace boundary. It does not measure serialization, transfer, or disk-write latency. Folder access, native commit and recovery, and overlapping Save and autosave requests need separate review.
 
 ## Acceptance evidence
 
