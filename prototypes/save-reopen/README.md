@@ -51,6 +51,27 @@ To see why the editor might stay open, try these cases:
 
 This does not close the native window or handle Quit. See the [close rules and test coverage](../../docs/persistence/project-session-design.md#save-and-close).
 
+### Observe a real input method
+
+After the [desktop build](#build-and-run), launch the separate observation fixture from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --input-observation
+```
+
+This mode opens a small, unpaginated ProseMirror editor. It does not open a project, write a database, or save the text. Use short sample text only. The trace displays what you type in this window and stays in memory.
+
+On macOS, switch to an input method that shows composition candidates, such as Japanese Romaji. Click after **Sample text:** and start composing a short word. Run each case from a reset sample:
+
+1. Confirm a candidate and check that the expected text appears once in the model.
+2. Cancel a candidate and check that the sample returns to its original text.
+3. While a candidate is visible, try the keyboard window-close command if available. Try the title-bar close button in a separate run. The fixture prevents the native window from closing if it receives a Close request. Do not use Cmd+Q for this test.
+4. While a candidate is visible, click **Move focus here**. This is an ordinary focus change, not a close request.
+
+Use the mouse to select **Show trace** after each case. The button does not take focus on mouse click. Compare `compositionend`, `model-edit`, and `native-close-delivered` in sequence order. The last marker means the WebView received the notification, not that this was the first event caused by the native action. If there is no marker, record that the trace did not observe the request. Record the macOS version, WebView user agent from the report, input method, expected text, and final model text. Do not reset until you have captured the trace and finished the composition. If the trace reaches its 128-entry limit, repeat with a shorter sample. Use Ctrl+C in the launching terminal to stop the fixture when finished.
+
+This is a manual test of real input. The [input settlement notes](../../docs/persistence/project-session-design.md#input-settlement-evidence) explain what it can establish.
+
 ### Try autosave in the project session
 
 After the [desktop build](#build-and-run), run the opt-in mode from the repository root:

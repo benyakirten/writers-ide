@@ -9,6 +9,7 @@ export default defineConfig({
 	testMatch: [
 		'save-reopen.browser.ts',
 		'project-session.browser.ts',
+		'input-observation.browser.ts',
 		'incremental-session.browser.ts',
 		'bulk-undo.browser.ts',
 		'incremental-transfer-benchmark.browser.ts',

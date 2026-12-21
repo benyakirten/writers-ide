@@ -15,7 +15,7 @@ use serde::Serialize;
 use tauri::{
     ipc::{CapabilityBuilder, Response},
     webview::PageLoadEvent,
-    AppHandle, Manager, State, WebviewWindowBuilder,
+    AppHandle, Manager, State, WebviewWindowBuilder, WindowEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -24,6 +24,7 @@ enum FixtureMode {
     ProjectSession,
     ProjectSessionPaste,
     ProjectSessionAutosave,
+    InputObservation,
     IncrementalSession,
     IncrementalBenchmark(BenchmarkSize),
     IncrementalLoadBenchmark {
@@ -383,6 +384,9 @@ fn finish_smoke(
             });
             complete_smoke(app, fixture_mode, result);
         }
+        (FixtureMode::InputObservation, None) => {
+            return Err("input observation is a manual fixture".into());
+        }
         (FixtureMode::Baseline, None) => {
             let result = owner(&fixture).and_then(|fixture| verify_smoke(&fixture));
             complete_smoke(app, fixture_mode, result);
@@ -395,6 +399,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
     match result {
         Ok(()) => {
             match mode {
+                FixtureMode::InputObservation => unreachable!("input observation has no smoke mode"),
                 FixtureMode::Baseline => println!("desktop smoke passed: captured revision 2 and committed revision 4"),
                 FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
                                 FixtureMode::ProjectSessionPaste => println!("project session paste smoke passed: authored chapter and both history versions verified on disk"),
@@ -423,6 +428,7 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
     let mode = match args {
         [] => (FixtureMode::Baseline, false),
         [flag] if flag == "--smoke" => (FixtureMode::Baseline, true),
+        [flag] if flag == "--input-observation" => (FixtureMode::InputObservation, false),
         [flag] if flag == "--project-session" => (FixtureMode::ProjectSession, false),
         [flag] if flag == "--project-session-smoke" => (FixtureMode::ProjectSession, true),
         [flag] if flag == "--project-session-autosave" => {
@@ -487,7 +493,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--project-session-autosave|--project-session-autosave-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
+            "usage: save-reopen-fixture [--smoke|--input-observation|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--project-session-autosave|--project-session-autosave-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
         );
         std::process::exit(2);
     };
@@ -505,7 +511,7 @@ fn main() {
             None,
             Some(IncrementalFixture::start_load_benchmark(profile)),
         ),
-        FixtureMode::IncrementalTransferBenchmark => (None, None),
+        FixtureMode::InputObservation | FixtureMode::IncrementalTransferBenchmark => (None, None),
         FixtureMode::IncrementalBulkUndo(benchmark) => (
             None,
             Some(IncrementalFixture::start_bulk_undo(
@@ -535,6 +541,7 @@ fn main() {
             let mut window = WebviewWindowBuilder::from_config(app, config)?;
             let mode_script = match mode {
                 FixtureMode::Baseline => None,
+                FixtureMode::InputObservation => Some("globalThis.__WIDE_INPUT_OBSERVATION__ = true;".into()),
                 FixtureMode::ProjectSession => Some("globalThis.__WIDE_PROJECT_SESSION__ = true;".into()),
                 FixtureMode::ProjectSessionPaste => Some("globalThis.__WIDE_PROJECT_SESSION__ = true; globalThis.__WIDE_PROJECT_SESSION_PASTE__ = true;".into()),
                 FixtureMode::ProjectSessionAutosave => Some("globalThis.__WIDE_PROJECT_SESSION__ = true; globalThis.__WIDE_PROJECT_SESSION_AUTOSAVE__ = true;".into()),
@@ -603,13 +610,27 @@ fn main() {
                     handle.exit(1);
                 });
             }
-            window
+            let window = window
                 .on_page_load(move |_webview, payload| {
                     if smoke && matches!(payload.event(), PageLoadEvent::Finished) {
                         println!("desktop smoke loaded {}", payload.url());
                     }
                 })
                 .build()?;
+            if matches!(mode, FixtureMode::InputObservation) {
+                let observer = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        if let Err(error) = observer.eval(
+                            "window.dispatchEvent(new Event('wide-fixture-close-request'));",
+                        ) {
+                            eprintln!("input observation could not report native Close: {error}");
+                        }
+                    }
+                });
+                println!("Input observation window opened. Stop the fixture with Ctrl+C.");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -642,6 +663,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_observation_is_manual_only() {
+        let flag = OsString::from("--input-observation");
+        assert!(matches!(
+            parse_mode(std::slice::from_ref(&flag)),
+            Some((FixtureMode::InputObservation, false))
+        ));
+        assert!(parse_mode(&[flag, "--smoke".into()]).is_none());
+    }
 
     #[test]
     fn transfer_benchmark_requires_its_standalone_flag_and_enables_smoke() {
