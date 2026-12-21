@@ -139,8 +139,7 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 	]);
 });
 
-for (const skipMount of [false, true]) {
-	const presentation = skipMount ? 'state-only' : 'mounted';
+for (const presentation of ['mounted', 'detached', 'state-only'] as const) {
 	test(`Bulk Undo benchmark restores the same chapter with presentation ${presentation}`, async ({
 		page,
 	}) => {
@@ -161,11 +160,11 @@ for (const skipMount of [false, true]) {
 				}
 			},
 		);
-		await page.addInitScript((skipMount) => {
+		await page.addInitScript((presentation) => {
 			window.__WIDE_INCREMENTAL_BULK_UNDO__ = true;
-			window.__WIDE_BULK_UNDO_BENCHMARK__ = { profile: 'baseline', skipMount };
+			window.__WIDE_BULK_UNDO_BENCHMARK__ = { profile: 'baseline', presentation };
 			window.__TAURI__ = { core: { invoke: window.invokeBulkUndoTestBridge } };
-		}, skipMount);
+		}, presentation);
 		await page.goto('/');
 		await expect.poll(() => reports.length).toBe(1);
 		const { error, measurements } = reports[0];
@@ -180,13 +179,15 @@ for (const skipMount of [false, true]) {
 				[62, 'chapter'],
 				[61, 'chapter'],
 			],
-			undoToMountMs: skipMount ? null : expect.any(Number),
+			undoToMountMs: presentation === 'mounted' ? expect.any(Number) : null,
+			editorViewConstructMs: presentation === 'state-only' ? null : expect.any(Number),
+			editorElements: presentation === 'state-only' ? null : expect.any(Number),
 		});
 		const pane = page.getByRole('region', { name: 'Chapter Five' });
 		await expect(pane).toHaveAttribute('data-point', '61');
-		await expect(pane.locator('.ProseMirror')).toHaveCount(skipMount ? 0 : 1);
+		await expect(pane.locator('.ProseMirror')).toHaveCount(presentation === 'mounted' ? 1 : 0);
 		await expect(pane.locator('[data-chapter-presentation="state-only"]')).toHaveCount(
-			skipMount ? 1 : 0,
+			presentation === 'state-only' ? 1 : 0,
 		);
 	});
 }

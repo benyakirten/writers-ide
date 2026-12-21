@@ -35,7 +35,24 @@ enum FixtureMode {
 #[derive(Clone, Copy)]
 struct BulkUndoBenchmark {
     profile: LoadBenchmarkProfile,
-    skip_mount: bool,
+    presentation: BulkUndoPresentation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BulkUndoPresentation {
+    Mounted,
+    Detached,
+    StateOnly,
+}
+
+impl BulkUndoPresentation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Mounted => "mounted",
+            Self::Detached => "detached",
+            Self::StateOnly => "state-only",
+        }
+    }
 }
 
 impl FixtureMode {
@@ -395,14 +412,17 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         [flag] if flag == "--incremental-bulk-undo-smoke" => {
             (FixtureMode::IncrementalBulkUndo(None), true)
         }
-        [flag, profile, rest @ ..]
-            if flag == "--incremental-bulk-undo-benchmark"
-                && (rest.is_empty() || matches!(rest, [skip] if skip == "--skip-mount")) =>
-        {
+        [flag, profile, rest @ ..] if flag == "--incremental-bulk-undo-benchmark" => {
             let profile = LoadBenchmarkProfile::from_name(profile.to_str()?)?;
+            let presentation = match rest {
+                [] => BulkUndoPresentation::Mounted,
+                [flag] if flag == "--detached-mount" => BulkUndoPresentation::Detached,
+                [flag] if flag == "--skip-mount" => BulkUndoPresentation::StateOnly,
+                _ => return None,
+            };
             let benchmark = BulkUndoBenchmark {
                 profile,
-                skip_mount: !rest.is_empty(),
+                presentation,
             };
             (FixtureMode::IncrementalBulkUndo(Some(benchmark)), true)
         }
@@ -434,7 +454,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount]]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount]]"
         );
         std::process::exit(2);
     };
@@ -520,8 +540,8 @@ fn main() {
                     let mut script = "globalThis.__WIDE_INCREMENTAL_BULK_UNDO__ = true;".to_owned();
                     if let Some(benchmark) = benchmark {
                         script.push_str(&format!(
-                            "globalThis.__WIDE_BULK_UNDO_BENCHMARK__ = {{ profile: '{}', skipMount: {} }};",
-                            benchmark.profile.name(), benchmark.skip_mount
+                            "globalThis.__WIDE_BULK_UNDO_BENCHMARK__ = {{ profile: '{}', presentation: '{}' }};",
+                            benchmark.profile.name(), benchmark.presentation.name()
                         ));
                     }
                     Some(script)
@@ -706,18 +726,20 @@ mod tests {
             LoadBenchmarkProfile::Chapter,
             LoadBenchmarkProfile::Outline,
         ] {
-            for skip_mount in [false, true] {
+            for (option, presentation) in [
+                (None, BulkUndoPresentation::Mounted),
+                (Some("--detached-mount"), BulkUndoPresentation::Detached),
+                (Some("--skip-mount"), BulkUndoPresentation::StateOnly),
+            ] {
                 let mut args = vec![flag.clone(), profile.name().into()];
-                if skip_mount {
-                    args.push("--skip-mount".into());
-                }
+                args.extend(option.map(OsString::from));
                 let Some((mode @ FixtureMode::IncrementalBulkUndo(Some(parsed)), true)) =
                     parse_mode(&args)
                 else {
                     panic!("bulk Undo benchmark profile not accepted");
                 };
                 assert_eq!(parsed.profile, profile);
-                assert_eq!(parsed.skip_mount, skip_mount);
+                assert_eq!(parsed.presentation, presentation);
                 assert!(mode.require_raw_load().is_err());
             }
         }
@@ -726,10 +748,17 @@ mod tests {
         assert!(parse_mode(&[flag.clone(), "chapter".into(), "--raw".into()]).is_none());
         assert!(parse_mode(&[flag.clone(), "--skip-mount".into(), "chapter".into()]).is_none());
         assert!(parse_mode(&[
-            flag,
+            flag.clone(),
             "chapter".into(),
             "--skip-mount".into(),
             "--raw".into()
+        ])
+        .is_none());
+        assert!(parse_mode(&[
+            flag,
+            "chapter".into(),
+            "--detached-mount".into(),
+            "--skip-mount".into()
         ])
         .is_none());
     }

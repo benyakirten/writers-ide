@@ -1,3 +1,4 @@
+import type { EditorView } from 'prosemirror-view';
 import { tick } from 'svelte';
 import type { BulkUndoSession } from './bulk-undo-session';
 import {
@@ -16,8 +17,18 @@ const timerIntervalMs = 8;
 
 export type BulkUndoBenchmarkOptions = {
 	profile: IncrementalLoadProfile;
-	skipMount: boolean;
+	presentation: 'mounted' | 'detached' | 'state-only';
 };
+
+type ViewConstruction = {
+	editor: EditorView;
+	hostConnected: boolean;
+	constructMs: number;
+};
+
+export interface ObserveChapterView {
+	(construction: ViewConstruction): void;
+}
 
 export interface ObserveUndo {
 	(state: BulkUndoSession['current']): void;
@@ -27,6 +38,7 @@ interface OpenFixture {
 	(
 		port: Pick<IncrementalPort, 'catalog' | 'body'>,
 		observe: ObserveUndo,
+		observeView: ObserveChapterView,
 	): Promise<BulkUndoSession | undefined>;
 }
 
@@ -190,11 +202,12 @@ async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeo
 function checkResult(
 	root: HTMLElement,
 	session: BulkUndoSession,
-	{ profile, skipMount }: BulkUndoBenchmarkOptions,
+	{ profile, presentation }: BulkUndoBenchmarkOptions,
+	construction: ViewConstruction | undefined,
 ) {
 	const { catalog, view } = session.current;
 	const dom = root.querySelector<HTMLElement>('#bulk-undo-chapter-view');
-	const editor = dom?.querySelector('.ProseMirror[contenteditable="false"]');
+	const inPane = dom?.querySelector('.ProseMirror');
 	const outlineRows = root.querySelectorAll('#outline li').length;
 	const expectedRows = profile === 'outline' ? 2077 : 77;
 	check(catalog.point === parentPoint && catalog.savedPoint === activePoint, 'Wrong Undo point.');
@@ -210,35 +223,52 @@ function checkResult(
 		'The chapter pane did not select the parent version.',
 	);
 	const stateOnly = dom.querySelector('[data-chapter-presentation="state-only"]');
-	if (skipMount) {
+	let editorElements: number | null = null;
+	if (presentation === 'state-only') {
 		check(
-			stateOnly && !dom.querySelector('.ProseMirror'),
-			'State-only mode mounted a view or skipped state creation.',
+			stateOnly && !inPane && !construction,
+			'State-only mode created a view or skipped state creation.',
 		);
 	} else {
+		check(construction && !stateOnly, 'The historical EditorView was not constructed.');
+		const { editor, hostConnected } = construction;
+		const connected = presentation === 'mounted';
 		check(
-			!stateOnly && editor?.textContent && !editor.textContent.includes(marker),
-			'The editor did not mount the parent chapter.',
+			hostConnected === connected &&
+				editor.dom.isConnected === connected &&
+				inPane === (connected ? editor.dom : null),
+			'The EditorView was constructed in the wrong DOM tree.',
 		);
+		const text = editor.dom.textContent;
+		check(
+			editor.state.doc === view.doc && text && !text.includes(marker),
+			'The EditorView did not render the parent chapter.',
+		);
+		editorElements = editor.dom.querySelectorAll('*').length;
+		check(editorElements > 0, 'The historical EditorView did not construct chapter DOM.');
 	}
 	check(view.doc.content.size > 0, 'The restored chapter model is empty.');
 	return {
 		outlineRows,
 		chapterVersion: view.target.bodyVersion,
 		chapterModelSize: view.doc.content.size,
+		editorElements,
 	};
 }
 
 async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoBenchmarkOptions) {
-	const { profile, skipMount } = options;
+	const { profile, presentation } = options;
 	const reads = auditReads();
 	const observer = observeParent();
-	const session = await open(reads.port, observer.observe);
+	let construction: ViewConstruction | undefined;
+	const session = await open(reads.port, observer.observe, (event) => {
+		construction = event;
+	});
 	check(session?.current.catalog.point === activePoint, 'Bulk Undo benchmark did not open.');
 	const activeEditor = root.querySelector('#bulk-undo-chapter-view .ProseMirror');
 	check(
 		activeEditor?.textContent?.includes(marker),
-		'The starting chapter must mount in both variants.',
+		'The starting chapter must mount in every variant.',
 	);
 	const button = root.querySelector<HTMLButtonElement>('#bulk-undo');
 	check(button && !button.disabled, 'Missing Bulk Undo control.');
@@ -255,7 +285,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 		JSON.stringify(reads.bodyRequests) === '[[62,"chapter"],[61,"chapter"]]',
 		'Unexpected body requests.',
 	);
-	const restored = checkResult(root, session, options);
+	const restored = checkResult(root, session, options, construction);
 	const chapterBytes = new TextEncoder().encode(bodyPhase.body.text).length;
 	check(
 		profile === 'chapter' ? chapterBytes > 1_000_000 : chapterBytes < 14_000,
@@ -263,12 +293,13 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 	);
 	return {
 		profile,
-		presentation: skipMount ? 'state-only' : 'mounted',
+		presentation,
 		...restored,
 		chapterBytes,
 		undoToOutlineFlushMs: undo.outlineFlushed - undo.start,
 		undoToViewFlushMs: undo.viewFlushed - undo.start,
-		undoToMountMs: skipMount ? null : undo.viewFlushed - undo.start,
+		undoToMountMs: presentation === 'mounted' ? undo.viewFlushed - undo.start : null,
+		editorViewConstructMs: construction?.constructMs ?? null,
 		catalogResponseAtMs: catalogPhase.end - undo.start,
 		catalogInvokeMs: catalogPhase.end - catalogPhase.start,
 		catalogNativeReadMs: catalogPhase.readMs,
@@ -278,7 +309,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 		bodyNativeReadMs: bodyPhase.body.readMs,
 		bodyResponseToModelReadyMs: undo.published - bodyPhase.end,
 		modelReadyToViewFlushMs: undo.viewFlushed - undo.published,
-		modelReadyToMountMs: skipMount ? null : undo.viewFlushed - undo.published,
+		modelReadyToMountMs: presentation === 'mounted' ? undo.viewFlushed - undo.published : null,
 		firstFrameAfterViewFlushMs: undo.firstFrame - undo.viewFlushed,
 		idleTimers,
 		undoTimers: undo.timers,

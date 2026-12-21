@@ -115,6 +115,14 @@ To compare the same Undo without mounting the restored chapter, add `--skip-moun
 
 This still opens the saved chapter normally. After Undo, it reads and decodes the older chapter and prepares its ProseMirror editor state, but leaves the pane empty below the title. Compare the frame and timer measurements with the same profile without `--skip-mount`. See the [controlled comparison](../../docs/persistence/project-session-design.md#compare-mounting-with-editor-state-only) for what stays the same and what the results can tell us.
 
+Use `--detached-mount` instead of `--skip-mount` to build the historical view without adding it to the displayed page:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark chapter --detached-mount
+```
+
+The chapter pane still shows only the title after Undo. The report includes the time to build the ProseMirror view and the number of elements it created. See the [detached-view comparison](../../docs/persistence/project-session-design.md#compare-attached-and-detached-chapter-views) for how to compare it with a normal mount.
+
 ## Measure the desktop session with a longer history
 
 After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:

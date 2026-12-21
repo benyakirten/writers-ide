@@ -3,7 +3,7 @@
 	import { EditorState } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { onMount, tick } from 'svelte';
-	import type { ObserveUndo } from './bulk-undo-benchmark';
+	import type { ObserveChapterView, ObserveUndo } from './bulk-undo-benchmark';
 	import { BulkUndoSession } from './bulk-undo-session';
 	import { incrementalNative, type IncrementalItem } from './incremental-protocol';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -13,6 +13,7 @@
 	let root: HTMLDivElement;
 	let session: BulkUndoSession | undefined;
 	let observeUndo: ObserveUndo | undefined;
+	let observeChapter: ObserveChapterView | undefined;
 	let live = $state.raw<BulkUndoSession['current']>();
 	let failure = $state('');
 	let mounted = false;
@@ -59,13 +60,18 @@
 		}
 	}
 
-	function showChapter(host: HTMLElement, { doc, skipMount }: { doc: Node; skipMount: boolean }) {
+	function showChapter(host: HTMLElement, { doc, historical }: { doc: Node; historical: boolean }) {
 		const state = EditorState.create({ doc });
-		if (skipMount) {
+		const presentation = historical ? benchmark?.presentation : undefined;
+		if (presentation === 'state-only') {
 			host.dataset.chapterPresentation = 'state-only';
 			return;
 		}
-		const editor = new EditorView(host, {
+		const parent = presentation === 'detached' ? host.ownerDocument.createElement('div') : host;
+		const observer = historical ? observeChapter : undefined;
+		const hostConnected = parent.isConnected;
+		const started = observer ? performance.now() : 0;
+		const editor = new EditorView(parent, {
 			state,
 			editable: () => false,
 			dispatchTransaction(transaction) {
@@ -74,11 +80,17 @@
 				}
 			},
 		});
+		observer?.({ editor, hostConnected, constructMs: performance.now() - started });
 		return { destroy: () => editor.destroy() };
 	}
 
-	async function open(port: Parameters<typeof BulkUndoSession.open>[0], observe?: ObserveUndo) {
+	async function open(
+		port: Parameters<typeof BulkUndoSession.open>[0],
+		observe?: ObserveUndo,
+		observeView?: ObserveChapterView,
+	) {
 		observeUndo = observe;
+		observeChapter = observeView;
 		try {
 			const opened = await BulkUndoSession.open(port, refresh);
 			if (!mounted) {
@@ -204,8 +216,7 @@
 						<div
 							use:showChapter={{
 								doc: live.view.doc,
-								skipMount:
-									benchmark?.skipMount === true && live.catalog.point !== live.catalog.savedPoint,
+								historical: live.catalog.point !== live.catalog.savedPoint,
 							}}
 						></div>
 					{/key}

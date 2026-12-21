@@ -96,6 +96,11 @@
 
 - Controlled comparison validation: 41 native tests, 64 Chromium and WebKit fixture cases, 22 macOS comparison launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
+- Added a [detached-view comparison](project-session-design.md#compare-attached-and-detached-chapter-views). The new variant constructs the restored `EditorView` in a DOM element that never enters the page. It uses the same editor state and read-only settings as the attached variant. The runner checks the intended DOM tree and times construction separately. It counts the generated elements outside the timed interval. The transport, scheduler and normal fixture path are unchanged.
+- Five rotated fresh macOS launches per variant for the baseline and 1 MiB chapter passed on the same Apple M2 Max. Both large-chapter views built 2,861 elements and took 7 ms at the median to construct. Their request and decode medians were the same in all three variants (42 ms and 4 ms). The median first frame delay after the view flush was 52 ms (51–53) attached, 0 ms (0–1) detached and 4 ms (0–7) state-only. Median worst timer delays were 62 ms (45–63), 13 ms (11–13) and 14 ms (10–15), respectively. The clock rounds very short delays to 0 ms. Baseline timer delays overlapped at 4–7 ms. The large-chapter gap depends on the view being part of the displayed page in this trial. It does not identify a single rendering phase or show that attaching a prebuilt view would be cheaper.
+
+- Detached-view validation: 41 native tests, 66 Chromium and WebKit fixture cases, 30 macOS comparison launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
+
 ## Merged PRs
 
 None recorded.
