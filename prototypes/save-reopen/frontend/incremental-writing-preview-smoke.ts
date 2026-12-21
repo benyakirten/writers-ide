@@ -5,7 +5,7 @@ import {
 	decodeMarkedContent,
 	encodeMarkedContent,
 } from '../../../e2e/fixtures/word-processing/layout-marker-model';
-import { incrementalNative } from './incremental-protocol';
+import { incrementalNative, type IncrementalRestartPhase } from './incremental-protocol';
 import type { IncrementalSession } from './incremental-session';
 import { invoke } from './protocol';
 
@@ -163,13 +163,58 @@ async function saveAndReload(session: IncrementalSession, view: EditorView): Pro
 	click('incremental-reopen');
 }
 
-async function checkFreshEditor(session: IncrementalSession): Promise<void> {
+async function saveForProcessRestart(session: IncrementalSession, view: EditorView): Promise<void> {
+	const seed = await readDisk();
 	check(
-		encodeMarkedContent(session.current.doc) === expected('BA'),
-		'Reopen did not restore edit B.',
+		seed.catalog.point === 2 && encodeMarkedContent(session.current.doc) === expected(''),
+		'First launch did not open the seed chapter.',
+	);
+	editHeading(view, 'A');
+	await waitFor(
+		() => previewHeading() === 'AHarbor approach',
+		'The first edit did not reach the page preview.',
+	);
+	check(
+		encodeMarkedContent(session.current.doc) === expected('A'),
+		'The first edit changed more than the heading.',
+	);
+	click('incremental-save');
+	await waitFor(
+		() => !session.busy && session.storedWorkingRevision === session.workingRevision,
+		'The first edit did not commit.',
+	);
+	const saved = await readDisk();
+	check(
+		saved.catalog.revision === seed.catalog.revision + 1 &&
+			saved.catalog.parent === seed.catalog.point &&
+			saved.text === expected('A'),
+		'The first launch did not save the exact chapter as a child of the seed.',
+	);
+}
+
+async function checkFreshEditor(
+	session: IncrementalSession,
+	prefix: string,
+	parentPrefix: string,
+): Promise<void> {
+	const { storedPoint, storedRevision, parent } = session;
+	const saved = expected(prefix);
+	check(
+		encodeMarkedContent(session.current.doc) === saved &&
+			session.current.point === storedPoint &&
+			parent !== null,
+		'Reopen did not restore the saved chapter and point.',
+	);
+	const diskBefore = await readDisk();
+	check(
+		diskBefore.text === saved &&
+			diskBefore.catalog.point === storedPoint &&
+			diskBefore.catalog.revision === storedRevision &&
+			diskBefore.catalog.parent === parent,
+		'Reopen did not match the stored head.',
 	);
 	await waitFor(
-		() => previewHeading() === 'BAHarbor approach',
+		() => previewHeading() === `${prefix}Harbor approach`,
 		'Reopen did not rebuild the page preview.',
 	);
 	check(
@@ -178,13 +223,19 @@ async function checkFreshEditor(session: IncrementalSession): Promise<void> {
 	);
 	click('incremental-undo');
 	await waitFor(
-		() => previewHeading() === 'AHarbor approach',
+		() => previewHeading() === `${parentPrefix}Harbor approach`,
 		'Undo did not rebuild the older preview.',
 	);
-	check(encodeMarkedContent(session.current.doc) === expected('A'), 'Undo did not restore edit A.');
-	const disk = await readDisk();
 	check(
-		disk.text === expected('BA') && disk.catalog.point === session.storedPoint,
+		encodeMarkedContent(session.current.doc) === expected(parentPrefix) &&
+			session.current.point === parent,
+		'Undo did not restore the stored parent.',
+	);
+	const diskAfter = await readDisk();
+	check(
+		diskAfter.text === saved &&
+			diskAfter.catalog.point === storedPoint &&
+			diskAfter.catalog.revision === storedRevision,
 		'Undo changed disk without Save.',
 	);
 }
@@ -193,17 +244,24 @@ export async function runIncrementalWritingPreviewSmoke(
 	session: IncrementalSession | undefined,
 	view: EditorView | undefined,
 	openStatus: string,
+	restartPhase?: IncrementalRestartPhase,
 ): Promise<void> {
 	let error: string | null = null;
 	try {
 		check(session && view, `Writing editor did not open: ${openStatus}`);
 		await waitFor(() => previewPages() > 0, 'Writing page preview did not open.');
-		if (!sessionStorage.getItem(reloadKey)) {
-			await saveAndReload(session, view);
-			return;
+		if (restartPhase === 'create') {
+			await saveForProcessRestart(session, view);
+		} else if (restartPhase === 'reopen') {
+			await checkFreshEditor(session, 'A', '');
+		} else {
+			if (!sessionStorage.getItem(reloadKey)) {
+				await saveAndReload(session, view);
+				return;
+			}
+			sessionStorage.removeItem(reloadKey);
+			await checkFreshEditor(session, 'BA', 'A');
 		}
-		sessionStorage.removeItem(reloadKey);
-		await checkFreshEditor(session);
 	} catch (cause) {
 		error = String(cause);
 	}

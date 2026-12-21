@@ -1,6 +1,6 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 use std::fs::{File, OpenOptions, TryLockError};
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,11 +17,11 @@ use crate::store::MAX_PAYLOAD_BYTES;
 use super::{benchmark, bulk_undo, message, ms, Action, BenchmarkSize, SaveRequest, Seed};
 
 pub(super) const DB_NAME: &str = "incremental.sqlite";
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 pub(super) const RESTART_LOCK_NAME: &str = "writer.lock";
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 const RESTART_APPLICATION_ID: u32 = 0x5749_5254; // WIRT
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 const RESTART_SCHEMA_VERSION: u32 = 1;
 const MAX_ITEMS: usize = 5;
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
@@ -68,7 +68,7 @@ pub(super) struct Store {
     connection: Connection,
     item_count: usize,
     // Rust drops fields in declaration order. Release the lock after closing SQLite.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "desktop-restart-trial"))]
     _restart_lock: Option<File>,
 }
 
@@ -109,13 +109,13 @@ impl Store {
         Ok(Self {
             connection,
             item_count: item_count(seed),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "desktop-restart-trial"))]
             _restart_lock: None,
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn create_restart_fixture(root: &Path) -> Result<Self, String> {
+    #[cfg(any(test, feature = "desktop-restart-trial"))]
+    pub(super) fn create_restart_fixture(root: &Path, seed: Seed) -> Result<Self, String> {
         let mut entries = root.read_dir().map_err(message)?;
         if entries.next().transpose().map_err(message)?.is_some() {
             return Err("incremental restart fixture needs an empty folder".into());
@@ -143,13 +143,13 @@ impl Store {
         connection
             .pragma_update(None, "user_version", RESTART_SCHEMA_VERSION)
             .map_err(message)?;
-        let mut store = Self::seed_connection(connection, Seed::Small)?;
+        let mut store = Self::seed_connection(connection, seed)?;
         store._restart_lock = Some(lock);
         Ok(store)
     }
 
-    #[cfg(test)]
-    pub(super) fn reopen_restart_fixture(root: &Path) -> Result<Self, String> {
+    #[cfg(any(test, feature = "desktop-restart-trial"))]
+    pub(super) fn reopen_restart_fixture(root: &Path, seed: Seed) -> Result<Self, String> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -172,7 +172,7 @@ impl Store {
         parent(&connection, point)?;
         Ok(Self {
             connection,
-            item_count: item_count(Seed::Small),
+            item_count: item_count(seed),
             _restart_lock: Some(lock),
         })
     }
@@ -227,7 +227,7 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 fn lock_restart_writer(lock: &File) -> Result<(), String> {
     match lock.try_lock() {
         Ok(()) => Ok(()),
@@ -236,7 +236,7 @@ fn lock_restart_writer(lock: &File) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 fn check_restart_header(path: &Path) -> Result<(), String> {
     // Read the fixed header fields without involving SQLite or touching its WAL sidecars.
     let mut database = File::open(path).map_err(|cause| match cause.kind() {
@@ -258,7 +258,7 @@ fn check_restart_header(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 fn open_restart_database(path: &Path) -> Result<Connection, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     Connection::open_with_flags(path, flags).map_err(message)
@@ -482,6 +482,42 @@ pub(super) fn catalog_items(
         return Err("unexpected incremental catalog item count".into());
     }
     Ok(items)
+}
+
+#[cfg(feature = "desktop-restart-trial")]
+pub(super) fn verify_desktop_restart_refs(tx: &Transaction<'_>) -> Result<(), String> {
+    let mut statement = tx
+        .prepare(
+            "SELECT item_id, placement_version, body_version
+             FROM point_items WHERE point = ?1 ORDER BY item_id LIMIT ?2",
+        )
+        .map_err(message)?;
+    for point in [2, 3] {
+        let expected = [
+            ("book-a", 1, None),
+            ("book-b", 1, None),
+            (CHAPTER_ID, 1, Some(point)),
+            (CHAPTER_SIX_ID, 1, Some(1)),
+            (NOTE_ID, 1, Some(2)),
+        ];
+        let rows = statement
+            .query_map(params![point, MAX_ITEMS as i64 + 1], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(message)?;
+        let refs = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(message)?;
+        let refs = refs
+            .iter()
+            .map(|(id, placement, body)| (id.as_str(), *placement, *body));
+        if !refs.eq(expected) {
+            return Err(format!(
+                "unexpected desktop restart item references at point {point}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn read_body(root: &Path, point: i64, item_id: &str) -> Result<Body, String> {

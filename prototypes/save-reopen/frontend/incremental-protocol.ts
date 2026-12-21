@@ -1,11 +1,13 @@
 import { invoke, type SaveOptions } from './protocol';
 
 export type IncrementalLoadProfile = 'baseline' | 'chapter' | 'outline';
+export type IncrementalRestartPhase = 'create' | 'reopen';
 
 declare global {
 	interface Window {
 		__WIDE_INCREMENTAL_SESSION__?: boolean;
 		__WIDE_INCREMENTAL_WRITING_PREVIEW__?: boolean;
+		__WIDE_INCREMENTAL_RESTART_PHASE__?: IncrementalRestartPhase;
 		__WIDE_INCREMENTAL_BENCHMARK__?: number;
 		__WIDE_INCREMENTAL_LOAD_BENCHMARK__?: IncrementalLoadProfile;
 		__WIDE_INCREMENTAL_LOAD_RAW__?: boolean;

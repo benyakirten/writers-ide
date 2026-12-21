@@ -26,13 +26,23 @@ The fixture uses two works and a chapter with its own introduction and ordered s
 
 ## Incremental folder restart trial
 
-**Implemented in the native test harness.** The [desktop writing trial](project-session-design.md#desktop-writing-trial) reloads the WebView while the same native writer stays running. This trial opens the same incremental project with a new native writer after process exit. The test harness owns a disposable folder and keeps it alive between child processes. It is the only caller that supplies the folder. The desktop fixture still creates a new temporary project at startup.
+**Implemented in the native test harness.** The [desktop writing trial](project-session-design.md#desktop-writing-trial) reloads the WebView while the same native writer stays running. This trial opens the same incremental project with a new native writer after process exit. The test harness owns a disposable folder and keeps it alive between child processes. The ordinary desktop fixture still creates a new temporary project at startup.
 
 - **Create and reopen are separate.** Creation requires an empty folder. It creates a fixed `writer.lock` file and seeds the existing incremental schema. The SQLite header stores an experiment-specific identity and version. Reopen requires both existing files. It reads the header directly before opening SQLite for writing, so a rejected header does not create SQLite sidecar files. It refuses a missing file, wrong identity, or unsupported version without migrating or reseeding the folder.
 - **Only one cooperating writer can open the folder.** The worker acquires an operating system lock on `writer.lock` before opening a writable SQLite connection. A contender gets a busy result even if the owner has no active transaction. The worker keeps the lock until the connection closes. The lock file stays in place after release.
 - **A fresh writer continues the saved history.** The [subprocess tests](../../prototypes/save-reopen/README.md#check-incremental-folder-restart) save a chapter edit and verify that a refused contender leaves it intact. After normal owner exit, a fresh process checks the stored revision, chapter bytes, and saved parent. It then appends a new revision to the existing history. The refusal tests also compare directory entries and file bytes before and after invalid opens and an attempt to create over an existing project.
 
 The tests isolate folder admission from WebView reload and OS Quit. They do not exercise desktop process handoff, power loss, network shares, or programs that ignore the lock. They do not select a production project format, directory picker, migration policy, or read-only fallback.
+
+## Desktop restart smoke
+
+**Implemented in the feature-gated standalone fixture.** The [desktop restart smoke](../../prototypes/save-reopen/README.md#check-desktop-restart) uses the native folder restart path in two separate Tauri processes. The `desktop-restart-trial` Cargo feature enables this path in the standalone test binary. The harness creates and owns the temporary folder. It supplies the path through the native process environment. The WebView receives only the test phase, not the path. The ordinary desktop build has no restart modes or project-open command.
+
+1. **First launch:** Create the generated writing project. Open the editor and read-only preview, make a controlled edit, and save it. Verify the saved chapter and its parent. Exit through the existing smoke completion path. The harness waits for the entire process to exit before launching again.
+2. **Second launch:** Open the existing folder without a creation fallback. Before any input, check the exact saved chapter, point, and regenerated preview. Undo loads the stored parent and rebuilds the preview. This changes only the working editor.
+3. **Independent verification:** The harness reads SQLite after each launch and checks that both reads name the same saved revision and parent and contain the same authored chapter bytes. The saved seed stays intact. The harness bounds both launches and cleans up its temporary folder after the child processes exit.
+
+The smoke passed on macOS. It does not test normal window Close, OS Quit, an interrupted save, or a user-chosen folder. The native tests cover busy and invalid folders separately. Creating or opening real projects remains a separate design decision.
 
 ## Acceptance evidence
 

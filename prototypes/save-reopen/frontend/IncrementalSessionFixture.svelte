@@ -319,7 +319,12 @@
 			}
 			if (mounted && window.__WIDE_FIXTURE_SMOKE__) {
 				if (writingPreview) {
-					await runIncrementalWritingPreviewSmoke(session, view, actionStatus);
+					await runIncrementalWritingPreviewSmoke(
+						session,
+						view,
+						actionStatus,
+						window.__WIDE_INCREMENTAL_RESTART_PHASE__,
+					);
 				} else {
 					await runIncrementalSessionSmoke(session, view, actionStatus);
 				}

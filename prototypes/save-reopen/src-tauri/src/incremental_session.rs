@@ -4,7 +4,7 @@ mod store;
 mod transfer_benchmark;
 
 use std::path::Path;
-#[cfg(test)]
+#[cfg(any(test, feature = "desktop-restart-trial"))]
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -137,7 +137,7 @@ enum Seed {
 
 enum ProjectRoot {
     Temporary(TempDir),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "desktop-restart-trial"))]
     RestartHarness(PathBuf),
 }
 
@@ -145,7 +145,7 @@ impl ProjectRoot {
     fn path(&self) -> &Path {
         match self {
             Self::Temporary(root) => root.path(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "desktop-restart-trial"))]
             Self::RestartHarness(path) => path,
         }
     }
@@ -193,21 +193,35 @@ impl IncrementalFixture {
 
     #[cfg(test)]
     fn create_restart_fixture(root: &Path) -> Result<Self, String> {
-        Self::start_worker(
-            ProjectRoot::RestartHarness(root.to_path_buf()),
-            Seed::Small,
-            PAUSE_TIMEOUT,
-            Store::create_restart_fixture,
-        )
+        Self::start_restart(root, Seed::Small, Store::create_restart_fixture)
     }
 
     #[cfg(test)]
     fn reopen_restart_fixture(root: &Path) -> Result<Self, String> {
+        Self::start_restart(root, Seed::Small, Store::reopen_restart_fixture)
+    }
+
+    #[cfg(feature = "desktop-restart-trial")]
+    pub fn create_desktop_restart(root: &Path) -> Result<Self, String> {
+        Self::start_restart(root, Seed::WritingPreview, Store::create_restart_fixture)
+    }
+
+    #[cfg(feature = "desktop-restart-trial")]
+    pub fn reopen_desktop_restart(root: &Path) -> Result<Self, String> {
+        Self::start_restart(root, Seed::WritingPreview, Store::reopen_restart_fixture)
+    }
+
+    #[cfg(any(test, feature = "desktop-restart-trial"))]
+    fn start_restart(
+        root: &Path,
+        seed: Seed,
+        open_store: fn(&Path, Seed) -> Result<Store, String>,
+    ) -> Result<Self, String> {
         Self::start_worker(
             ProjectRoot::RestartHarness(root.to_path_buf()),
-            Seed::Small,
+            seed,
             PAUSE_TIMEOUT,
-            Store::reopen_restart_fixture,
+            move |path| open_store(path, seed),
         )
     }
 
@@ -418,17 +432,12 @@ impl Reader {
             );
         }
 
-        let mut expected = store::writing_preview_blocks()?;
         let mut expected_items = seed.items.clone();
         let chapter_index = expected_items
             .iter()
             .position(|item| item.id == CHAPTER_ID)
             .ok_or("writing preview seed has no Chapter Five catalog entry")?;
-        for (catalog, heading) in [
-            (&seed, None),
-            (&edit_a, Some("AHarbor approach")),
-            (&current, Some("BAHarbor approach")),
-        ] {
+        for (catalog, prefix) in [(&seed, ""), (&edit_a, "A"), (&current, "BA")] {
             let point = catalog.point;
             expected_items[chapter_index].body_version = Some(point);
             if catalog.items != expected_items {
@@ -436,30 +445,31 @@ impl Reader {
                     "unexpected writing preview catalog at point {point}"
                 ));
             }
-            if let Some(heading) = heading {
-                let text = expected
-                    .pointer_mut("/0/content/0/text")
-                    .ok_or("writing preview sample has no opening heading text")?;
-                *text = Value::from(heading);
-
-                // The marker codec keeps the default peer attribute on the nested paragraph.
-                let attrs = expected
-                    .pointer_mut("/1/content/0/attrs")
-                    .and_then(Value::as_object_mut)
-                    .ok_or("writing preview sample has no blockquote paragraph attributes")?;
-                attrs.insert("peer".into(), Value::Bool(false));
-            }
             let body = self.body(point, CHAPTER_ID)?;
-            let blocks: Value = serde_json::from_str(&body.text).map_err(|cause| {
-                format!("invalid writing preview Chapter Five JSON at point {point}: {cause}")
-            })?;
-            if body.version != point || blocks != expected {
-                return Err(format!(
-                    "unexpected writing preview Chapter Five at point {point}"
-                ));
-            }
+            verify_writing_preview_chapter(point, body.version, &body.text, prefix)?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "desktop-restart-trial")]
+    pub fn verify_desktop_restart_smoke(&self) -> Result<(), String> {
+        let mut connection = store::reader(self.root.path())?;
+        let tx = connection.transaction().map_err(message)?;
+        let head = store::head(&tx)?;
+        if head != (3, 3) || store::parent(&tx, 3)? != Some(2) || store::parent(&tx, 2)? != Some(1)
+        {
+            return Err("desktop restart expected revision and point 3 with saved parent 2".into());
+        }
+
+        let (seed_version, seed_text) = store::body_at(&tx, 2, CHAPTER_ID)?;
+        let expected_seed = store::writing_preview_blocks()?.to_string();
+        if seed_version != 2 || seed_text != expected_seed {
+            return Err("desktop restart seed Chapter Five at point 2 changed".into());
+        }
+        let (saved_version, saved_text) = store::body_at(&tx, 3, CHAPTER_ID)?;
+        verify_writing_preview_chapter(3, saved_version, &saved_text, "A")?;
+        store::verify_desktop_restart_refs(&tx)?;
+        tx.commit().map_err(message)
     }
 
     fn verify_load_smoke(&self, profile: LoadBenchmarkProfile) -> Result<(), String> {
@@ -505,6 +515,43 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+fn expected_writing_preview_chapter(prefix: &str) -> Result<Value, String> {
+    let mut expected = store::writing_preview_blocks()?;
+    if !prefix.is_empty() {
+        let text = expected
+            .pointer_mut("/0/content/0/text")
+            .ok_or("writing preview sample has no opening heading text")?;
+        let heading = text.as_str().ok_or("writing preview heading is not text")?;
+        *text = Value::from(format!("{prefix}{heading}"));
+
+        // The marker codec keeps the default peer attribute on the nested paragraph.
+        let attrs = expected
+            .pointer_mut("/1/content/0/attrs")
+            .and_then(Value::as_object_mut)
+            .ok_or("writing preview sample has no blockquote paragraph attributes")?;
+        attrs.insert("peer".into(), Value::Bool(false));
+    }
+    Ok(expected)
+}
+
+fn verify_writing_preview_chapter(
+    point: i64,
+    version: i64,
+    text: &str,
+    prefix: &str,
+) -> Result<(), String> {
+    let expected = expected_writing_preview_chapter(prefix)?;
+    let blocks: Value = serde_json::from_str(text).map_err(|cause| {
+        format!("invalid writing preview Chapter Five JSON at point {point}: {cause}")
+    })?;
+    if version != point || blocks != expected {
+        return Err(format!(
+            "unexpected writing preview Chapter Five at point {point}"
+        ));
+    }
+    Ok(())
 }
 
 fn encode_load_body_raw(point: i64, body: Body) -> Result<Vec<u8>, String> {
@@ -554,6 +601,51 @@ fn ms(duration: Duration) -> f64 {
 
 fn message(cause: impl std::fmt::Display) -> String {
     cause.to_string()
+}
+
+#[cfg(all(test, feature = "desktop-restart-trial"))]
+#[test]
+fn desktop_restart_verifies_the_saved_edit_and_rejects_a_saved_undo() {
+    let folder = tempfile::tempdir().unwrap();
+    let created = IncrementalFixture::create_desktop_restart(folder.path()).unwrap();
+    let reader = created.reader().unwrap();
+    assert!(reader.verify_desktop_restart_smoke().is_err());
+
+    let edited = expected_writing_preview_chapter("A").unwrap().to_string();
+    let save = SaveRequest {
+        expected_revision: 2,
+        expected_point: 2,
+        action: Action::Append {
+            chapter: Some(edited),
+            note: None,
+            move_to: None,
+        },
+    };
+    created
+        .submit(save, false, false)
+        .unwrap()
+        .blocking_recv()
+        .unwrap()
+        .unwrap();
+    reader.verify_desktop_restart_smoke().unwrap();
+    drop(reader);
+    drop(created);
+
+    let reopened = IncrementalFixture::reopen_desktop_restart(folder.path()).unwrap();
+    let reader = reopened.reader().unwrap();
+    reader.verify_desktop_restart_smoke().unwrap();
+    let save_undo = SaveRequest {
+        expected_revision: 3,
+        expected_point: 3,
+        action: Action::Select { point: 2 },
+    };
+    reopened
+        .submit(save_undo, false, false)
+        .unwrap()
+        .blocking_recv()
+        .unwrap()
+        .unwrap();
+    assert!(reader.verify_desktop_restart_smoke().is_err());
 }
 
 #[cfg(test)]

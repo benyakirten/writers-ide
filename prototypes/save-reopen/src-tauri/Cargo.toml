@@ -6,6 +6,7 @@ rust-version = "1.90"
 
 [features]
 desktop = ["dep:tauri", "dep:tauri-build", "tauri/custom-protocol"]
+desktop-restart-trial = ["desktop"]
 
 [[bin]]
 name = "save-reopen-fixture"

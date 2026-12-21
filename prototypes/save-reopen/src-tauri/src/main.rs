@@ -27,6 +27,8 @@ enum FixtureMode {
     InputObservation,
     IncrementalSession,
     IncrementalWritingPreview,
+    #[cfg(feature = "desktop-restart-trial")]
+    IncrementalDesktopRestart(RestartPhase),
     IncrementalBenchmark(BenchmarkSize),
     IncrementalLoadBenchmark {
         profile: LoadBenchmarkProfile,
@@ -34,6 +36,35 @@ enum FixtureMode {
     },
     IncrementalTransferBenchmark,
     IncrementalBulkUndo(Option<BulkUndoBenchmark>),
+}
+
+#[cfg(feature = "desktop-restart-trial")]
+#[derive(Clone, Copy)]
+enum RestartPhase {
+    Create,
+    Reopen,
+}
+
+#[cfg(feature = "desktop-restart-trial")]
+impl RestartPhase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Reopen => "reopen",
+        }
+    }
+
+    fn start(self) -> Result<IncrementalFixture, String> {
+        const ROOT_ENV: &str = "WIDE_INCREMENTAL_DESKTOP_RESTART_ROOT";
+        let root = std::env::var_os(ROOT_ENV)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("{ROOT_ENV} must name the harness-owned project folder"))?;
+        let root = std::path::Path::new(&root);
+        match self {
+            Self::Create => IncrementalFixture::create_desktop_restart(root),
+            Self::Reopen => IncrementalFixture::reopen_desktop_restart(root),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -314,6 +345,14 @@ fn finish_smoke(
     let fixture_mode = mode.fixture;
     match (fixture_mode, error) {
         (_, Some(cause)) => complete_smoke(app, fixture_mode, Err(cause)),
+        #[cfg(feature = "desktop-restart-trial")]
+        (FixtureMode::IncrementalDesktopRestart(_), None) => {
+            let reader = incremental_owner(&incremental).and_then(|fixture| fixture.reader());
+            tauri::async_runtime::spawn_blocking(move || {
+                let result = reader.and_then(|reader| reader.verify_desktop_restart_smoke());
+                complete_smoke(app, fixture_mode, result);
+            });
+        }
         (
             FixtureMode::IncrementalSession
             | FixtureMode::IncrementalWritingPreview
@@ -408,6 +447,8 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                                                 FixtureMode::ProjectSessionAutosave => println!("project session autosave smoke passed: final authored chapter and note verified on disk"),
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
                 FixtureMode::IncrementalWritingPreview => println!("incremental writing preview desktop smoke passed: seed and both authored edits verified on disk"),
+                #[cfg(feature = "desktop-restart-trial")]
+                FixtureMode::IncrementalDesktopRestart(phase) => println!("incremental desktop restart {} smoke passed: seed and authored edit verified on disk", phase.name()),
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
                 FixtureMode::IncrementalLoadBenchmark { profile, .. } => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
                 FixtureMode::IncrementalTransferBenchmark => println!("incremental transfer desktop benchmark passed: cached Chapter Five samples verified"),
@@ -452,6 +493,16 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         [flag] if flag == "--incremental-writing-preview-smoke" => {
             (FixtureMode::IncrementalWritingPreview, true)
         }
+        #[cfg(feature = "desktop-restart-trial")]
+        [flag] if flag == "--incremental-desktop-restart-create" => (
+            FixtureMode::IncrementalDesktopRestart(RestartPhase::Create),
+            true,
+        ),
+        #[cfg(feature = "desktop-restart-trial")]
+        [flag] if flag == "--incremental-desktop-restart-reopen" => (
+            FixtureMode::IncrementalDesktopRestart(RestartPhase::Reopen),
+            true,
+        ),
         [flag] if flag == "--incremental-bulk-undo" => {
             (FixtureMode::IncrementalBulkUndo(None), false)
         }
@@ -504,6 +555,8 @@ fn main() {
         eprintln!(
             "usage: save-reopen-fixture [--smoke|--input-observation|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--project-session-autosave|--project-session-autosave-smoke|--incremental-session|--incremental-session-smoke|--incremental-writing-preview|--incremental-writing-preview-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
         );
+        #[cfg(feature = "desktop-restart-trial")]
+        eprintln!("restart harness: --incremental-desktop-restart-create | --incremental-desktop-restart-reopen (requires WIDE_INCREMENTAL_DESKTOP_RESTART_ROOT)");
         std::process::exit(2);
     };
     let (fixture, incremental) = match mode {
@@ -516,6 +569,8 @@ fn main() {
         FixtureMode::IncrementalWritingPreview => {
             (None, Some(IncrementalFixture::start_writing_preview()))
         }
+        #[cfg(feature = "desktop-restart-trial")]
+        FixtureMode::IncrementalDesktopRestart(phase) => (None, Some(phase.start())),
         FixtureMode::IncrementalBenchmark(size) => {
             (None, Some(IncrementalFixture::start_benchmark(size)))
         }
@@ -561,6 +616,11 @@ fn main() {
                     Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;".into())
                 }
                 FixtureMode::IncrementalWritingPreview => Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = true;".into()),
+                #[cfg(feature = "desktop-restart-trial")]
+                FixtureMode::IncrementalDesktopRestart(phase) => Some(format!(
+                    "globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = true; globalThis.__WIDE_INCREMENTAL_RESTART_PHASE__ = '{}';",
+                    phase.name()
+                )),
                 FixtureMode::IncrementalBenchmark(size) => {
                     app.add_capability(
                         CapabilityBuilder::new("save-reopen-benchmark-stats")
@@ -706,6 +766,27 @@ mod tests {
             parse_mode(&["--incremental-session".into()]),
             Some((FixtureMode::IncrementalSession, false))
         ));
+    }
+
+    #[test]
+    fn desktop_restart_flags_require_the_trial_feature_and_accept_no_path() {
+        for (flag, phase_name) in [
+            ("--incremental-desktop-restart-create", "create"),
+            ("--incremental-desktop-restart-reopen", "reopen"),
+        ] {
+            let flag = OsString::from(flag);
+            let mode = parse_mode(std::slice::from_ref(&flag));
+            #[cfg(feature = "desktop-restart-trial")]
+            assert!(
+                matches!(mode, Some((FixtureMode::IncrementalDesktopRestart(phase), true)) if phase.name() == phase_name)
+            );
+            #[cfg(not(feature = "desktop-restart-trial"))]
+            assert!(
+                mode.is_none(),
+                "unexpectedly accepted restart phase {phase_name}"
+            );
+            assert!(parse_mode(&[flag, "project-folder".into()]).is_none());
+        }
     }
 
     #[test]

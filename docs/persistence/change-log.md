@@ -155,6 +155,8 @@
 
 - Implemented the approved [incremental folder restart trial](prototype-plan.md#incremental-folder-restart-trial) in the native subprocess tests. Creation and reopen are separate. An idle writer holds the folder lock; a contender is refused. After the owner exits, a fresh process reads the exact committed chapter and saved parent, then appends a new revision. Missing files, wrong identity, unsupported version, and a create request for a nonempty folder are refused without changing the directory entries or file bytes. The test-only path does not affect desktop startup, accept WebView paths, or choose normal project-open behavior. Native suites with and without the desktop feature, desktop Clippy, and the existing desktop writing-preview smoke passed on macOS.
 
+- Implemented the approved [desktop restart smoke](prototype-plan.md#desktop-restart-smoke) behind the standalone `desktop-restart-trial` feature. The first Tauri process saves an authored chapter and exits. The second opens the same generated folder, mounts the saved chapter and preview, and loads the stored parent with working-only Undo. The harness independently checks the exact saved chapter bytes and head after each exit. The smoke passed on macOS. The ordinary desktop writing-preview smoke, native suites, feature-enabled Clippy, standalone TypeScript, scoped lint, and all 98 browser fixture cases passed. The test uses no WebView paths and does not change normal startup or OS Quit behavior.
+
 ## Merged PRs
 
 None recorded.

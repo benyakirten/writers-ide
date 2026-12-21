@@ -173,7 +173,18 @@ Run the native subprocess tests from the repository root. They do not need a Web
 cargo test --offline --locked --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml --lib incremental_session::restart_tests::
 ```
 
-The harness creates a temporary folder and starts a writer. Another process checks that the lock prevents a second writer even when the owner is idle. After the owner exits, a new process reopens that folder, verifies the stored chapter and its parent, and appends another revision. Separate tests check that an invalid folder stays unchanged. See the [folder restart design](../../docs/persistence/prototype-plan.md#incremental-folder-restart-trial). The desktop fixture still opens a new generated project on launch.
+The harness creates a temporary folder and starts a writer. Another process checks that the lock prevents a second writer even when the owner is idle. After the owner exits, a new process reopens that folder, verifies the stored chapter and its parent, and appends another revision. Separate tests check that an invalid folder stays unchanged. See the [folder restart design](../../docs/persistence/prototype-plan.md#incremental-folder-restart-trial). The ordinary desktop fixture still opens a new generated project on launch.
+
+## Check desktop restart
+
+In a macOS desktop session, build the frontend and run the ignored smoke test from the repository root:
+
+```sh
+pnpm exec vite build --config prototypes/save-reopen/frontend/vite.config.ts
+cargo test --offline --locked --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml --features desktop-restart-trial --test desktop_restart -- incremental_desktop_restart --ignored --exact --nocapture
+```
+
+The test launches the standalone app twice. It creates a generated project, edits and saves a chapter, and waits for the first process to exit. The second process reopens the saved chapter and its page preview. It loads the stored parent through Undo without saving that Undo. The harness checks the saved chapter directly in SQLite after each launch. The feature and generated folder belong to the smoke test. Neither adds a user-facing project-open path. See the [desktop restart design](../../docs/persistence/prototype-plan.md#desktop-restart-smoke).
 
 ## Try bulk Undo with selective chapter loads
 
