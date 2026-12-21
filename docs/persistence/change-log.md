@@ -148,6 +148,8 @@
 
 - Added [keyboard-selection coverage](authored-content.md#keyboard-selection-across-the-displayed-pages) in the same fixture. The tests extend the prepared caret with Shift and the horizontal arrows in both directions. Early Chromium runs replaced a different range when typing followed the browser selection without checking the editor model. The fixture's selection readout now lets the tests verify the ProseMirror selection before typing. Once it matches, the replacement agrees with the unpaginated reference and Undo restores the selection after reflow. The four new cases passed in two consecutive focused runs per case. All 106 word-processing cases and scoped lint passed. The readout observes model state and does not change selection handling or the save path.
 
+- Added [selection diagnostics at the replacement hook](authored-content.md#browser-and-model-selection-at-the-replacement-hook). A controlled test moves the browser endpoint one character and sends a synthetic keypress in the same turn. In both Chromium and WebKit, the fixture reports the disagreement and uses the older ProseMirror range. The ordinary mouse and keyboard cases confirm agreement at the hook. All 108 word-processing cases and scoped lint passed. The diagnostics do not change edit admission. A separate refusal test is proposed for owner approval.
+
 ## Merged PRs
 
 None recorded.

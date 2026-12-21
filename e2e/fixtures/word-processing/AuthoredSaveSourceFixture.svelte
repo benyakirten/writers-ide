@@ -4,7 +4,11 @@
 	import type { Node, Slice } from 'prosemirror-model';
 	import { EditorState, TextSelection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import { AuthoredProjectHistory, projectSelectionToLayout } from './authored-project-history';
+	import {
+		AuthoredProjectHistory,
+		projectSelectionToLayout,
+		type AuthoredSelection,
+	} from './authored-project-history';
 	import {
 		pasteChapter,
 		pasteHtml,
@@ -43,6 +47,7 @@
 	let token = 0;
 	let armed = false;
 	let editError: string | null = null;
+	let inputSelection: { model: AuthoredSelection; browser: AuthoredSelection | null } | null = null;
 	let pastedSlice: unknown = null;
 	let layoutError: string | null = null;
 	let layoutTransactions = 0;
@@ -65,6 +70,7 @@
 			before,
 			after,
 			editError,
+			inputSelection,
 			pastedSlice,
 			layoutError,
 			layoutTransactions,
@@ -147,11 +153,38 @@
 		return true;
 	}
 
+	function readBrowserSelection(editor: EditorView): AuthoredSelection | null {
+		const selection = editor.dom.ownerDocument.getSelection();
+		const anchorNode = selection?.anchorNode;
+		const focusNode = selection?.focusNode;
+		if (
+			!selection ||
+			!anchorNode ||
+			!focusNode ||
+			!editor.dom.contains(anchorNode) ||
+			!editor.dom.contains(focusNode)
+		) {
+			return null;
+		}
+		try {
+			return {
+				anchor: editor.posAtDOM(anchorNode, selection.anchorOffset),
+				head: editor.posAtDOM(focusNode, selection.focusOffset),
+			};
+		} catch {
+			return null;
+		}
+	}
+
 	function acceptReplacement(editor: EditorView, from: number, to: number, text: string): boolean {
 		if (!armed) {
 			return false;
 		}
 		const { selection, doc, tr } = editor.state;
+		inputSelection = {
+			model: { anchor: selection.anchor, head: selection.head },
+			browser: readBrowserSelection(editor),
+		};
 		return finishInput(editor, () => {
 			if (
 				pasteTrial ||
@@ -206,6 +239,7 @@
 		token = 0;
 		armed = true;
 		editError = null;
+		inputSelection = null;
 		pastedSlice = null;
 		project = source === 'authored' ? new AuthoredProjectHistory(original) : undefined;
 		setWidth(width);

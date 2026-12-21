@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { AuthoredSelection } from './fixtures/word-processing/authored-project-history';
 
 type Snapshot = {
 	candidate: 'marked' | 'authored';
@@ -9,6 +10,7 @@ type Snapshot = {
 	snapshot: { content: string | null; error: string | null };
 	displayed: { content: string | null; error: string | null };
 	editError: string | null;
+	inputSelection: { model: AuthoredSelection; browser: AuthoredSelection | null } | null;
 	pastedSlice: { openStart: number; openEnd: number; content: unknown[] } | null;
 	layoutError: string | null;
 	layoutTransactions: number;
@@ -202,6 +204,8 @@ for (const [device, selectRange] of Object.entries(selectionGestures)) {
 			expect(edited).toMatchObject({ phase: 'edited', editError: null, undo: 1, redo: 0 });
 			expect(edited.snapshot).toEqual({ content: prepared.after, error: null });
 			expect(edited.displayed).toEqual(edited.snapshot);
+			expect(edited.inputSelection?.model).toBeDefined();
+			expect(edited.inputSelection?.browser).toEqual(edited.inputSelection?.model);
 
 			const narrowed = await action(page, 'Use narrower pages');
 			expect(narrowed).toMatchObject({ width: 260, undo: 1, redo: 0, snapshot: edited.snapshot });
@@ -218,6 +222,42 @@ for (const [device, selectRange] of Object.entries(selectionGestures)) {
 		});
 	}
 }
+
+test('records a browser and model range disagreement at the replacement hook', async ({ page }) => {
+	await page.goto('/?case=authored-save-source');
+	const prepared = await action(page, 'Keep authored at 520');
+	const editor = page.locator('.ProseMirror[contenteditable="true"]');
+	const prevented = await editor.evaluate((element) => {
+		const selection = window.getSelection();
+		const anchor = selection?.anchorNode;
+		const head = selection?.focusNode;
+		if (
+			!selection ||
+			!anchor ||
+			!(head instanceof Text) ||
+			selection.focusOffset + 1 >= head.length
+		) {
+			throw new Error('Expected the prepared selection to end inside a text node');
+		}
+		// Deliver the key in the same turn, before the browser can deliver selectionchange.
+		selection.setBaseAndExtent(anchor, selection.anchorOffset, head, selection.focusOffset + 1);
+		const key = new KeyboardEvent('keypress', { key: 'x', bubbles: true, cancelable: true });
+		Object.defineProperty(key, 'charCode', { value: 'x'.charCodeAt(0) });
+		return !element.dispatchEvent(key);
+	});
+	expect(prevented).toBe(true);
+	const edited = await inspect(page);
+	const observed = edited.inputSelection;
+	if (!observed) {
+		throw new Error('The replacement hook did not record its selection');
+	}
+	expect(observed.browser).toEqual({
+		anchor: observed.model.anchor,
+		head: observed.model.head + 1,
+	});
+	expect(edited).toMatchObject({ phase: 'edited', editError: null, undo: 1 });
+	expect(edited.snapshot).toEqual({ content: prepared.after, error: null });
+});
 
 for (const width of [520, 360]) {
 	test(`compare authored save sources after a two-paragraph replacement at ${width}px`, async ({
