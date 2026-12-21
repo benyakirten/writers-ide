@@ -67,6 +67,9 @@
 			host.dataset.chapterPresentation = 'state-only';
 			return;
 		}
+		if (presentation === 'layout-capped') {
+			host.classList.add('bulk-undo-layout-capped');
+		}
 		const parent = presentation === 'detached' ? host.ownerDocument.createElement('div') : host;
 		const observer = historical ? observeChapter : undefined;
 		const hostConnected = parent.isConnected;
@@ -232,6 +235,10 @@
 	.outline-items {
 		max-block-size: 28rem;
 		overflow-y: auto;
+	}
+
+	:global(.bulk-undo-layout-capped .ProseMirror > .prosemirror-page > :nth-child(n + 41)) {
+		display: none;
 	}
 
 	.loading-spinner {

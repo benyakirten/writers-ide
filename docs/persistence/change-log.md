@@ -101,6 +101,11 @@
 
 - Detached-view validation: 41 native tests, 66 Chromium and WebKit fixture cases, 30 macOS comparison launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
+- Added an [initial layout cap](project-session-design.md#cap-the-initial-chapter-layout) to the bulk Undo benchmark. The complete historical view is attached in both variants. Only the capped variant excludes the chapter tail from layout, using CSS before construction. The runner checks the prefix and tail layout boxes, then reveals the tail in one operation after a 150 ms separation. It checks that the chapter model and DOM remain in place and no extra read occurs. The app, transport, scheduler and pagination are unchanged.
+- Five alternating fresh macOS launches per variant for the baseline and 1 MiB chapter passed on the same Apple M2 Max. The large chapter built 2,861 elements and had a median 7 ms view construction time in both variants. The capped variant initially laid out 40 of 2,287 blocks. The median first frame callback after the initial update fell from 53 ms (52–55) to 4 ms (4–5). The median worst timer delay fell from 60 ms (45–63) to 13 ms (9–14). Revealing the rest took a median 48 ms (44–50) to the first frame callback and delayed a timer by a median 41 ms (37–43). The baseline had only 27 blocks. Its initial timer delays overlapped at 4–6 ms. The trial moved substantial layout work out of the initial Undo, but it did not avoid the cost of revealing everything at once.
+
+- Layout-cap validation: 41 native tests, 68 Chromium and WebKit fixture cases, 20 macOS comparison launches and all four desktop smokes passed. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
+
 ## Merged PRs
 
 None recorded.

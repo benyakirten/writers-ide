@@ -14,10 +14,11 @@ const parentPoint = 61;
 const selected = 'chapter';
 const marker = 'Bulk edit at point 62.';
 const timerIntervalMs = 8;
+const layoutCapBlocks = 40;
 
 export type BulkUndoBenchmarkOptions = {
 	profile: IncrementalLoadProfile;
-	presentation: 'mounted' | 'detached' | 'state-only';
+	presentation: 'mounted' | 'detached' | 'state-only' | 'layout-capped';
 };
 
 type ViewConstruction = {
@@ -199,6 +200,64 @@ async function measureUndo(button: HTMLButtonElement, observer: ReturnType<typeo
 	}
 }
 
+async function measureReveal(editor: EditorView) {
+	const { dom } = editor;
+	const parent = dom.parentElement;
+	check(
+		parent && parent.classList.contains('bulk-undo-layout-capped'),
+		'The historical view did not start with a layout cap.',
+	);
+	const page = dom.querySelector(':scope > .prosemirror-page');
+	check(
+		page && dom.childElementCount === 1,
+		'The layout-cap benchmark requires one bootstrap page.',
+	);
+	const blocks = page.children.length;
+	const first = page.firstElementChild;
+	const boundary = page.children[Math.min(blocks, layoutCapBlocks) - 1];
+	const firstHidden = page.children[layoutCapBlocks];
+	const last = page.lastElementChild;
+	check(first && boundary && last, 'Missing top-level chapter blocks.');
+	check(
+		first.getClientRects().length && boundary.getClientRects().length,
+		'The visible prefix has no layout.',
+	);
+	if (firstHidden) {
+		check(
+			!firstHidden.getClientRects().length && !last.getClientRects().length,
+			'Chapter tail laid out before reveal.',
+		);
+	}
+
+	await wait(150);
+	const doc = editor.state.doc;
+	const start = performance.now();
+	const finishProbe = startTimerProbe(start);
+	try {
+		parent.classList.remove('bulk-undo-layout-capped');
+		const firstFrame = await nextFrame();
+		const secondFrame = await nextFrame();
+		const timers = await finishProbe();
+		check(
+			editor.state.doc === doc && page.children.length === blocks && page.lastElementChild === last,
+			'Reveal replaced the chapter or its DOM.',
+		);
+		check(
+			last.getClientRects().length && (!firstHidden || firstHidden.getClientRects().length),
+			'The chapter tail did not lay out after reveal.',
+		);
+		return {
+			initialBlocksLaidOut: Math.min(blocks, layoutCapBlocks),
+			totalBlocks: blocks,
+			firstFrameMs: firstFrame - start,
+			secondFrameMs: secondFrame - start,
+			timers,
+		};
+	} finally {
+		await finishProbe();
+	}
+}
+
 function checkResult(
 	root: HTMLElement,
 	session: BulkUndoSession,
@@ -232,7 +291,7 @@ function checkResult(
 	} else {
 		check(construction && !stateOnly, 'The historical EditorView was not constructed.');
 		const { editor, hostConnected } = construction;
-		const connected = presentation === 'mounted';
+		const connected = presentation !== 'detached';
 		check(
 			hostConnected === connected &&
 				editor.dom.isConnected === connected &&
@@ -258,6 +317,7 @@ function checkResult(
 
 async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoBenchmarkOptions) {
 	const { profile, presentation } = options;
+	const mounted = presentation === 'mounted' || presentation === 'layout-capped';
 	const reads = auditReads();
 	const observer = observeParent();
 	let construction: ViewConstruction | undefined;
@@ -278,6 +338,12 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 	const idleTimers = await finishIdle();
 	const undo = await measureUndo(button, observer);
 
+	const restored = checkResult(root, session, options, construction);
+	let reveal = null;
+	if (presentation === 'layout-capped') {
+		check(construction, 'Cannot reveal a missing EditorView.');
+		reveal = await measureReveal(construction.editor);
+	}
 	const { catalogPhase, bodyPhase } = reads;
 	check(catalogPhase && bodyPhase, 'Missing timed parent reads.');
 	check(JSON.stringify(reads.catalogRequests) === '[null,61]', 'Unexpected catalog requests.');
@@ -285,7 +351,6 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 		JSON.stringify(reads.bodyRequests) === '[[62,"chapter"],[61,"chapter"]]',
 		'Unexpected body requests.',
 	);
-	const restored = checkResult(root, session, options, construction);
 	const chapterBytes = new TextEncoder().encode(bodyPhase.body.text).length;
 	check(
 		profile === 'chapter' ? chapterBytes > 1_000_000 : chapterBytes < 14_000,
@@ -298,7 +363,7 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 		chapterBytes,
 		undoToOutlineFlushMs: undo.outlineFlushed - undo.start,
 		undoToViewFlushMs: undo.viewFlushed - undo.start,
-		undoToMountMs: presentation === 'mounted' ? undo.viewFlushed - undo.start : null,
+		undoToMountMs: mounted ? undo.viewFlushed - undo.start : null,
 		editorViewConstructMs: construction?.constructMs ?? null,
 		catalogResponseAtMs: catalogPhase.end - undo.start,
 		catalogInvokeMs: catalogPhase.end - catalogPhase.start,
@@ -309,10 +374,11 @@ async function exercise(root: HTMLElement, open: OpenFixture, options: BulkUndoB
 		bodyNativeReadMs: bodyPhase.body.readMs,
 		bodyResponseToModelReadyMs: undo.published - bodyPhase.end,
 		modelReadyToViewFlushMs: undo.viewFlushed - undo.published,
-		modelReadyToMountMs: presentation === 'mounted' ? undo.viewFlushed - undo.published : null,
+		modelReadyToMountMs: mounted ? undo.viewFlushed - undo.published : null,
 		firstFrameAfterViewFlushMs: undo.firstFrame - undo.viewFlushed,
 		idleTimers,
 		undoTimers: undo.timers,
+		reveal,
 		frameCallbacksAtMs: undo.callbacksAtMs,
 		webViewTimingSupport: {
 			longTask: PerformanceObserver.supportedEntryTypes.includes('longtask'),

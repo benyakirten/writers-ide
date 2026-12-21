@@ -43,6 +43,7 @@ enum BulkUndoPresentation {
     Mounted,
     Detached,
     StateOnly,
+    LayoutCapped,
 }
 
 impl BulkUndoPresentation {
@@ -51,6 +52,7 @@ impl BulkUndoPresentation {
             Self::Mounted => "mounted",
             Self::Detached => "detached",
             Self::StateOnly => "state-only",
+            Self::LayoutCapped => "layout-capped",
         }
     }
 }
@@ -418,6 +420,7 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
                 [] => BulkUndoPresentation::Mounted,
                 [flag] if flag == "--detached-mount" => BulkUndoPresentation::Detached,
                 [flag] if flag == "--skip-mount" => BulkUndoPresentation::StateOnly,
+                [flag] if flag == "--cap-layout" => BulkUndoPresentation::LayoutCapped,
                 _ => return None,
             };
             let benchmark = BulkUndoBenchmark {
@@ -454,7 +457,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount]]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout]]"
         );
         std::process::exit(2);
     };
@@ -730,6 +733,7 @@ mod tests {
                 (None, BulkUndoPresentation::Mounted),
                 (Some("--detached-mount"), BulkUndoPresentation::Detached),
                 (Some("--skip-mount"), BulkUndoPresentation::StateOnly),
+                (Some("--cap-layout"), BulkUndoPresentation::LayoutCapped),
             ] {
                 let mut args = vec![flag.clone(), profile.name().into()];
                 args.extend(option.map(OsString::from));
@@ -758,7 +762,7 @@ mod tests {
             flag,
             "chapter".into(),
             "--detached-mount".into(),
-            "--skip-mount".into()
+            "--cap-layout".into()
         ])
         .is_none());
     }

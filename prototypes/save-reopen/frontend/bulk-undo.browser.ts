@@ -44,8 +44,11 @@ function catalog(point: number): IncrementalCatalog {
 	return { point, revision: 62, savedPoint: 62, parent: point - 1, readMs: 0, items };
 }
 
-function chapterBody(point: number, itemId: string) {
+function chapterBody(point: number, itemId: string, extraParagraphs = 0) {
 	const paragraphs = [itemId === 'chapter' ? 'This is the earlier Chapter Five.' : olderSix];
+	for (let index = 0; index < extraParagraphs; index++) {
+		paragraphs.push(`Extra paragraph ${index + 1}.`);
+	}
 	if (point === 62) {
 		paragraphs.push('Bulk edit at point 62.');
 	}
@@ -139,11 +142,13 @@ test('Bulk Undo clears the chapter while loading and keeps the switched chapter 
 	]);
 });
 
-for (const presentation of ['mounted', 'detached', 'state-only'] as const) {
+for (const presentation of ['mounted', 'detached', 'state-only', 'layout-capped'] as const) {
 	test(`Bulk Undo benchmark restores the same chapter with presentation ${presentation}`, async ({
 		page,
 	}) => {
 		const reports: Record<string, unknown>[] = [];
+		const extraParagraphs = 45;
+		const mounted = presentation === 'mounted' || presentation === 'layout-capped';
 		await page.exposeFunction(
 			'invokeBulkUndoTestBridge',
 			(command: string, args: Record<string, unknown>) => {
@@ -151,7 +156,7 @@ for (const presentation of ['mounted', 'detached', 'state-only'] as const) {
 					case 'incremental_catalog':
 						return catalog(Number(args.point ?? 62));
 					case 'incremental_body':
-						return chapterBody(Number(args.point), String(args.itemId));
+						return chapterBody(Number(args.point), String(args.itemId), extraParagraphs);
 					case 'finish_smoke':
 						reports.push(args);
 						return;
@@ -173,19 +178,28 @@ for (const presentation of ['mounted', 'detached', 'state-only'] as const) {
 		expect(report).toMatchObject({
 			presentation,
 			chapterVersion: 1,
-			chapterBytes: new TextEncoder().encode(chapterBody(61, 'chapter').text).length,
+			chapterBytes: new TextEncoder().encode(chapterBody(61, 'chapter', extraParagraphs).text)
+				.length,
 			catalogRequests: [null, 61],
 			bodyRequests: [
 				[62, 'chapter'],
 				[61, 'chapter'],
 			],
-			undoToMountMs: presentation === 'mounted' ? expect.any(Number) : null,
+			undoToMountMs: mounted ? expect.any(Number) : null,
+			reveal:
+				presentation === 'layout-capped'
+					? expect.objectContaining({ initialBlocksLaidOut: 40, totalBlocks: 46 })
+					: null,
 			editorViewConstructMs: presentation === 'state-only' ? null : expect.any(Number),
 			editorElements: presentation === 'state-only' ? null : expect.any(Number),
 		});
 		const pane = page.getByRole('region', { name: 'Chapter Five' });
 		await expect(pane).toHaveAttribute('data-point', '61');
-		await expect(pane.locator('.ProseMirror')).toHaveCount(presentation === 'mounted' ? 1 : 0);
+		await expect(pane.locator('.ProseMirror')).toHaveCount(mounted ? 1 : 0);
+		if (presentation === 'layout-capped') {
+			await expect(pane.getByText('Extra paragraph 45.')).toBeVisible();
+			await expect(pane.locator('.bulk-undo-layout-capped')).toHaveCount(0);
+		}
 		await expect(pane.locator('[data-chapter-presentation="state-only"]')).toHaveCount(
 			presentation === 'state-only' ? 1 : 0,
 		);

@@ -123,6 +123,14 @@ Use `--detached-mount` instead of `--skip-mount` to build the historical view wi
 
 The chapter pane still shows only the title after Undo. The report includes the time to build the ProseMirror view and the number of elements it created. See the [detached-view comparison](../../docs/persistence/project-session-design.md#compare-attached-and-detached-chapter-views) for how to compare it with a normal mount.
 
+Use `--cap-layout` to keep the full chapter in the editor but initially lay out only its first 40 blocks:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --incremental-bulk-undo-benchmark chapter --cap-layout
+```
+
+Compare the initial Undo measurements with the same profile without the flag. The `reveal` section reports a separate measurement for laying out the rest of the chapter in one operation. See the [layout cap design](../../docs/persistence/project-session-design.md#cap-the-initial-chapter-layout) for how the benchmark separates the two phases.
+
 ## Measure the desktop session with a longer history
 
 After the [desktop build](#build-and-run), run either bounded benchmark from the repository root:
