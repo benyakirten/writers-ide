@@ -237,6 +237,15 @@ pub fn verify_smoke(root: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn verify_autosave_smoke(root: &std::path::Path) -> Result<(), String> {
+    verify_smoke(root)?;
+    let chapter = crate::store::read_payload(root, CHAPTER_SIX_ID)?;
+    if chapter.bytes != b"Chapter Six saved after explicit retry." {
+        return Err("final SQLite chapter is missing the explicit retry edit".into());
+    }
+    Ok(())
+}
+
 pub fn verify_paste_smoke(root: &std::path::Path) -> Result<(), String> {
     let snapshot = crate::store::read_project_snapshot(root)?;
     if snapshot.catalog.revision != 2 || validate_catalog(&snapshot.catalog)? {

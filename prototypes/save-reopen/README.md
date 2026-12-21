@@ -39,6 +39,18 @@ After the same desktop build, open the separate mode:
 
 The note field is a draft until **Apply note edit**. The **Inspect live session and reopened revision** display shows revision numbers, authored text and undo depth. The fresh verification model reports the Undo depth captured on disk. The mode does not use real project paths, autosave, the application close flow or external plugins. See the [session design](../../docs/persistence/project-session-design.md) for scope and outcomes.
 
+### Try autosave in the project session
+
+After the [desktop build](#build-and-run), run the opt-in mode from the repository root:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --project-session-autosave
+```
+
+Edit Chapter Six and select **Apply Chapter Six edit**. The fixture requests a save after one second without another accepted edit, or after five seconds of continuous pending edits. The Chapter Six draft does not count until Apply. Watch the save status to distinguish pending edits from a committed revision. **Save project** can request a save sooner. A failed write stops autosave until a manual retry succeeds.
+
+Run `--project-session-autosave-smoke` instead to test queued saves, rollback, explicit retry, and reopening in the macOS WebView. The [autosave design](../../docs/persistence/autosave-trial.md) explains what the clock measures and what can be recovered.
+
 ### Reopen after making an alternate edit
 
 1. In a fresh project session, choose **Replace and add linked note**, then **Undo project action** to return to the starting point.

@@ -1,5 +1,6 @@
 import type { Node } from 'prosemirror-model';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProjectAutosave } from '../../../prototypes/save-reopen/frontend/project-autosave';
 import {
 	encodeMarkedContent,
 	markerSchema,
@@ -145,6 +146,154 @@ function expectChapters(request: SaveRequest, expected: Node, second = secondSee
 	expect(request.payloads[0]).toEqual(payload(chapter.id, encodeMarkedContent(expected)));
 	expect(request.payloads[1]).toEqual(payload(secondChapter.id, second));
 }
+
+async function withAutosave(store: ProjectSessionPort) {
+	const session = await ProjectSession.open(store, () => autosave.observe(session.autosaveState));
+	const request = vi.fn(() => {
+		void session.save(normal);
+	});
+	const autosave = new ProjectAutosave(request);
+	autosave.observe(session.autosaveState);
+	return { session, autosave, request };
+}
+
+describe('project-session autosave', () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+	});
+	afterEach(() => {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	});
+
+	it('saves once after the last accepted change and ignores unchanged notifications', async () => {
+		const store = fakeStore();
+		const { session, autosave, request } = await withAutosave(store);
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(request).not.toHaveBeenCalled();
+		session.editSecondChapter('First edit');
+		await vi.advanceTimersByTimeAsync(500);
+		session.editSecondChapter('Second edit');
+		await vi.advanceTimersByTimeAsync(800);
+		autosave.observe(session.autosaveState);
+		await vi.advanceTimersByTimeAsync(199);
+		expect(request).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(session.storedRevision).toBe(revision + 2);
+		expect(session.undoDepth).toBe(2);
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(store.save).toHaveBeenCalledTimes(1);
+	});
+
+	it('requests a save at the maximum wait even when accepted edits continue', async () => {
+		const store = fakeStore();
+		const { session, request } = await withAutosave(store);
+		session.editSecondChapter('Edit 0');
+		for (let index = 1; index <= 6; index++) {
+			await vi.advanceTimersByTimeAsync(800);
+			session.editSecondChapter(`Edit ${index}`);
+		}
+		await vi.advanceTimersByTimeAsync(199);
+		expect(request).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(request).toHaveBeenCalledTimes(1);
+		expectChapters(store.save.mock.calls[0][0], authored(), 'Edit 6');
+	});
+
+	it('lets manual capture cover the first edit and queues only one latest follow-up', async () => {
+		const store = fakeStore();
+		const hold = gate();
+		store.save.mockImplementationOnce(async (captured) => {
+			await hold.wait;
+			return store.commit(captured);
+		});
+		const { session, request } = await withAutosave(store);
+		session.editSecondChapter('Manual capture');
+		await vi.advanceTimersByTimeAsync(500);
+		const manual = session.save(paused);
+		await vi.advanceTimersByTimeAsync(600);
+		expect(request).not.toHaveBeenCalled();
+		addNote(session);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(session.pending).toBe(true);
+		expect(request).toHaveBeenCalledTimes(1);
+		session.editNote('Latest linked note');
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(store.save).toHaveBeenCalledTimes(1);
+		expectChapters(store.save.mock.calls[0][0], authored(), 'Manual capture');
+		expect(store.save.mock.calls[0][0].payloads).toHaveLength(2);
+		const latest = session.current;
+		hold.release();
+		await manual;
+		expect(store.save).toHaveBeenCalledTimes(2);
+		expect(store.save.mock.calls[1][0].payloads[2]).toEqual(
+			payload(note.id, JSON.stringify(latest.notes[0])),
+		);
+		expect(session.current).toBe(latest);
+		expect(session.storedRevision).toBe(latest.revision);
+	});
+
+	it('keeps the deadline of an edit not covered by an older save receipt', async () => {
+		const store = fakeStore();
+		const hold = gate();
+		store.save.mockImplementationOnce(async (captured) => {
+			await hold.wait;
+			return store.commit(captured);
+		});
+		const { session, request } = await withAutosave(store);
+		session.editSecondChapter('First capture');
+		const manual = session.save(paused);
+		await vi.advanceTimersByTimeAsync(100);
+		session.editSecondChapter('Uncovered edit');
+		await vi.advanceTimersByTimeAsync(800);
+		hold.release();
+		await manual;
+		await vi.advanceTimersByTimeAsync(199);
+		expect(request).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(session.storedRevision).toBe(revision + 2);
+	});
+
+	it('stays suspended after a lost receipt until an explicit retry reads disk', async () => {
+		const store = fakeStore();
+		store.save.mockImplementationOnce(async (captured) => {
+			store.commit(captured);
+			throw new Error('lost receipt');
+		});
+		const { session, request } = await withAutosave(store);
+		session.editSecondChapter('Committed before the receipt was lost');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(session.needsRetry).toBe(true);
+		session.editSecondChapter('Later unsaved work');
+		await vi.advanceTimersByTimeAsync(10000);
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(store.save).toHaveBeenCalledTimes(1);
+		expect(store.read).toHaveBeenCalledTimes(1);
+		await session.save(normal);
+		expect(store.read).toHaveBeenCalledTimes(2);
+		expect(store.read.mock.invocationCallOrder[1]).toBeLessThan(
+			store.save.mock.invocationCallOrder[1],
+		);
+		expect(store.save.mock.calls[1][0].expectedRevision).toBe(revision + 1);
+		expect(session.needsRetry).toBe(false);
+		session.editSecondChapter('Autosave resumed');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(request).toHaveBeenCalledTimes(2);
+		expect(session.storedRevision).toBe(revision + 3);
+	});
+
+	it('clears its pending timer on disposal', async () => {
+		const store = fakeStore();
+		const { session, autosave, request } = await withAutosave(store);
+		session.editSecondChapter('Edit before disposal');
+		autosave.dispose();
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(request).not.toHaveBeenCalled();
+	});
+});
 
 describe('save/reopen project session', () => {
 	it('captures both chapters, the note and Undo tree before later edits', async () => {

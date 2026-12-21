@@ -23,6 +23,7 @@ enum FixtureMode {
     Baseline,
     ProjectSession,
     ProjectSessionPaste,
+    ProjectSessionAutosave,
     IncrementalSession,
     IncrementalBenchmark(BenchmarkSize),
     IncrementalLoadBenchmark {
@@ -362,13 +363,22 @@ fn finish_smoke(
             });
             complete_smoke(app, fixture_mode, result);
         }
-        (FixtureMode::ProjectSession | FixtureMode::ProjectSessionPaste, None) => {
+        (
+            FixtureMode::ProjectSession
+            | FixtureMode::ProjectSessionPaste
+            | FixtureMode::ProjectSessionAutosave,
+            None,
+        ) => {
             let result = owner(&fixture).and_then(|fixture| {
                 let project = fixture.project_session_root()?;
-                if matches!(fixture_mode, FixtureMode::ProjectSessionPaste) {
-                    project_session::verify_paste_smoke(project.path())
-                } else {
-                    project_session::verify_smoke(project.path())
+                match fixture_mode {
+                    FixtureMode::ProjectSessionPaste => {
+                        project_session::verify_paste_smoke(project.path())
+                    }
+                    FixtureMode::ProjectSessionAutosave => {
+                        project_session::verify_autosave_smoke(project.path())
+                    }
+                    _ => project_session::verify_smoke(project.path()),
                 }
             });
             complete_smoke(app, fixture_mode, result);
@@ -388,6 +398,7 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
                 FixtureMode::Baseline => println!("desktop smoke passed: captured revision 2 and committed revision 4"),
                 FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
                                 FixtureMode::ProjectSessionPaste => println!("project session paste smoke passed: authored chapter and both history versions verified on disk"),
+                                                FixtureMode::ProjectSessionAutosave => println!("project session autosave smoke passed: final authored chapter and note verified on disk"),
                 FixtureMode::IncrementalSession => println!("incremental session desktop smoke passed: committed history verified on disk"),
                 FixtureMode::IncrementalBenchmark(size) => println!("incremental session desktop benchmark passed ({} seeded points): append and older history verified on disk", size.points()),
                 FixtureMode::IncrementalLoadBenchmark { profile, .. } => println!("incremental load desktop benchmark passed ({}): seeded catalog and Chapter Five bodies verified on disk", profile.name()),
@@ -414,6 +425,12 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         [flag] if flag == "--smoke" => (FixtureMode::Baseline, true),
         [flag] if flag == "--project-session" => (FixtureMode::ProjectSession, false),
         [flag] if flag == "--project-session-smoke" => (FixtureMode::ProjectSession, true),
+        [flag] if flag == "--project-session-autosave" => {
+            (FixtureMode::ProjectSessionAutosave, false)
+        }
+        [flag] if flag == "--project-session-autosave-smoke" => {
+            (FixtureMode::ProjectSessionAutosave, true)
+        }
         [flag] if flag == "--project-session-paste" => (FixtureMode::ProjectSessionPaste, false),
         [flag] if flag == "--project-session-paste-smoke" => {
             (FixtureMode::ProjectSessionPaste, true)
@@ -470,13 +487,15 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((mode, smoke)) = parse_mode(&args) else {
         eprintln!(
-            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
+            "usage: save-reopen-fixture [--smoke|--project-session|--project-session-smoke|--project-session-paste|--project-session-paste-smoke|--project-session-autosave|--project-session-autosave-smoke|--incremental-session|--incremental-session-smoke|--incremental-session-benchmark <61|601>|--incremental-load-benchmark <baseline|chapter|outline> [--raw]|--incremental-transfer-benchmark|--incremental-bulk-undo|--incremental-bulk-undo-smoke|--incremental-bulk-undo-benchmark <baseline|chapter|outline> [--skip-mount|--detached-mount|--cap-layout|--scroll-layout]]"
         );
         std::process::exit(2);
     };
     let (fixture, incremental) = match mode {
         FixtureMode::Baseline => (Some(Fixture::start()), None),
-        FixtureMode::ProjectSession => (Some(Fixture::start_project_session()), None),
+        FixtureMode::ProjectSession | FixtureMode::ProjectSessionAutosave => {
+            (Some(Fixture::start_project_session()), None)
+        }
         FixtureMode::ProjectSessionPaste => (Some(Fixture::start_project_session_paste()), None),
         FixtureMode::IncrementalSession => (None, Some(IncrementalFixture::start())),
         FixtureMode::IncrementalBenchmark(size) => {
@@ -518,6 +537,7 @@ fn main() {
                 FixtureMode::Baseline => None,
                 FixtureMode::ProjectSession => Some("globalThis.__WIDE_PROJECT_SESSION__ = true;".into()),
                 FixtureMode::ProjectSessionPaste => Some("globalThis.__WIDE_PROJECT_SESSION__ = true; globalThis.__WIDE_PROJECT_SESSION_PASTE__ = true;".into()),
+                FixtureMode::ProjectSessionAutosave => Some("globalThis.__WIDE_PROJECT_SESSION__ = true; globalThis.__WIDE_PROJECT_SESSION_AUTOSAVE__ = true;".into()),
                 FixtureMode::IncrementalSession => {
                     Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;".into())
                 }

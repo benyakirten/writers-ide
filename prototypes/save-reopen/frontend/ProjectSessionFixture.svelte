@@ -17,6 +17,7 @@
 	} from '../../../e2e/fixtures/word-processing/layout-marker-model';
 	import { paginateMarkedView } from '../../../e2e/fixtures/word-processing/measured-marker-layout';
 	import OfflineShareFixture, { downloadShareCopy } from './OfflineShareFixture.svelte';
+	import { ProjectAutosave } from './project-autosave';
 	import { ProjectSession, type ChapterPreview } from './project-session';
 	import { readShareFile } from './project-share-copy';
 	import { native } from './protocol';
@@ -40,6 +41,7 @@
 	} satisfies Record<ShareReview['status'], string>;
 
 	const pasteMode = window.__WIDE_PROJECT_SESSION_PASTE__ === true;
+	const autosave = window.__WIDE_PROJECT_SESSION_AUTOSAVE__ ? new ProjectAutosave(save) : undefined;
 	const pasteSeed = pasteMode ? decodeMarkedContent(pasteChapter) : undefined;
 	const initialNote = { id: 'research-1', text: 'Check the harbor map.' };
 	let host: HTMLElement;
@@ -120,6 +122,9 @@
 	}
 
 	function refresh(): void {
+		if (session) {
+			autosave?.observe(session.autosaveState);
+		}
 		if (
 			view &&
 			session &&
@@ -457,12 +462,13 @@
 				status = String(cause);
 			}
 			if (window.__WIDE_FIXTURE_SMOKE__) {
-				await runProjectSessionSmoke(pasteMode);
+				await runProjectSessionSmoke(pasteMode ? 'paste' : autosave ? 'autosave' : 'manual');
 			}
 		}
 		void start();
 		return () => {
 			mounted = false;
+			autosave?.dispose();
 			view?.destroy();
 			view = undefined;
 		};
@@ -471,7 +477,10 @@
 
 <svelte:window onkeydown={onHistoryKey} />
 <h1>Project session fixture</h1>
-<p>Two generated chapters and an optional note. Manual Save only.</p>
+<p>
+	Two generated chapters and an optional note.
+	{autosave ? 'Autosave trial: 1 second idle or 5 seconds of pending edits.' : 'Manual Save only.'}
+</p>
 <p role="status" id="project-action-status">{status}</p>
 <section class="controls" aria-label="Project actions">
 	<button id="project-combine" disabled={!ready || hasNote} onclick={combine}

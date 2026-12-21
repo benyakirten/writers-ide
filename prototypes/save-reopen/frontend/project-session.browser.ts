@@ -20,11 +20,16 @@ type Live = {
 
 const secondSeed = 'Chapter Six begins on the far shore.';
 
-async function startProject(page: Page, paste = false): Promise<Live> {
-	const options = { seed: secondSeed, pasteSeed: paste ? JSON.stringify(chapterSample) : null };
-	await page.addInitScript(({ seed, pasteSeed }) => {
+async function startProject(page: Page, paste = false, autosave = false): Promise<Live> {
+	const options = {
+		seed: secondSeed,
+		pasteSeed: paste ? JSON.stringify(chapterSample) : null,
+		autosave,
+	};
+	await page.addInitScript(({ seed, pasteSeed, autosave }) => {
 		window.__WIDE_PROJECT_SESSION__ = true;
 		window.__WIDE_PROJECT_SESSION_PASTE__ = pasteSeed !== null;
+		window.__WIDE_PROJECT_SESSION_AUTOSAVE__ = autosave;
 		const defaultChapter = JSON.stringify([
 			{
 				type: 'paragraph',
@@ -152,6 +157,24 @@ async function typeFixtureKey(page: Page, key: string): Promise<void> {
 	await expect(page.locator('.ProseMirror')).toBeFocused();
 	await page.keyboard.type(key);
 }
+
+test('autosave ignores a Chapter Six draft until the project accepts it', async ({ page }) => {
+	await page.clock.install();
+	const initial = await startProject(page, false, true);
+	const draft = page.locator('#project-second-chapter');
+	await draft.fill('Unsubmitted draft.');
+	await page.clock.runFor(5100);
+	expect(await snapshot(page)).toMatchObject({
+		revision: initial.revision,
+		stored: initial.revision,
+	});
+	await page.locator('#project-edit-second').click();
+	const edited = await snapshot(page);
+	expect(edited).toMatchObject({ revision: initial.revision + 1, stored: initial.revision });
+	await page.clock.runFor(1100);
+	await expect.poll(async () => (await snapshot(page)).stored).toBe(edited.revision);
+	await expectReopened(page, edited);
+});
 
 test('a saved cross-page rich-text paste reopens with its authored Undo and Redo', async ({
 	page,

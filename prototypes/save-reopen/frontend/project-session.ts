@@ -279,6 +279,16 @@ export class ProjectSession {
 		return this.#needsRetry;
 	}
 
+	get autosaveState() {
+		const revision = this.current.revision;
+		// A queued intent will capture the latest accepted revision when the lane opens.
+		const coveredRevision =
+			this.#busy && this.#pending && !this.#needsRetry
+				? revision
+				: (this.#uncertain?.request.catalog.revision ?? this.storedRevision);
+		return { revision, coveredRevision, needsRetry: this.#needsRetry };
+	}
+
 	get message(): string {
 		return this.#message;
 	}
@@ -554,10 +564,9 @@ export class ProjectSession {
 			payloads: Object.freeze(payloads),
 		});
 		const save = { request: attempt, pointCount: this.history.count };
+		this.#uncertain = save;
 		this.#message = `Saving revision ${revision}…`;
 		this.onChange();
-
-		this.#uncertain = save;
 		const receipt = await this.port.save(attempt, options);
 		if (
 			receipt?.revision !== revision ||

@@ -63,7 +63,7 @@ Treat these as distinct actions while defining how they interact:
 | Named checkpoint and branch | Which project state do I want to keep, compare or develop as an alternate draft?           |
 | Selective apply or restore  | Can I use a particular chapter or set of changes without replacing the rest of this draft? |
 
-A short pause after an edit can avoid saving for every keystroke. A maximum interval can request a save even if the writer never pauses. The automatic trigger requests the same save as the manual action. No timing, configurability or public plugin API is approved. The [autosave trial proposal](autosave-trial.md) explains a private test for timing, overlapping requests, and recovery. A save does not clear undo or create a named checkpoint by itself.
+A short pause after an edit can avoid saving for every keystroke. A maximum interval can request a save even if the writer never pauses. The automatic trigger requests the same save as the manual action. No timing, configurability or public plugin API is approved. The [standalone autosave trial](autosave-trial.md) tests timing, overlapping requests, and recovery with a generated project. The app's timing and settings remain open. A save does not clear undo or create a named checkpoint by itself.
 
 #### Snapshot and background work
 

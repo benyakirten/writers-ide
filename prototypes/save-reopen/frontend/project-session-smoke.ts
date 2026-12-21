@@ -29,6 +29,7 @@ type Live = {
 	undo: number;
 	redo: number;
 	busy: boolean;
+	pending: boolean;
 	needsRetry: boolean;
 	selection: { anchor: number; head: number };
 	pages: number;
@@ -399,11 +400,104 @@ async function pasteRoundTrip(): Promise<'reloading' | 'complete'> {
 	return 'reloading';
 }
 
-export async function runProjectSessionSmoke(pasteMode = false): Promise<void> {
+function changeField(id: string, text: string): HTMLTextAreaElement {
+	const field = element<HTMLTextAreaElement>(id);
+	field.value = text;
+	field.dispatchEvent(new Event('input', { bubbles: true }));
+	return field;
+}
+
+function checkOption(id: string): void {
+	const flag = element<HTMLInputElement>(id);
+	flag.checked = true;
+	flag.dispatchEvent(new Event('change'));
+}
+
+async function autosaveTrial(): Promise<void> {
+	const initial = snapshot();
+	checkOption('project-pause');
+	element('project-combine').click();
+	await waitFor(
+		async () => (await native.status()).paused,
+		'Autosave did not reach the paused writer.',
+	);
+	const captured = snapshot();
+	requireCondition(
+		captured.revision === initial.revision + 1 && captured.undo === 1,
+		'Unexpected first autosave capture.',
+	);
+	typeFixtureKey('Z');
+	await waitFor(
+		() => snapshot().revision === captured.revision + 1,
+		'Chapter edit during autosave was not accepted.',
+	);
+	const note = changeField('project-note', 'Edited note during save.');
+	element('project-edit-note').click();
+	await waitFor(
+		() => snapshot().revision === captured.revision + 2,
+		'Note edit during autosave did not reach the live view.',
+	);
+	const latest = snapshot();
+	requireCondition(
+		latest.revision === captured.revision + 2 &&
+			latest.notes[0]?.text === 'Edited note during save.',
+		'Note edit during autosave was not accepted.',
+	);
+	await waitFor(() => snapshot().pending, 'Later edits did not queue an autosave.');
+	checkReopened(await reopened(), initial);
+	note.focus();
+	await native.release();
+	await waitFor(
+		() => !snapshot().busy && snapshot().stored === latest.revision,
+		'Queued autosave did not commit the latest capture.',
+	);
+	checkPoint(snapshot(), latest, 'Autosave receipt');
+	requireCondition(document.activeElement === note, 'Autosave moved focus.');
+	checkReopened(await reopened(), latest);
+
+	checkOption('project-fail');
+	changeField('project-second-chapter', 'Chapter Six before the rolled-back autosave.');
+	element('project-edit-second').click();
+	await waitFor(() => snapshot().needsRetry, 'Autosave did not report the injected failure.');
+	changeField('project-second-chapter', 'Chapter Six saved after explicit retry.');
+	element('project-edit-second').click();
+	await waitFor(
+		() => snapshot().revision === latest.revision + 2,
+		'Edit after the failed save was not accepted.',
+	);
+	const retry = snapshot();
+	await new Promise((resolve) => window.setTimeout(resolve, 1200));
+	requireCondition(
+		snapshot().needsRetry && !snapshot().busy && snapshot().stored === latest.revision,
+		'Autosave retried without an explicit request.',
+	);
+	const disk = await ProjectSession.open({ read: native.readProject, save: native.save }, () => {});
+	const { revision, doc, secondChapter, notes } = disk.current;
+	checkReopened(
+		{
+			revision,
+			doc: encodeMarkedContent(doc),
+			secondChapter,
+			notes: [...notes],
+			undoDepth: disk.undoDepth,
+		},
+		latest,
+	);
+	element('project-save').click();
+	await waitFor(
+		() => !snapshot().needsRetry && snapshot().stored === retry.revision,
+		'Explicit retry did not commit the latest state.',
+	);
+	checkReopened(await reopened(), retry);
+}
+
+export async function runProjectSessionSmoke(mode: 'manual' | 'paste' | 'autosave'): Promise<void> {
 	let error: string | null = null;
 	try {
 		await waitFor(() => live() !== null, 'Project did not open.');
-		if (pasteMode) {
+		if (mode === 'autosave') {
+			await autosaveTrial();
+		} else if (mode === 'paste') {
 			if ((await pasteRoundTrip()) === 'reloading') {
 				return;
 			}

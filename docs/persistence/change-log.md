@@ -128,7 +128,9 @@
 
 - Native reopen validation: all 42 native cases passed with the desktop feature enabled. The two ignored subprocess helpers run through their parent tests. Rust formatting, desktop Clippy, scoped documentation formatting, local links and `git diff --check` passed. No desktop or browser rerun was needed for the native-test-only change.
 
-- Documented a [proposed autosave trial](autosave-trial.md) for the standalone project session. It distinguishes a due save request from a confirmed commit, uses the existing coalescing save lane, and keeps automatic save suspended after a failed or uncertain write until explicit retry. The trial would test a short idle wait and a maximum request wait without adding a recovery log or changing close behavior. This is pending owner approval. No code or product settings changed.
+- Implemented the approved [opt-in autosave trial](autosave-trial.md) in the standalone project session. It requests the existing save operation after one second idle or five seconds since the first uncovered change. The trigger distinguishes accepted, captured or queued, and stored revisions. It coalesces requests during a write, preserves the deadline for later edits, and suspends after a failed or uncertain save until explicit retry. It cancels its timer when the view is disposed. There is no production settings change, recovery log, or close-flow change.
+
+- Autosave validation: 33 focused project-session tests, 42 native tests, 74 Chromium and WebKit fixture cases, and six macOS desktop smokes passed. The new desktop smoke exercises queued SQLite commits, suspension after failure, and explicit retry. Standalone TypeScript, scoped lint and formatting, desktop Clippy, local Markdown links and `git diff --check` passed. `pnpm check` still reports the existing listener error and five warnings.
 
 ## Merged PRs
 

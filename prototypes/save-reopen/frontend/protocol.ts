@@ -37,6 +37,7 @@ declare global {
 		__WIDE_INCREMENTAL_TRANSFER_BENCHMARK__?: boolean;
 		__WIDE_PROJECT_SESSION__?: boolean;
 		__WIDE_PROJECT_SESSION_PASTE__?: boolean;
+		__WIDE_PROJECT_SESSION_AUTOSAVE__?: boolean;
 	}
 }
 
