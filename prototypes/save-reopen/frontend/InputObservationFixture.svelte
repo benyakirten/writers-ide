@@ -31,6 +31,7 @@
 	let view: EditorView | undefined;
 	let sequence = 0;
 	let report = $state('');
+	let closeObservation = $state<'active-composition' | 'no-active-composition'>();
 	const trace: TraceEntry[] = [];
 
 	function record(kind: string, event?: Event): void {
@@ -62,6 +63,10 @@
 	}
 
 	function observeNativeClose(): void {
+		if (!view) {
+			return;
+		}
+		closeObservation = view.composing ? 'active-composition' : 'no-active-composition';
 		record('native-close-delivered');
 	}
 
@@ -91,6 +96,7 @@
 		trace.length = 0;
 		sequence = 0;
 		report = '';
+		closeObservation = undefined;
 	}
 
 	onMount(() => {
@@ -129,6 +135,14 @@
 	when finished.
 </p>
 <div class="sample" bind:this={host}></div>
+<p role="status" data-testid="input-close-status">
+	{#if closeObservation === 'active-composition'}
+		Close was blocked during active composition. Confirm or cancel the candidate, then request Close
+		again.
+	{:else if closeObservation === 'no-active-composition'}
+		No active composition was observed at this Close request. The fixture stays open.
+	{/if}
+</p>
 <input
 	aria-label="Move focus here"
 	readonly
