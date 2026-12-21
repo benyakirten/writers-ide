@@ -7,3 +7,7 @@ export function isDesktopSaveTrial(): boolean {
 export function isDesktopReopenTrial(): boolean {
 	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeProjectReopenTrial') === true;
 }
+
+export function isDesktopResumeTrial(): boolean {
+	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeProjectResumeTrial') === true;
+}

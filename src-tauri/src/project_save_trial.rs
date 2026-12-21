@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -32,8 +32,17 @@ const SIDECARS: [&str; 3] = [
     "trial.sqlite3-shm",
 ];
 const SAVED_REVISION: u32 = 2;
+const RESUMED_REVISION: u32 = 3;
+// Keep the original save-phase DDL text for comparison with sqlite_schema.sql.
+const CHAPTER_SCHEMA: &str = "CREATE TABLE chapter (
+                 id INTEGER PRIMARY KEY CHECK (id=1),
+                 revision INTEGER NOT NULL,
+                 document TEXT NOT NULL
+             )";
 const SAVE_TRIAL_FLAG: &str =
     "Object.defineProperty(window, '__writersIdeProjectSaveTrial', { value: true });";
+const RESUME_TRIAL_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeProjectResumeTrial', { value: true });";
 const REOPEN_TRIAL_FLAG: &str =
     "Object.defineProperty(window, '__writersIdeProjectReopenTrial', { value: true });";
 const WAIT_LIMIT: Duration = Duration::from_secs(15);
@@ -46,6 +55,7 @@ type TrialResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Save,
+    Resume,
     Reopen,
 }
 
@@ -54,39 +64,96 @@ impl Phase {
         match value {
             None => Ok(Self::Save),
             Some(value) if value == "save" => Ok(Self::Save),
+            Some(value) if value == "resume" => Ok(Self::Resume),
             Some(value) if value == "reopen" => Ok(Self::Reopen),
-            _ => Err(format!("{PHASE_ENV} must be 'save' or 'reopen'").into()),
+            _ => Err(format!("{PHASE_ENV} must be 'save', 'resume' or 'reopen'").into()),
         }
     }
 }
 
+#[derive(Clone)]
 enum TrialMode {
     Save(Arc<Trial>),
+    Resume(Arc<ResumeTrial>),
     Reopen(PathBuf),
 }
 
 impl TrialMode {
-    fn start(phase: Phase, directory: PathBuf) -> TrialResult<Self> {
+    fn start(phase: Phase, directory: Option<PathBuf>) -> TrialResult<Self> {
         match phase {
-            Phase::Save => Ok(Self::Save(Arc::new(Trial::initialize(&directory)?))),
-            Phase::Reopen => Ok(Self::Reopen(directory)),
+            Phase::Save => {
+                let directory = require_trial_directory(directory.as_deref())?;
+                Ok(Self::Save(Arc::new(Trial::initialize(directory)?)))
+            }
+            Phase::Resume => Ok(Self::Resume(Arc::new(ResumeTrial {
+                directory,
+                loaded: OnceLock::new(),
+            }))),
+            Phase::Reopen => Ok(Self::Reopen(directory.ok_or(MISSING_DIRECTORY)?)),
         }
     }
 
-    fn save(&self) -> Result<&Arc<Trial>, String> {
+    fn writer(&self) -> Result<&Arc<Trial>, String> {
         match self {
             Self::Save(trial) => Ok(trial),
+            Self::Resume(resume) => {
+                let loaded = resume
+                    .loaded
+                    .get()
+                    .ok_or("project save trial must load the resume baseline first")?;
+                let loaded = loaded.as_ref().map_err(String::clone)?;
+                Ok(&loaded.trial)
+            }
             Self::Reopen(_) => Err("project save trial is read-only in the reopen phase".into()),
+        }
+    }
+
+    fn load(&self) -> Result<SavedChapter, String> {
+        match self {
+            Self::Save(_) => {
+                Err("project save trial load requires the resume or reopen phase".into())
+            }
+            Self::Resume(resume) => resume.load(),
+            Self::Reopen(directory) => load_saved_chapter(directory, RESUMED_REVISION)
+                .map_err(|error| format!("project save trial reopen refused: {error}")),
         }
     }
 
     fn reopen(&self) -> Result<&Path, String> {
         match self {
             Self::Reopen(directory) => Ok(directory),
-            Self::Save(_) => {
-                Err("this project save trial command requires the reopen phase".into())
-            }
+            _ => Err("this project save trial command requires the reopen phase".into()),
         }
+    }
+}
+
+const MISSING_DIRECTORY: &str =
+    "project save trial requires a folder in WIDE_PROJECT_SAVE_TRIAL_DIR";
+
+fn require_trial_directory(directory: Option<&Path>) -> TrialResult<&Path> {
+    directory.ok_or_else(|| MISSING_DIRECTORY.into())
+}
+
+struct ResumeTrial {
+    directory: Option<PathBuf>,
+    // A launch has one baseline or one refusal, even if load is requested more than once.
+    loaded: OnceLock<Result<LoadedResume, String>>,
+}
+
+struct LoadedResume {
+    trial: Arc<Trial>,
+    chapter: SavedChapter,
+}
+
+impl ResumeTrial {
+    fn load(&self) -> Result<SavedChapter, String> {
+        let loaded = self.loaded.get_or_init(|| {
+            require_trial_directory(self.directory.as_deref())
+                .and_then(Trial::resume)
+                .map_err(|error| format!("project save trial resume refused: {error}"))
+        });
+        let loaded = loaded.as_ref().map_err(String::clone)?;
+        Ok(loaded.chapter.clone())
     }
 }
 
@@ -94,11 +161,11 @@ pub(super) fn run(context: Context<Wry>) {
     check_config(&context).expect("invalid project save trial mode");
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
-    let directory = std::env::var_os(DIRECTORY_ENV)
-        .expect("project save trial requires a folder in WIDE_PROJECT_SAVE_TRIAL_DIR");
-    let mode = TrialMode::start(phase, directory.into()).expect("initialize project save trial");
+    let directory = std::env::var_os(DIRECTORY_ENV).map(PathBuf::from);
+    let mode = TrialMode::start(phase, directory).expect("initialize project save trial");
     let script = match phase {
         Phase::Save => SAVE_TRIAL_FLAG.to_owned(),
+        Phase::Resume => format!("{SAVE_TRIAL_FLAG}\n{RESUME_TRIAL_FLAG}"),
         Phase::Reopen => format!("{SAVE_TRIAL_FLAG}\n{REOPEN_TRIAL_FLAG}"),
     };
 
@@ -154,7 +221,14 @@ fn check_config(context: &Context<Wry>) -> TrialResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum WriteSequence {
+    Save,
+    Resume,
+}
+
 struct Trial {
+    sequence: WriteSequence,
     directory: PathBuf,
     writer: Arc<Mutex<Connection>>,
     paused: AtomicU32,
@@ -174,23 +248,49 @@ impl Trial {
             .create_new(true)
             .open(&path)?;
         let writer = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        writer.busy_timeout(Duration::from_secs(2))?;
-        // Keep uncommitted pages in memory so the harness can read the previous state from disk.
-        writer.execute_batch(
-            "PRAGMA cache_spill = OFF;
-             PRAGMA synchronous = FULL;
-             CREATE TABLE chapter (
-                 id INTEGER PRIMARY KEY CHECK (id=1),
-                 revision INTEGER NOT NULL,
-                 document TEXT NOT NULL
-             );",
-        )?;
-        Ok(Self {
+        configure_writer(&writer)?;
+        writer.execute_batch(CHAPTER_SCHEMA)?;
+        Ok(Self::with_writer(WriteSequence::Save, directory, writer, 0))
+    }
+
+    fn resume(directory: &Path) -> TrialResult<LoadedResume> {
+        let path = checked_existing_database(directory)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut writer = Connection::open_with_flags(&path, flags)?;
+        if writer.is_readonly("main")? {
+            return Err("trial.sqlite3 is not writable in the resume phase".into());
+        }
+        configure_writer(&writer)?;
+        let snapshot = writer.transaction()?;
+        check_resume_schema(&snapshot)?;
+        let chapter = read_saved_chapter(&snapshot, SAVED_REVISION)?;
+        snapshot.commit()?;
+        let directory = path.parent().ok_or("trial.sqlite3 has no parent folder")?;
+        let trial = Self::with_writer(
+            WriteSequence::Resume,
+            directory.to_owned(),
+            writer,
+            chapter.revision,
+        );
+        Ok(LoadedResume {
+            trial: Arc::new(trial),
+            chapter,
+        })
+    }
+
+    fn with_writer(
+        sequence: WriteSequence,
+        directory: PathBuf,
+        writer: Connection,
+        committed: u32,
+    ) -> Self {
+        Self {
+            sequence,
             directory,
             writer: Arc::new(Mutex::new(writer)),
             paused: AtomicU32::new(0),
-            committed: AtomicU32::new(0),
-        })
+            committed: AtomicU32::new(committed),
+        }
     }
 
     fn write(
@@ -202,15 +302,25 @@ impl Trial {
     ) -> TrialResult<u32> {
         validate_document(document)?;
         let transaction = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if matches!(self.sequence, WriteSequence::Resume) {
+            check_resume_schema(&transaction)?;
+        }
         let previous: Option<u32> = transaction
             .query_row("SELECT revision FROM chapter WHERE id = 1", [], |row| {
                 row.get(0)
             })
             .optional()?;
-        let (paused, release) = match (previous, revision) {
-            (None, 1) => ("paused-1", "release-1"),
-            (Some(1), SAVED_REVISION) => ("paused-2", "release-2"),
-            _ => {
+        let (paused, release) = match (self.sequence, previous, revision) {
+            (WriteSequence::Save, None, 1) => ("paused-1", "release-1"),
+            (WriteSequence::Save, Some(1), SAVED_REVISION) => ("paused-2", "release-2"),
+            (WriteSequence::Resume, Some(SAVED_REVISION), RESUMED_REVISION) => {
+                ("paused-3", "release-3")
+            }
+            (WriteSequence::Resume, _, _) => return Err(
+                "project save trial resume accepts only revision 3 based on committed revision 2"
+                    .into(),
+            ),
+            (WriteSequence::Save, _, _) => {
                 return Err(
                     "project save trial accepts only revision 1 followed by revision 2".into(),
                 )
@@ -232,6 +342,20 @@ impl Trial {
     }
 
     fn checkpoint(&self, stage: Stage) -> TrialResult<()> {
+        if matches!(self.sequence, WriteSequence::Resume) {
+            let line = match (stage, self.committed.load(Ordering::Acquire)) {
+                (Stage::Resumed, SAVED_REVISION) => "project-save-trial:resumed",
+                (Stage::ResumedFinished, RESUMED_REVISION) => "project-save-trial:resumed-finished",
+                _ => {
+                    return Err(
+                        "project save trial checkpoint does not match the current resume state"
+                            .into(),
+                    )
+                }
+            };
+            println!("{line}");
+            return Ok(());
+        }
         let marker = match stage {
             Stage::EditedWhilePaused if self.paused.load(Ordering::Acquire) == 1 => {
                 "edited-while-paused"
@@ -256,6 +380,28 @@ impl Trial {
     }
 }
 
+fn configure_writer(writer: &Connection) -> TrialResult<()> {
+    writer.busy_timeout(Duration::from_secs(2))?;
+    // Keep uncommitted pages in memory so the harness can read the previous state from disk.
+    writer.execute_batch("PRAGMA cache_spill = OFF; PRAGMA synchronous = FULL;")?;
+    Ok(())
+}
+
+fn check_resume_schema(connection: &Connection) -> TrialResult<()> {
+    // Only the table created by the save phase is allowed, with no triggers or other objects.
+    let matches: bool = connection.query_row(
+        "SELECT count(*) = 1 AND count(CASE WHEN type = 'table' AND name = 'chapter'
+                 AND tbl_name = 'chapter' AND rootpage > 0 AND sql = ?1 THEN 1 END) = 1
+         FROM main.sqlite_schema",
+        [CHAPTER_SCHEMA],
+        |row| row.get(0),
+    )?;
+    if !matches {
+        return Err("trial.sqlite3 does not have the expected save trial schema".into());
+    }
+    Ok(())
+}
+
 struct Pause<'a>(&'a AtomicU32);
 
 impl Drop for Pause<'_> {
@@ -270,6 +416,8 @@ enum Stage {
     EditedWhilePaused,
     ObservedFirstCommit,
     Finished,
+    Resumed,
+    ResumedFinished,
     Reopened,
     ReopenRefused,
 }
@@ -290,7 +438,7 @@ async fn project_save_trial_write(
     revision: u32,
     document: String,
 ) -> Result<u32, String> {
-    let trial = Arc::clone(state.save()?);
+    let trial = Arc::clone(state.writer()?);
     let mut writer = Arc::clone(&trial.writer)
         .try_lock_owned()
         .map_err(|_| "project save trial already has a write in progress".to_string())?;
@@ -304,18 +452,17 @@ async fn project_save_trial_write(
 
 #[tauri::command]
 fn project_save_trial_paused(state: State<'_, TrialMode>) -> Result<Option<u32>, String> {
-    let trial = state.save()?;
+    let trial = state.writer()?;
     let revision = trial.paused.load(Ordering::Acquire);
     Ok((revision != 0).then_some(revision))
 }
 
 #[tauri::command]
 async fn project_save_trial_load(state: State<'_, TrialMode>) -> Result<SavedChapter, String> {
-    let directory = state.reopen()?.to_owned();
-    tauri::async_runtime::spawn_blocking(move || load_saved_chapter(&directory))
+    let mode = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mode.load())
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| format!("project save trial reopen refused: {error}"))
 }
 
 #[tauri::command]
@@ -328,23 +475,27 @@ async fn project_save_trial_checkpoint(
         println!("{line}");
         return Ok(());
     }
-    let trial = Arc::clone(state.save()?);
+    let trial = Arc::clone(state.writer()?);
     tauri::async_runtime::spawn_blocking(move || trial.checkpoint(stage))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 struct SavedChapter {
     revision: u32,
     document: String,
 }
 
-fn load_saved_chapter(directory: &Path) -> TrialResult<SavedChapter> {
-    let path = checked_reopen_database(directory)?;
+fn load_saved_chapter(directory: &Path, expected_revision: u32) -> TrialResult<SavedChapter> {
+    let path = checked_existing_database(directory)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let reader = Connection::open_with_flags(&path, flags)?;
+    read_saved_chapter(&reader, expected_revision)
+}
+
+fn read_saved_chapter(reader: &Connection, expected_revision: u32) -> TrialResult<SavedChapter> {
     // Allow room for the row header, id and revision in addition to the document limit.
     reader.set_limit(Limit::SQLITE_LIMIT_LENGTH, DOCUMENT_LIMIT as i32 + 64)?;
     let chapter_is_table: bool = reader.query_row(
@@ -365,9 +516,9 @@ fn load_saved_chapter(directory: &Path) -> TrialResult<SavedChapter> {
         return Err("trial.sqlite3 must contain saved chapter id 1".into());
     }
     let revision = row.get::<_, u32>(1)?;
-    if revision != SAVED_REVISION {
+    if revision != expected_revision {
         return Err(format!(
-            "trial.sqlite3 must contain saved revision {SAVED_REVISION}, found {revision}"
+            "trial.sqlite3 must contain saved revision {expected_revision}, found {revision}"
         )
         .into());
     }
@@ -398,7 +549,7 @@ fn checked_directory(directory: &Path) -> TrialResult<PathBuf> {
     Ok(directory.canonicalize()?)
 }
 
-fn checked_reopen_database(directory: &Path) -> TrialResult<PathBuf> {
+fn checked_existing_database(directory: &Path) -> TrialResult<PathBuf> {
     let directory = checked_directory(directory)?;
     let path = directory.join(DATABASE);
     let metadata = fs::symlink_metadata(&path)
@@ -551,6 +702,11 @@ mod tests {
 
     const FIRST: &str = r#"{ "type": "doc", "content": [{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"First","marks":[{"type":"bold"}]}]},{"type":"pageEnd"},{"type":"paragraph"}] }"#;
     const SECOND: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Second"}]}]}"#;
+    const RESUMED: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Resumed"}]}]}"#;
+
+    fn start_mode(phase: Phase, directory: &Path) -> TrialMode {
+        TrialMode::start(phase, Some(directory.to_owned())).unwrap()
+    }
 
     fn read_from_disk(path: &Path) -> Option<(u32, String)> {
         let connection =
@@ -579,7 +735,7 @@ mod tests {
 
     fn expect_reopen_refusal(directory: &Path, message: &str) {
         let before = folder_snapshot(directory);
-        let error = load_saved_chapter(directory).unwrap_err().to_string();
+        let error = start_mode(Phase::Reopen, directory).load().unwrap_err();
         assert!(error.contains(message), "unexpected error: {error}");
         assert_eq!(folder_snapshot(directory), before);
     }
@@ -644,17 +800,174 @@ mod tests {
         drop(trial);
 
         let before = folder_snapshot(directory.path());
-        let mode = TrialMode::start(Phase::Reopen, directory.path().to_owned()).unwrap();
-        let chapter = load_saved_chapter(mode.reopen().unwrap()).unwrap();
+        let chapter = load_saved_chapter(directory.path(), SAVED_REVISION).unwrap();
         assert_eq!(chapter.revision, 2);
         assert_eq!(chapter.document, SECOND);
         assert_eq!(folder_snapshot(directory.path()), before);
+    }
+
+    fn seed_chapter(directory: &Path, revision: u32, document: &str) {
+        let trial = Trial::initialize(directory).unwrap();
+        let writer = trial.writer.try_lock().unwrap();
+        writer
+            .execute(
+                "INSERT INTO chapter VALUES (1, ?1, ?2)",
+                rusqlite::params![revision, document],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn resume_loads_without_writing_and_commits_only_after_release() {
+        let directory = tempfile::tempdir().unwrap();
+        seed_chapter(directory.path(), SAVED_REVISION, SECOND);
+        let database = directory.path().join(DATABASE);
+        let committed_bytes = fs::read(&database).unwrap();
+        let before = folder_snapshot(directory.path());
+        let mode = start_mode(Phase::Resume, directory.path());
+        assert!(mode.writer().is_err());
+        assert!(mode.reopen().is_err());
+        expect_reopen_refusal(directory.path(), "must contain saved revision 3, found 2");
+
+        let chapter = mode.load().unwrap();
+        assert_eq!(chapter.revision, SAVED_REVISION);
+        assert_eq!(chapter.document, SECOND);
+        let trial = mode.writer().unwrap();
+        let other = mode.clone();
+        assert_eq!(other.load().unwrap().document, SECOND);
+        assert!(Arc::ptr_eq(trial, other.writer().unwrap()));
+        trial.checkpoint(Stage::Resumed).unwrap();
+        assert!(trial.checkpoint(Stage::ResumedFinished).is_err());
+        assert!(trial.checkpoint(Stage::Finished).is_err());
+        assert_eq!(folder_snapshot(directory.path()), before);
+
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let mut writer = trial.writer.try_lock().unwrap();
+                trial.write(
+                    &mut writer,
+                    RESUMED_REVISION,
+                    RESUMED,
+                    Duration::from_secs(5),
+                )
+            });
+            wait_for_marker(directory.path(), "paused-3", Duration::from_secs(3)).unwrap();
+            assert_eq!(trial.paused.load(Ordering::Acquire), RESUMED_REVISION);
+            assert!(trial.writer.try_lock().is_err());
+            assert!(trial.checkpoint(Stage::ResumedFinished).is_err());
+            assert_eq!(
+                read_from_disk(&database),
+                Some((SAVED_REVISION, SECOND.into()))
+            );
+            assert_eq!(fs::read(&database).unwrap(), committed_bytes);
+            create_marker(directory.path(), "release-3").unwrap();
+            assert_eq!(worker.join().unwrap().unwrap(), RESUMED_REVISION);
+        });
+        assert_eq!(trial.paused.load(Ordering::Acquire), 0);
+        assert!(trial.checkpoint(Stage::Resumed).is_err());
+        trial.checkpoint(Stage::ResumedFinished).unwrap();
+        let mut writer = trial.writer.try_lock().unwrap();
+        assert!(trial
+            .write(&mut writer, RESUMED_REVISION, SECOND, Duration::ZERO)
+            .is_err());
+        drop(writer);
+        drop(other);
+        drop(mode);
+
+        let before_reopen = folder_snapshot(directory.path());
+        let reopen = start_mode(Phase::Reopen, directory.path());
+        let chapter = reopen.load().unwrap();
+        assert_eq!(chapter.revision, RESUMED_REVISION);
+        assert_eq!(chapter.document, RESUMED);
+        assert_eq!(
+            reopen.writer().err().unwrap(),
+            "project save trial is read-only in the reopen phase"
+        );
+        assert_eq!(folder_snapshot(directory.path()), before_reopen);
+    }
+
+    #[test]
+    fn resume_rechecks_the_base_inside_the_write_transaction() {
+        let directory = tempfile::tempdir().unwrap();
+        seed_chapter(directory.path(), SAVED_REVISION, SECOND);
+        let mode = start_mode(Phase::Resume, directory.path());
+        mode.load().unwrap();
+        let trial = mode.writer().unwrap();
+        let mut writer = trial.writer.try_lock().unwrap();
+        assert!(trial
+            .write(&mut writer, SAVED_REVISION, RESUMED, Duration::ZERO)
+            .is_err());
+
+        let database = directory.path().join(DATABASE);
+        let external = Connection::open(&database).unwrap();
+        external
+            .execute("UPDATE chapter SET revision = 1", [])
+            .unwrap();
+        drop(external);
+        let before = folder_snapshot(directory.path());
+        let error = trial
+            .write(&mut writer, RESUMED_REVISION, RESUMED, Duration::ZERO)
+            .unwrap_err();
+        assert!(error.to_string().contains("based on committed revision 2"));
+        assert_eq!(trial.paused.load(Ordering::Acquire), 0);
+        assert_eq!(folder_snapshot(directory.path()), before);
+    }
+
+    #[test]
+    fn resume_refuses_missing_or_invalid_storage_without_reseeding() {
+        let missing = TrialMode::start(Phase::Resume, None).unwrap();
+        assert!(missing.load().unwrap_err().contains(DIRECTORY_ENV));
+
+        let directory = tempfile::tempdir().unwrap();
+        let missing_database = start_mode(Phase::Resume, directory.path());
+        assert!(missing_database
+            .load()
+            .unwrap_err()
+            .contains("cannot inspect existing trial.sqlite3"));
+        assert!(missing_database.writer().is_err());
+        assert!(folder_snapshot(directory.path()).is_empty());
+
+        let database = directory.path().join(DATABASE);
+        for (revision, document, message) in [
+            (1, FIRST, "must contain saved revision 2"),
+            (2, "{}", "needs authored chapter JSON"),
+        ] {
+            seed_chapter(directory.path(), revision, document);
+            expect_resume_refusal(directory.path(), message);
+            fs::remove_file(&database).unwrap();
+        }
+
+        let writer = Connection::open(&database).unwrap();
+        writer
+            .execute_batch("CREATE TABLE chapter (id, revision, document)")
+            .unwrap();
+        writer
+            .execute("INSERT INTO chapter VALUES (1, 2, ?1)", [SECOND])
+            .unwrap();
+        drop(writer);
+        expect_resume_refusal(
+            directory.path(),
+            "does not have the expected save trial schema",
+        );
+    }
+
+    fn expect_resume_refusal(directory: &Path, message: &str) {
+        let before = folder_snapshot(directory);
+        let resume = start_mode(Phase::Resume, directory);
+        let error = resume.load().unwrap_err();
+        assert!(error.contains(message), "unexpected error: {error}");
+        assert!(resume.writer().is_err());
+        assert_eq!(folder_snapshot(directory), before);
     }
 
     #[test]
     fn phase_defaults_to_save_and_only_accepts_exact_values() {
         assert_eq!(Phase::parse(None).unwrap(), Phase::Save);
         assert_eq!(Phase::parse(Some(OsStr::new("save"))).unwrap(), Phase::Save);
+        assert_eq!(
+            Phase::parse(Some(OsStr::new("resume"))).unwrap(),
+            Phase::Resume
+        );
         assert_eq!(
             Phase::parse(Some(OsStr::new("reopen"))).unwrap(),
             Phase::Reopen
@@ -668,18 +981,18 @@ mod tests {
     fn reopen_starts_without_storage_and_refuses_save_access() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("missing");
-        let mode = TrialMode::start(Phase::Reopen, folder.clone()).unwrap();
-        assert!(mode.save().is_err());
-        let error = load_saved_chapter(mode.reopen().unwrap()).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("cannot inspect project save trial folder"));
+        let mode = start_mode(Phase::Reopen, &folder);
+        assert!(mode.writer().is_err());
+        let error = mode.load().unwrap_err();
+        assert!(error.contains("cannot inspect project save trial folder"));
         assert!(!folder.exists());
         expect_reopen_refusal(directory.path(), "cannot inspect existing trial.sqlite3");
 
-        let save = TrialMode::start(Phase::Save, directory.path().to_owned()).unwrap();
+        let save = start_mode(Phase::Save, directory.path());
         assert!(save.reopen().is_err());
-        let trial = save.save().unwrap();
+        let trial = save.writer().unwrap();
+        assert!(trial.checkpoint(Stage::Resumed).is_err());
+        assert!(trial.checkpoint(Stage::ResumedFinished).is_err());
         assert!(trial.checkpoint(Stage::Reopened).is_err());
         assert!(trial.checkpoint(Stage::ReopenRefused).is_err());
         assert_eq!(
@@ -702,8 +1015,10 @@ mod tests {
 
         fs::remove_file(&database).unwrap();
         fs::create_dir(&database).unwrap();
-        let error = load_saved_chapter(directory.path()).unwrap_err();
-        assert!(error.to_string().contains("must be a regular file"));
+        let error = start_mode(Phase::Reopen, directory.path())
+            .load()
+            .unwrap_err();
+        assert!(error.contains("must be a regular file"));
         assert!(database.is_dir());
         assert_eq!(fs::read_dir(&database).unwrap().count(), 0);
     }
@@ -725,22 +1040,22 @@ mod tests {
             ),
             (
                 "CREATE TABLE chapter (id, revision, document)",
-                vec![(9, 2, SECOND)],
+                vec![(9, 3, RESUMED)],
                 "must contain saved chapter id 1",
             ),
             (
                 "CREATE TABLE chapter (id, revision, document)",
                 vec![(1, 1, FIRST)],
-                "must contain saved revision 2",
+                "must contain saved revision 3",
             ),
             (
                 "CREATE TABLE chapter (id, revision, document)",
-                vec![(1, 2, SECOND), (1, 2, SECOND)],
+                vec![(1, 3, RESUMED), (1, 3, RESUMED)],
                 "exactly one saved chapter",
             ),
             (
                 "CREATE TABLE chapter (id, revision, document)",
-                vec![(1, 2, r#"{"type":"doc","content":[{"type":"page"}]}"#)],
+                vec![(1, 3, r#"{"type":"doc","content":[{"type":"page"}]}"#)],
                 "needs authored chapter JSON",
             ),
         ];
@@ -768,7 +1083,7 @@ mod tests {
         let document = "é".repeat(DOCUMENT_LIMIT / 2) + "X";
         let writer = trial.writer.try_lock().unwrap();
         writer
-            .execute("INSERT INTO chapter VALUES (1, 2, ?1)", [&document])
+            .execute("INSERT INTO chapter VALUES (1, 3, ?1)", [&document])
             .unwrap();
         drop(writer);
         drop(trial);
@@ -808,18 +1123,20 @@ mod tests {
         drop(trial);
         let database = directory.path().join(DATABASE);
         std::os::unix::fs::symlink(target.path().join(DATABASE), &database).unwrap();
-        let error = load_saved_chapter(directory.path()).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("must be a regular file, not a link"));
+        let error = start_mode(Phase::Reopen, directory.path())
+            .load()
+            .unwrap_err();
+        assert!(error.contains("must be a regular file, not a link"));
         assert!(fs::symlink_metadata(&database).unwrap().is_symlink());
 
         fs::remove_file(&database).unwrap();
         fs::copy(target.path().join(DATABASE), &database).unwrap();
         let sidecar = directory.path().join("trial.sqlite3-wal");
         std::os::unix::fs::symlink(directory.path().join("absent"), &sidecar).unwrap();
-        let error = load_saved_chapter(directory.path()).unwrap_err();
-        assert!(error.to_string().contains("refusing SQLite sidecar"));
+        let error = start_mode(Phase::Reopen, directory.path())
+            .load()
+            .unwrap_err();
+        assert!(error.contains("refusing SQLite sidecar"));
         assert!(fs::symlink_metadata(&sidecar).unwrap().is_symlink());
         assert!(!directory.path().join("absent").exists());
     }

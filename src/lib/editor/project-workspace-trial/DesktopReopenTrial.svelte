@@ -4,7 +4,7 @@
 	import type { Node } from 'prosemirror-model';
 	import { EditorState } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import { decodeAuthoredChapter } from './draft';
+	import { loadDesktopChapter } from './desktop-chapter';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
 
@@ -31,7 +31,7 @@
 	}
 
 	function verifyReopenedViews(): void {
-		const expectedHeading = 'B: A: Harbor approach';
+		const expectedHeading = 'D: B: A: Harbor approach';
 		const sample = panel.closest('[aria-label="Sample project"]');
 		const authored = sample?.querySelector('[aria-label="Authored chapter"] .ProseMirror');
 		const preview = sample?.querySelector('[aria-label="Page preview"] .ProseMirror');
@@ -53,15 +53,9 @@
 
 	async function reopen(signal: AbortSignal): Promise<void> {
 		try {
-			const result = await invoke<{ revision: number; document: string }>(
-				'project_save_trial_load',
-			);
+			const snapshot = await loadDesktopChapter(3);
 			signal.throwIfAborted();
-			if (result.revision !== 2 || typeof result.document !== 'string') {
-				throw new Error('The saved sample revision is missing or invalid.');
-			}
-			const doc = decodeAuthoredChapter(result.document);
-			loaded = { revision: result.revision, doc };
+			loaded = snapshot;
 		} catch (error) {
 			if (signal.aborted) {
 				return;

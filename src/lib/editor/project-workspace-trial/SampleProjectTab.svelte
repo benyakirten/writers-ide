@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { Selection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
-	import { createSampleDraft } from './draft';
-	import { isDesktopReopenTrial, isDesktopSaveTrial } from './desktop-mode';
+	import { createChapterDraft, createSampleDraft } from './draft';
+	import { isDesktopReopenTrial, isDesktopResumeTrial, isDesktopSaveTrial } from './desktop-mode';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SampleSaveTrial from './SampleSaveTrial.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
@@ -13,9 +13,13 @@
 	const { id, tabs }: TabComponentProps = $props();
 	const desktop = isDesktopSaveTrial();
 	const reopen = isDesktopReopenTrial();
-	let draft = $state.raw(reopen ? null : createSampleDraft());
+	const resume = isDesktopResumeTrial();
+	let draft = $state.raw(reopen || resume ? null : createSampleDraft());
 	let revision = $state(0);
+	let savedBaseline = $state<number>();
 	let editorHost = $state<HTMLDivElement>();
+	let editorReady = $state(false);
+	let loadError = $state(false);
 	let desktopEditor: EditorView | undefined;
 
 	function prepend(text: string): void {
@@ -40,7 +44,7 @@
 		tabs.activate(id);
 	}
 
-	onMount(() => {
+	function mountDraft() {
 		if (!draft || !editorHost) {
 			return;
 		}
@@ -69,9 +73,42 @@
 		if (desktop) {
 			desktopEditor = view;
 		}
+		editorReady = true;
 		return () => {
 			desktopEditor = undefined;
 			view.destroy();
+		};
+	}
+
+	onMount(() => {
+		if (!resume) {
+			return mountDraft();
+		}
+
+		let dispose: (() => void) | undefined;
+		const lifetime = new AbortController();
+		async function loadDraft(): Promise<void> {
+			const { loadDesktopChapter } = await import('./desktop-chapter');
+			lifetime.signal.throwIfAborted();
+			const snapshot = await loadDesktopChapter(2);
+			lifetime.signal.throwIfAborted();
+			const opened = createChapterDraft(snapshot.doc);
+			revision = snapshot.revision;
+			savedBaseline = snapshot.revision;
+			draft = opened;
+			await tick();
+			lifetime.signal.throwIfAborted();
+			dispose = mountDraft();
+		}
+		void loadDraft().catch((error: unknown) => {
+			if (!lifetime.signal.aborted) {
+				loadError = true;
+				console.error('Desktop trial could not resume the chapter', error);
+			}
+		});
+		return () => {
+			lifetime.abort();
+			dispose?.();
 		};
 	});
 </script>
@@ -102,11 +139,11 @@
 			<h3>Authored chapter</h3>
 			<div class="draft" bind:this={editorHost}></div>
 		</section>
-		{#if desktop}
+		{#if desktop && editorReady}
 			{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
-				<DesktopSaveTrial {revision} {capture} {prepend} />
+				<DesktopSaveTrial {revision} {capture} {prepend} {savedBaseline} />
 			{/await}
-		{:else}
+		{:else if !desktop}
 			<SampleSaveTrial {revision} {capture} />
 		{/if}
 		{#if tabs.active === id}
@@ -114,6 +151,10 @@
 				<SamplePagePreview {id} doc={draft.doc} />
 			{/key}
 		{/if}
+	{:else if loadError}
+		<p role="alert">Could not reopen the saved sample chapter for editing.</p>
+	{:else}
+		<p role="status">Opening the saved sample chapter for editing…</p>
 	{/if}
 </section>
 

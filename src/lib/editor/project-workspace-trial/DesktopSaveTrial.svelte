@@ -3,12 +3,18 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import type { DraftSnapshot } from './simulated-writer';
 
-	type Props = { revision: number; capture: () => DraftSnapshot; prepend: (text: string) => void };
-	const { revision, capture, prepend }: Props = $props();
+	type Props = {
+		revision: number;
+		capture: () => DraftSnapshot;
+		prepend: (text: string) => void;
+		savedBaseline?: number;
+	};
+	const { revision, capture, prepend, savedBaseline }: Props = $props();
 	const laterHeading = 'B: A: Harbor approach';
 	let panel: HTMLElement;
 	let pending = $state<number>();
-	let committed = $state<number>();
+	let acknowledgement = $state<number>();
+	const committed = $derived(acknowledgement ?? savedBaseline);
 	let message = $state('');
 
 	function check(condition: unknown, detail: string): asserts condition {
@@ -28,7 +34,7 @@
 				document,
 			});
 			check(saved === snapshot.revision, 'The writer acknowledged a different revision.');
-			committed = saved;
+			acknowledgement = saved;
 			return saved;
 		} catch (error) {
 			message = `Desktop save failed: ${String(error)}`;
@@ -128,9 +134,50 @@
 		await invoke('project_save_trial_checkpoint', { stage: 'finished' });
 	}
 
+	async function runResume(signal: AbortSignal): Promise<void> {
+		await tick();
+		signal.throwIfAborted();
+		const baseline = capture();
+		check(
+			savedBaseline === 2 &&
+				baseline.revision === 2 &&
+				baseline.doc.firstChild?.textContent === laterHeading &&
+				previewHeading() === laterHeading &&
+				panel.textContent?.includes('Draft revision 2 has no pending edits.'),
+			'The resumed draft did not start at the last committed revision.',
+		);
+		await invoke('project_save_trial_checkpoint', { stage: 'resumed' });
+		signal.throwIfAborted();
+
+		prepend('D: ');
+		await tick();
+		signal.throwIfAborted();
+		const expected = `D: ${laterHeading}`;
+		const edited = capture();
+		check(
+			edited.revision === 3 &&
+				edited.doc.firstChild?.textContent === expected &&
+				previewHeading() === expected &&
+				panel.textContent?.includes('Draft revision 3 is pending.'),
+			'The resumed edit did not advance the saved revision by one.',
+		);
+		const result = await save();
+		await tick();
+		signal.throwIfAborted();
+		check(
+			result === 3 &&
+				capture().doc === edited.doc &&
+				panel.textContent?.includes('Draft revision 3 has no pending edits.'),
+			message || 'The resumed save did not acknowledge revision 3.',
+		);
+		message = 'Resumed revision saved.';
+		await invoke('project_save_trial_checkpoint', { stage: 'resumed-finished' });
+	}
+
 	onMount(() => {
 		const lifetime = new AbortController();
-		void runTrial(lifetime.signal).catch((error: unknown) => {
+		const run = savedBaseline === undefined ? runTrial : runResume;
+		void run(lifetime.signal).catch((error: unknown) => {
 			if (!lifetime.signal.aborted) {
 				message = String(error);
 				console.error('Desktop save trial failed', error);

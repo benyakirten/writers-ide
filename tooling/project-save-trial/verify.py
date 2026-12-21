@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the opt-in desktop save and read-only reopen trial."""
+"""Verify the opt-in desktop save, resume, and read-only reopen trial."""
 
 import argparse
 import hashlib
@@ -21,8 +21,12 @@ SQLITE_TIMEOUT = 1
 STOP_TIMEOUT = 3
 LOG_TAIL_BYTES = 32 * 1024
 DATABASE = "trial.sqlite3"
+RESUMED = b"project-save-trial:resumed"
+RESUMED_FINISHED = b"project-save-trial:resumed-finished"
 REOPENED = b"project-save-trial:reopened"
 REOPEN_REFUSED = b"project-save-trial:reopen-refused"
+CHECKPOINTS = (RESUMED, RESUMED_FINISHED, REOPENED, REOPEN_REFUSED)
+D_PREFIX = "D: B: A: "
 
 
 class TrialError(Exception):
@@ -72,36 +76,33 @@ def send_marker(child, directory, name):
         (directory / name).touch(exist_ok=False)
 
 
-def wait_for_log_checkpoint(child, log_path, expected):
+def wait_for_log_checkpoint(child, log, expected):
     with stage(f"wait for {expected.decode('ascii')}"):
         deadline = time.monotonic() + MARKER_TIMEOUT
         at_line_start = True
-        with log_path.open("rb") as log:
-            while True:
-                require_running(child)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TrialError(
-                        f"checkpoint did not appear within {MARKER_TIMEOUT}s"
-                    )
+        while True:
+            require_running(child)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TrialError(f"checkpoint did not appear within {MARKER_TIMEOUT}s")
 
-                line = log.readline(LOG_TAIL_BYTES)
-                if line.endswith(b"\n"):
-                    checkpoint = line[:-2] if line.endswith(b"\r\n") else line[:-1]
-                    if at_line_start and checkpoint == expected:
-                        require_running(child)
-                        return
-                    if at_line_start and checkpoint in (REOPENED, REOPEN_REFUSED):
-                        raise TrialError(
-                            f"unexpected checkpoint: {checkpoint.decode('ascii')}"
-                        )
-                    at_line_start = True
-                elif len(line) == LOG_TAIL_BYTES:
-                    at_line_start = False
-                else:
-                    # Retry an incomplete line when more bytes have arrived.
-                    log.seek(-len(line), os.SEEK_CUR)
-                    time.sleep(min(POLL_INTERVAL, remaining))
+            line = log.readline(LOG_TAIL_BYTES)
+            if line.endswith(b"\n"):
+                checkpoint = line[:-2] if line.endswith(b"\r\n") else line[:-1]
+                if at_line_start and checkpoint == expected:
+                    require_running(child)
+                    return
+                if at_line_start and checkpoint in CHECKPOINTS:
+                    raise TrialError(
+                        f"unexpected checkpoint: {checkpoint.decode('ascii')}"
+                    )
+                at_line_start = True
+            elif len(line) == LOG_TAIL_BYTES:
+                at_line_start = False
+            else:
+                # Retry an incomplete line when more bytes have arrived.
+                log.seek(-len(line), os.SEEK_CUR)
+                time.sleep(min(POLL_INTERVAL, remaining))
 
 
 def text_block(kind, text, **fields):
@@ -174,6 +175,17 @@ def exercise_save(child, directory):
     )
 
 
+def exercise_resume(child, directory, log):
+    database = directory / DATABASE
+    wait_for_log_checkpoint(child, log, RESUMED)
+    wait_for_marker(child, directory, "paused-3")
+    check_chapter(child, database, "read committed B while D is staged", 2, "B: A: ")
+    send_marker(child, directory, "release-3")
+
+    wait_for_log_checkpoint(child, log, RESUMED_FINISHED)
+    check_chapter(child, database, "read committed D after resume", 3, D_PREFIX)
+
+
 def stop_child(child):
     with stage("stop and reap application"):
         if child.poll() is not None:
@@ -186,19 +198,23 @@ def stop_child(child):
             child.wait(timeout=STOP_TIMEOUT)
 
 
+def stderr_path(log_path):
+    return log_path.with_suffix(".stderr.log")
+
+
 @contextmanager
 def application(binary, directory, phase, log_path):
     with stage(f"launch application in {phase} phase"):
         env = os.environ.copy()
         env["WIDE_PROJECT_SAVE_TRIAL_DIR"] = str(directory)
         env["WIDE_PROJECT_SAVE_TRIAL_PHASE"] = phase
-        with log_path.open("wb") as log:
+        with log_path.open("wb") as stdout, stderr_path(log_path).open("wb") as stderr:
             child = subprocess.Popen(
                 [str(binary)],
                 env=env,
                 stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
+                stdout=stdout,
+                stderr=stderr,
             )
     try:
         yield child
@@ -246,11 +262,12 @@ def exercise_reopen(binary, directory, log_path, expected):
     with stage("snapshot project before read-only launch"):
         before = snapshot_directory(directory)
     with application(binary, directory, "reopen", log_path) as child:
-        wait_for_log_checkpoint(child, log_path, expected)
+        with log_path.open("rb") as log:
+            wait_for_log_checkpoint(child, log, expected)
         require_unchanged(directory, before, "check project at reopen checkpoint")
         if expected == REOPENED:
             database = directory / DATABASE
-            check_chapter(child, database, "read committed B after reopen", 2, "B: A: ")
+            check_chapter(child, database, "read committed D after reopen", 3, D_PREFIX)
     require_unchanged(
         directory, before, "check project after read-only application stops"
     )
@@ -268,16 +285,18 @@ def prepare_refusal(source, directory, statement, parameters=()):
                     raise TrialError("expected to change exactly one saved row")
 
 
-def print_log(log_path):
+def print_log(log_path, stream):
     try:
         with log_path.open("rb") as log:
             size = log.seek(0, os.SEEK_END)
             log.seek(max(0, size - LOG_TAIL_BYTES))
             output = log.read(LOG_TAIL_BYTES).decode("utf-8", errors="replace")
     except OSError as error:
-        print(f"Application log unavailable: {error}", file=sys.stderr)
+        print(f"Application {stream} unavailable: {error}", file=sys.stderr)
         return
-    label = "Application log tail" if size > LOG_TAIL_BYTES else "Application log"
+    label = f"Application {stream}"
+    if size > LOG_TAIL_BYTES:
+        label += " tail"
     print(f"{label}:\n{output.rstrip() or '(empty)'}", file=sys.stderr)
 
 
@@ -289,7 +308,8 @@ def scenario(name, log_path):
             yield
     except TrialError as error:
         print(f"Project save trial failed: {error}", file=sys.stderr)
-        print_log(log_path)
+        print_log(log_path, "stdout")
+        print_log(stderr_path(log_path), "stderr")
         raise
 
 
@@ -299,6 +319,7 @@ def run(binary):
         root = Path(temporary).resolve()
         directory = root / "project"
         save_log = root / "save.log"
+        resume_log = root / "resume.log"
         reopen_log = root / "reopen.log"
         try:
             with scenario("save revisions A and B", save_log):
@@ -306,7 +327,12 @@ def run(binary):
                 with application(binary, directory, "save", save_log) as child:
                     exercise_save(child, directory)
 
-            with scenario("reopen committed B, not pending C", reopen_log):
+            with scenario("resume from B, not pending C, and save D", resume_log):
+                with application(binary, directory, "resume", resume_log) as child:
+                    with resume_log.open("rb") as log:
+                        exercise_resume(child, directory, log)
+
+            with scenario("reopen committed D read-only", reopen_log):
                 exercise_reopen(binary, directory, reopen_log, REOPENED)
 
             source = directory / DATABASE
@@ -327,7 +353,8 @@ def run(binary):
         except TrialError:
             return 1
     print(
-        "Project save trial passed: commits, read-only reopen, and both refusals verified."
+        "Project save trial passed: commits A and B, resumed commit D, "
+        "read-only reopen, and both refusals verified."
     )
     return 0
 

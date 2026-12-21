@@ -39,6 +39,10 @@ export function createSampleDraft(): EditorState {
 			: types.paragraph.create(null, text);
 	});
 	const doc = types.doc.create(null, blocks);
+	return createChapterDraft(doc);
+}
+
+export function createChapterDraft(doc: Node): EditorState {
 	return EditorState.create({ doc, plugins: [keymap(baseKeymap)] });
 }
 
