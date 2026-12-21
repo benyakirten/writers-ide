@@ -343,6 +343,9 @@
 
 <h1>Incremental project session</h1>
 <p>Generated project only. Save is manual. Chapter Five is editable without pagination.</p>
+{#if window.__WIDE_MANUAL_SAMPLE_PROJECT__}
+	<p>Save and wait for confirmation before quitting. Closing the window does not save.</p>
+{/if}
 <p role="status">{actionStatus}</p>
 {#if live}
 	<p>

@@ -186,6 +186,31 @@ cargo test --offline --locked --manifest-path prototypes/save-reopen/src-tauri/C
 
 The test launches the standalone app twice. It creates a generated project, edits and saves a chapter, and waits for the first process to exit. The second process reopens the saved chapter and its page preview. It loads the stored parent through Undo without saving that Undo. The harness checks the saved chapter directly in SQLite after each launch. The feature and generated folder belong to the smoke test. Neither adds a user-facing project-open path. See the [desktop restart design](../../docs/persistence/prototype-plan.md#desktop-restart-smoke).
 
+## Open a sample project by path
+
+Use the standalone fixture to create a generated project at a location you choose. From the repository root, build the fixture with the additional feature:
+
+```sh
+pnpm exec vite build --config prototypes/save-reopen/frontend/vite.config.ts
+cargo build --offline --locked --features desktop-sample-project --manifest-path prototypes/save-reopen/src-tauri/Cargo.toml
+```
+
+Choose a new folder name in an existing local directory. For example, on macOS, this creates a project if `/tmp/WIDE Sample Project` does not exist:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --create-sample-project "/tmp/WIDE Sample Project"
+```
+
+Edit Chapter Five. Click **Save** and wait for **Saved.** before quitting. The native title shows the resolved project path. After the first process exits, open the same folder:
+
+```sh
+./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture --open-sample-project "/tmp/WIDE Sample Project"
+```
+
+The editor and preview should show the saved text. **Undo** opens the stored parent in the working editor. It does not change disk unless you save again. Opening the folder while its first writer is still running reports that the project is busy. **Create** refuses an existing folder, even if it is empty. **Open** refuses missing or unsupported fixture stores and does not seed a replacement.
+
+The fixture leaves the project folder in place when it exits. Use a disposable local path and generated sample text. It does not support real manuscripts or save on Quit. See the [scope and validation](../../docs/persistence/prototype-plan.md#manual-sample-project-workflow).
+
 ## Try bulk Undo with selective chapter loads
 
 After the [desktop build](#build-and-run), run:

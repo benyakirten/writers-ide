@@ -44,6 +44,16 @@ The tests isolate folder admission from WebView reload and OS Quit. They do not 
 
 The smoke passed on macOS. It does not test normal window Close, OS Quit, an interrupted save, or a user-chosen folder. The native tests cover busy and invalid folders separately. Creating or opening real projects remains a separate design decision.
 
+## Manual sample project workflow
+
+**Implemented in the feature-gated standalone fixture.** The [manual sample commands](../../prototypes/save-reopen/README.md#open-a-sample-project-by-path) take a folder path on the native command line. Unlike the [desktop restart smoke](#desktop-restart-smoke), they let a person choose the location and edit the chapter through the normal fixture controls. There is no folder picker or WebView path command. The ordinary fixture and app startup are unchanged.
+
+- **Create** takes an absolute path for a new directory inside an existing local directory. It refuses every existing entry at that path, including an empty directory. The generated project persists after exit. If seeding fails after creating the directory, the error reports the partial folder's resolved path. The command does not delete it or attempt to open it.
+- **Open** takes an absolute path to an existing sample directory. It refuses symlinks at the selected entry and symlinked or nonregular project files, including SQLite sidecars. The worker acquires the existing writer lock and checks the fixture identity and version. It validates the active catalog and chapter payload using a private temporary copy of the database and any journal needed for that read. This avoids writing SQLite sidecars into a rejected folder. It never reseeds as a fallback. This validation copies data on disk and is not a large-project open strategy.
+- **One folder per launch.** The native title shows the resolved folder. The editor, read-only preview, manual Save, and stored-parent Undo are the same controls as in the desktop writing trial. Save explicitly and wait for confirmation before quitting. Window Close and Quit do not save.
+
+Native tests save and reopen the sample and verify that refusal leaves existing files intact. The macOS launch check opens windows through both commands and checks missing-folder, duplicate-create, and busy refusals. It does not automate typing or Quit in the manual window. The existing desktop restart smoke covers a scripted edit and reopen. The manual fixture does not support untrusted project folders, concurrent external changes, network shares, or real manuscripts. A native picker and the app's project format, migrations, and recovery remain open.
+
 ## Acceptance evidence
 
 | Check                          | Evidence to collect                                                                                                                                                                                                                                                                                                                                                          |

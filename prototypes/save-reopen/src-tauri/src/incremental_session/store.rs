@@ -1,6 +1,16 @@
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(test, feature = "desktop-sample-project"))]
+use std::fs;
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 use std::fs::{File, OpenOptions, TryLockError};
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,11 +27,23 @@ use crate::store::MAX_PAYLOAD_BYTES;
 use super::{benchmark, bulk_undo, message, ms, Action, BenchmarkSize, SaveRequest, Seed};
 
 pub(super) const DB_NAME: &str = "incremental.sqlite";
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 pub(super) const RESTART_LOCK_NAME: &str = "writer.lock";
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 const RESTART_APPLICATION_ID: u32 = 0x5749_5254; // WIRT
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 const RESTART_SCHEMA_VERSION: u32 = 1;
 const MAX_ITEMS: usize = 5;
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
@@ -68,8 +90,12 @@ pub(super) struct Store {
     connection: Connection,
     item_count: usize,
     // Rust drops fields in declaration order. Release the lock after closing SQLite.
-    #[cfg(any(test, feature = "desktop-restart-trial"))]
-    _restart_lock: Option<File>,
+    #[cfg(any(
+        test,
+        feature = "desktop-restart-trial",
+        feature = "desktop-sample-project"
+    ))]
+    _restart_lock: Option<WriterLock>,
 }
 
 pub(super) fn item_count(seed: Seed) -> usize {
@@ -109,12 +135,20 @@ impl Store {
         Ok(Self {
             connection,
             item_count: item_count(seed),
-            #[cfg(any(test, feature = "desktop-restart-trial"))]
+            #[cfg(any(
+                test,
+                feature = "desktop-restart-trial",
+                feature = "desktop-sample-project"
+            ))]
             _restart_lock: None,
         })
     }
 
-    #[cfg(any(test, feature = "desktop-restart-trial"))]
+    #[cfg(any(
+        test,
+        feature = "desktop-restart-trial",
+        feature = "desktop-sample-project"
+    ))]
     pub(super) fn create_restart_fixture(root: &Path, seed: Seed) -> Result<Self, String> {
         let mut entries = root.read_dir().map_err(message)?;
         if entries.next().transpose().map_err(message)?.is_some() {
@@ -126,7 +160,7 @@ impl Store {
             .create_new(true)
             .open(root.join(RESTART_LOCK_NAME))
             .map_err(message)?;
-        lock_restart_writer(&lock)?;
+        let lock = lock_restart_writer(lock)?;
 
         let path = root.join(DB_NAME);
         let database = OpenOptions::new()
@@ -150,26 +184,60 @@ impl Store {
 
     #[cfg(any(test, feature = "desktop-restart-trial"))]
     pub(super) fn reopen_restart_fixture(root: &Path, seed: Seed) -> Result<Self, String> {
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(root.join(RESTART_LOCK_NAME))
-            .map_err(|cause| match cause.kind() {
-                ErrorKind::NotFound => "missing incremental fixture writer lock".into(),
-                _ => message(cause),
-            })?;
-        lock_restart_writer(&lock)?;
+        let lock = open_writer_lock(root)?;
         let path = root.join(DB_NAME);
         check_restart_header(&path)?;
-        let connection = open_restart_database(&path)?;
+        let store = Self::open_locked_writer(&path, seed, lock)?;
+        let (_, point) = head(&store.connection)?;
+        parent(&store.connection, point)?;
+        Ok(store)
+    }
+
+    #[cfg(any(test, feature = "desktop-sample-project"))]
+    pub(super) fn open_sample_project(root: &Path) -> Result<Self, String> {
+        check_sample_file(&root.join(RESTART_LOCK_NAME), true)?;
+        let lock = open_writer_lock(root)?;
+        let path = root.join(DB_NAME);
+        check_sample_file(&path, true)?;
+        let wal = format!("{DB_NAME}-wal");
+        let shm = format!("{DB_NAME}-shm");
+        let journal = format!("{DB_NAME}-journal");
+        let has_wal = check_sample_file(&root.join(&wal), false)?;
+        check_sample_file(&root.join(shm), false)?;
+        let has_journal = check_sample_file(&root.join(&journal), false)?;
+        check_restart_header(&path)?;
+
+        // Even a read-only SQLite connection can create or update WAL sidecars.
+        // Validate a private copy while holding the writer lock. SQLite rebuilds its WAL index.
+        let snapshot = tempfile::tempdir().map_err(message)?;
+        fs::copy(&path, snapshot.path().join(DB_NAME)).map_err(message)?;
+        for name in [has_wal.then_some(wal), has_journal.then_some(journal)]
+            .into_iter()
+            .flatten()
+        {
+            fs::copy(root.join(&name), snapshot.path().join(&name)).map_err(message)?;
+        }
+        verify_sample_project(snapshot.path())?;
+        let store = Self::open_locked_writer(&path, Seed::WritingPreview, lock)?;
+        if store.connection.is_readonly("main").map_err(message)? {
+            return Err("sample project database is read-only".into());
+        }
+        Ok(store)
+    }
+
+    #[cfg(any(
+        test,
+        feature = "desktop-restart-trial",
+        feature = "desktop-sample-project"
+    ))]
+    fn open_locked_writer(path: &Path, seed: Seed, lock: WriterLock) -> Result<Self, String> {
+        let connection = open_restart_database(path)?;
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(message)?;
         connection
             .pragma_update(None, "foreign_keys", true)
             .map_err(message)?;
-        let (_, point) = head(&connection)?;
-        parent(&connection, point)?;
         Ok(Self {
             connection,
             item_count: item_count(seed),
@@ -227,16 +295,60 @@ impl Store {
     }
 }
 
-#[cfg(any(test, feature = "desktop-restart-trial"))]
-fn lock_restart_writer(lock: &File) -> Result<(), String> {
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
+fn open_writer_lock(root: &Path) -> Result<WriterLock, String> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(RESTART_LOCK_NAME))
+        .map_err(|cause| match cause.kind() {
+            ErrorKind::NotFound => "missing incremental fixture writer lock".into(),
+            _ => message(cause),
+        })?;
+    lock_restart_writer(lock)
+}
+
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
+struct WriterLock(File);
+
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Don't wait for another process to close a descriptor inherited before exec.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
+fn lock_restart_writer(lock: File) -> Result<WriterLock, String> {
     match lock.try_lock() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(WriterLock(lock)),
         Err(TryLockError::WouldBlock) => Err("project is busy: another writer owns it".into()),
         Err(TryLockError::Error(cause)) => Err(format!("cannot lock incremental fixture: {cause}")),
     }
 }
 
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 fn check_restart_header(path: &Path) -> Result<(), String> {
     // Read the fixed header fields without involving SQLite or touching its WAL sidecars.
     let mut database = File::open(path).map_err(|cause| match cause.kind() {
@@ -258,10 +370,81 @@ fn check_restart_header(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 fn open_restart_database(path: &Path) -> Result<Connection, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     Connection::open_with_flags(path, flags).map_err(message)
+}
+
+#[cfg(any(test, feature = "desktop-sample-project"))]
+fn check_sample_file(path: &Path, required: bool) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(format!(
+            "sample project entry must be a regular file: {}",
+            path.display()
+        )),
+        Err(cause) if !required && cause.kind() == ErrorKind::NotFound => Ok(false),
+        Err(cause) => Err(format!(
+            "cannot inspect sample project file {}: {cause}",
+            path.display()
+        )),
+    }
+}
+
+#[cfg(any(test, feature = "desktop-sample-project"))]
+fn verify_sample_project(root: &Path) -> Result<(), String> {
+    let mut connection = reader(root)?;
+    let tx = connection.transaction().map_err(message)?;
+    // SQLite can see a newer page-one image in the WAL than in the fixed file header.
+    let application_id: u32 = tx
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(message)?;
+    if application_id != RESTART_APPLICATION_ID {
+        return Err("not an incremental restart fixture".into());
+    }
+    let version: u32 = tx
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(message)?;
+    if version != RESTART_SCHEMA_VERSION {
+        return Err("unsupported incremental fixture schema version".into());
+    }
+
+    let (revision, point) = head(&tx)?;
+    if !(1..=MAX_SAFE_INTEGER).contains(&revision) || !(1..=revision).contains(&point) {
+        return Err("invalid sample project head".into());
+    }
+    if let Some(previous) = parent(&tx, point)? {
+        if !(1..point).contains(&previous) {
+            return Err("invalid sample project parent point".into());
+        }
+        parent(&tx, previous)?;
+    }
+    let items = catalog_items(&tx, point, MAX_ITEMS)?;
+    let expected = [
+        ("book-a", "book"),
+        ("book-b", "book"),
+        (CHAPTER_ID, "chapter"),
+        (CHAPTER_SIX_ID, "chapter"),
+        (NOTE_ID, "note"),
+    ];
+    for (id, kind) in expected {
+        let found = items.iter().any(|item| {
+            item.id == id && item.kind == kind && (item.body_version.is_some() == (kind != "book"))
+        });
+        if !found {
+            return Err(format!(
+                "missing or invalid sample project catalog item: {id}"
+            ));
+        }
+    }
+    let (_, chapter) = body_at(&tx, point, CHAPTER_ID)?;
+    validate_chapter(&chapter)?;
+    tx.commit().map_err(message)
 }
 
 fn next_number(value: i64) -> Result<i64, String> {
@@ -289,18 +472,23 @@ fn validate_action(action: &Action) -> Result<(), String> {
         }
     }
     if let Some(chapter) = chapter {
-        let blocks: Vec<Value> = serde_json::from_str(chapter)
-            .map_err(|cause| format!("invalid authored chapter JSON: {cause}"))?;
-        if blocks.is_empty() || blocks.iter().any(|block| {
-            !matches!(block["type"].as_str(), Some(kind) if !matches!(kind, "doc" | "page" | "text"))
-        }) {
-            return Err("expected authored chapter blocks without page wrappers".into());
-        }
+        validate_chapter(chapter)?;
     }
     if let Some(destination) = move_to {
         if !matches!(destination.as_str(), "book-a" | "book-b") {
             return Err("move destination must be a fixture book".into());
         }
+    }
+    Ok(())
+}
+
+fn validate_chapter(chapter: &str) -> Result<(), String> {
+    let blocks: Vec<Value> = serde_json::from_str(chapter)
+        .map_err(|cause| format!("invalid authored chapter JSON: {cause}"))?;
+    if blocks.is_empty() || blocks.iter().any(|block| {
+        !matches!(block["type"].as_str(), Some(kind) if !matches!(kind, "doc" | "page" | "text"))
+    }) {
+        return Err("expected authored chapter blocks without page wrappers".into());
     }
     Ok(())
 }

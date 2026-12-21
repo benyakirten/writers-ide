@@ -1,10 +1,16 @@
 mod benchmark;
 mod bulk_undo;
+#[cfg(any(test, feature = "desktop-sample-project"))]
+mod sample_project;
 mod store;
 mod transfer_benchmark;
 
 use std::path::Path;
-#[cfg(any(test, feature = "desktop-restart-trial"))]
+#[cfg(any(
+    test,
+    feature = "desktop-restart-trial",
+    feature = "desktop-sample-project"
+))]
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -137,16 +143,24 @@ enum Seed {
 
 enum ProjectRoot {
     Temporary(TempDir),
-    #[cfg(any(test, feature = "desktop-restart-trial"))]
-    RestartHarness(PathBuf),
+    #[cfg(any(
+        test,
+        feature = "desktop-restart-trial",
+        feature = "desktop-sample-project"
+    ))]
+    Persistent(PathBuf),
 }
 
 impl ProjectRoot {
     fn path(&self) -> &Path {
         match self {
             Self::Temporary(root) => root.path(),
-            #[cfg(any(test, feature = "desktop-restart-trial"))]
-            Self::RestartHarness(path) => path,
+            #[cfg(any(
+                test,
+                feature = "desktop-restart-trial",
+                feature = "desktop-sample-project"
+            ))]
+            Self::Persistent(path) => path,
         }
     }
 }
@@ -218,7 +232,7 @@ impl IncrementalFixture {
         open_store: fn(&Path, Seed) -> Result<Store, String>,
     ) -> Result<Self, String> {
         Self::start_worker(
-            ProjectRoot::RestartHarness(root.to_path_buf()),
+            ProjectRoot::Persistent(root.to_path_buf()),
             seed,
             PAUSE_TIMEOUT,
             move |path| open_store(path, seed),

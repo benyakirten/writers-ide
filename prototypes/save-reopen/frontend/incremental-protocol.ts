@@ -7,6 +7,7 @@ declare global {
 	interface Window {
 		__WIDE_INCREMENTAL_SESSION__?: boolean;
 		__WIDE_INCREMENTAL_WRITING_PREVIEW__?: boolean;
+		__WIDE_MANUAL_SAMPLE_PROJECT__?: boolean;
 		__WIDE_INCREMENTAL_RESTART_PHASE__?: IncrementalRestartPhase;
 		__WIDE_INCREMENTAL_BENCHMARK__?: number;
 		__WIDE_INCREMENTAL_LOAD_BENCHMARK__?: IncrementalLoadProfile;

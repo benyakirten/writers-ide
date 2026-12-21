@@ -27,6 +27,8 @@ enum FixtureMode {
     InputObservation,
     IncrementalSession,
     IncrementalWritingPreview,
+    #[cfg(feature = "desktop-sample-project")]
+    SampleProject(SampleProjectAction),
     #[cfg(feature = "desktop-restart-trial")]
     IncrementalDesktopRestart(RestartPhase),
     IncrementalBenchmark(BenchmarkSize),
@@ -63,6 +65,26 @@ impl RestartPhase {
         match self {
             Self::Create => IncrementalFixture::create_desktop_restart(root),
             Self::Reopen => IncrementalFixture::reopen_desktop_restart(root),
+        }
+    }
+}
+
+#[cfg(feature = "desktop-sample-project")]
+#[derive(Clone, Copy)]
+enum SampleProjectAction {
+    Create,
+    Open,
+}
+
+#[cfg(feature = "desktop-sample-project")]
+impl SampleProjectAction {
+    fn start(
+        self,
+        path: &std::path::Path,
+    ) -> Result<(IncrementalFixture, std::path::PathBuf), String> {
+        match self {
+            Self::Create => IncrementalFixture::create_sample_project(path),
+            Self::Open => IncrementalFixture::open_sample_project(path),
         }
     }
 }
@@ -425,6 +447,10 @@ fn finish_smoke(
             });
             complete_smoke(app, fixture_mode, result);
         }
+        #[cfg(feature = "desktop-sample-project")]
+        (FixtureMode::SampleProject(_), None) => {
+            return Err("sample project mode does not run a desktop smoke".into());
+        }
         (FixtureMode::InputObservation, None) => {
             return Err("input observation is a manual fixture".into());
         }
@@ -441,6 +467,8 @@ fn complete_smoke(app: AppHandle, mode: FixtureMode, result: Result<(), String>)
         Ok(()) => {
             match mode {
                 FixtureMode::InputObservation => unreachable!("input observation has no smoke mode"),
+                #[cfg(feature = "desktop-sample-project")]
+                FixtureMode::SampleProject(_) => unreachable!("sample project mode has no smoke mode"),
                 FixtureMode::Baseline => println!("desktop smoke passed: captured revision 2 and committed revision 4"),
                 FixtureMode::ProjectSession => println!("project session desktop smoke passed: final authored chapter and note verified on disk"),
                                 FixtureMode::ProjectSessionPaste => println!("project session paste smoke passed: authored chapter and both history versions verified on disk"),
@@ -492,6 +520,15 @@ fn parse_mode(args: &[OsString]) -> Option<(FixtureMode, bool)> {
         }
         [flag] if flag == "--incremental-writing-preview-smoke" => {
             (FixtureMode::IncrementalWritingPreview, true)
+        }
+        #[cfg(feature = "desktop-sample-project")]
+        [flag, _] if flag == "--create-sample-project" => (
+            FixtureMode::SampleProject(SampleProjectAction::Create),
+            false,
+        ),
+        #[cfg(feature = "desktop-sample-project")]
+        [flag, _] if flag == "--open-sample-project" => {
+            (FixtureMode::SampleProject(SampleProjectAction::Open), false)
         }
         #[cfg(feature = "desktop-restart-trial")]
         [flag] if flag == "--incremental-desktop-restart-create" => (
@@ -557,8 +594,12 @@ fn main() {
         );
         #[cfg(feature = "desktop-restart-trial")]
         eprintln!("restart harness: --incremental-desktop-restart-create | --incremental-desktop-restart-reopen (requires WIDE_INCREMENTAL_DESKTOP_RESTART_ROOT)");
+        #[cfg(feature = "desktop-sample-project")]
+        eprintln!("sample project: --create-sample-project <absolute new folder> | --open-sample-project <absolute existing folder>");
         std::process::exit(2);
     };
+    #[cfg(feature = "desktop-sample-project")]
+    let mut sample_title = None;
     let (fixture, incremental) = match mode {
         FixtureMode::Baseline => (Some(Fixture::start()), None),
         FixtureMode::ProjectSession | FixtureMode::ProjectSessionAutosave => {
@@ -568,6 +609,21 @@ fn main() {
         FixtureMode::IncrementalSession => (None, Some(IncrementalFixture::start())),
         FixtureMode::IncrementalWritingPreview => {
             (None, Some(IncrementalFixture::start_writing_preview()))
+        }
+        #[cfg(feature = "desktop-sample-project")]
+        FixtureMode::SampleProject(action) => {
+            let path = std::path::Path::new(&args[1]);
+            match action.start(path) {
+                Ok((project, root)) => {
+                    sample_title =
+                        Some(format!("Writer's IDE sample project — {}", root.display()));
+                    (None, Some(Ok(project)))
+                }
+                Err(cause) => {
+                    eprintln!("Sample project error for {path:?}: {cause}");
+                    std::process::exit(1);
+                }
+            }
         }
         #[cfg(feature = "desktop-restart-trial")]
         FixtureMode::IncrementalDesktopRestart(phase) => (None, Some(phase.start())),
@@ -606,6 +662,10 @@ fn main() {
         .setup(move |app| {
             let config = &app.config().app.windows[0];
             let mut window = WebviewWindowBuilder::from_config(app, config)?;
+            #[cfg(feature = "desktop-sample-project")]
+            if let Some(title) = &sample_title {
+                window = window.title(title);
+            }
             let mode_script = match mode {
                 FixtureMode::Baseline => None,
                 FixtureMode::InputObservation => Some("globalThis.__WIDE_INPUT_OBSERVATION__ = true;".into()),
@@ -616,6 +676,8 @@ fn main() {
                     Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true;".into())
                 }
                 FixtureMode::IncrementalWritingPreview => Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = true;".into()),
+                #[cfg(feature = "desktop-sample-project")]
+                FixtureMode::SampleProject(_) => Some("globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = true; globalThis.__WIDE_MANUAL_SAMPLE_PROJECT__ = true;".into()),
                 #[cfg(feature = "desktop-restart-trial")]
                 FixtureMode::IncrementalDesktopRestart(phase) => Some(format!(
                     "globalThis.__WIDE_INCREMENTAL_SESSION__ = true; globalThis.__WIDE_INCREMENTAL_WRITING_PREVIEW__ = true; globalThis.__WIDE_INCREMENTAL_RESTART_PHASE__ = '{}';",
@@ -687,6 +749,10 @@ fn main() {
                 .on_page_load(move |_webview, payload| {
                     if smoke && matches!(payload.event(), PageLoadEvent::Finished) {
                         println!("desktop smoke loaded {}", payload.url());
+                    }
+                    #[cfg(feature = "desktop-sample-project")]
+                    if matches!(mode, FixtureMode::SampleProject(_)) && matches!(payload.event(), PageLoadEvent::Finished) {
+                        println!("Sample project WebView loaded.");
                     }
                 })
                 .build()?;
@@ -766,6 +832,29 @@ mod tests {
             parse_mode(&["--incremental-session".into()]),
             Some((FixtureMode::IncrementalSession, false))
         ));
+    }
+
+    #[test]
+    fn sample_project_commands_require_the_feature_and_exactly_one_path() {
+        for (name, create) in [
+            ("--create-sample-project", true),
+            ("--open-sample-project", false),
+        ] {
+            let flag = OsString::from(name);
+            assert!(parse_mode(std::slice::from_ref(&flag)).is_none());
+            let mode = parse_mode(&[flag.clone(), "/sample folder".into()]);
+            #[cfg(feature = "desktop-sample-project")]
+            assert!(
+                matches!(mode, Some((FixtureMode::SampleProject(SampleProjectAction::Create), false)) if create)
+                    || matches!(mode, Some((FixtureMode::SampleProject(SampleProjectAction::Open), false)) if !create)
+            );
+            #[cfg(not(feature = "desktop-sample-project"))]
+            assert!(
+                mode.is_none(),
+                "unexpected sample project command (create: {create})"
+            );
+            assert!(parse_mode(&[flag, "/sample folder".into(), "--smoke".into()]).is_none());
+        }
     }
 
     #[test]
