@@ -1,9 +1,6 @@
 name: Git2 Windows ARM64 Packaging Triall
 
 on:
-  push:
-    paths:
-      - '.github/workflows/git2_windows_package_trial.yml'
   workflow_dispatch:
 
 permissions:
