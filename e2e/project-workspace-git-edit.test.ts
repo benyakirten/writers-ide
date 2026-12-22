@@ -9,6 +9,9 @@ const secondCommit = '23456789abcdef0123456789abcdef0123456789';
 const pendingMessage = 'This project has pending edits.';
 const cleanMessage = 'There are no pending edits.';
 const refreshWarning = 'Saved, but the visible files are out of date.';
+const indexWarning = 'Saved, but the Git staging index is out of date.';
+const stagingRefusal =
+	'The Git staging index differs from the saved revision. Nothing was replaced.';
 const dirtyRefusal =
 	'Cannot open the Git sample for editing: Visible Git sample files differ from the saved revision. Nothing was replaced.';
 const seedHeading = 'Harbor approach';
@@ -49,7 +52,7 @@ const savedRevision = {
 	differences: [],
 };
 
-type SaveReceipt = { commit: string; visibleFilesCurrent: boolean };
+type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent: boolean };
 type InvokeCall = { command: string; args: unknown };
 type InvokeReply = { result: typeof savedRevision | SaveReceipt | boolean } | { error: string };
 
@@ -138,7 +141,7 @@ test('saves a captured Git chapter edit and outline move while later text stays 
 			if (saves === 1) {
 				return { result: await firstSave.promise };
 			}
-			return { result: { commit: secondCommit, visibleFilesCurrent: true } };
+			return { result: { commit: secondCommit, visibleFilesCurrent: true, indexCurrent: true } };
 		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
@@ -175,7 +178,7 @@ test('saves a captured Git chapter edit and outline move while later text stays 
 		await prependText(page, draft, 'Later ');
 		await expect(heading).toHaveText(laterHeading);
 	} finally {
-		firstSave.resolve({ commit: firstCommit, visibleFilesCurrent: true });
+		firstSave.resolve({ commit: firstCommit, visibleFilesCurrent: true, indexCurrent: true });
 	}
 
 	await expect(save).toBeEnabled();
@@ -190,41 +193,92 @@ test('saves a captured Git chapter edit and outline move while later text stays 
 	expectSaveCall(calls[2], firstCommit, movedOrder, laterHeading);
 });
 
-test('warns when a Git commit succeeds but visible files are stale, blocks saving, and copies the revision', async ({
+for (const { failure, visibleFilesCurrent, warning } of [
+	{ failure: 'visible refresh failed', visibleFilesCurrent: false, warning: refreshWarning },
+	{ failure: 'index publish failed', visibleFilesCurrent: true, warning: indexWarning },
+]) {
+	test(`acknowledges and copies the Git commit but blocks further saves when ${failure}`, async ({
+		page,
+	}) => {
+		const calls = await mockNativeTrial(page, ({ command }) => {
+			if (command === openCommand) {
+				return { result: savedRevision };
+			}
+			if (command === saveCommand) {
+				return { result: { commit: firstCommit, visibleFilesCurrent, indexCurrent: false } };
+			}
+			if (command === copyCommand) {
+				return { result: true };
+			}
+			return { error: `Unexpected Tauri command: ${command}` };
+		});
+		const { open, save, copy, draft, moveBefore, moveAfter, chapters } = gitControls(page);
+		await page.goto('/');
+		await open.click();
+		await expect(draft).toBeEditable();
+		await moveBefore.click();
+		await save.click();
+		await expect(page.getByRole('alert')).toHaveText(warning);
+		await expect(page.getByText(firstCommit, { exact: true })).toBeVisible();
+		await expect(page.getByText(cleanMessage, { exact: true })).toBeVisible();
+		await expect(save).toBeDisabled();
+		expect(calls).toHaveLength(2);
+		expect(calls[0]).toEqual({ command: openCommand, args: {} });
+		expectSaveCall(calls[1], initialCommit, movedOrder, seedHeading);
+
+		await moveAfter.click();
+		await expect(chapters).toHaveText(['Chapter Five', 'Chapter Six']);
+		await expect(page.getByText(pendingMessage, { exact: true })).toBeVisible();
+		await expect(save).toBeDisabled();
+
+		await copy.click();
+		await expect(page.getByText('Saved revision copied.', { exact: true })).toBeVisible();
+		await expect(save).toBeDisabled();
+		expect(calls.slice(2)).toEqual([{ command: copyCommand, args: {} }]);
+	});
+}
+
+test('keeps the Git draft pending and lets the user retry after a staged index refusal', async ({
 	page,
 }) => {
+	let saves = 0;
 	const calls = await mockNativeTrial(page, ({ command }) => {
 		if (command === openCommand) {
 			return { result: savedRevision };
 		}
 		if (command === saveCommand) {
-			return { result: { commit: firstCommit, visibleFilesCurrent: false } };
-		}
-		if (command === copyCommand) {
-			return { result: true };
+			saves++;
+			if (saves === 1) {
+				return { error: stagingRefusal };
+			}
+			return { result: { commit: firstCommit, visibleFilesCurrent: true, indexCurrent: true } };
 		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
-	const { open, save, copy, draft, moveBefore, moveAfter, chapters } = gitControls(page);
+	const { open, save, copy, draft } = gitControls(page);
+	const heading = `New ${seedHeading}`;
+	const alert = page.getByRole('alert');
 	await page.goto('/');
 	await open.click();
 	await expect(draft).toBeEditable();
-	await moveBefore.click();
+	await prependText(page, draft, 'New ');
 	await save.click();
-	await expect(page.getByText(refreshWarning, { exact: true })).toBeVisible();
-	await expect(save).toBeDisabled();
-	expect(calls).toHaveLength(2);
-	expect(calls[0]).toEqual({ command: openCommand, args: {} });
-	expectSaveCall(calls[1], initialCommit, movedOrder, seedHeading);
+	await expect(alert).toHaveText(
+		`Could not confirm Save: ${stagingRefusal} Your working draft is still open.`,
+	);
+	await expect(page.getByText(initialCommit, { exact: true })).toBeVisible();
+	await expect(page.getByText(pendingMessage, { exact: true })).toBeVisible();
+	await expect(draft.locator('h2')).toHaveText(heading);
+	await expect(copy).toHaveCount(0);
+	await expect(save).toBeEnabled();
+	expectSaveCall(calls[1], initialCommit, originalOrder, heading);
 
-	await moveAfter.click();
-	await expect(chapters).toHaveText(['Chapter Five', 'Chapter Six']);
-	await expect(save).toBeDisabled();
-
-	await copy.click();
-	await expect(page.getByText('Saved revision copied.', { exact: true })).toBeVisible();
-	await expect(save).toBeDisabled();
-	expect(calls.slice(2)).toEqual([{ command: copyCommand, args: {} }]);
+	await save.click();
+	await expect(page.getByText(cleanMessage, { exact: true })).toBeVisible();
+	await expect(page.getByText(firstCommit, { exact: true })).toBeVisible();
+	await expect(alert).toHaveCount(0);
+	expect(calls).toHaveLength(3);
+	expectSaveCall(calls[2], initialCommit, originalOrder, heading);
 });
 
 test('reports native refusal to open dirty visible files without mounting a writable Git sample', async ({

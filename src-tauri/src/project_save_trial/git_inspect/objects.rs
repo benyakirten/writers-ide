@@ -25,6 +25,11 @@ const LOOSE_LIMIT: usize = DOCUMENT_LIMIT + 16 * 1024;
 const COMMIT_LIMIT: usize = 4096;
 const TREE_LIMIT: usize = 512;
 const GIT_TIME_LIMIT: Duration = Duration::from_secs(10);
+pub(super) const INDEX_LIMIT: usize = 64 * 1024;
+pub(super) const INDEX: &str = "index";
+const INDEX_ENTRIES_LIMIT: usize = 1024;
+const INDEX_DIRTY: &str =
+    "The Git staging index differs from the saved revision. Nothing was replaced.";
 
 pub(super) struct Files {
     pub(super) manifest: Vec<u8>,
@@ -155,6 +160,7 @@ fn read_tree(mut tree: &[u8], entries: [(&str, &str); 2]) -> TrialResult<[String
 pub(super) struct PreparedCommit {
     git: IsolatedGit,
     objects: [WrittenObject; 6],
+    base_tree: String,
 }
 
 struct WrittenObject {
@@ -174,9 +180,14 @@ impl PreparedCommit {
     ) -> TrialResult<Self> {
         oid_text(base.as_bytes())?;
         let git = IsolatedGit::new(source_objects, source_id)?;
-        // Stage and verify only the parent commit. It is needed by commit-tree, but is not
-        // part of the set of objects to publish.
-        git.read(base, "commit", COMMIT_LIMIT)?;
+        // Stage the parent commit and its trees for commit-tree and index comparison.
+        // They are not part of the set of objects to publish.
+        let base_bytes = git.read(base, "commit", COMMIT_LIMIT)?;
+        let base_tree = commit_tree(&base_bytes)?.to_owned();
+        let root = git.read(&base_tree, "tree", TREE_LIMIT)?;
+        let [chapters, _] = read_tree(&root, [("40000", CHAPTERS), ("100644", MANIFEST)])?;
+        let chapters = git.read(&chapters, "tree", TREE_LIMIT)?;
+        read_tree(&chapters, [("100644", FIVE), ("100644", SIX)])?;
         let manifest = git.write_blob(manifest, MANIFEST_LIMIT)?;
         let five = git.write_blob(chapter_five, DOCUMENT_LIMIT)?;
         let six = git.write_blob(chapter_six, DOCUMENT_LIMIT)?;
@@ -206,11 +217,28 @@ impl PreparedCommit {
         Ok(Self {
             git,
             objects: [manifest, five, six, chapters, root, commit],
+            base_tree,
         })
     }
 
     pub(super) fn id(&self) -> &str {
         &self.objects[5].id
+    }
+
+    pub(super) fn replacement_index(&self, original: &[u8]) -> TrialResult<Vec<u8>> {
+        let path = self.git.scratch.path().join(INDEX);
+        self.git.run(&["read-tree", &self.base_tree], b"", 0)?;
+        let expected = self.git.index_entries()?;
+        fs::write(&path, original)?;
+        let actual = self.git.index_entries().map_err(|_| INDEX_DIRTY)?;
+        if actual != expected {
+            return Err(INDEX_DIRTY.into());
+        }
+        // Do not carry flags or extensions from the selected repository into the new index.
+        fs::remove_file(path)?;
+        self.git.run(&["read-tree", &self.objects[4].id], b"", 0)?;
+        let scratch = Dir::open_ambient_dir(self.git.scratch.path(), ambient_authority())?;
+        read_small_file(&scratch, INDEX, INDEX_LIMIT)
     }
 
     pub(super) fn publish_objects(&self) -> TrialResult<()> {
@@ -282,21 +310,26 @@ pub(super) struct StagedFile<'a> {
 
 impl<'a> StagedFile<'a> {
     pub(super) fn new(dir: &'a Dir, name: &'a str, bytes: &[u8]) -> TrialResult<Self> {
+        let (staged, mut file) = Self::create(dir, name)?;
+        let result = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        result?;
+        Ok(staged)
+    }
+
+    pub(super) fn create(dir: &'a Dir, name: &'a str) -> TrialResult<(Self, cap_std::fs::File)> {
         let mut options = OpenOptions::new();
         options
             .write(true)
             .create_new(true)
             .follow(FollowSymlinks::No);
-        let mut file = dir.open_with(name, &options)?;
+        let file = dir.open_with(name, &options)?;
         let staged = Self {
             dir,
             name,
             published: false,
         };
-        let result = file.write_all(bytes).and_then(|()| file.sync_all());
-        drop(file);
-        result?;
-        Ok(staged)
+        Ok((staged, file))
     }
 
     pub(super) fn publish(mut self, destination: &str) -> TrialResult<()> {
@@ -379,6 +412,15 @@ impl IsolatedGit {
             return Err("Loose Git object does not match its object ID.".into());
         }
         Ok(body)
+    }
+
+    fn index_entries(&self) -> TrialResult<Vec<u8>> {
+        // Include staged modes and blob IDs, skip/assume flags, and any recorded resolution.
+        self.run(
+            &["ls-files", "-v", "--stage", "--resolve-undo", "-z"],
+            b"",
+            INDEX_ENTRIES_LIMIT,
+        )
     }
 
     fn write_blob(&self, bytes: &[u8], limit: usize) -> TrialResult<WrittenObject> {

@@ -23,6 +23,7 @@ def create_sample(folder, saved, visible_five=None):
     trial.save(saved, None)
     with (trial.git_dir / "writer.lock").open("xb"):
         pass
+    # Save seeds the ordinary index from the commit. Change only the working tree.
     if visible_five is not None:
         (folder / CHAPTER_FIVE).write_bytes(visible_five)
 

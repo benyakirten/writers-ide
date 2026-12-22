@@ -1,14 +1,15 @@
 <script lang="ts">
 	import type { DesktopProjectSnapshot } from './desktop-project';
-	import { saveGitSample } from './git-inspection';
+	import { saveGitSample, type GitSaveReceipt } from './git-inspection';
 	import SavedRevisionCopy from './SavedRevisionCopy.svelte';
 
 	type Props = { revision: number; openedCommit: string; capture: () => DesktopProjectSnapshot };
 	const { revision, openedCommit, capture }: Props = $props();
-	let acknowledged = $state<{ commit: string; revision: number; visibleFilesCurrent: boolean }>();
+	let acknowledged = $state<GitSaveReceipt & { revision: number }>();
 	const currentCommit = $derived(acknowledged?.commit ?? openedCommit);
 	const hasPendingEdits = $derived(revision !== (acknowledged?.revision ?? 0));
-	const stale = $derived(acknowledged?.visibleFilesCurrent === false);
+	const visibleFilesStale = $derived(acknowledged?.visibleFilesCurrent === false);
+	const stale = $derived(visibleFilesStale || acknowledged?.indexCurrent === false);
 	let saving = $state(false);
 	let failure = $state('');
 
@@ -49,7 +50,11 @@
 		{/if}
 	</div>
 	{#if stale}
-		<p role="alert">Saved, but the visible files are out of date.</p>
+		{#if visibleFilesStale}
+			<p role="alert">Saved, but the visible files are out of date.</p>
+		{:else}
+			<p role="alert">Saved, but the Git staging index is out of date.</p>
+		{/if}
 		<p>
 			Save is blocked for this session. You can copy the saved commit without replacing the visible
 			files.

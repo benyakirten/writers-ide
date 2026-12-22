@@ -1,4 +1,7 @@
-use std::{io, path::Path};
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 #[cfg(unix)]
 use cap_fs_ext::OpenOptionsSyncExt;
@@ -10,7 +13,9 @@ use cap_std::{
 use serde::Serialize;
 
 use super::super::{WriterLock, WRITER_LOCK};
-use super::objects::{loose_heads, loose_objects, oid_text, read_main, PreparedCommit, StagedFile};
+use super::objects::{
+    loose_heads, loose_objects, oid_text, read_main, PreparedCommit, StagedFile, INDEX, INDEX_LIMIT,
+};
 use super::{
     checked_directory, directory_id, inspect, is_link, open_dir, open_regular, read_small_file,
     validate_project, Inspected, Report, TrialResult, CHAPTERS, FIVE, FIVE_PATH, MANIFEST,
@@ -26,7 +31,10 @@ const DIRTY: &str =
 const STALE: &str = "The Git sample's saved commit changed. Restart the trial before saving.";
 const REPLACED: &str =
     "The Git sample folder or writer lock changed. Restart the trial before saving.";
-const REFRESH_FAILED: &str = "The last commit was saved, but the visible files were not refreshed. Further saves are blocked in this session.";
+const REFRESH_FAILED: &str = "The last commit was saved, but the visible files or Git staging index could not be refreshed. Further saves are blocked in this session.";
+const INDEX_UNAVAILABLE: &str = "The Git staging index is unavailable. Nothing was replaced.";
+const INDEX_CHANGED: &str = "The Git staging index changed during Save. Nothing was replaced.";
+const INDEX_BUSY: &str = "The Git staging index is locked. Nothing was replaced.";
 
 type FileId = (u64, u64);
 
@@ -46,6 +54,7 @@ pub(super) struct Editable {
 pub(super) struct SaveReceipt {
     pub(super) commit: String,
     pub(super) visible_files_current: bool,
+    pub(super) index_current: bool,
 }
 
 impl Editable {
@@ -119,6 +128,25 @@ impl Editable {
         )?;
         let commit = prepared.id().to_owned();
         self.verify_repo(&root)?;
+        // Read the index only after taking the lock used by ordinary Git staging.
+        let (index_lock, mut index_file) =
+            StagedFile::create(&repo.git, "index.lock").map_err(|error| {
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+                {
+                    INDEX_BUSY
+                } else {
+                    INDEX_UNAVAILABLE
+                }
+            })?;
+        let existing_index =
+            read_small_file(&repo.git, INDEX, INDEX_LIMIT).map_err(|_| INDEX_UNAVAILABLE)?;
+        let updated_index = prepared.replacement_index(&existing_index)?;
+        index_file.write_all(&updated_index)?;
+        index_file.sync_all()?;
+        drop(index_file);
+
         let new_ref = format!("{commit}\n");
         let staged = StagedFile::new(&repo.heads, "main.lock", new_ref.as_bytes())?;
         require_base(&repo.heads, base_commit)?;
@@ -127,6 +155,7 @@ impl Editable {
         self.verify_repo(&root)?;
         require_visible(&root, &self.snapshot)?;
         require_base(&repo.heads, base_commit)?;
+        require_index(&repo.git, &existing_index)?;
         staged.publish("main")?;
 
         // The ref rename is the commit point. Copy must now use the new bytes even if
@@ -137,10 +166,17 @@ impl Editable {
         if let Some(inject) = self.before_refresh.take() {
             inject(&root);
         }
-        self.saves_blocked = refresh_visible(&root, &previous, &self.snapshot).is_err();
+        let visible_files_current = refresh_visible(&root, &previous, &self.snapshot).is_ok();
+        let index_current = visible_files_current
+            && self.verify_repo(&root).is_ok()
+            && require_base(&repo.heads, &commit).is_ok()
+            && require_index(&repo.git, &existing_index).is_ok()
+            && index_lock.publish(INDEX).is_ok();
+        self.saves_blocked = !index_current;
         Ok(SaveReceipt {
             commit,
-            visible_files_current: !self.saves_blocked,
+            visible_files_current,
+            index_current,
         })
     }
 
@@ -238,6 +274,14 @@ fn acquire_writer(git: &Dir) -> TrialResult<(WriterLock, FileId)> {
 fn require_base(heads: &Dir, base: &str) -> TrialResult<()> {
     if read_main(heads)? != base {
         return Err(STALE.into());
+    }
+    Ok(())
+}
+
+fn require_index(git: &Dir, expected: &[u8]) -> TrialResult<()> {
+    let current = read_small_file(git, INDEX, expected.len());
+    if !current.is_ok_and(|bytes| bytes == expected) {
+        return Err(INDEX_CHANGED.into());
     }
     Ok(())
 }

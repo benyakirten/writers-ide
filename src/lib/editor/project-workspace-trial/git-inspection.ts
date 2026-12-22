@@ -33,7 +33,11 @@ export async function openGitSample(): Promise<GitInspection | null> {
 	return { commit: report.commit, order, doc, chapterSix, differences: report.differences };
 }
 
-type GitSaveReceipt = { commit: string; visibleFilesCurrent: boolean };
+export type GitSaveReceipt = {
+	commit: string;
+	visibleFilesCurrent: boolean;
+	indexCurrent: boolean;
+};
 
 export function saveGitSample(
 	baseCommit: string,

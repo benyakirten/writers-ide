@@ -87,15 +87,28 @@ fn saves_text_and_outline_as_one_child_and_reopens() {
     assert!(saved.visible_files_current);
     let serialized = serde_json::to_value(&saved).unwrap();
     assert_eq!(serialized["visibleFilesCurrent"], true);
+    assert_eq!(serialized["indexCurrent"], true);
     assert!(!sample.join(LOCK_PATH).exists());
     assert_eq!(fs::read(&config_path).unwrap(), b"[invalid\n");
-    assert_eq!(fs::read(&index_path).unwrap(), index);
+    assert_ne!(fs::read(&index_path).unwrap(), index);
     assert_eq!(
         fs::read(sample.join("unrelated.txt")).unwrap(),
         b"leave me alone"
     );
 
     fs::write(&config_path, config).unwrap();
+    assert_eq!(
+        git(&sample, &["write-tree"]),
+        git(&sample, &["rev-parse", "HEAD^{tree}"])
+    );
+    assert_eq!(
+        git(
+            &sample,
+            &["status", "--porcelain", "--", FIVE_PATH, SIX_PATH, MANIFEST]
+        ),
+        ""
+    );
+    assert!(!sample.join(".git/index.lock").exists());
     assert_eq!(git(&sample, &["rev-parse", "main^1"]), base);
     assert_eq!(
         git(&sample, &["rev-parse", "refs/heads/main"]),
@@ -111,7 +124,7 @@ fn saves_text_and_outline_as_one_child_and_reopens() {
     let later = reopened
         .save(&saved.commit, ORIGINAL_ORDER, FIRST, EDITED)
         .unwrap();
-    assert!(later.visible_files_current);
+    assert!(later.visible_files_current && later.index_current);
     assert_eq!(git(&sample, &["rev-parse", "main^1"]), saved.commit);
     assert_eq!(
         git(&sample, &["rev-parse", "refs/heads/main"]),
@@ -266,17 +279,99 @@ fn refuses_missing_or_linked_writer_lock_and_linked_visible_file() {
 }
 
 #[test]
+fn refuses_staged_changes_and_a_busy_index_without_changing_the_commit_or_index() {
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, base) = fixture(parent.path());
+    let (mut editable, _) = Editable::open(&sample).unwrap();
+    let index_path = sample.join(".git/index");
+    let index_lock = sample.join(".git/index.lock");
+    fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
+    git(&sample, &["add", "--", FIVE_PATH]);
+    // Leave only a staged edit. Visible-file checks alone would accept this save.
+    fs::write(sample.join(FIVE_PATH), FIRST).unwrap();
+    let staged_index = fs::read(&index_path).unwrap();
+    let error = editable
+        .save(&base, MOVED_ORDER, EDITED, OTHER)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "The Git staging index differs from the saved revision. Nothing was replaced."
+    );
+    assert_eq!(fs::read(&index_path).unwrap(), staged_index);
+    assert_eq!(
+        git(&sample, &["show", ":chapters/chapter-five.json"]),
+        EDITED
+    );
+    assert_eq!(fs::read(sample.join(FIVE_PATH)).unwrap(), FIRST.as_bytes());
+    assert_eq!(git(&sample, &["rev-parse", "main"]), base);
+    assert!(!index_lock.exists());
+
+    git(&sample, &["read-tree", "HEAD"]);
+    let clean_index = fs::read(&index_path).unwrap();
+    fs::write(&index_lock, b"Another process holds the lock").unwrap();
+    let error = editable
+        .save(&base, MOVED_ORDER, EDITED, OTHER)
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), INDEX_BUSY);
+    assert_eq!(fs::read(&index_path).unwrap(), clean_index);
+    assert_eq!(
+        fs::read(&index_lock).unwrap(),
+        b"Another process holds the lock"
+    );
+    assert_eq!(git(&sample, &["rev-parse", "main"]), base);
+    fs::remove_file(index_lock).unwrap();
+
+    let saved = editable.save(&base, MOVED_ORDER, EDITED, OTHER).unwrap();
+    assert!(saved.visible_files_current && saved.index_current);
+}
+
+#[test]
+fn index_refresh_failure_reports_the_saved_commit_and_leaves_it_copyable() {
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, base) = fixture(parent.path());
+    let (mut editable, _) = Editable::open(&sample).unwrap();
+    let index = fs::read(sample.join(".git/index")).unwrap();
+    editable.before_refresh = Some(|root| {
+        let git = open_dir(root, ".git").unwrap();
+        git.remove_file("index.lock").unwrap();
+    });
+    let saved = editable.save(&base, MOVED_ORDER, EDITED, OTHER).unwrap();
+    assert!(saved.visible_files_current);
+    assert!(!saved.index_current);
+    assert_eq!(git(&sample, &["rev-parse", "main"]), saved.commit);
+    assert_eq!(fs::read(sample.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(sample.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
+    let error = editable
+        .save(&saved.commit, ORIGINAL_ORDER, FIRST, OTHER)
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), REFRESH_FAILED);
+    editable.copy_to(parent.path()).unwrap();
+    let copy = parent.path().join(COPY_FOLDER);
+    assert_eq!(fs::read(copy.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
+    assert_eq!(
+        fs::read(copy.join(MANIFEST)).unwrap(),
+        encode_manifest(MOVED_ORDER).unwrap()
+    );
+}
+
+#[test]
 fn refresh_failure_keeps_the_new_commit_copyable_and_blocks_more_saves() {
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
     let (mut editable, _) = Editable::open(&sample).unwrap();
+    let index = fs::read(sample.join(".git/index")).unwrap();
     // Force the manifest refresh to fail after Chapter Five has been refreshed.
     editable.before_refresh = Some(|root| {
         let lock = format!("{MANIFEST}.wide-save.lock");
         super::super::write_new(root, &lock, b"existing file").unwrap();
     });
     let saved = editable.save(&base, MOVED_ORDER, EDITED, OTHER).unwrap();
-    assert!(!saved.visible_files_current);
+    assert!(!saved.visible_files_current && !saved.index_current);
+    assert_eq!(fs::read(sample.join(".git/index")).unwrap(), index);
+    assert!(!sample.join(".git/index.lock").exists());
     assert_eq!(git(&sample, &["rev-parse", "main"]), saved.commit);
     assert_eq!(fs::read(sample.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
     assert_eq!(

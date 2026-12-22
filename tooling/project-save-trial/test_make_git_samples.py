@@ -59,6 +59,13 @@ class MakeGitSamplesTest(unittest.TestCase):
                 self.assertRegex(commit, r"^[0-9a-f]{40}$")
                 loose_commit = trial.git_dir / "objects" / commit[:2] / commit[2:]
                 self.assertTrue(loose_commit.is_file())
+                self.assertTrue((trial.git_dir / "index").is_file())
+                saved_tree = trial.git("rev-parse", f"{commit}^{{tree}}")
+                index_tree = trial.git("write-tree")
+                self.assertEqual(index_tree, saved_tree)
+                self.assertEqual(
+                    trial.git("diff", "--cached", "--name-only", commit, "--"), b""
+                )
                 self.assertEqual(trial.inspect_saved().differences, differences)
                 self.assertEqual(trial.git("status", "--porcelain"), status)
 
