@@ -20,6 +20,7 @@ use super::{checked_directory, validate_project, TrialMode, TrialResult, DOCUMEN
 
 mod edit;
 mod objects;
+pub(super) use objects::Backend;
 #[cfg(test)]
 mod tests;
 
@@ -42,7 +43,10 @@ type SessionGuard = OwnedMutexGuard<Option<Opened>>;
 
 // The first successfully opened sample stays active until restart.
 #[derive(Clone, Default)]
-pub(super) struct Session(Arc<Mutex<Option<Opened>>>);
+pub(super) struct Session {
+    sample: Arc<Mutex<Option<Opened>>>,
+    backend: Backend,
+}
 
 enum Opened {
     Inspected(Inspected),
@@ -58,10 +62,10 @@ impl Opened {
     }
 }
 
-fn access_git(state: &TrialMode) -> Result<(SessionGuard, bool), String> {
+fn access_git(state: &TrialMode) -> Result<(SessionGuard, Option<Backend>), String> {
     match state {
-        TrialMode::GitEdit(session) => Ok((session.access()?, true)),
-        _ => Ok((state.git_inspect()?.access()?, false)),
+        TrialMode::GitEdit(session) => Ok((session.access()?, Some(session.backend))),
+        _ => Ok((state.git_inspect()?.access()?, None)),
     }
 }
 
@@ -128,8 +132,15 @@ fn decode_outline(manifest: &[u8]) -> TrialResult<String> {
 }
 
 impl Session {
+    pub(super) fn new(backend: Backend) -> Self {
+        Self {
+            backend,
+            ..Self::default()
+        }
+    }
+
     fn access(&self) -> Result<SessionGuard, String> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.sample)
             .try_lock_owned()
             .map_err(|_| "A Git sample operation is already in progress.".into())
     }
@@ -170,7 +181,7 @@ pub(super) async fn project_save_trial_git_open(
     window: WebviewWindow,
     state: State<'_, TrialMode>,
 ) -> Result<Option<Report>, String> {
-    let (guard, editable) = access_git(&state)?;
+    let (guard, backend) = access_git(&state)?;
     if guard.is_some() {
         return Err("A Git sample is already open. Restart the trial to open another.".into());
     }
@@ -179,8 +190,8 @@ pub(super) async fn project_save_trial_git_open(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let (sample, report) = if editable {
-            let (sample, report) = edit::Editable::open(&folder)
+        let (sample, report) = if let Some(backend) = backend {
+            let (sample, report) = edit::Editable::open(&folder, backend)
                 .map_err(|error| format!("Cannot open the Git sample for editing: {error}"))?;
             (Opened::Editable(sample), report)
         } else {
@@ -256,6 +267,10 @@ async fn project_save_trial_git_save(
 }
 
 fn inspect(folder: &Path) -> TrialResult<(Inspected, Report)> {
+    inspect_with_backend(folder, Backend::Command)
+}
+
+fn inspect_with_backend(folder: &Path, backend: Backend) -> TrialResult<(Inspected, Report)> {
     let source = checked_directory(folder)?;
     let root = Dir::open_ambient_dir(&source, ambient_authority())?;
     let marker = read_small_file(&root, MARKER, MARKER_CONTENTS.len());
@@ -264,7 +279,7 @@ fn inspect(folder: &Path) -> TrialResult<(Inspected, Report)> {
     }
 
     let source_id = directory_id(&root)?;
-    let (commit, files) = objects::read_snapshot(&root, source_id)?;
+    let (commit, files) = objects::read_snapshot(&root, source_id, backend)?;
     let chapter_five = String::from_utf8(files.chapter_five)?;
     let chapter_six = String::from_utf8(files.chapter_six)?;
     let outline = decode_outline(&files.manifest)?;

@@ -213,7 +213,22 @@ The commit is authoritative. After publishing it, the app refreshes the visible 
 
 The [native writer](../../src-tauri/src/project_save_trial/git_inspect/edit.rs) uses the sample's fixed `main` branch and loose Git objects. It uses the system Git executable in an isolated temporary repository to compare index entries and build the replacement index. It does not update the reflog. Do not use outside tools to modify the sample while the trial has it open. The index lock coordinates staging operations that honor it. It does not coordinate other changes to the branch or visible files. This trial does not add autosave, project Undo, normal-close saving, or support for real manuscripts. How Git commits relate to Undo remains open.
 
-The [embedded Git comparison](git-backend-comparison.md) runs the same basic save and reopen checks through `git2`, `gix`, and `grit-lib` without a Git executable on the worker's `PATH`. Its [macOS package check](git-backend-comparison.md#run-the-macos-package-check) tests `git2` in a separate app bundle. It does not open the workspace or choose a backend.
+The [embedded Git comparison](git-backend-comparison.md) runs the same basic save and reopen checks through `git2`, `gix`, and `grit-lib` without a Git executable on the worker's `PATH`. Its [macOS package check](git-backend-comparison.md#run-the-macos-package-check) tests `git2` in a separate startup probe. It does not open the workspace or choose a backend.
+
+### Run the editable Git workspace without system Git
+
+**Implemented in the opt-in Git2 Packaging Trial build.** Generate fresh samples on a machine with Git, using the [same sample generator](#edit-and-save-a-git-sample-in-the-desktop-workspace). The generator needs Git. The embedded workspace does not. Copy the generated sample folder to the runtime machine if needed.
+
+Build with the [macOS package command](git-backend-comparison.md#run-the-macos-package-check). Then run this command from the repository root on macOS:
+
+```sh
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit-embedded \
+  './src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+```
+
+Use **Open Git Sample** and **Save Git Sample** as in the [editable workspace walkthrough](#edit-and-save-a-git-sample-in-the-desktop-workspace). Check the visible chapter and manifest, then quit and run the same command to reopen. To inspect the repository with ordinary Git on a machine that has it, run `git status --short` in a separate terminal.
+
+The embedded path uses vendored libgit2 to read, write, and validate objects and to prepare the staging index in a private scratch repository. It never opens the selected repository through libgit2. It shares the existing writer's locks, commit publication, visible-file refresh, and copy behavior. It accepts the generated sample's ordinary index format. Unsupported index layouts may be refused even if ordinary Git reports no changes. It does not fall back to the `git` executable. The `git-edit` and `git-inspect` phases still use system Git and remain available for comparison.
 
 ## Acceptance evidence
 

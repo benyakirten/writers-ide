@@ -69,7 +69,7 @@ enum Phase {
     Reopen,
     Manual,
     GitInspect,
-    GitEdit,
+    GitEdit(git_inspect::Backend),
 }
 
 impl Phase {
@@ -81,7 +81,15 @@ impl Phase {
             Some(value) if value == "reopen" => Ok(Self::Reopen),
             Some(value) if value == "manual" => Ok(Self::Manual),
             Some(value) if value == "git-inspect" => Ok(Self::GitInspect),
-            Some(value) if value == "git-edit" => Ok(Self::GitEdit),
+            Some(value) if value == "git-edit" => Ok(Self::GitEdit(git_inspect::Backend::Command)),
+            #[cfg(feature = "git2-package-trial")]
+            Some(value) if value == "git-edit-embedded" => {
+                Ok(Self::GitEdit(git_inspect::Backend::Embedded))
+            }
+            #[cfg(not(feature = "git2-package-trial"))]
+            Some(value) if value == "git-edit-embedded" => {
+                Err("The embedded Git edit phase requires a git2-package-trial build.".into())
+            }
             _ => Err(format!(
                 "{PHASE_ENV} must be 'save', 'resume', 'reopen', 'manual', 'git-inspect' or 'git-edit'"
             )
@@ -114,7 +122,7 @@ impl TrialMode {
             Phase::Reopen => Ok(Self::Reopen(directory.ok_or(MISSING_DIRECTORY)?)),
             Phase::Manual => Ok(Self::Manual(manual::Session::default())),
             Phase::GitInspect => Ok(Self::GitInspect(git_inspect::Session::default())),
-            Phase::GitEdit => Ok(Self::GitEdit(git_inspect::Session::default())),
+            Phase::GitEdit(backend) => Ok(Self::GitEdit(git_inspect::Session::new(backend))),
         }
     }
 
@@ -229,7 +237,7 @@ pub(super) fn run(context: Context<Wry>) {
     }
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
-    let uses_picker = matches!(phase, Phase::Manual | Phase::GitInspect | Phase::GitEdit);
+    let uses_picker = matches!(phase, Phase::Manual | Phase::GitInspect | Phase::GitEdit(_));
     let directory = if uses_picker {
         None
     } else {
@@ -242,7 +250,7 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::Reopen => format!("{SAVE_TRIAL_FLAG}\n{REOPEN_TRIAL_FLAG}"),
         Phase::Manual => format!("{SAVE_TRIAL_FLAG}\n{}", manual::FLAG),
         Phase::GitInspect => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::FLAG),
-        Phase::GitEdit => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::EDIT_FLAG),
+        Phase::GitEdit(_) => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::EDIT_FLAG),
     };
 
     let mut builder = tauri::Builder::default();
@@ -254,7 +262,7 @@ pub(super) fn run(context: Context<Wry>) {
             git_inspect::project_save_trial_git_open,
             git_inspect::project_save_trial_git_copy
         ]),
-        Phase::GitEdit => builder.invoke_handler(git_inspect::edit_handler()),
+        Phase::GitEdit(_) => builder.invoke_handler(git_inspect::edit_handler()),
         Phase::Save | Phase::Resume | Phase::Reopen | Phase::Manual => {
             builder.invoke_handler(tauri::generate_handler![
                 project_save_trial_write,
@@ -1342,8 +1350,16 @@ mod tests {
         );
         assert_eq!(
             Phase::parse(Some(OsStr::new("git-edit"))).unwrap(),
-            Phase::GitEdit
+            Phase::GitEdit(git_inspect::Backend::Command)
         );
+        let embedded = Phase::parse(Some(OsStr::new("git-edit-embedded")));
+        #[cfg(feature = "git2-package-trial")]
+        assert_eq!(
+            embedded.unwrap(),
+            Phase::GitEdit(git_inspect::Backend::Embedded)
+        );
+        #[cfg(not(feature = "git2-package-trial"))]
+        assert!(embedded.is_err());
         for invalid in ["", "Save", "reopen ", "load", "git-edit "] {
             assert!(Phase::parse(Some(OsStr::new(invalid))).is_err());
         }
@@ -1352,7 +1368,10 @@ mod tests {
     #[test]
     fn git_edit_starts_without_creating_storage_or_allowing_sqlite_access() {
         let directory = tempfile::tempdir().unwrap();
-        let mode = start_mode(Phase::GitEdit, directory.path());
+        let mode = start_mode(
+            Phase::GitEdit(git_inspect::Backend::Command),
+            directory.path(),
+        );
         assert!(matches!(mode, TrialMode::GitEdit(_)));
         assert!(mode.git_inspect().is_err());
         assert!(mode.writer().is_err());

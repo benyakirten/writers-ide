@@ -17,9 +17,9 @@ use super::objects::{
     loose_heads, loose_objects, oid_text, read_main, PreparedCommit, StagedFile, INDEX, INDEX_LIMIT,
 };
 use super::{
-    checked_directory, directory_id, inspect, is_link, open_dir, open_regular, read_small_file,
-    validate_project, Inspected, Report, TrialResult, CHAPTERS, FIVE, FIVE_PATH, MANIFEST,
-    MANIFEST_LIMIT, MARKER, MARKER_CONTENTS, SIX, SIX_PATH,
+    checked_directory, directory_id, inspect_with_backend, is_link, open_dir, open_regular,
+    read_small_file, validate_project, Backend, Inspected, Report, TrialResult, CHAPTERS, FIVE,
+    FIVE_PATH, MANIFEST, MANIFEST_LIMIT, MARKER, MARKER_CONTENTS, SIX, SIX_PATH,
 };
 
 #[cfg(test)]
@@ -39,6 +39,7 @@ const INDEX_BUSY: &str = "The Git staging index is locked. Nothing was replaced.
 type FileId = (u64, u64);
 
 pub(super) struct Editable {
+    backend: Backend,
     snapshot: Inspected,
     commit: String,
     layout: RepoIds,
@@ -58,14 +59,14 @@ pub(super) struct SaveReceipt {
 }
 
 impl Editable {
-    pub(super) fn open(folder: &Path) -> TrialResult<(Self, Report)> {
+    pub(super) fn open(folder: &Path, backend: Backend) -> TrialResult<(Self, Report)> {
         let source = checked_directory(folder)?;
         let root = Dir::open_ambient_dir(&source, ambient_authority())?;
         let root_id = directory_id(&root)?;
         let repo = Repo::open(&root)?;
         let layout = repo.ids()?;
         let (writer, writer_id) = acquire_writer(&repo.git)?;
-        let (snapshot, report) = inspect(&source)?;
+        let (snapshot, report) = inspect_with_backend(&source, backend)?;
         if snapshot.source_id != root_id || layout != Repo::open(&root)?.ids()? {
             return Err(REPLACED.into());
         }
@@ -75,6 +76,7 @@ impl Editable {
         require_base(&repo.heads, &report.commit)?;
         require_visible(&root, &snapshot)?;
         let editable = Self {
+            backend,
             snapshot,
             commit: report.commit.clone(),
             layout,
@@ -119,6 +121,7 @@ impl Editable {
         require_visible(&root, &self.snapshot)?;
 
         let prepared = PreparedCommit::build(
+            self.backend,
             repo.objects.try_clone()?,
             next.source_id,
             base_commit,

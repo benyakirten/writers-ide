@@ -4,7 +4,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::super::{objects, COPY_FOLDER};
+use super::super::{inspect, objects, COPY_FOLDER};
 use super::*;
 use crate::project_save_trial::WRITER_BUSY_MESSAGE;
 
@@ -15,6 +15,8 @@ const EDITED: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[
 const OTHER: &str = r#"{"type":"doc","content":[{"type":"paragraph"}]}"#;
 const MAIN_PATH: &str = ".git/refs/heads/main";
 const LOCK_PATH: &str = ".git/refs/heads/main.lock";
+const SAMPLE_ENV: &str = "WIDE_GIT_EDIT_TEST_SAMPLE";
+const PHASE_ENV: &str = "WIDE_GIT_EDIT_TEST_PHASE";
 
 fn git(folder: &Path, args: &[&str]) -> String {
     let executable = objects::git_program().unwrap();
@@ -78,7 +80,7 @@ fn saves_text_and_outline_as_one_child_and_reopens() {
     fs::write(&config_path, b"[invalid\n").unwrap();
     fs::write(sample.join("unrelated.txt"), b"leave me alone").unwrap();
 
-    let (mut editable, report) = Editable::open(&sample).unwrap();
+    let (mut editable, report) = Editable::open(&sample, Backend::Command).unwrap();
     assert_eq!(report.outline, ORIGINAL_ORDER);
     assert_eq!(report.chapter_five, FIRST);
     assert_eq!(report.commit, base);
@@ -115,7 +117,7 @@ fn saves_text_and_outline_as_one_child_and_reopens() {
         saved.commit
     );
     drop(editable);
-    let (mut reopened, report) = Editable::open(&sample).unwrap();
+    let (mut reopened, report) = Editable::open(&sample, Backend::Command).unwrap();
     assert_eq!(report.commit, saved.commit);
     assert_eq!(report.outline, MOVED_ORDER);
     assert_eq!(report.chapter_five, EDITED);
@@ -135,11 +137,9 @@ fn saves_text_and_outline_as_one_child_and_reopens() {
 
 #[test]
 fn saves_and_reopens_in_separate_processes() {
-    const SAMPLE_ENV: &str = "WIDE_GIT_EDIT_TEST_SAMPLE";
-    const PHASE_ENV: &str = "WIDE_GIT_EDIT_TEST_PHASE";
     if let Some(sample) = env::var_os(SAMPLE_ENV) {
         let sample = PathBuf::from(sample);
-        let (mut editable, report) = Editable::open(&sample).unwrap();
+        let (mut editable, report) = Editable::open(&sample, Backend::Command).unwrap();
         match env::var(PHASE_ENV).unwrap().as_str() {
             "save" => {
                 assert_eq!(report.outline, ORIGINAL_ORDER);
@@ -162,24 +162,12 @@ fn saves_and_reopens_in_separate_processes() {
 
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
-    let binary = env::current_exe().unwrap();
-    let test_name = format!(
-        "{}::saves_and_reopens_in_separate_processes",
-        module_path!()
-    );
-    let test_name = test_name.split_once("::").unwrap().1;
     for phase in ["save", "reopen"] {
-        let child = Command::new(&binary)
-            .args(["--exact", test_name, "--nocapture"])
-            .env(SAMPLE_ENV, &sample)
-            .env(PHASE_ENV, phase)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&child.stdout);
-        let stderr = String::from_utf8_lossy(&child.stderr);
-        assert!(
-            child.status.success() && stdout.contains("1 passed"),
-            "{phase}: {stdout}\n{stderr}"
+        run_edit_process(
+            "saves_and_reopens_in_separate_processes",
+            &sample,
+            phase,
+            Backend::Command,
         );
     }
     assert_eq!(git(&sample, &["rev-parse", "main^1"]), base);
@@ -191,19 +179,185 @@ fn saves_and_reopens_in_separate_processes() {
     assert_eq!(fs::read(sample.join(SIX_PATH)).unwrap(), OTHER.as_bytes());
 }
 
+fn run_edit_process(test: &str, sample: &Path, phase: &str, backend: Backend) {
+    let binary = env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test_name = format!("{module}::{test}");
+    let mut command = Command::new(binary);
+    command
+        .args(["--exact", &test_name, "--nocapture"])
+        .env(SAMPLE_ENV, sample)
+        .env(PHASE_ENV, phase);
+    match backend {
+        Backend::Command => {}
+        #[cfg(feature = "git2-package-trial")]
+        Backend::Embedded => {
+            command.env_remove("PATH");
+        }
+    }
+    let child = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{phase}: {stdout}\n{stderr}"
+    );
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
+fn embedded_edit_saves_reopens_and_recovers_without_git_on_path() {
+    const TEST: &str = "embedded_edit_saves_reopens_and_recovers_without_git_on_path";
+    if let Some(sample) = env::var_os(SAMPLE_ENV) {
+        assert!(env::var_os("PATH").is_none());
+        assert!(objects::git_program().is_err());
+        let sample = PathBuf::from(sample);
+        let phase = env::var(PHASE_ENV).unwrap();
+        run_embedded_edit_phase(&sample, &phase);
+        return;
+    }
+
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, base) = fixture(parent.path());
+    for phase in ["save", "reopen"] {
+        run_edit_process(TEST, &sample, phase, Backend::Embedded);
+    }
+    assert_eq!(git(&sample, &["rev-parse", "main^1"]), base);
+    assert_eq!(
+        git(&sample, &["write-tree"]),
+        git(&sample, &["rev-parse", "HEAD^{tree}"])
+    );
+    assert_eq!(
+        git(
+            &sample,
+            &["status", "--porcelain", "--", FIVE_PATH, SIX_PATH, MANIFEST]
+        ),
+        ""
+    );
+
+    let saved = git(&sample, &["rev-parse", "main"]);
+    fs::write(sample.join(FIVE_PATH), OTHER).unwrap();
+    git(&sample, &["add", "--", FIVE_PATH]);
+    // Restore the saved file so only the staging index contains an outside edit.
+    fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
+    let index_path = sample.join(".git/index");
+    let staged_index = fs::read(&index_path).unwrap();
+    run_edit_process(TEST, &sample, "staged", Backend::Embedded);
+    assert_eq!(fs::read(index_path).unwrap(), staged_index);
+    assert_eq!(git(&sample, &["rev-parse", "main"]), saved);
+    assert_eq!(git(&sample, &["show", &format!(":{FIVE_PATH}")]), OTHER);
+    assert_eq!(fs::read(sample.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
+    assert!(!sample.join(".git/index.lock").exists());
+
+    for phase in ["visible-failure", "index-failure"] {
+        let parent = tempfile::tempdir().unwrap();
+        let (sample, base) = fixture(parent.path());
+        run_edit_process(TEST, &sample, phase, Backend::Embedded);
+        assert_eq!(git(&sample, &["rev-parse", "main^1"]), base);
+        let saved_manifest = git(&sample, &["show", &format!("main:{MANIFEST}")]);
+        let copy = parent.path().join(COPY_FOLDER);
+        let copied_manifest = fs::read_to_string(copy.join(MANIFEST)).unwrap();
+        assert_eq!(copied_manifest.trim_end(), saved_manifest);
+    }
+}
+
+#[cfg(feature = "git2-package-trial")]
+fn run_embedded_edit_phase(sample: &Path, phase: &str) {
+    let (mut editable, report) = Editable::open(sample, Backend::Embedded).unwrap();
+    match phase {
+        "save" => {
+            assert_eq!(report.outline, ORIGINAL_ORDER);
+            assert_eq!(report.chapter_five, FIRST);
+            let saved = editable
+                .save(&report.commit, MOVED_ORDER, EDITED, OTHER)
+                .unwrap();
+            assert_ne!(saved.commit, report.commit);
+            assert!(saved.visible_files_current && saved.index_current);
+            assert!(!sample.join(".git/index.lock").exists());
+        }
+        "reopen" => {
+            let main = fs::read_to_string(sample.join(MAIN_PATH)).unwrap();
+            assert_eq!(report.commit, main.trim_end());
+            assert_eq!(report.outline, MOVED_ORDER);
+            assert_eq!(report.chapter_five, EDITED);
+            assert_eq!(report.chapter_six, OTHER);
+            assert!(report.differences.is_empty());
+        }
+        "staged" => {
+            assert!(report.differences.is_empty());
+            let refusal = editable
+                .save(&report.commit, ORIGINAL_ORDER, FIRST, OTHER)
+                .err()
+                .unwrap();
+            assert_eq!(
+                refusal.to_string(),
+                "The Git staging index differs from the saved revision. Nothing was replaced."
+            );
+        }
+        "visible-failure" | "index-failure" => {
+            check_embedded_refresh_failure(sample, &mut editable, &report.commit, phase);
+        }
+        _ => panic!("unexpected embedded Git test phase: {phase}"),
+    }
+}
+
+#[cfg(feature = "git2-package-trial")]
+fn check_embedded_refresh_failure(sample: &Path, editable: &mut Editable, base: &str, phase: &str) {
+    let index = fs::read(sample.join(".git/index")).unwrap();
+    let visible_failure = phase == "visible-failure";
+    editable.before_refresh = Some(if visible_failure {
+        |root| {
+            let lock = format!("{MANIFEST}.wide-save.lock");
+            super::super::write_new(root, &lock, b"existing file").unwrap();
+        }
+    } else {
+        |root| {
+            let git = open_dir(root, ".git").unwrap();
+            git.remove_file("index.lock").unwrap();
+        }
+    });
+    let saved = editable.save(base, MOVED_ORDER, EDITED, OTHER).unwrap();
+    assert_ne!(saved.commit, base);
+    assert_eq!(saved.visible_files_current, !visible_failure);
+    assert!(!saved.index_current);
+    assert_eq!(fs::read(sample.join(".git/index")).unwrap(), index);
+    assert!(!sample.join(".git/index.lock").exists());
+    let refusal = editable
+        .save(&saved.commit, ORIGINAL_ORDER, FIRST, OTHER)
+        .err()
+        .unwrap();
+    assert_eq!(refusal.to_string(), REFRESH_FAILED);
+
+    let parent = sample.parent().unwrap();
+    editable.copy_to(parent).unwrap();
+    let copy = parent.join(COPY_FOLDER);
+    assert_eq!(
+        fs::read(copy.join(MANIFEST)).unwrap(),
+        encode_manifest(MOVED_ORDER).unwrap()
+    );
+    assert_eq!(fs::read(copy.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
+    assert_eq!(fs::read(copy.join(SIX_PATH)).unwrap(), OTHER.as_bytes());
+    if visible_failure {
+        assert_eq!(
+            fs::read(sample.join(MANIFEST)).unwrap(),
+            encode_manifest(ORIGINAL_ORDER).unwrap()
+        );
+    }
+}
+
 #[test]
 fn refuses_dirty_busy_invalid_stale_and_locked_saves_without_replacing_files() {
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
     let original_ref = format!("{base}\n");
     fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
-    let refusal = Editable::open(&sample).err().unwrap();
+    let refusal = Editable::open(&sample, Backend::Command).err().unwrap();
     assert_eq!(refusal.to_string(), DIRTY);
     assert_eq!(fs::read(sample.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
     fs::write(sample.join(FIVE_PATH), FIRST).unwrap();
 
-    let (mut editable, _) = Editable::open(&sample).unwrap();
-    let refusal = Editable::open(&sample).err().unwrap();
+    let (mut editable, _) = Editable::open(&sample, Backend::Command).unwrap();
+    let refusal = Editable::open(&sample, Backend::Command).err().unwrap();
     assert_eq!(refusal.to_string(), WRITER_BUSY_MESSAGE);
     assert!(editable.save("main", MOVED_ORDER, EDITED, OTHER).is_err());
     assert!(editable
@@ -263,26 +417,26 @@ fn refuses_missing_or_linked_writer_lock_and_linked_visible_file() {
     let (sample, _) = fixture(parent.path());
     let lock = sample.join(".git").join(WRITER_LOCK);
     fs::remove_file(&lock).unwrap();
-    assert!(Editable::open(&sample).is_err());
+    assert!(Editable::open(&sample, Backend::Command).is_err());
     assert!(!lock.exists());
     let external = parent.path().join("external-lock");
     fs::write(&external, b"external").unwrap();
     fs::hard_link(&external, &lock).unwrap();
-    assert!(Editable::open(&sample).is_err());
+    assert!(Editable::open(&sample, Backend::Command).is_err());
     assert_eq!(fs::read(&external).unwrap(), b"external");
     fs::remove_file(&lock).unwrap();
     fs::write(&lock, []).unwrap();
 
     let external = parent.path().join("external-five");
     fs::hard_link(sample.join(FIVE_PATH), external).unwrap();
-    assert!(Editable::open(&sample).is_err());
+    assert!(Editable::open(&sample, Backend::Command).is_err());
 }
 
 #[test]
 fn refuses_staged_changes_and_a_busy_index_without_changing_the_commit_or_index() {
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
-    let (mut editable, _) = Editable::open(&sample).unwrap();
+    let (mut editable, _) = Editable::open(&sample, Backend::Command).unwrap();
     let index_path = sample.join(".git/index");
     let index_lock = sample.join(".git/index.lock");
     fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
@@ -331,7 +485,7 @@ fn refuses_staged_changes_and_a_busy_index_without_changing_the_commit_or_index(
 fn index_refresh_failure_reports_the_saved_commit_and_leaves_it_copyable() {
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
-    let (mut editable, _) = Editable::open(&sample).unwrap();
+    let (mut editable, _) = Editable::open(&sample, Backend::Command).unwrap();
     let index = fs::read(sample.join(".git/index")).unwrap();
     editable.before_refresh = Some(|root| {
         let git = open_dir(root, ".git").unwrap();
@@ -361,7 +515,7 @@ fn index_refresh_failure_reports_the_saved_commit_and_leaves_it_copyable() {
 fn refresh_failure_keeps_the_new_commit_copyable_and_blocks_more_saves() {
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
-    let (mut editable, _) = Editable::open(&sample).unwrap();
+    let (mut editable, _) = Editable::open(&sample, Backend::Command).unwrap();
     let index = fs::read(sample.join(".git/index")).unwrap();
     // Force the manifest refresh to fail after Chapter Five has been refreshed.
     editable.before_refresh = Some(|root| {
@@ -404,14 +558,20 @@ fn refresh_failure_keeps_the_new_commit_copyable_and_blocks_more_saves() {
         committed.chapter_six.as_bytes()
     );
     drop(editable);
-    assert_eq!(Editable::open(&sample).err().unwrap().to_string(), DIRTY);
+    assert_eq!(
+        Editable::open(&sample, Backend::Command)
+            .err()
+            .unwrap()
+            .to_string(),
+        DIRTY
+    );
 }
 
 #[test]
 fn refresh_does_not_replace_a_visible_file_changed_after_publication() {
     let parent = tempfile::tempdir().unwrap();
     let (sample, base) = fixture(parent.path());
-    let (mut editable, _) = Editable::open(&sample).unwrap();
+    let (mut editable, _) = Editable::open(&sample, Backend::Command).unwrap();
     editable.before_refresh = Some(|root| {
         let chapters = open_dir(root, CHAPTERS).unwrap();
         chapters.write(FIVE, b"outside edit").unwrap();

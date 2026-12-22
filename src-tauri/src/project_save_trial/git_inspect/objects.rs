@@ -15,6 +15,9 @@ use cap_std::{
 };
 use tempfile::TempDir;
 
+#[cfg(feature = "git2-package-trial")]
+mod embedded;
+
 use super::{
     has_ancestor, open_dir, read_at_most, read_small_file, TrialResult, CHAPTERS, DOCUMENT_LIMIT,
     FIVE, MANIFEST, MANIFEST_LIMIT, SIX,
@@ -30,6 +33,14 @@ pub(super) const INDEX: &str = "index";
 const INDEX_ENTRIES_LIMIT: usize = 1024;
 const INDEX_DIRTY: &str =
     "The Git staging index differs from the saved revision. Nothing was replaced.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::project_save_trial) enum Backend {
+    #[default]
+    Command,
+    #[cfg(feature = "git2-package-trial")]
+    Embedded,
+}
 
 pub(super) struct Files {
     pub(super) manifest: Vec<u8>,
@@ -57,12 +68,16 @@ pub(super) fn loose_objects(source_git: &Dir) -> TrialResult<Dir> {
     Ok(objects)
 }
 
-pub(super) fn read_snapshot(root: &Dir, source_id: (u64, u64)) -> TrialResult<(String, Files)> {
+pub(super) fn read_snapshot(
+    root: &Dir,
+    source_id: (u64, u64),
+    backend: Backend,
+) -> TrialResult<(String, Files)> {
     let source_git = open_dir(root, ".git")?;
     let heads = loose_heads(&source_git)?;
     let commit = read_main(&heads)?;
     let source_objects = loose_objects(&source_git)?;
-    let git = IsolatedGit::new(source_objects, source_id)?;
+    let git = IsolatedGit::new(source_objects, source_id, backend)?;
     // Follow only the pinned commit, its two trees, and the three known blobs.
     let commit_bytes = git.read(&commit, "commit", COMMIT_LIMIT)?;
     let root_tree = commit_tree(&commit_bytes)?;
@@ -171,6 +186,7 @@ struct WrittenObject {
 
 impl PreparedCommit {
     pub(super) fn build(
+        backend: Backend,
         source_objects: Dir,
         source_id: (u64, u64),
         base: &str,
@@ -179,7 +195,7 @@ impl PreparedCommit {
         chapter_six: &[u8],
     ) -> TrialResult<Self> {
         oid_text(base.as_bytes())?;
-        let git = IsolatedGit::new(source_objects, source_id)?;
+        let git = IsolatedGit::new(source_objects, source_id, backend)?;
         // Stage the parent commit and its trees for commit-tree and index comparison.
         // They are not part of the set of objects to publish.
         let base_bytes = git.read(base, "commit", COMMIT_LIMIT)?;
@@ -191,29 +207,12 @@ impl PreparedCommit {
         let manifest = git.write_blob(manifest, MANIFEST_LIMIT)?;
         let five = git.write_blob(chapter_five, DOCUMENT_LIMIT)?;
         let six = git.write_blob(chapter_six, DOCUMENT_LIMIT)?;
-        let chapters = format!(
-            "100644 blob {}\t{FIVE}\n100644 blob {}\t{SIX}\n",
-            five.id, six.id
-        );
-        let chapters = git.write_tree(&chapters)?;
-        let root = format!(
-            "040000 tree {}\t{CHAPTERS}\n100644 blob {}\t{MANIFEST}\n",
-            chapters.id, manifest.id
-        );
-        let root = git.write_tree(&root)?;
-        let command = [
-            "-c",
-            "user.name=WIDE Snapshot Trial",
-            "-c",
-            "user.email=trial@example.invalid",
-            "commit-tree",
-            &root.id,
-            "-p",
-            base,
-            "-m",
-            "Save trial snapshot",
-        ];
-        let commit = git.write_object(&command, b"", "commit", COMMIT_LIMIT)?;
+        let chapters = git.write_tree([(FIVE, &five.id, false), (SIX, &six.id, false)])?;
+        let root = git.write_tree([
+            (CHAPTERS, &chapters.id, true),
+            (MANIFEST, &manifest.id, false),
+        ])?;
+        let commit = git.write_commit(&root.id, base)?;
         Ok(Self {
             git,
             objects: [manifest, five, six, chapters, root, commit],
@@ -226,6 +225,15 @@ impl PreparedCommit {
     }
 
     pub(super) fn replacement_index(&self, original: &[u8]) -> TrialResult<Vec<u8>> {
+        #[cfg(feature = "git2-package-trial")]
+        if let Engine::Embedded(engine) = &self.git.engine {
+            return engine.replacement_index(
+                self.git.scratch.path(),
+                &self.base_tree,
+                &self.objects[4].id,
+                original,
+            );
+        }
         let path = self.git.scratch.path().join(INDEX);
         self.git.run(&["read-tree", &self.base_tree], b"", 0)?;
         let expected = self.git.index_entries()?;
@@ -289,9 +297,7 @@ impl PreparedCommit {
         if existing != compressed {
             // Git can encode the same object using a different compression level. Verify
             // its contents instead of replacing an existing object.
-            let expected =
-                self.git
-                    .run(&["cat-file", object.kind, &object.id], b"", object.limit)?;
+            let expected = self.git.read_local(&object.id, object.kind, object.limit)?;
             let actual = self.git.read(&object.id, object.kind, object.limit)?;
             if actual != expected {
                 return Err("An existing loose Git object has unexpected contents.".into());
@@ -347,16 +353,23 @@ impl Drop for StagedFile<'_> {
     }
 }
 
+enum Engine {
+    Command {
+        program: PathBuf,
+        deadline: Instant,
+    },
+    #[cfg(feature = "git2-package-trial")]
+    Embedded(embedded::Embedded),
+}
+
 struct IsolatedGit {
     source_objects: Dir,
     scratch: TempDir,
-    program: PathBuf,
-    deadline: Instant,
+    engine: Engine,
 }
 
 impl IsolatedGit {
-    fn new(source_objects: Dir, source_id: (u64, u64)) -> TrialResult<Self> {
-        let program = git_program()?;
+    fn new(source_objects: Dir, source_id: (u64, u64), backend: Backend) -> TrialResult<Self> {
         let temp_parent = env::temp_dir().canonicalize()?;
         let directory = Dir::open_ambient_dir(&temp_parent, ambient_authority())?;
         if has_ancestor(&directory, source_id)? {
@@ -371,11 +384,18 @@ impl IsolatedGit {
         fs::write(path.join("HEAD"), b"ref: refs/heads/main\n")?;
         // This is a synthetic bare repository. No config, hooks, index, alternates, or refs
         // from the picked repository are made available to Git.
+        let engine = match backend {
+            Backend::Command => Engine::Command {
+                program: git_program()?,
+                deadline: Instant::now() + GIT_TIME_LIMIT,
+            },
+            #[cfg(feature = "git2-package-trial")]
+            Backend::Embedded => Engine::Embedded(embedded::Embedded::open(path)?),
+        };
         Ok(Self {
             source_objects,
             scratch,
-            program,
-            deadline: Instant::now() + GIT_TIME_LIMIT,
+            engine,
         })
     }
 
@@ -386,7 +406,14 @@ impl IsolatedGit {
         let bucket = self.scratch.path().join("objects").join(prefix);
         fs::create_dir_all(&bucket)?;
         fs::write(bucket.join(filename), compressed)?;
+        self.read_local(id, kind, limit)
+    }
 
+    fn read_local(&self, id: &str, kind: &str, limit: usize) -> TrialResult<Vec<u8>> {
+        #[cfg(feature = "git2-package-trial")]
+        if let Engine::Embedded(engine) = &self.engine {
+            return engine.read(id, kind, limit);
+        }
         // Git's batch metadata request reads the loose header without allocating the body.
         // Only request the body after checking its type and declared uncompressed size.
         let input = format!("{id}\n");
@@ -424,32 +451,85 @@ impl IsolatedGit {
     }
 
     fn write_blob(&self, bytes: &[u8], limit: usize) -> TrialResult<WrittenObject> {
-        self.write_object(
-            &["hash-object", "-w", "--no-filters", "--stdin"],
-            bytes,
-            "blob",
+        let id = match &self.engine {
+            Engine::Command { .. } => {
+                self.write_command(&["hash-object", "-w", "--no-filters", "--stdin"], bytes)?
+            }
+            #[cfg(feature = "git2-package-trial")]
+            Engine::Embedded(engine) => engine.write_blob(bytes)?,
+        };
+        Ok(WrittenObject {
+            id,
+            kind: "blob",
             limit,
-        )
+        })
     }
 
-    fn write_tree(&self, entries: &str) -> TrialResult<WrittenObject> {
-        self.write_object(&["mktree"], entries.as_bytes(), "tree", TREE_LIMIT)
+    fn write_tree(&self, entries: [(&str, &str, bool); 2]) -> TrialResult<WrittenObject> {
+        let id = match &self.engine {
+            Engine::Command { .. } => {
+                let mut input = Vec::new();
+                for (name, id, directory) in entries {
+                    let mode = if directory {
+                        "040000 tree"
+                    } else {
+                        "100644 blob"
+                    };
+                    writeln!(input, "{mode} {id}\t{name}")?;
+                }
+                self.write_command(&["mktree"], &input)?
+            }
+            #[cfg(feature = "git2-package-trial")]
+            Engine::Embedded(engine) => engine.write_tree(entries)?,
+        };
+        Ok(WrittenObject {
+            id,
+            kind: "tree",
+            limit: TREE_LIMIT,
+        })
     }
 
-    fn write_object(
-        &self,
-        args: &[&str],
-        input: &[u8],
-        kind: &'static str,
-        limit: usize,
-    ) -> TrialResult<WrittenObject> {
+    fn write_commit(&self, tree: &str, base: &str) -> TrialResult<WrittenObject> {
+        let id = match &self.engine {
+            Engine::Command { .. } => self.write_command(
+                &[
+                    "-c",
+                    "user.name=WIDE Snapshot Trial",
+                    "-c",
+                    "user.email=trial@example.invalid",
+                    "commit-tree",
+                    tree,
+                    "-p",
+                    base,
+                    "-m",
+                    "Save trial snapshot",
+                ],
+                b"",
+            )?,
+            #[cfg(feature = "git2-package-trial")]
+            Engine::Embedded(engine) => engine.write_commit(tree, base)?,
+        };
+        Ok(WrittenObject {
+            id,
+            kind: "commit",
+            limit: COMMIT_LIMIT,
+        })
+    }
+
+    fn write_command(&self, args: &[&str], input: &[u8]) -> TrialResult<String> {
         let output = self.run(args, input, OID_LENGTH + 1)?;
-        let id = parse_oid_line(&output)?.to_owned();
-        Ok(WrittenObject { id, kind, limit })
+        Ok(parse_oid_line(&output)?.to_owned())
     }
 
     fn run(&self, args: &[&str], input: &[u8], output_limit: usize) -> TrialResult<Vec<u8>> {
-        if Instant::now() >= self.deadline {
+        let (program, deadline) = match &self.engine {
+            Engine::Command { program, deadline } => (program, *deadline),
+            #[cfg(feature = "git2-package-trial")]
+            Engine::Embedded(_) => {
+                return Err("The embedded Git trial cannot run Git commands.".into())
+            }
+        };
+        if Instant::now() >= deadline {
             return Err("The isolated Git operation timed out.".into());
         }
         let path = self.scratch.path();
@@ -457,7 +537,7 @@ impl IsolatedGit {
         stdin.write_all(input)?;
         stdin.rewind()?;
         let mut stdout = tempfile::tempfile_in(path)?;
-        let command = isolated_command(&self.program, path);
+        let command = isolated_command(program, path);
         let mut child = command_for_object(command, args, stdin, stdout.try_clone()?)
             .spawn()
             .map_err(|error| format!("Could not start Git: {error}"))?;
@@ -465,9 +545,7 @@ impl IsolatedGit {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
                 Ok(Some(_)) => return Err("Git refused an isolated sample operation.".into()),
-                Ok(None) if Instant::now() < self.deadline => {
-                    thread::sleep(Duration::from_millis(5))
-                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
                 outcome => {
                     let _ = child.kill();
                     let _ = child.wait();

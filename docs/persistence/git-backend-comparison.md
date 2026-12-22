@@ -1,6 +1,6 @@
 # Embedded Git comparison
 
-Writer's IDE must be able to save a project without asking the writer to install Git. This standalone trial compares three libraries that can read and write Git repositories. It does not change the [desktop Git trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace), which still invokes the `git` executable. No library has been selected for the app.
+Writer's IDE must be able to save a project without asking the writer to install Git. This standalone trial compares three libraries that can read and write Git repositories. The [standard desktop Git trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace) still invokes the `git` executable. An [embedded workspace mode](prototype-plan.md#run-the-editable-git-workspace-without-system-git) tests the same save rules with vendored libgit2. No library has been selected for the app.
 
 ## What the trial saves
 
@@ -44,7 +44,7 @@ This experiment asks whether a save can leave the project clean in ordinary Git 
 
 The branch, files, and index are separate updates. The experiment does not make them one transaction. It does not handle a tool that edits visible files during the refresh or bypasses Git's index lock. It does not establish behavior for special index formats, unmerged repositories, or reusing the index after a crash. The test starts with an existing index, so initializing one for a new project is also untested here.
 
-**Approved for the editable desktop trial:** Refresh an index that still matches the saved commit. Refuse Save if there is already staged work. The [workspace trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace) follows this rule using the system Git executable. It does not stage or reconcile outside changes. No index policy has been selected for real projects.
+**Approved for the editable desktop trial:** Refresh an index that still matches the saved commit. Refuse Save if there is already staged work. The [workspace trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace) follows this rule in both its system Git and [embedded Git](prototype-plan.md#run-the-editable-git-workspace-without-system-git) modes. It does not stage or reconcile outside changes. No index policy has been selected for real projects.
 
 ## Run the comparison
 

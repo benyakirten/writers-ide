@@ -5108,6 +5108,7 @@ dependencies = [
  "cap-std",
  "getrandom 0.4.3",
  "git-backend-trial",
+ "git2",
  "gtk",
  "libc",
  "rusqlite",
