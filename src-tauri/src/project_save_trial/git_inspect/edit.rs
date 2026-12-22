@@ -38,6 +38,14 @@ const INDEX_BUSY: &str = "The Git staging index is locked. Nothing was replaced.
 
 type FileId = (u64, u64);
 
+#[cfg(all(test, feature = "git2-package-trial"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveBoundary {
+    BeforeCommit,
+    AfterCommit,
+    BeforeIndex,
+}
+
 pub(super) struct Editable {
     backend: Backend,
     snapshot: Inspected,
@@ -48,6 +56,8 @@ pub(super) struct Editable {
     saves_blocked: bool,
     #[cfg(test)]
     before_refresh: Option<fn(&Dir)>,
+    #[cfg(all(test, feature = "git2-package-trial"))]
+    interrupt_at: Option<fn(SaveBoundary)>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +95,8 @@ impl Editable {
             saves_blocked: false,
             #[cfg(test)]
             before_refresh: None,
+            #[cfg(all(test, feature = "git2-package-trial"))]
+            interrupt_at: None,
         };
         editable.verify_writer(&repo.git)?;
         Ok((editable, report))
@@ -159,7 +171,11 @@ impl Editable {
         require_visible(&root, &self.snapshot)?;
         require_base(&repo.heads, base_commit)?;
         require_index(&repo.git, &existing_index)?;
+        #[cfg(all(test, feature = "git2-package-trial"))]
+        self.signal_boundary(SaveBoundary::BeforeCommit);
         staged.publish("main")?;
+        #[cfg(all(test, feature = "git2-package-trial"))]
+        self.signal_boundary(SaveBoundary::AfterCommit);
 
         // The ref rename is the commit point. Copy must now use the new bytes even if
         // refreshing one or more visible files fails.
@@ -170,6 +186,10 @@ impl Editable {
             inject(&root);
         }
         let visible_files_current = refresh_visible(&root, &previous, &self.snapshot).is_ok();
+        #[cfg(all(test, feature = "git2-package-trial"))]
+        if visible_files_current {
+            self.signal_boundary(SaveBoundary::BeforeIndex);
+        }
         let index_current = visible_files_current
             && self.verify_repo(&root).is_ok()
             && require_base(&repo.heads, &commit).is_ok()
@@ -181,6 +201,13 @@ impl Editable {
             visible_files_current,
             index_current,
         })
+    }
+
+    #[cfg(all(test, feature = "git2-package-trial"))]
+    fn signal_boundary(&self, boundary: SaveBoundary) {
+        if let Some(on_boundary) = self.interrupt_at {
+            on_boundary(boundary);
+        }
     }
 
     pub(super) fn copy_to(&self, parent: &Path) -> TrialResult<()> {

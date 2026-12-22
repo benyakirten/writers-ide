@@ -8,6 +8,9 @@ use super::super::{inspect, objects, COPY_FOLDER};
 use super::*;
 use crate::project_save_trial::WRITER_BUSY_MESSAGE;
 
+#[cfg(feature = "git2-package-trial")]
+mod interruption;
+
 const ORIGINAL_ORDER: &str = r#"["chapter-six","chapter-five"]"#;
 const MOVED_ORDER: &str = r#"["chapter-five","chapter-six"]"#;
 const FIRST: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Original chapter"}]}]}"#;
