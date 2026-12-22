@@ -24,7 +24,7 @@ In the failure tests, a controlled exit before publishing left the old commit in
 
 **Git's staging index is a separate decision.** The staging index records what ordinary Git would include in its next commit. The adapters intentionally leave it alone. When the test starts with an index matching the old commit, regular Git reports the two saved paths as `MM` after Save. One `M` is for the difference between the new commit and the index. The other is for the difference between the index and the visible file. This happens with all three libraries. Before promising ordinary Git editing or staging alongside WIDE, decide whether WIDE should maintain the index and how to preserve someone else's staged changes.
 
-**Recommendation:** Use `git2` as the first desktop packaging baseline, not as the selected backend. The [macOS package check](#run-the-macos-package-check) exercises `git2` in the application binary. A clean machine or VM is still needed to verify the bundle on an installation without Git or build tools. Verify the actual application toolchain and other target platforms before choosing. Keep Grit and `gix` as candidates. This experiment does not compare package size across libraries, large-project performance, library update costs, synchronization, or the relationship between Git commits and project Undo.
+**Recommendation:** Use `git2` as the first desktop packaging baseline, not as the selected backend. The [macOS package check](#run-the-macos-package-check) exercises `git2` in the application binary. The [Windows ARM64 check](#run-the-windows-arm64-check) also passed on a separate runtime VM. A clean-machine run of the macOS bundle is still open. Verify the actual application toolchain and other target platforms before choosing. Keep Grit and `gix` as candidates. This experiment does not compare package size across libraries, large-project performance, library update costs, synchronization, or the relationship between Git commits and project Undo.
 
 ## Run the comparison
 
@@ -65,4 +65,6 @@ A push that includes a change to the workflow file triggers the build. Do not sk
 .\verify_package.ps1 -Binary .\writers-ide.exe
 ```
 
-The verifier checks that the executable is ARM64. It starts it twice, each time with an empty directory on `PATH`. It requires a success message from each process and removes the temporary project afterward. The verifier uses only Windows PowerShell and the runtime required by the executable. The check on the GitHub runner is a build smoke test; the separate runtime VM is the check without Git or developer tools installed.
+The verifier checks that the executable is ARM64. It starts it twice, each time with an empty directory on `PATH`. It requires a success message and a zero exit code from each process. It removes the temporary project afterward. The verifier uses only Windows PowerShell and the runtime required by the executable.
+
+The verifier passed on the GitHub runner and in an interactive PowerShell window on a separate Windows 11 ARM64 VM. Git was absent from the VM's `PATH` and the standard installation directories. Running over SSH on that VM produced both storage success messages, but neither process exited on its own. The verifier treats that as a failure. Use an interactive PowerShell window for the runtime check. The cause of the SSH shutdown timeout is not established.
