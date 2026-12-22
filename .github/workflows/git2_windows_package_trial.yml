@@ -1,4 +1,4 @@
-name: Git2 Windows ARM64 Packaging Trial
+name: Git2 Windows ARM64 Packaging Triall
 
 on:
   push:
