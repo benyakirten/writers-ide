@@ -1,16 +1,22 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import type { DraftSnapshot } from './simulated-writer';
+	import {
+		displaysOutlineOrder,
+		writeDesktopProject,
+		type DesktopProjectSnapshot,
+	} from './desktop-project';
+	import { movedOrder, originalOrder } from './sample';
 
 	type Props = {
 		revision: number;
-		capture: () => DraftSnapshot;
+		capture: () => DesktopProjectSnapshot;
 		prepend: (text: string) => void;
 		savedBaseline?: number;
 	};
 	const { revision, capture, prepend, savedBaseline }: Props = $props();
-	const laterHeading = 'B: A: Harbor approach';
+	const capturedHeading = 'A: Harbor approach';
+	const laterHeading = `B: ${capturedHeading}`;
 	let panel: HTMLElement;
 	let pending = $state<number>();
 	let acknowledgement = $state<number>();
@@ -28,11 +34,7 @@
 		const snapshot = capture();
 		pending = snapshot.revision;
 		try {
-			const document = JSON.stringify(snapshot.doc.toJSON());
-			const saved = await invoke<number>('project_save_trial_write', {
-				revision: snapshot.revision,
-				document,
-			});
+			const saved = await writeDesktopProject(snapshot);
 			check(saved === snapshot.revision, 'The writer acknowledged a different revision.');
 			acknowledgement = saved;
 			return saved;
@@ -48,9 +50,9 @@
 		const deadline = performance.now() + 6000;
 		while (performance.now() < deadline) {
 			signal.throwIfAborted();
-			check(pending === 1, 'The first write finished before the native pause.');
+			check(pending === 2, 'The first write finished before the native pause.');
 			const paused = await invoke<number | null>('project_save_trial_paused');
-			if (paused === 1) {
+			if (paused === 2) {
 				return;
 			}
 			await new Promise((resolve) => window.setTimeout(resolve, 20));
@@ -58,9 +60,18 @@
 		throw new Error('The first write did not reach the native pause.');
 	}
 
+	function samplePane(): Element | null {
+		return panel.closest('[aria-label="Sample project"]');
+	}
+
 	function previewHeading(): string | null | undefined {
-		const sample = panel.closest('[aria-label="Sample project"]');
-		return sample?.querySelector('[aria-label="Page preview"] h2')?.textContent;
+		return samplePane()?.querySelector('[aria-label="Page preview"] h2')?.textContent;
+	}
+
+	function moveChapterSix(): void {
+		const button = samplePane()?.querySelector<HTMLButtonElement>('[data-move-chapter-six]');
+		check(button && !button.disabled, 'The outline move control is unavailable.');
+		button.click();
 	}
 
 	async function runTrial(signal: AbortSignal): Promise<void> {
@@ -68,6 +79,17 @@
 		signal.throwIfAborted();
 		prepend('A: ');
 		check(capture().revision === 1, 'The first paste did not produce revision 1.');
+		moveChapterSix();
+		await tick();
+		signal.throwIfAborted();
+		const snapshot = capture();
+		check(
+			snapshot.revision === 2 &&
+				snapshot.order === movedOrder &&
+				previewHeading() === capturedHeading &&
+				displaysOutlineOrder(samplePane(), movedOrder),
+			'The chapter edit and outline move were not both ready to save.',
+		);
 		const first = save();
 		await waitForPause(signal);
 
@@ -82,55 +104,40 @@
 			'The original tab did not activate while the write was paused.',
 		);
 		prepend('B: ');
+		moveChapterSix();
 		await tick();
 		signal.throwIfAborted();
 		const newer = capture();
 		check(
-			newer.revision === 2 && newer.doc.firstChild?.textContent === laterHeading,
-			'The draft did not accept the second edit during the pause.',
+			newer.revision === 4 &&
+				newer.doc.firstChild?.textContent === laterHeading &&
+				newer.order === originalOrder,
+			'The workspace did not accept the later text and outline edits during the pause.',
 		);
-		check(previewHeading() === laterHeading, 'The live preview did not reflect the second edit.');
+		check(
+			previewHeading() === laterHeading && displaysOutlineOrder(samplePane(), originalOrder),
+			'The preview and outline did not reflect the later edits.',
+		);
 		const focused = document.activeElement;
 		await invoke('project_save_trial_checkpoint', { stage: 'edited-while-paused' });
 
 		const firstCommit = await first;
-		check(firstCommit === 1, message || 'The first save did not acknowledge revision 1.');
-		await tick();
-		signal.throwIfAborted();
-		check(
-			capture().doc === newer.doc && document.activeElement === focused,
-			'The first commit changed the draft or moved focus.',
-		);
-		check(
-			panel.textContent?.includes('Draft revision 2 is pending.') &&
-				previewHeading() === laterHeading,
-			'The workspace did not show the newer revision as pending.',
-		);
-		await invoke('project_save_trial_checkpoint', { stage: 'observed-first-commit' });
-		signal.throwIfAborted();
-
-		const secondCommit = await save();
-		check(secondCommit === 2, message || 'The second save did not acknowledge revision 2.');
+		check(firstCommit === 2, message || 'The first save did not acknowledge revision 2.');
 		await tick();
 		signal.throwIfAborted();
 		check(
 			capture().doc === newer.doc &&
-				panel.textContent?.includes('Draft revision 2 has no pending edits.'),
-			'The second commit did not acknowledge the current revision.',
+				capture().order === newer.order &&
+				document.activeElement === focused,
+			'The commit changed the draft, outline, or focus.',
 		);
-		prepend('C: ');
-		await tick();
-		signal.throwIfAborted();
-		const unsaved = capture();
-		const unsavedHeading = `C: ${laterHeading}`;
 		check(
-			unsaved.revision === 3 &&
-				unsaved.doc.firstChild?.textContent === unsavedHeading &&
-				previewHeading() === unsavedHeading &&
-				panel.textContent?.includes('Draft revision 3 is pending.'),
-			'The final edit was not left pending in the workspace.',
+			panel.textContent?.includes('Project revision 4 is pending.') &&
+				previewHeading() === laterHeading &&
+				displaysOutlineOrder(samplePane(), originalOrder),
+			'The workspace did not show the newer revision as pending.',
 		);
-		message = 'Desktop save trial completed. The final edit was not saved.';
+		message = 'Desktop save trial completed. The later text and outline edits were not saved.';
 		await invoke('project_save_trial_checkpoint', { stage: 'finished' });
 	}
 
@@ -141,10 +148,12 @@
 		check(
 			savedBaseline === 2 &&
 				baseline.revision === 2 &&
-				baseline.doc.firstChild?.textContent === laterHeading &&
-				previewHeading() === laterHeading &&
-				panel.textContent?.includes('Draft revision 2 has no pending edits.'),
-			'The resumed draft did not start at the last committed revision.',
+				baseline.doc.firstChild?.textContent === capturedHeading &&
+				baseline.order === movedOrder &&
+				displaysOutlineOrder(samplePane(), movedOrder) &&
+				previewHeading() === capturedHeading &&
+				panel.textContent?.includes('Project revision 2 has no pending edits.'),
+			'The resumed workspace did not restore the committed text and outline order.',
 		);
 		await invoke('project_save_trial_checkpoint', { stage: 'resumed' });
 		signal.throwIfAborted();
@@ -152,13 +161,13 @@
 		prepend('D: ');
 		await tick();
 		signal.throwIfAborted();
-		const expected = `D: ${laterHeading}`;
+		const expected = `D: ${capturedHeading}`;
 		const edited = capture();
 		check(
 			edited.revision === 3 &&
 				edited.doc.firstChild?.textContent === expected &&
 				previewHeading() === expected &&
-				panel.textContent?.includes('Draft revision 3 is pending.'),
+				panel.textContent?.includes('Project revision 3 is pending.'),
 			'The resumed edit did not advance the saved revision by one.',
 		);
 		const result = await save();
@@ -167,7 +176,9 @@
 		check(
 			result === 3 &&
 				capture().doc === edited.doc &&
-				panel.textContent?.includes('Draft revision 3 has no pending edits.'),
+				capture().order === movedOrder &&
+				displaysOutlineOrder(samplePane(), movedOrder) &&
+				panel.textContent?.includes('Project revision 3 has no pending edits.'),
 			message || 'The resumed save did not acknowledge revision 3.',
 		);
 		message = 'Resumed revision saved.';
@@ -198,9 +209,9 @@
 			Committed revision {committed}.
 		{/if}
 		{#if committed !== revision}
-			Draft revision {revision} is pending.
+			Project revision {revision} is pending.
 		{:else}
-			Draft revision {revision} has no pending edits.
+			Project revision {revision} has no pending edits.
 		{/if}
 	</p>
 </section>

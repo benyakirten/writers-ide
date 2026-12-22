@@ -3,18 +3,30 @@
 	import { Selection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
-	import { createChapterDraft, createSampleDraft } from './draft';
+	import type { DesktopProjectSnapshot } from './desktop-project';
+	import { createChapterDraft, createSampleChapterSix, createSampleDraft } from './draft';
 	import { isDesktopReopenTrial, isDesktopResumeTrial, isDesktopSaveTrial } from './desktop-mode';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SampleSaveTrial from './SampleSaveTrial.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
-	import { sampleProject } from './sample';
+	import {
+		movedOrder,
+		originalOrder,
+		sampleChapterSix,
+		sampleProject,
+		type ChapterOrder,
+	} from './sample';
 
 	const { id, tabs }: TabComponentProps = $props();
 	const desktop = isDesktopSaveTrial();
 	const reopen = isDesktopReopenTrial();
 	const resume = isDesktopResumeTrial();
+	const startsNewDesktopProject = desktop && !reopen && !resume;
 	let draft = $state.raw(reopen || resume ? null : createSampleDraft());
+	let order = $state.raw<ChapterOrder | undefined>(
+		startsNewDesktopProject ? originalOrder : undefined,
+	);
+	let chapterSix = startsNewDesktopProject ? createSampleChapterSix() : undefined;
 	let revision = $state(0);
 	let savedBaseline = $state<number>();
 	let editorHost = $state<HTMLDivElement>();
@@ -38,6 +50,25 @@
 			throw new Error('No editable sample draft is open.');
 		}
 		return { revision, doc: draft.doc };
+	}
+
+	function captureProject(): DesktopProjectSnapshot {
+		if (!order || !chapterSix) {
+			throw new Error('No editable desktop sample project is open.');
+		}
+		return { ...capture(), order, chapterSix };
+	}
+
+	function moveChapterSix(): void {
+		if (!order || !draft) {
+			return;
+		}
+		order = order[0] === 'chapter-six' ? originalOrder : movedOrder;
+		revision++;
+	}
+
+	function restoreOutline(savedOrder: ChapterOrder): void {
+		order = savedOrder;
 	}
 
 	function activate(): void {
@@ -88,13 +119,15 @@
 		let dispose: (() => void) | undefined;
 		const lifetime = new AbortController();
 		async function loadDraft(): Promise<void> {
-			const { loadDesktopChapter } = await import('./desktop-chapter');
+			const { loadDesktopProject } = await import('./desktop-project');
 			lifetime.signal.throwIfAborted();
-			const snapshot = await loadDesktopChapter(2);
+			const snapshot = await loadDesktopProject(2);
 			lifetime.signal.throwIfAborted();
 			const opened = createChapterDraft(snapshot.doc);
 			revision = snapshot.revision;
 			savedBaseline = snapshot.revision;
+			order = snapshot.order;
+			chapterSix = snapshot.chapterSix;
 			draft = opened;
 			await tick();
 			lifetime.signal.throwIfAborted();
@@ -122,9 +155,29 @@
 				<ul>
 					<li>
 						<span>{sampleProject.book}</span>
-						<ul>
-							<li aria-current="true">{sampleProject.chapter}</li>
-						</ul>
+						{#if order}
+							<ol aria-label="Chapter order">
+								{#each order as chapterId (chapterId)}
+									<li
+										data-chapter-id={chapterId}
+										aria-current={chapterId === 'chapter-five' ? 'true' : undefined}
+									>
+										{chapterId === 'chapter-five' ? sampleProject.chapter : sampleChapterSix.title}
+									</li>
+								{/each}
+							</ol>
+							{#if draft}
+								<button type="button" data-move-chapter-six onclick={moveChapterSix}>
+									{order[0] === 'chapter-six'
+										? 'Move Chapter Six after Chapter Five'
+										: 'Move Chapter Six before Chapter Five'}
+								</button>
+							{/if}
+						{:else if !desktop}
+							<ul>
+								<li aria-current="true">{sampleProject.chapter}</li>
+							</ul>
+						{/if}
 					</li>
 				</ul>
 			</li>
@@ -132,7 +185,7 @@
 	</nav>
 	{#if reopen}
 		{#await import('./DesktopReopenTrial.svelte') then { default: DesktopReopenTrial }}
-			<DesktopReopenTrial {id} active={tabs.active === id} {activate} />
+			<DesktopReopenTrial {id} active={tabs.active === id} {activate} {restoreOutline} />
 		{/await}
 	{:else if draft}
 		<section aria-label="Authored chapter">
@@ -141,7 +194,7 @@
 		</section>
 		{#if desktop && editorReady}
 			{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
-				<DesktopSaveTrial {revision} {capture} {prepend} {savedBaseline} />
+				<DesktopSaveTrial {revision} capture={captureProject} {prepend} {savedBaseline} />
 			{/await}
 		{:else if !desktop}
 			<SampleSaveTrial {revision} {capture} />
@@ -174,6 +227,16 @@
 	ul {
 		list-style: disc;
 		padding-inline-start: 1.5rem;
+	}
+
+	ol {
+		list-style: decimal;
+		padding-inline-start: 1.5rem;
+	}
+
+	button {
+		border: 1px solid hsl(var(--border));
+		padding: 0.25rem 0.5rem;
 	}
 
 	[aria-current='true'] {

@@ -26,7 +26,8 @@ RESUMED_FINISHED = b"project-save-trial:resumed-finished"
 REOPENED = b"project-save-trial:reopened"
 REOPEN_REFUSED = b"project-save-trial:reopen-refused"
 CHECKPOINTS = (RESUMED, RESUMED_FINISHED, REOPENED, REOPEN_REFUSED)
-D_PREFIX = "D: B: A: "
+SAVED_OUTLINE = ["chapter-six", "chapter-five"]
+CHAPTER_FIVE_HEADINGS = {2: "A: Harbor approach", 3: "D: A: Harbor approach"}
 
 
 class TrialError(Exception):
@@ -109,12 +110,12 @@ def text_block(kind, text, **fields):
     return {"type": kind, **fields, "content": [{"type": "text", "text": text}]}
 
 
-def expected_document(prefix):
+def expected_chapter_five(revision):
     # Keep this independent of the writer and in sync with the authored sample.
     return {
         "type": "doc",
         "content": [
-            text_block("heading", f"{prefix}Harbor approach", attrs={"level": 2}),
+            text_block("heading", CHAPTER_FIVE_HEADINGS[revision], attrs={"level": 2}),
             text_block(
                 "paragraph", "The harbor lights came into view just before dawn."
             ),
@@ -124,66 +125,75 @@ def expected_document(prefix):
     }
 
 
-def check_chapter(child, database, label, revision=None, prefix=None):
+def expected_chapter_six():
+    return {
+        "type": "doc",
+        "content": [
+            text_block("heading", "At the quay", attrs={"level": 2}),
+            text_block("paragraph", "The crew tied up before breakfast."),
+        ],
+    }
+
+
+def check_saved_json(column, saved_json, expected):
+    if not isinstance(saved_json, str):
+        raise TrialError(f"expected {column} to be SQLite TEXT")
+    try:
+        actual = json.loads(saved_json)
+    except ValueError as error:
+        raise TrialError(f"invalid JSON in {column}: {error}") from error
+    if actual != expected:
+        raise TrialError(f"{column} mismatch: expected {expected!r}, got {actual!r}")
+
+
+def check_project(child, database, label, revision=None):
     with stage(label):
         require_running(child)
         uri = f"{database.as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT)) as reader:
             cursor = reader.execute(
-                "SELECT id, revision, document FROM chapter LIMIT 2"
+                "SELECT id, revision, outline, chapter_five, chapter_six "
+                "FROM project LIMIT 2"
             )
             rows = cursor.fetchall()
 
         if revision is None:
             if rows:
-                raise TrialError(f"expected no committed chapter, got {rows!r}")
+                raise TrialError(f"expected no committed project, got {rows!r}")
         else:
             if len(rows) != 1 or rows[0][:2] != (1, revision):
                 raise TrialError(
-                    f"expected only chapter 1 at revision {revision}, got {rows!r}"
+                    f"expected only project 1 at revision {revision}, got {rows!r}"
                 )
-            saved_json = rows[0][2]
-            if not isinstance(saved_json, str):
-                raise TrialError("expected the stored document to be SQLite TEXT")
-            actual = json.loads(saved_json)
-            expected = expected_document(prefix)
-            if actual != expected:
-                raise TrialError(
-                    f"authored document mismatch: expected {expected!r}, got {actual!r}"
-                )
+            _, _, outline, chapter_five, chapter_six = rows[0]
+            check_saved_json("outline", outline, SAVED_OUTLINE)
+            check_saved_json(
+                "chapter_five", chapter_five, expected_chapter_five(revision)
+            )
+            check_saved_json("chapter_six", chapter_six, expected_chapter_six())
         require_running(child)
 
 
 def exercise_save(child, directory):
     database = directory / DATABASE
-    wait_for_marker(child, directory, "paused-1")
-    wait_for_marker(child, directory, "edited-while-paused")
-    check_chapter(child, database, "read before first commit")
-    send_marker(child, directory, "release-1")
-
-    wait_for_marker(child, directory, "observed-first-commit")
-    check_chapter(child, database, "read after first commit", 1, "A: ")
-    send_marker(child, directory, "checked-first")
-
     wait_for_marker(child, directory, "paused-2")
-    check_chapter(child, database, "read before second commit", 1, "A: ")
+    wait_for_marker(child, directory, "edited-while-paused")
+    check_project(child, database, "read before revision 2 commits")
     send_marker(child, directory, "release-2")
 
     wait_for_marker(child, directory, "finished")
-    check_chapter(
-        child, database, "read committed B after the pending edit C", 2, "B: A: "
-    )
+    check_project(child, database, "read captured project after later edits", 2)
 
 
 def exercise_resume(child, directory, log):
     database = directory / DATABASE
     wait_for_log_checkpoint(child, log, RESUMED)
     wait_for_marker(child, directory, "paused-3")
-    check_chapter(child, database, "read committed B while D is staged", 2, "B: A: ")
+    check_project(child, database, "read revision 2 while revision 3 is staged", 2)
     send_marker(child, directory, "release-3")
 
     wait_for_log_checkpoint(child, log, RESUMED_FINISHED)
-    check_chapter(child, database, "read committed D after resume", 3, D_PREFIX)
+    check_project(child, database, "read committed revision 3 after resume", 3)
 
 
 def stop_child(child):
@@ -267,7 +277,7 @@ def exercise_reopen(binary, directory, log_path, expected):
         require_unchanged(directory, before, "check project at reopen checkpoint")
         if expected == REOPENED:
             database = directory / DATABASE
-            check_chapter(child, database, "read committed D after reopen", 3, D_PREFIX)
+            check_project(child, database, "read committed revision 3 after reopen", 3)
     require_unchanged(
         directory, before, "check project after read-only application stops"
     )
@@ -322,26 +332,33 @@ def run(binary):
         resume_log = root / "resume.log"
         reopen_log = root / "reopen.log"
         try:
-            with scenario("save revisions A and B", save_log):
+            with scenario(
+                "save revision 2 with moved Chapter Six and both bodies", save_log
+            ):
                 directory.mkdir()
                 with application(binary, directory, "save", save_log) as child:
                     exercise_save(child, directory)
 
-            with scenario("resume from B, not pending C, and save D", resume_log):
+            with scenario("resume from revision 2 and save revision 3", resume_log):
                 with application(binary, directory, "resume", resume_log) as child:
                     with resume_log.open("rb") as log:
                         exercise_resume(child, directory, log)
 
-            with scenario("reopen committed D read-only", reopen_log):
+            with scenario("reopen committed revision 3 read-only", reopen_log):
                 exercise_reopen(binary, directory, reopen_log, REOPENED)
 
             source = directory / DATABASE
             refusals = (
-                ("missing-row", "DELETE FROM chapter WHERE id = 1", ()),
+                ("missing-row", "DELETE FROM project WHERE id = 1", ()),
                 (
-                    "invalid-payload",
-                    "UPDATE chapter SET document = ? WHERE id = 1",
+                    "invalid-chapter-five",
+                    "UPDATE project SET chapter_five = ? WHERE id = 1",
                     ('{"type":"doc","content":[]}',),
+                ),
+                (
+                    "duplicate-outline-ids",
+                    "UPDATE project SET outline = ? WHERE id = 1",
+                    ('["chapter-six","chapter-six"]',),
                 ),
             )
             for name, statement, parameters in refusals:
@@ -353,8 +370,8 @@ def run(binary):
         except TrialError:
             return 1
     print(
-        "Project save trial passed: commits A and B, resumed commit D, "
-        "read-only reopen, and both refusals verified."
+        "Project save trial passed: project commits at revisions 2 and 3, "
+        "read-only reopen, and all three refusals verified."
     )
     return 0
 

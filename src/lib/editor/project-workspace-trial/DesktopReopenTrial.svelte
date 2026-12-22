@@ -4,13 +4,22 @@
 	import type { Node } from 'prosemirror-model';
 	import { EditorState } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import { loadDesktopChapter } from './desktop-chapter';
+	import {
+		displaysOutlineOrder,
+		loadDesktopProject,
+		type DesktopProjectSnapshot,
+	} from './desktop-project';
+	import { movedOrder, type ChapterOrder } from './sample';
 	import SamplePagePreview from './SamplePagePreview.svelte';
-	import type { DraftSnapshot } from './simulated-writer';
 
-	type Props = { id: string; active: boolean; activate: () => void };
-	const { id, active, activate }: Props = $props();
-	let loaded = $state.raw<DraftSnapshot>();
+	type Props = {
+		id: string;
+		active: boolean;
+		activate: () => void;
+		restoreOutline: (order: ChapterOrder) => void;
+	};
+	const { id, active, activate, restoreOutline }: Props = $props();
+	let loaded = $state.raw<DesktopProjectSnapshot>();
 	let errorMessage = $state('');
 	let panel: HTMLElement;
 
@@ -31,7 +40,7 @@
 	}
 
 	function verifyReopenedViews(): void {
-		const expectedHeading = 'D: B: A: Harbor approach';
+		const expectedHeading = 'D: A: Harbor approach';
 		const sample = panel.closest('[aria-label="Sample project"]');
 		const authored = sample?.querySelector('[aria-label="Authored chapter"] .ProseMirror');
 		const preview = sample?.querySelector('[aria-label="Page preview"] .ProseMirror');
@@ -46,15 +55,18 @@
 			pages[0].querySelector('h2')?.textContent === expectedHeading &&
 			pages[0].lastElementChild?.matches('.prosemirror-page-end') &&
 			pages[1].textContent?.includes('The next passage starts here.');
-		if (!hasExpectedDraft || !hasExpectedPreview || sample?.textContent?.includes('C: ')) {
-			throw new Error('The read-only workspace did not display the saved chapter and page break.');
+		if (!hasExpectedDraft || !hasExpectedPreview || !displaysOutlineOrder(sample, movedOrder)) {
+			throw new Error(
+				'The read-only workspace did not display the saved text, break, and outline.',
+			);
 		}
 	}
 
 	async function reopen(signal: AbortSignal): Promise<void> {
 		try {
-			const snapshot = await loadDesktopChapter(3);
+			const snapshot = await loadDesktopProject(3);
 			signal.throwIfAborted();
+			restoreOutline(snapshot.order);
 			loaded = snapshot;
 		} catch (error) {
 			if (signal.aborted) {
@@ -65,8 +77,11 @@
 			await tick();
 			signal.throwIfAborted();
 			const sample = panel.closest('[aria-label="Sample project"]');
-			if (!panel.querySelector('[role="alert"]') || sample?.querySelector('.ProseMirror')) {
-				throw new Error('The workspace did not refuse the saved chapter without a fallback.');
+			if (
+				!panel.querySelector('[role="alert"]') ||
+				sample?.querySelector('.ProseMirror, [data-chapter-id]')
+			) {
+				throw new Error('The workspace did not refuse the saved project without a fallback.');
 			}
 			await invoke('project_save_trial_checkpoint', { stage: 'reopen-refused' });
 			return;

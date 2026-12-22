@@ -33,11 +33,13 @@ const SIDECARS: [&str; 3] = [
 ];
 const SAVED_REVISION: u32 = 2;
 const RESUMED_REVISION: u32 = 3;
-// Keep the original save-phase DDL text for comparison with sqlite_schema.sql.
-const CHAPTER_SCHEMA: &str = "CREATE TABLE chapter (
+// Compare the save-phase DDL verbatim with sqlite_schema.sql on resume.
+const PROJECT_SCHEMA: &str = "CREATE TABLE project (
                  id INTEGER PRIMARY KEY CHECK (id=1),
                  revision INTEGER NOT NULL,
-                 document TEXT NOT NULL
+                 outline TEXT NOT NULL,
+                 chapter_five TEXT NOT NULL,
+                 chapter_six TEXT NOT NULL
              )";
 const SAVE_TRIAL_FLAG: &str =
     "Object.defineProperty(window, '__writersIdeProjectSaveTrial', { value: true });";
@@ -48,6 +50,8 @@ const REOPEN_TRIAL_FLAG: &str =
 const WAIT_LIMIT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const DOCUMENT_LIMIT: usize = 1024 * 1024;
+// SQLite's length limit also applies to the encoded row. Leave room for the outline and record metadata.
+const SQL_LENGTH_LIMIT: i32 = (2 * DOCUMENT_LIMIT + 1024) as i32;
 const OPT_IN: &str = include_str!("../tauri.project-save-trial.conf.json");
 
 type TrialResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -108,13 +112,13 @@ impl TrialMode {
         }
     }
 
-    fn load(&self) -> Result<SavedChapter, String> {
+    fn load(&self) -> Result<SavedProject, String> {
         match self {
             Self::Save(_) => {
                 Err("project save trial load requires the resume or reopen phase".into())
             }
             Self::Resume(resume) => resume.load(),
-            Self::Reopen(directory) => load_saved_chapter(directory, RESUMED_REVISION)
+            Self::Reopen(directory) => load_saved_project(directory, RESUMED_REVISION)
                 .map_err(|error| format!("project save trial reopen refused: {error}")),
         }
     }
@@ -142,18 +146,18 @@ struct ResumeTrial {
 
 struct LoadedResume {
     trial: Arc<Trial>,
-    chapter: SavedChapter,
+    project: SavedProject,
 }
 
 impl ResumeTrial {
-    fn load(&self) -> Result<SavedChapter, String> {
+    fn load(&self) -> Result<SavedProject, String> {
         let loaded = self.loaded.get_or_init(|| {
             require_trial_directory(self.directory.as_deref())
                 .and_then(Trial::resume)
                 .map_err(|error| format!("project save trial resume refused: {error}"))
         });
         let loaded = loaded.as_ref().map_err(String::clone)?;
-        Ok(loaded.chapter.clone())
+        Ok(loaded.project.clone())
     }
 }
 
@@ -249,7 +253,7 @@ impl Trial {
             .open(&path)?;
         let writer = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure_writer(&writer)?;
-        writer.execute_batch(CHAPTER_SCHEMA)?;
+        writer.execute_batch(PROJECT_SCHEMA)?;
         Ok(Self::with_writer(WriteSequence::Save, directory, writer, 0))
     }
 
@@ -263,18 +267,18 @@ impl Trial {
         configure_writer(&writer)?;
         let snapshot = writer.transaction()?;
         check_resume_schema(&snapshot)?;
-        let chapter = read_saved_chapter(&snapshot, SAVED_REVISION)?;
+        let project = read_saved_project(&snapshot, SAVED_REVISION)?;
         snapshot.commit()?;
         let directory = path.parent().ok_or("trial.sqlite3 has no parent folder")?;
         let trial = Self::with_writer(
             WriteSequence::Resume,
             directory.to_owned(),
             writer,
-            chapter.revision,
+            project.revision,
         );
         Ok(LoadedResume {
             trial: Arc::new(trial),
-            chapter,
+            project,
         })
     }
 
@@ -296,23 +300,26 @@ impl Trial {
     fn write(
         &self,
         writer: &mut Connection,
-        revision: u32,
-        document: &str,
+        project: &SavedProject,
         timeout: Duration,
     ) -> TrialResult<u32> {
-        validate_document(document)?;
+        let revision = project.revision;
+        validate_project(
+            &project.outline,
+            &project.chapter_five,
+            &project.chapter_six,
+        )?;
         let transaction = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if matches!(self.sequence, WriteSequence::Resume) {
             check_resume_schema(&transaction)?;
         }
         let previous: Option<u32> = transaction
-            .query_row("SELECT revision FROM chapter WHERE id = 1", [], |row| {
+            .query_row("SELECT revision FROM project WHERE id = 1", [], |row| {
                 row.get(0)
             })
             .optional()?;
         let (paused, release) = match (self.sequence, previous, revision) {
-            (WriteSequence::Save, None, 1) => ("paused-1", "release-1"),
-            (WriteSequence::Save, Some(1), SAVED_REVISION) => ("paused-2", "release-2"),
+            (WriteSequence::Save, None, SAVED_REVISION) => ("paused-2", "release-2"),
             (WriteSequence::Resume, Some(SAVED_REVISION), RESUMED_REVISION) => {
                 ("paused-3", "release-3")
             }
@@ -322,14 +329,21 @@ impl Trial {
             ),
             (WriteSequence::Save, _, _) => {
                 return Err(
-                    "project save trial accepts only revision 1 followed by revision 2".into(),
+                    "project save trial accepts only revision 2 with no committed row".into(),
                 )
             }
         };
         transaction.execute(
-            "INSERT INTO chapter (id, revision, document) VALUES (1, ?1, ?2)
-             ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, document = excluded.document",
-            rusqlite::params![revision, document],
+            "INSERT INTO project (id, revision, outline, chapter_five, chapter_six)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, outline = excluded.outline,
+                 chapter_five = excluded.chapter_five, chapter_six = excluded.chapter_six",
+            rusqlite::params![
+                revision,
+                project.outline,
+                project.chapter_five,
+                project.chapter_six
+            ],
         )?;
         self.paused.store(revision, Ordering::Release);
         let pause = Pause(&self.paused);
@@ -357,11 +371,8 @@ impl Trial {
             return Ok(());
         }
         let marker = match stage {
-            Stage::EditedWhilePaused if self.paused.load(Ordering::Acquire) == 1 => {
+            Stage::EditedWhilePaused if self.paused.load(Ordering::Acquire) == SAVED_REVISION => {
                 "edited-while-paused"
-            }
-            Stage::ObservedFirstCommit if self.committed.load(Ordering::Acquire) == 1 => {
-                "observed-first-commit"
             }
             Stage::Finished if self.committed.load(Ordering::Acquire) == SAVED_REVISION => {
                 "finished"
@@ -372,16 +383,13 @@ impl Trial {
                 )
             }
         };
-        create_marker(&self.directory, marker)?;
-        if matches!(stage, Stage::ObservedFirstCommit) {
-            wait_for_marker(&self.directory, "checked-first", WAIT_LIMIT)?;
-        }
-        Ok(())
+        create_marker(&self.directory, marker)
     }
 }
 
 fn configure_writer(writer: &Connection) -> TrialResult<()> {
     writer.busy_timeout(Duration::from_secs(2))?;
+    writer.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQL_LENGTH_LIMIT)?;
     // Keep uncommitted pages in memory so the harness can read the previous state from disk.
     writer.execute_batch("PRAGMA cache_spill = OFF; PRAGMA synchronous = FULL;")?;
     Ok(())
@@ -390,10 +398,10 @@ fn configure_writer(writer: &Connection) -> TrialResult<()> {
 fn check_resume_schema(connection: &Connection) -> TrialResult<()> {
     // Only the table created by the save phase is allowed, with no triggers or other objects.
     let matches: bool = connection.query_row(
-        "SELECT count(*) = 1 AND count(CASE WHEN type = 'table' AND name = 'chapter'
-                 AND tbl_name = 'chapter' AND rootpage > 0 AND sql = ?1 THEN 1 END) = 1
+        "SELECT count(*) = 1 AND count(CASE WHEN type = 'table' AND name = 'project'
+                 AND tbl_name = 'project' AND rootpage > 0 AND sql = ?1 THEN 1 END) = 1
          FROM main.sqlite_schema",
-        [CHAPTER_SCHEMA],
+        [PROJECT_SCHEMA],
         |row| row.get(0),
     )?;
     if !matches {
@@ -414,7 +422,6 @@ impl Drop for Pause<'_> {
 #[serde(rename_all = "kebab-case")]
 enum Stage {
     EditedWhilePaused,
-    ObservedFirstCommit,
     Finished,
     Resumed,
     ResumedFinished,
@@ -432,22 +439,28 @@ impl Stage {
     }
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "camelCase")]
 async fn project_save_trial_write(
     state: State<'_, TrialMode>,
     revision: u32,
-    document: String,
+    outline: String,
+    chapter_five: String,
+    chapter_six: String,
 ) -> Result<u32, String> {
     let trial = Arc::clone(state.writer()?);
     let mut writer = Arc::clone(&trial.writer)
         .try_lock_owned()
         .map_err(|_| "project save trial already has a write in progress".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        trial.write(&mut writer, revision, &document, WAIT_LIMIT)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())
+    let project = SavedProject {
+        revision,
+        outline,
+        chapter_five,
+        chapter_six,
+    };
+    tauri::async_runtime::spawn_blocking(move || trial.write(&mut writer, &project, WAIT_LIMIT))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -458,7 +471,7 @@ fn project_save_trial_paused(state: State<'_, TrialMode>) -> Result<Option<u32>,
 }
 
 #[tauri::command]
-async fn project_save_trial_load(state: State<'_, TrialMode>) -> Result<SavedChapter, String> {
+async fn project_save_trial_load(state: State<'_, TrialMode>) -> Result<SavedProject, String> {
     let mode = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || mode.load())
         .await
@@ -482,38 +495,41 @@ async fn project_save_trial_checkpoint(
         .map_err(|error| error.to_string())
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct SavedChapter {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedProject {
     revision: u32,
-    document: String,
+    outline: String,
+    chapter_five: String,
+    chapter_six: String,
 }
 
-fn load_saved_chapter(directory: &Path, expected_revision: u32) -> TrialResult<SavedChapter> {
+fn load_saved_project(directory: &Path, expected_revision: u32) -> TrialResult<SavedProject> {
     let path = checked_existing_database(directory)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let reader = Connection::open_with_flags(&path, flags)?;
-    read_saved_chapter(&reader, expected_revision)
+    reader.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQL_LENGTH_LIMIT)?;
+    read_saved_project(&reader, expected_revision)
 }
 
-fn read_saved_chapter(reader: &Connection, expected_revision: u32) -> TrialResult<SavedChapter> {
-    // Allow room for the row header, id and revision in addition to the document limit.
-    reader.set_limit(Limit::SQLITE_LIMIT_LENGTH, DOCUMENT_LIMIT as i32 + 64)?;
-    let chapter_is_table: bool = reader.query_row(
+fn read_saved_project(reader: &Connection, expected_revision: u32) -> TrialResult<SavedProject> {
+    let project_is_table: bool = reader.query_row(
         "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
-                        WHERE name = 'chapter' AND type = 'table' AND rootpage > 0)",
+                        WHERE name = 'project' AND type = 'table' AND rootpage > 0)",
         [],
         |row| row.get(0),
     )?;
-    if !chapter_is_table {
-        return Err("trial.sqlite3 is missing the saved chapter table".into());
+    if !project_is_table {
+        return Err("trial.sqlite3 is missing the saved project table".into());
     }
 
-    let mut statement =
-        reader.prepare("SELECT id, revision, document FROM main.chapter LIMIT 2")?;
+    let mut statement = reader.prepare(
+        "SELECT id, revision, outline, chapter_five, chapter_six FROM main.project LIMIT 2",
+    )?;
     let mut rows = statement.query([])?;
-    let row = rows.next()?.ok_or("trial.sqlite3 has no saved chapter")?;
+    let row = rows.next()?.ok_or("trial.sqlite3 has no saved project")?;
     if row.get::<_, i64>(0)? != 1 {
-        return Err("trial.sqlite3 must contain saved chapter id 1".into());
+        return Err("trial.sqlite3 must contain saved project id 1".into());
     }
     let revision = row.get::<_, u32>(1)?;
     if revision != expected_revision {
@@ -522,13 +538,20 @@ fn read_saved_chapter(reader: &Connection, expected_revision: u32) -> TrialResul
         )
         .into());
     }
-    let document = row.get_ref(2)?.as_str()?;
-    validate_document(document)?;
-    let document = document.to_owned();
+    let outline = row.get_ref(2)?.as_str()?;
+    let chapter_five = row.get_ref(3)?.as_str()?;
+    let chapter_six = row.get_ref(4)?.as_str()?;
+    validate_project(outline, chapter_five, chapter_six)?;
+    let project = SavedProject {
+        revision,
+        outline: outline.to_owned(),
+        chapter_five: chapter_five.to_owned(),
+        chapter_six: chapter_six.to_owned(),
+    };
     if rows.next()?.is_some() {
-        return Err("trial.sqlite3 must contain exactly one saved chapter".into());
+        return Err("trial.sqlite3 must contain exactly one saved project".into());
     }
-    Ok(SavedChapter { revision, document })
+    Ok(project)
 }
 
 fn checked_directory(directory: &Path) -> TrialResult<PathBuf> {
@@ -625,6 +648,28 @@ fn is_link(metadata: &fs::Metadata) -> bool {
     }
 }
 
+fn validate_project(outline: &str, chapter_five: &str, chapter_six: &str) -> TrialResult<()> {
+    validate_outline(outline)?;
+    validate_document(chapter_five)?;
+    validate_document(chapter_six)
+}
+
+fn validate_outline(outline: &str) -> TrialResult<()> {
+    let order = serde_json::from_str::<[String; 2]>(outline);
+    if !order.is_ok_and(|[first, second]| {
+        matches!(
+            (first.as_str(), second.as_str()),
+            ("chapter-five", "chapter-six") | ("chapter-six", "chapter-five")
+        )
+    }) {
+        return Err(
+            "project save trial outline must be a permutation of chapter-five and chapter-six"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_document(document: &str) -> TrialResult<()> {
     if document.len() > DOCUMENT_LIMIT {
         return Err("project save trial document exceeds 1 MiB".into());
@@ -703,19 +748,48 @@ mod tests {
     const FIRST: &str = r#"{ "type": "doc", "content": [{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"First","marks":[{"type":"bold"}]}]},{"type":"pageEnd"},{"type":"paragraph"}] }"#;
     const SECOND: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Second"}]}]}"#;
     const RESUMED: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Resumed"}]}]}"#;
+    const SIX: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Chapter Six"}]}]}"#;
+    const FIVE_FIRST: &str = r#"["chapter-five","chapter-six"]"#;
+    const SIX_FIRST: &str = r#"["chapter-six","chapter-five"]"#;
+    const INVALID_CHAPTER: &str = r#"{"type":"doc","content":[{"type":"page"}]}"#;
+    const INVALID_OUTLINE: &str = r#"["chapter-five","chapter-five"]"#;
+
+    fn saved_project() -> SavedProject {
+        SavedProject {
+            revision: SAVED_REVISION,
+            outline: SIX_FIRST.into(),
+            chapter_five: SECOND.into(),
+            chapter_six: SIX.into(),
+        }
+    }
+
+    fn resumed_project() -> SavedProject {
+        SavedProject {
+            revision: RESUMED_REVISION,
+            chapter_five: RESUMED.into(),
+            ..saved_project()
+        }
+    }
 
     fn start_mode(phase: Phase, directory: &Path) -> TrialMode {
         TrialMode::start(phase, Some(directory.to_owned())).unwrap()
     }
 
-    fn read_from_disk(path: &Path) -> Option<(u32, String)> {
+    fn read_from_disk(path: &Path) -> Option<SavedProject> {
         let connection =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         connection
             .query_row(
-                "SELECT revision, document FROM chapter WHERE id = 1",
+                "SELECT revision, outline, chapter_five, chapter_six FROM project WHERE id = 1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok(SavedProject {
+                        revision: row.get(0)?,
+                        outline: row.get(1)?,
+                        chapter_five: row.get(2)?,
+                        chapter_six: row.get(3)?,
+                    })
+                },
             )
             .optional()
             .unwrap()
@@ -749,70 +823,84 @@ mod tests {
     }
 
     #[test]
-    fn independent_reader_only_sees_committed_revisions() {
+    fn initial_save_commits_all_fields_together_only_after_release() {
         let directory = tempfile::tempdir().unwrap();
         let trial = Trial::initialize(directory.path()).unwrap();
         let database = directory.path().join(DATABASE);
+        let captured = saved_project();
         assert!(trial.checkpoint(Stage::Finished).is_err());
-        for (revision, document, before) in
-            [(1, FIRST, None), (2, SECOND, Some((1, FIRST.to_owned())))]
+        assert!(trial.checkpoint(Stage::EditedWhilePaused).is_err());
         {
-            thread::scope(|scope| {
-                let worker = scope.spawn(|| {
-                    let mut writer = trial.writer.try_lock().unwrap();
-                    trial.write(&mut writer, revision, document, Duration::from_secs(5))
-                });
-                let pause_marker = format!("paused-{revision}");
-                wait_for_marker(directory.path(), &pause_marker, Duration::from_secs(3)).unwrap();
-                assert_eq!(trial.paused.load(Ordering::Acquire), revision);
-                assert!(trial.writer.try_lock().is_err());
-                assert_eq!(read_from_disk(&database), before);
-                if revision == 1 {
-                    trial.checkpoint(Stage::EditedWhilePaused).unwrap();
-                    assert!(directory.path().join("edited-while-paused").is_file());
-                }
-                create_marker(directory.path(), &format!("release-{revision}")).unwrap();
-                assert_eq!(worker.join().unwrap().unwrap(), revision);
-            });
-            assert_eq!(trial.paused.load(Ordering::Acquire), 0);
-            assert_eq!(read_from_disk(&database), Some((revision, document.into())));
-            if revision == 1 {
-                thread::scope(|scope| {
-                    let observer = scope.spawn(|| trial.checkpoint(Stage::ObservedFirstCommit));
-                    wait_for_marker(
-                        directory.path(),
-                        "observed-first-commit",
-                        Duration::from_secs(3),
-                    )
-                    .unwrap();
-                    assert!(!observer.is_finished());
-                    create_marker(directory.path(), "checked-first").unwrap();
-                    observer.join().unwrap().unwrap();
-                });
+            let mut writer = trial.writer.try_lock().unwrap();
+            for revision in [1, RESUMED_REVISION] {
+                let wrong_revision = SavedProject {
+                    revision,
+                    ..captured.clone()
+                };
+                let error = trial
+                    .write(&mut writer, &wrong_revision, Duration::ZERO)
+                    .unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains("only revision 2 with no committed row"));
             }
         }
+        assert_eq!(read_from_disk(&database), None);
+
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let mut writer = trial.writer.try_lock().unwrap();
+                trial.write(&mut writer, &captured, Duration::from_secs(5))
+            });
+            wait_for_marker(directory.path(), "paused-2", Duration::from_secs(3)).unwrap();
+            assert_eq!(trial.paused.load(Ordering::Acquire), SAVED_REVISION);
+            assert!(trial.writer.try_lock().is_err());
+            assert_eq!(read_from_disk(&database), None);
+            assert!(trial.checkpoint(Stage::Finished).is_err());
+            trial.checkpoint(Stage::EditedWhilePaused).unwrap();
+            assert!(directory.path().join("edited-while-paused").is_file());
+            create_marker(directory.path(), "release-2").unwrap();
+            assert_eq!(worker.join().unwrap().unwrap(), SAVED_REVISION);
+        });
+        assert_eq!(trial.paused.load(Ordering::Acquire), 0);
+        assert_eq!(read_from_disk(&database).as_ref(), Some(&captured));
+        let error = trial.checkpoint(Stage::EditedWhilePaused).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("does not match the current save state"));
         trial.checkpoint(Stage::Finished).unwrap();
         assert!(directory.path().join("finished").is_file());
         let mut writer = trial.writer.try_lock().unwrap();
-        assert!(trial.write(&mut writer, 1, FIRST, Duration::ZERO).is_err());
-        assert_eq!(read_from_disk(&database), Some((2, SECOND.into())));
+        let error = trial
+            .write(&mut writer, &captured, Duration::ZERO)
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("only revision 2 with no committed row"));
+        assert_eq!(read_from_disk(&database).as_ref(), Some(&captured));
         drop(writer);
         drop(trial);
 
         let before = folder_snapshot(directory.path());
-        let chapter = load_saved_chapter(directory.path(), SAVED_REVISION).unwrap();
-        assert_eq!(chapter.revision, 2);
-        assert_eq!(chapter.document, SECOND);
+        assert_eq!(
+            load_saved_project(directory.path(), SAVED_REVISION).unwrap(),
+            captured
+        );
         assert_eq!(folder_snapshot(directory.path()), before);
     }
 
-    fn seed_chapter(directory: &Path, revision: u32, document: &str) {
+    fn seed_project(directory: &Path, project: &SavedProject) {
         let trial = Trial::initialize(directory).unwrap();
         let writer = trial.writer.try_lock().unwrap();
         writer
             .execute(
-                "INSERT INTO chapter VALUES (1, ?1, ?2)",
-                rusqlite::params![revision, document],
+                "INSERT INTO project VALUES (1, ?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    project.revision,
+                    project.outline,
+                    project.chapter_five,
+                    project.chapter_six
+                ],
             )
             .unwrap();
     }
@@ -820,7 +908,9 @@ mod tests {
     #[test]
     fn resume_loads_without_writing_and_commits_only_after_release() {
         let directory = tempfile::tempdir().unwrap();
-        seed_chapter(directory.path(), SAVED_REVISION, SECOND);
+        let baseline = saved_project();
+        let resumed = resumed_project();
+        seed_project(directory.path(), &baseline);
         let database = directory.path().join(DATABASE);
         let committed_bytes = fs::read(&database).unwrap();
         let before = folder_snapshot(directory.path());
@@ -829,12 +919,10 @@ mod tests {
         assert!(mode.reopen().is_err());
         expect_reopen_refusal(directory.path(), "must contain saved revision 3, found 2");
 
-        let chapter = mode.load().unwrap();
-        assert_eq!(chapter.revision, SAVED_REVISION);
-        assert_eq!(chapter.document, SECOND);
+        assert_eq!(mode.load().unwrap(), baseline);
         let trial = mode.writer().unwrap();
         let other = mode.clone();
-        assert_eq!(other.load().unwrap().document, SECOND);
+        assert_eq!(other.load().unwrap(), baseline);
         assert!(Arc::ptr_eq(trial, other.writer().unwrap()));
         trial.checkpoint(Stage::Resumed).unwrap();
         assert!(trial.checkpoint(Stage::ResumedFinished).is_err());
@@ -844,21 +932,14 @@ mod tests {
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 let mut writer = trial.writer.try_lock().unwrap();
-                trial.write(
-                    &mut writer,
-                    RESUMED_REVISION,
-                    RESUMED,
-                    Duration::from_secs(5),
-                )
+                trial.write(&mut writer, &resumed, Duration::from_secs(5))
             });
             wait_for_marker(directory.path(), "paused-3", Duration::from_secs(3)).unwrap();
             assert_eq!(trial.paused.load(Ordering::Acquire), RESUMED_REVISION);
             assert!(trial.writer.try_lock().is_err());
             assert!(trial.checkpoint(Stage::ResumedFinished).is_err());
-            assert_eq!(
-                read_from_disk(&database),
-                Some((SAVED_REVISION, SECOND.into()))
-            );
+            assert!(trial.checkpoint(Stage::EditedWhilePaused).is_err());
+            assert_eq!(read_from_disk(&database).as_ref(), Some(&baseline));
             assert_eq!(fs::read(&database).unwrap(), committed_bytes);
             create_marker(directory.path(), "release-3").unwrap();
             assert_eq!(worker.join().unwrap().unwrap(), RESUMED_REVISION);
@@ -867,18 +948,14 @@ mod tests {
         assert!(trial.checkpoint(Stage::Resumed).is_err());
         trial.checkpoint(Stage::ResumedFinished).unwrap();
         let mut writer = trial.writer.try_lock().unwrap();
-        assert!(trial
-            .write(&mut writer, RESUMED_REVISION, SECOND, Duration::ZERO)
-            .is_err());
+        assert!(trial.write(&mut writer, &resumed, Duration::ZERO).is_err());
         drop(writer);
         drop(other);
         drop(mode);
 
         let before_reopen = folder_snapshot(directory.path());
         let reopen = start_mode(Phase::Reopen, directory.path());
-        let chapter = reopen.load().unwrap();
-        assert_eq!(chapter.revision, RESUMED_REVISION);
-        assert_eq!(chapter.document, RESUMED);
+        assert_eq!(reopen.load().unwrap(), resumed);
         assert_eq!(
             reopen.writer().err().unwrap(),
             "project save trial is read-only in the reopen phase"
@@ -889,24 +966,23 @@ mod tests {
     #[test]
     fn resume_rechecks_the_base_inside_the_write_transaction() {
         let directory = tempfile::tempdir().unwrap();
-        seed_chapter(directory.path(), SAVED_REVISION, SECOND);
+        let baseline = saved_project();
+        seed_project(directory.path(), &baseline);
         let mode = start_mode(Phase::Resume, directory.path());
         mode.load().unwrap();
         let trial = mode.writer().unwrap();
         let mut writer = trial.writer.try_lock().unwrap();
-        assert!(trial
-            .write(&mut writer, SAVED_REVISION, RESUMED, Duration::ZERO)
-            .is_err());
+        assert!(trial.write(&mut writer, &baseline, Duration::ZERO).is_err());
 
         let database = directory.path().join(DATABASE);
         let external = Connection::open(&database).unwrap();
         external
-            .execute("UPDATE chapter SET revision = 1", [])
+            .execute("UPDATE project SET revision = 1", [])
             .unwrap();
         drop(external);
         let before = folder_snapshot(directory.path());
         let error = trial
-            .write(&mut writer, RESUMED_REVISION, RESUMED, Duration::ZERO)
+            .write(&mut writer, &resumed_project(), Duration::ZERO)
             .unwrap_err();
         assert!(error.to_string().contains("based on committed revision 2"));
         assert_eq!(trial.paused.load(Ordering::Acquire), 0);
@@ -928,11 +1004,31 @@ mod tests {
         assert!(folder_snapshot(directory.path()).is_empty());
 
         let database = directory.path().join(DATABASE);
-        for (revision, document, message) in [
-            (1, FIRST, "must contain saved revision 2"),
-            (2, "{}", "needs authored chapter JSON"),
+        for (project, message) in [
+            (resumed_project(), "must contain saved revision 2"),
+            (
+                SavedProject {
+                    chapter_five: INVALID_CHAPTER.into(),
+                    ..saved_project()
+                },
+                "needs authored chapter JSON",
+            ),
+            (
+                SavedProject {
+                    chapter_six: INVALID_CHAPTER.into(),
+                    ..saved_project()
+                },
+                "needs authored chapter JSON",
+            ),
+            (
+                SavedProject {
+                    outline: INVALID_OUTLINE.into(),
+                    ..saved_project()
+                },
+                "outline must be a permutation",
+            ),
         ] {
-            seed_chapter(directory.path(), revision, document);
+            seed_project(directory.path(), &project);
             expect_resume_refusal(directory.path(), message);
             fs::remove_file(&database).unwrap();
         }
@@ -1024,53 +1120,75 @@ mod tests {
     }
 
     #[test]
-    fn reopen_requires_the_expected_table_row_revision_and_authored_payload() {
+    fn reopen_requires_the_expected_table_row_revision_and_project_payload() {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join(DATABASE);
+        let writer = Connection::open(&database).unwrap();
+        writer
+            .execute_batch("CREATE TABLE chapter (id, revision, document)")
+            .unwrap();
+        drop(writer);
+        expect_reopen_refusal(directory.path(), "missing the saved project table");
+        fs::remove_file(&database).unwrap();
+
+        let fixture_schema =
+            "CREATE TABLE project (id, revision, outline, chapter_five, chapter_six)";
+        let resumed = resumed_project();
         let fixtures = [
+            (vec![], "has no saved project"),
+            (vec![(9, &resumed)], "must contain saved project id 1"),
             (
-                "CREATE TABLE other (id)",
-                vec![],
-                "missing the saved chapter table",
-            ),
-            (
-                "CREATE TABLE chapter (id, revision, document)",
-                vec![],
-                "has no saved chapter",
-            ),
-            (
-                "CREATE TABLE chapter (id, revision, document)",
-                vec![(9, 3, RESUMED)],
-                "must contain saved chapter id 1",
-            ),
-            (
-                "CREATE TABLE chapter (id, revision, document)",
-                vec![(1, 1, FIRST)],
-                "must contain saved revision 3",
-            ),
-            (
-                "CREATE TABLE chapter (id, revision, document)",
-                vec![(1, 3, RESUMED), (1, 3, RESUMED)],
-                "exactly one saved chapter",
-            ),
-            (
-                "CREATE TABLE chapter (id, revision, document)",
-                vec![(1, 3, r#"{"type":"doc","content":[{"type":"page"}]}"#)],
-                "needs authored chapter JSON",
+                vec![(1, &resumed), (1, &resumed)],
+                "exactly one saved project",
             ),
         ];
-        for (schema, chapters, message) in fixtures {
+        for (rows, message) in fixtures {
             let writer = Connection::open(&database).unwrap();
-            writer.execute_batch(schema).unwrap();
-            for (id, revision, document) in chapters {
+            writer.execute_batch(fixture_schema).unwrap();
+            for (id, project) in rows {
                 writer
                     .execute(
-                        "INSERT INTO chapter VALUES (?1, ?2, ?3)",
-                        rusqlite::params![id, revision, document],
+                        "INSERT INTO project VALUES (?1, ?2, ?3, ?4, ?5)",
+                        rusqlite::params![
+                            id,
+                            project.revision,
+                            project.outline,
+                            project.chapter_five,
+                            project.chapter_six
+                        ],
                     )
                     .unwrap();
             }
             drop(writer);
+            expect_reopen_refusal(directory.path(), message);
+            fs::remove_file(&database).unwrap();
+        }
+
+        for (project, message) in [
+            (saved_project(), "must contain saved revision 3"),
+            (
+                SavedProject {
+                    chapter_five: INVALID_CHAPTER.into(),
+                    ..resumed_project()
+                },
+                "needs authored chapter JSON",
+            ),
+            (
+                SavedProject {
+                    chapter_six: INVALID_CHAPTER.into(),
+                    ..resumed_project()
+                },
+                "needs authored chapter JSON",
+            ),
+            (
+                SavedProject {
+                    outline: INVALID_OUTLINE.into(),
+                    ..resumed_project()
+                },
+                "outline must be a permutation",
+            ),
+        ] {
+            seed_project(directory.path(), &project);
             expect_reopen_refusal(directory.path(), message);
             fs::remove_file(&database).unwrap();
         }
@@ -1079,14 +1197,12 @@ mod tests {
     #[test]
     fn reopen_refuses_oversized_text_in_bytes() {
         let directory = tempfile::tempdir().unwrap();
-        let trial = Trial::initialize(directory.path()).unwrap();
         let document = "é".repeat(DOCUMENT_LIMIT / 2) + "X";
-        let writer = trial.writer.try_lock().unwrap();
-        writer
-            .execute("INSERT INTO chapter VALUES (1, 3, ?1)", [&document])
-            .unwrap();
-        drop(writer);
-        drop(trial);
+        let project = SavedProject {
+            chapter_six: document,
+            ..resumed_project()
+        };
+        seed_project(directory.path(), &project);
         expect_reopen_refusal(directory.path(), "document exceeds 1 MiB");
     }
 
@@ -1147,12 +1263,15 @@ mod tests {
         let trial = Trial::initialize(directory.path()).unwrap();
         let mut writer = trial.writer.try_lock().unwrap();
         let failure = trial
-            .write(&mut writer, 1, FIRST, Duration::from_millis(25))
+            .write(&mut writer, &saved_project(), Duration::from_millis(25))
             .unwrap_err();
         assert!(failure
             .to_string()
-            .contains("timed out waiting for release-1"));
-        assert!(directory.path().join("paused-1").is_file());
+            .contains("timed out waiting for release-2"));
+        assert!(directory.path().join("paused-2").is_file());
+        assert!(trial.checkpoint(Stage::Finished).is_err());
+        assert!(trial.checkpoint(Stage::EditedWhilePaused).is_err());
+        assert_eq!(trial.committed.load(Ordering::Acquire), 0);
         assert_eq!(trial.paused.load(Ordering::Acquire), 0);
         assert_eq!(read_from_disk(&directory.path().join(DATABASE)), None);
     }
@@ -1176,6 +1295,126 @@ mod tests {
         std::os::unix::fs::symlink(target.path(), &link).unwrap();
         assert!(Trial::initialize(&link.join(".")).is_err());
         assert!(!target.path().join(DATABASE).exists());
+    }
+
+    #[test]
+    fn rejects_invalid_outlines() {
+        for valid in [
+            FIVE_FIRST,
+            SIX_FIRST,
+            r#" ["chapter-six", "chapter-five"] "#,
+        ] {
+            validate_outline(valid).unwrap();
+        }
+        for invalid in [
+            "not JSON",
+            "null",
+            r#"{"0":"chapter-five","1":"chapter-six"}"#,
+            "[]",
+            r#"["chapter-five"]"#,
+            r#"["chapter-five", "chapter-six", "chapter-six"]"#,
+            INVALID_OUTLINE,
+            r#"["chapter-five", "chapter-seven"]"#,
+            r#"["chapter-five", 6]"#,
+            r#"["chapter-five", "chapter-six"] []"#,
+        ] {
+            assert!(validate_outline(invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn accepts_both_chapters_at_the_byte_limit_and_returns_camel_case() {
+        let directory = tempfile::tempdir().unwrap();
+        let trial = Trial::initialize(directory.path()).unwrap();
+        let padded =
+            |authored: &str| authored.to_owned() + &" ".repeat(DOCUMENT_LIMIT - authored.len());
+        let project = SavedProject {
+            chapter_five: padded(FIRST),
+            chapter_six: padded(SIX),
+            ..saved_project()
+        };
+        create_marker(directory.path(), "release-2").unwrap();
+        let mut writer = trial.writer.try_lock().unwrap();
+        assert_eq!(
+            trial
+                .write(&mut writer, &project, Duration::from_secs(3))
+                .unwrap(),
+            SAVED_REVISION
+        );
+        drop(writer);
+        drop(trial);
+        let loaded = start_mode(Phase::Resume, directory.path()).load().unwrap();
+        assert_eq!(loaded, project);
+        let response = serde_json::to_value(loaded).unwrap();
+        assert_eq!(
+            response,
+            serde_json::json!({
+                "revision": SAVED_REVISION,
+                "outline": SIX_FIRST,
+                "chapterFive": project.chapter_five,
+                "chapterSix": project.chapter_six,
+            })
+        );
+    }
+
+    #[test]
+    fn resume_invalid_payloads_and_unreleased_write_preserve_all_committed_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let baseline = saved_project();
+        seed_project(directory.path(), &baseline);
+        let mode = start_mode(Phase::Resume, directory.path());
+        assert_eq!(mode.load().unwrap(), baseline);
+        let trial = mode.writer().unwrap();
+        let mut writer = trial.writer.try_lock().unwrap();
+        let changed = SavedProject {
+            revision: RESUMED_REVISION,
+            outline: FIVE_FIRST.into(),
+            chapter_five: RESUMED.into(),
+            chapter_six: FIRST.into(),
+        };
+        let before = folder_snapshot(directory.path());
+        for (invalid, message) in [
+            (
+                SavedProject {
+                    outline: INVALID_OUTLINE.into(),
+                    ..changed.clone()
+                },
+                "outline must be a permutation",
+            ),
+            (
+                SavedProject {
+                    chapter_five: INVALID_CHAPTER.into(),
+                    ..changed.clone()
+                },
+                "needs authored chapter JSON",
+            ),
+            (
+                SavedProject {
+                    chapter_six: INVALID_CHAPTER.into(),
+                    ..changed.clone()
+                },
+                "needs authored chapter JSON",
+            ),
+        ] {
+            let error = trial
+                .write(&mut writer, &invalid, Duration::ZERO)
+                .unwrap_err();
+            assert!(error.to_string().contains(message));
+            assert_eq!(folder_snapshot(directory.path()), before);
+        }
+        let error = trial
+            .write(&mut writer, &changed, Duration::from_millis(25))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("timed out waiting for release-3"));
+        assert!(directory.path().join("paused-3").is_file());
+        assert_eq!(trial.paused.load(Ordering::Acquire), 0);
+        assert_eq!(trial.committed.load(Ordering::Acquire), SAVED_REVISION);
+        assert_eq!(
+            read_from_disk(&directory.path().join(DATABASE)),
+            Some(baseline)
+        );
     }
 
     #[test]

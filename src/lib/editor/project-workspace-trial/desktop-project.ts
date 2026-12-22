@@ -1,0 +1,58 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { Node } from 'prosemirror-model';
+import { decodeAuthoredChapter } from './draft';
+import { movedOrder, originalOrder, type ChapterOrder } from './sample';
+import type { DraftSnapshot } from './simulated-writer';
+
+export type DesktopProjectSnapshot = DraftSnapshot &
+	Readonly<{ order: ChapterOrder; chapterSix: Node }>;
+
+type StoredProject = {
+	revision: number;
+	outline: string;
+	chapterFive: string;
+	chapterSix: string;
+};
+
+function decodeOrder(json: string): ChapterOrder {
+	const order: unknown = JSON.parse(json);
+	if (Array.isArray(order) && order.length === 2) {
+		for (const candidate of [originalOrder, movedOrder]) {
+			if (order[0] === candidate[0] && order[1] === candidate[1]) {
+				return candidate;
+			}
+		}
+	}
+	throw new Error('The saved sample outline is invalid.');
+}
+
+export async function loadDesktopProject(
+	expectedRevision: number,
+): Promise<DesktopProjectSnapshot> {
+	const result = await invoke<StoredProject>('project_save_trial_load');
+	if (result.revision !== expectedRevision) {
+		throw new Error('The saved project revision is missing or invalid.');
+	}
+	const order = decodeOrder(result.outline);
+	const doc = decodeAuthoredChapter(result.chapterFive);
+	const chapterSix = decodeAuthoredChapter(result.chapterSix);
+	return { revision: result.revision, order, doc, chapterSix };
+}
+
+export function writeDesktopProject(snapshot: DesktopProjectSnapshot): Promise<number> {
+	return invoke<number>('project_save_trial_write', {
+		revision: snapshot.revision,
+		outline: JSON.stringify(snapshot.order),
+		chapterFive: JSON.stringify(snapshot.doc.toJSON()),
+		chapterSix: JSON.stringify(snapshot.chapterSix.toJSON()),
+	});
+}
+
+export function displaysOutlineOrder(sample: Element | null, order: ChapterOrder): boolean {
+	const items = sample?.querySelectorAll('[data-chapter-id]');
+	return (
+		items?.length === 2 &&
+		items[0].getAttribute('data-chapter-id') === order[0] &&
+		items[1].getAttribute('data-chapter-id') === order[1]
+	);
+}

@@ -5,7 +5,7 @@ import { EditorState } from 'prosemirror-state';
 import { marks } from '../prosemirror/view/marks';
 import { nodes } from '../prosemirror/view/nodes';
 import { schema as pageSchema } from '../prosemirror/view/schema';
-import { sampleProject } from './sample';
+import { sampleChapterSix, sampleProject } from './sample';
 
 const authoredSchema = new Schema({
 	nodes: {
@@ -40,6 +40,13 @@ export function createSampleDraft(): EditorState {
 	});
 	const doc = types.doc.create(null, blocks);
 	return createChapterDraft(doc);
+}
+
+export function createSampleChapterSix(): Node {
+	const types = authoredSchema.nodes;
+	const heading = types.heading.create({ level: 2 }, authoredSchema.text(sampleChapterSix.heading));
+	const paragraph = types.paragraph.create(null, authoredSchema.text(sampleChapterSix.paragraph));
+	return types.doc.create(null, [heading, paragraph]);
 }
 
 export function createChapterDraft(doc: Node): EditorState {
