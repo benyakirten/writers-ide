@@ -213,6 +213,8 @@ The commit is authoritative. The app refreshes the visible files after publishin
 
 The [native writer](../../src-tauri/src/project_save_trial/git_inspect/edit.rs) uses the sample's fixed `main` branch and loose Git objects. It does not update the Git staging index or reflog. Do not run Git commands that modify the sample or edit its visible files while the trial has it open. The writer lock coordinates WIDE trial sessions, not outside tools. This trial does not add autosave, project Undo, normal-close saving, or support for real manuscripts. How Git commits relate to Undo remains open.
 
+The [embedded Git comparison](git-backend-comparison.md) runs the same basic save and reopen checks through `git2`, `gix`, and `grit-lib` without a Git executable on the worker's `PATH`. It is separate from the desktop trial and does not choose a backend.
+
 ## Acceptance evidence
 
 | Check                          | Evidence to collect                                                                                                                                                                                                                                                                                                                                                          |

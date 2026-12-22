@@ -1,0 +1,11 @@
+[package]
+name = "git-backend-trial"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"] }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1"] }
+grit-lib = { version = "=0.5.33", default-features = false }

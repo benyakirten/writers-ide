@@ -1,0 +1,38 @@
+# Embedded Git comparison
+
+Writer's IDE must be able to save a project without asking the writer to install Git. This standalone trial compares three libraries that can read and write Git repositories. It does not change the [desktop Git trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace), which still invokes the `git` executable. No library has been selected for the app.
+
+## What the trial saves
+
+One generated project has a `project.json` manifest and two chapter files. The manifest records the outline order and each chapter's file path. Save prepares a commit containing all three files. It then moves `refs/heads/main` only if that branch still points to the expected commit. This check and update must happen under the same ref lock. A separate read followed by an unconditional write could overwrite another writer's commit.
+
+The commit is authoritative. The trial refreshes the visible files after publishing it. If the refresh fails partway through, another process can read the committed files and export them to a different folder. The adapter uses its library to write objects and update the branch. The shared harness writes the visible files. It does not implement the desktop trial's writer session, dirty-open checks, or save blocking after a refresh failure. It only uses disposable projects.
+
+## Findings
+
+All three pinned versions passed on Apple silicon macOS. The harness ran the same cases in separate processes with a `PATH` that contained neither `git` nor `grit`. Regular Git ran only from the test driver for the interoperability checks. The built macOS comparison binary did not link to a shared `libgit2`; the trial built its own copy.
+
+| Library                                                        | How it checks the expected branch tip                                                                                                                                                                 | Tradeoff for Writer's IDE                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`git2` 0.22.0](https://docs.rs/git2/0.22.0/git2/)             | Locks the branch through a libgit2 transaction. The adapter reads the tip while holding the lock and updates it through the transaction.                                                              | The trial builds libgit2 from bundled C source. The crate declares Rust 1.87. This is not a build of the full dependency graph with the app's minimum toolchain.                                                                                                                         |
+| [`gix` 0.91.0](https://docs.rs/gix/0.91.0/gix/)                | Passes the expected tip to the reference transaction. The adapter also rejects an already-present identical tip when it expected an unborn branch, meaning the branch has no commit yet.              | A Rust Git implementation. This version declares Rust 1.95, above the app's current 1.90 minimum.                                                                                                                                                                                        |
+| [`grit-lib` 0.5.33](https://docs.rs/grit-lib/0.5.33/grit_lib/) | Passes an explicit expected object ID or a missing-ref expectation to the reference transaction. The files backend takes the lock before checking the expectation and retains it through publication. | A Rust Git implementation with a direct expected-value API. This version declares Rust 1.95. Its [API policy](https://docs.rs/crate/grit-lib/0.5.33/source/API.md) allows pre-0.6 breaking changes. The pinned test is evidence for this version, not a guarantee about future releases. |
+
+For each adapter, one writer saved a heading edit and an outline move. A new process reopened the saved snapshot. The tests checked that the unchanged chapter and the old commit were still readable. Two processes tried to publish different commits against the same tip. Exactly one succeeded, and a subsequent stale attempt was refused. Another test used ordinary Git to advance the branch between preparation and publication. The adapter refused the stale write. Ordinary Git could read the adapter's commits, and each adapter could reopen and save after Git packed the objects and refs.
+
+In the failure tests, a controlled exit before publishing left the old commit intact. An obstruction during the visible-file refresh left the new commit available to export, with some visible files still out of date. These tests do not simulate power loss or a process stop at an arbitrary point in library code. They also do not prove that multiple processes can safely refresh the visible files at the same time.
+
+**Git's staging index is a separate decision.** The staging index records what ordinary Git would include in its next commit. The adapters intentionally leave it alone. When the test starts with an index matching the old commit, regular Git reports the two saved paths as `MM` after Save. One `M` is for the difference between the new commit and the index. The other is for the difference between the index and the visible file. This happens with all three libraries. Before promising ordinary Git editing or staging alongside WIDE, decide whether WIDE should maintain the index and how to preserve someone else's staged changes.
+
+**Recommendation for the next comparison:** Use `git2` as the first desktop packaging baseline, not as the selected backend. All three passed the storage tests, so the next useful evidence is a bundled application run on a machine or VM with no Git installed. Verify the actual application toolchain and target platforms there. Compare packaging and maintenance costs before choosing. Keep Grit and `gix` as candidates; this experiment does not establish a functional winner. It does not compare package size, large-project performance, library update costs, synchronization, or the relationship between Git commits and project Undo.
+
+## Run the comparison
+
+Run these commands from the repository root. Use Rust 1.95 or newer, a native C build toolchain for the bundled libgit2, and Python 3.11 or newer. The first build downloads the locked dependencies if they are not cached. Regular Git is optional for the basic library checks, but install it on the test driver to include the interoperability cases.
+
+```sh
+cargo build --locked --manifest-path tooling/git-backend-trial/Cargo.toml
+python3 -B tooling/git-backend-trial/verify.py
+```
+
+The [Python driver](../../tooling/git-backend-trial/verify.py) creates and removes its own temporary folders. It runs the [Rust comparison executable](../../tooling/git-backend-trial/src/main.rs) once per operation, so reopen does not reuse in-memory state. The driver locates the ordinary Git executable separately and uses it only as an independent reader and writer. The `PATH` check is not a full clean-machine or packaged application test.
