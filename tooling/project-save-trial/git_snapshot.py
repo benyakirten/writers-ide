@@ -2,9 +2,12 @@
 
 import json
 import os
+import stat
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 REF = "refs/heads/main"
 FILES = ("chapters/chapter-five.json", "chapters/chapter-six.json", "project.json")
@@ -12,6 +15,18 @@ FILES = ("chapters/chapter-five.json", "chapters/chapter-six.json", "project.jso
 
 class VisibleFilesDiffer(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class VisibleDifference:
+    path: str
+    kind: Literal["changed", "missing", "not-a-file"]
+
+
+@dataclass(frozen=True)
+class ReopenReport:
+    commit: str
+    differences: tuple[VisibleDifference, ...]
 
 
 class GitTrial:
@@ -69,6 +84,50 @@ class GitTrial:
         commit = self.saved_commit()
         project = self.read_commit(commit)
         return commit, project
+
+    def inspect_saved(self) -> ReopenReport:
+        commit, snapshot = self.reopen()
+        differences = []
+        for name, expected in snapshot.items():
+            difference = self.inspect_file(name, expected)
+            if difference is not None:
+                differences.append(difference)
+        return ReopenReport(commit, tuple(differences))
+
+    def inspect_file(self, name, expected):
+        target = self.folder / name
+        if target.parent.is_symlink():
+            return VisibleDifference(name, "not-a-file")
+        try:
+            metadata = target.lstat()
+            if not stat.S_ISREG(metadata.st_mode):
+                return VisibleDifference(name, "not-a-file")
+            if metadata.st_size != len(expected):
+                return VisibleDifference(name, "changed")
+            with target.open("rb") as stream:
+                visible = stream.read(len(expected) + 1)
+        except FileNotFoundError:
+            return VisibleDifference(name, "missing")
+        except NotADirectoryError:
+            return VisibleDifference(name, "not-a-file")
+        if visible != expected:
+            return VisibleDifference(name, "changed")
+        return None
+
+    def export_saved_copy(self, report: ReopenReport, destination) -> None:
+        # Export the commit the reader inspected, not a newer branch tip or visible files.
+        snapshot = self.read_commit(report.commit)
+        requested = Path(destination)
+        parent = requested.parent.resolve(strict=True)
+        if parent.is_relative_to(self.folder):
+            raise ValueError("Choose a destination outside the trial project")
+        copy = parent / requested.name
+        copy.mkdir()
+        # FILES puts the manifest last. An interrupted copy need not be complete.
+        (copy / "chapters").mkdir()
+        for name, contents in snapshot.items():
+            with (copy / name).open("xb") as stream:
+                stream.write(contents)
 
     def visible(self):
         result = {}

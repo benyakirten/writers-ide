@@ -161,7 +161,13 @@ The test stops a separate writer process at three points:
 | After publishing, before refreshing visible files | New revision          | Previous files                    |
 | During the visible file refresh                   | New revision          | Some new files and some old files |
 
-The trial does not automatically replace visible files that differ from the committed snapshot. Reopen leaves them alone, and the next save attempt refuses the mismatch. This avoids treating an outside edit as disposable. The test does not handle a simultaneous outside write during file replacement. It also does not test power loss, large project performance, or Git history integration with Undo. A way to inspect or safely refresh stale visible files still needs a decision before an app trial.
+The trial does not automatically replace visible files that differ from the committed snapshot. Reopen leaves them alone, and the next save attempt refuses the mismatch. The test does not handle a simultaneous outside write during file replacement. It also does not test power loss, large project performance, or Git history integration with Undo.
+
+#### Inspect and copy a saved Git revision
+
+The test reader opens one saved commit and reports which expected paths have changed, are missing, or are not regular files. The report does not guess why. After a stop during refresh, it can report only `project.json` if the chapter files already match. It also reports a chapter changed outside the test writer without replacing that chapter.
+
+The test can copy the inspected commit into a new folder outside the original project. It writes both chapter files and the matching `project.json`. It uses the commit from the report even if a newer save has advanced the branch. It refuses an existing destination, including an empty folder. The copy contains no Git history. It is for inspecting or recovering one saved revision, not a project backup or an in-place repair. An interrupted copy can be incomplete. The tests verify that the original project stays unchanged. There is no app control for this yet.
 
 Run the Git and SQLite harness tests from the repository root with Git 2.28 or newer and Python 3.11 or newer installed:
 
