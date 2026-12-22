@@ -2,21 +2,26 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import tabState from '../state/tab-state.svelte';
 	import tabRegistry from '../state/tab-state-registry.svelte';
-	import { isDesktopSaveTrial } from './desktop-mode';
+	import { isDesktopManualTrial, isDesktopSaveTrial } from './desktop-mode';
+	import type { DesktopProjectSnapshot, ManualProjectTabData } from './desktop-project';
 	import SampleProjectTab from './SampleProjectTab.svelte';
 
 	const trialId = 'project-workspace-trial';
 	const desktop = isDesktopSaveTrial();
+	const manual = isDesktopManualTrial();
 	const closeDescription = $props.id();
 	let disposeTab = $state.raw<(() => void) | undefined>();
 	const active = $derived(tabState.active === trialId);
 	let launcher = $state<HTMLButtonElement>();
 	let closeButton = $state<HTMLButtonElement>();
 
-	async function showSample(): Promise<void> {
+	async function showSample(manualSnapshot?: DesktopProjectSnapshot): Promise<void> {
 		if (!disposeTab) {
+			const data: ManualProjectTabData | undefined = manualSnapshot
+				? { manualSnapshot }
+				: undefined;
 			const [, deregister] = tabRegistry.register({ component: SampleProjectTab }, trialId);
-			const remove = tabState.create(trialId, trialId);
+			const remove = tabState.create(trialId, trialId, data);
 			disposeTab = () => {
 				remove();
 				deregister();
@@ -39,17 +44,30 @@
 	}
 
 	onMount(() => {
-		if (desktop) {
+		if (desktop && !manual) {
 			void showSample();
 		}
 	});
 	onDestroy(removeSample);
 </script>
 
-{#if !desktop}
+{#if manual}
+	<div class="trial-controls">
+		{#if !disposeTab}
+			{#await import('./ManualProjectLauncher.svelte') then { default: ManualProjectLauncher }}
+				<ManualProjectLauncher ready={showSample} />
+			{:catch}
+				<span role="alert">Could not load the sample project controls.</span>
+			{/await}
+		{:else if !active}
+			<button type="button" onclick={() => showSample()}>Show Sample Project</button>
+		{/if}
+		<span>Sample projects only. One project per launch.</span>
+	</div>
+{:else if !desktop}
 	<div class="trial-controls">
 		{#if !active}
-			<button type="button" bind:this={launcher} onclick={showSample}>
+			<button type="button" bind:this={launcher} onclick={() => showSample()}>
 				{disposeTab ? 'Show sample project' : 'Open sample project'}
 			</button>
 		{/if}

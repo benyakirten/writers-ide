@@ -1,4 +1,12 @@
 [[permission]]
 identifier = "allow-project-save-trial"
-description = "Allows the dedicated trial WebView to write sample revisions in the save and resume phases, load the saved project revision in the resume and read-only reopen phases, and report checkpoints."
-commands.allow = ["project_save_trial_write", "project_save_trial_paused", "project_save_trial_load", "project_save_trial_checkpoint"]
+description = "Allows the trial WebView to call scripted trial commands or request native Create, Open, and Save for the manual sample. Each command checks the active phase."
+commands.allow = [
+  "project_save_trial_write",
+  "project_save_trial_paused",
+  "project_save_trial_load",
+  "project_save_trial_checkpoint",
+  "project_save_trial_create",
+  "project_save_trial_open",
+  "project_save_trial_manual_save",
+]

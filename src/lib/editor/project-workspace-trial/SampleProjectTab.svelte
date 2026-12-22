@@ -3,9 +3,14 @@
 	import { Selection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
-	import type { DesktopProjectSnapshot } from './desktop-project';
+	import type { DesktopProjectSnapshot, ManualProjectTabData } from './desktop-project';
 	import { createChapterDraft, createSampleChapterSix, createSampleDraft } from './draft';
-	import { isDesktopReopenTrial, isDesktopResumeTrial, isDesktopSaveTrial } from './desktop-mode';
+	import {
+		isDesktopManualTrial,
+		isDesktopReopenTrial,
+		isDesktopResumeTrial,
+		isDesktopSaveTrial,
+	} from './desktop-mode';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SampleSaveTrial from './SampleSaveTrial.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
@@ -17,12 +22,13 @@
 		type ChapterOrder,
 	} from './sample';
 
-	const { id, tabs }: TabComponentProps = $props();
+	const { id, tabs, data }: TabComponentProps = $props();
 	const desktop = isDesktopSaveTrial();
 	const reopen = isDesktopReopenTrial();
 	const resume = isDesktopResumeTrial();
-	const startsNewDesktopProject = desktop && !reopen && !resume;
-	let draft = $state.raw(reopen || resume ? null : createSampleDraft());
+	const manual = isDesktopManualTrial();
+	const startsNewDesktopProject = desktop && !reopen && !resume && !manual;
+	let draft = $state.raw(reopen || resume || manual ? null : createSampleDraft());
 	let order = $state.raw<ChapterOrder | undefined>(
 		startsNewDesktopProject ? originalOrder : undefined,
 	);
@@ -113,13 +119,34 @@
 	}
 
 	onMount(() => {
-		if (!resume) {
+		if (!resume && !manual) {
 			return mountDraft();
 		}
 
 		let dispose: (() => void) | undefined;
 		const lifetime = new AbortController();
+		async function installSnapshot(snapshot: DesktopProjectSnapshot): Promise<void> {
+			lifetime.signal.throwIfAborted();
+			const opened = createChapterDraft(snapshot.doc);
+			revision = snapshot.revision;
+			savedBaseline = snapshot.revision;
+			order = snapshot.order;
+			chapterSix = snapshot.chapterSix;
+			draft = opened;
+			await tick();
+			lifetime.signal.throwIfAborted();
+			dispose = mountDraft();
+		}
+
 		async function loadDraft(): Promise<void> {
+			if (manual) {
+				const tabData = data as ManualProjectTabData | undefined;
+				if (!tabData?.manualSnapshot) {
+					throw new Error('The selected sample project did not reach its workspace tab.');
+				}
+				await installSnapshot(tabData.manualSnapshot);
+				return;
+			}
 			const { loadDesktopProject, reportBusyRefusal, writerBusyMessage } =
 				await import('./desktop-project');
 			lifetime.signal.throwIfAborted();
@@ -145,16 +172,7 @@
 				await reportBusyRefusal();
 				return;
 			}
-			lifetime.signal.throwIfAborted();
-			const opened = createChapterDraft(snapshot.doc);
-			revision = snapshot.revision;
-			savedBaseline = snapshot.revision;
-			order = snapshot.order;
-			chapterSix = snapshot.chapterSix;
-			draft = opened;
-			await tick();
-			lifetime.signal.throwIfAborted();
-			dispose = mountDraft();
+			await installSnapshot(snapshot);
 		}
 		void loadDraft().catch((error: unknown) => {
 			if (!lifetime.signal.aborted) {
@@ -215,7 +233,13 @@
 			<h3>Authored chapter</h3>
 			<div class="draft" bind:this={editorHost}></div>
 		</section>
-		{#if desktop && editorReady}
+		{#if manual && editorReady && savedBaseline !== undefined}
+			{#await import('./ManualProjectSave.svelte') then { default: ManualProjectSave }}
+				<ManualProjectSave {revision} capture={captureProject} {savedBaseline} />
+			{:catch}
+				<p role="alert">Could not load the sample project save controls.</p>
+			{/await}
+		{:else if desktop && !manual && editorReady}
 			{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
 				<DesktopSaveTrial {revision} capture={captureProject} {prepend} {savedBaseline} />
 			{/await}

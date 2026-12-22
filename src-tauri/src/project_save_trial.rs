@@ -23,6 +23,8 @@ use tauri::{
 };
 use tokio::sync::Mutex;
 
+mod manual;
+
 const LABEL: &str = "project-save-trial";
 const DIRECTORY_ENV: &str = "WIDE_PROJECT_SAVE_TRIAL_DIR";
 const PHASE_ENV: &str = "WIDE_PROJECT_SAVE_TRIAL_PHASE";
@@ -64,6 +66,7 @@ enum Phase {
     Save,
     Resume,
     Reopen,
+    Manual,
 }
 
 impl Phase {
@@ -73,7 +76,8 @@ impl Phase {
             Some(value) if value == "save" => Ok(Self::Save),
             Some(value) if value == "resume" => Ok(Self::Resume),
             Some(value) if value == "reopen" => Ok(Self::Reopen),
-            _ => Err(format!("{PHASE_ENV} must be 'save', 'resume' or 'reopen'").into()),
+            Some(value) if value == "manual" => Ok(Self::Manual),
+            _ => Err(format!("{PHASE_ENV} must be 'save', 'resume', 'reopen' or 'manual'").into()),
         }
     }
 }
@@ -83,6 +87,7 @@ enum TrialMode {
     Save(Arc<Trial>),
     Resume(Arc<ResumeTrial>),
     Reopen(PathBuf),
+    Manual(manual::Session),
 }
 
 impl TrialMode {
@@ -97,6 +102,7 @@ impl TrialMode {
                 loaded: OnceLock::new(),
             }))),
             Phase::Reopen => Ok(Self::Reopen(directory.ok_or(MISSING_DIRECTORY)?)),
+            Phase::Manual => Ok(Self::Manual(manual::Session::default())),
         }
     }
 
@@ -114,6 +120,7 @@ impl TrialMode {
                 Ok(&loaded.trial)
             }
             Self::Reopen(_) => Err("project save trial is read-only in the reopen phase".into()),
+            Self::Manual(_) => Err("scripted writes are unavailable in the manual phase".into()),
         }
     }
 
@@ -125,6 +132,14 @@ impl TrialMode {
             Self::Resume(resume) => resume.load(),
             Self::Reopen(directory) => load_saved_project(directory, RESUMED_REVISION)
                 .map_err(|error| format!("project save trial reopen refused: {error}")),
+            Self::Manual(_) => Err("scripted load is unavailable in the manual phase".into()),
+        }
+    }
+
+    fn manual(&self) -> Result<&manual::Session, String> {
+        match self {
+            Self::Manual(session) => Ok(session),
+            _ => Err("this project save trial command requires the manual phase".into()),
         }
     }
 
@@ -186,21 +201,33 @@ pub(super) fn run(context: Context<Wry>) {
     check_config(&context).expect("invalid project save trial mode");
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
-    let directory = std::env::var_os(DIRECTORY_ENV).map(PathBuf::from);
+    let directory = if phase == Phase::Manual {
+        None
+    } else {
+        std::env::var_os(DIRECTORY_ENV).map(PathBuf::from)
+    };
     let mode = TrialMode::start(phase, directory).expect("initialize project save trial");
     let script = match phase {
         Phase::Save => SAVE_TRIAL_FLAG.to_owned(),
         Phase::Resume => format!("{SAVE_TRIAL_FLAG}\n{RESUME_TRIAL_FLAG}"),
         Phase::Reopen => format!("{SAVE_TRIAL_FLAG}\n{REOPEN_TRIAL_FLAG}"),
+        Phase::Manual => format!("{SAVE_TRIAL_FLAG}\n{}", manual::FLAG),
     };
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if phase == Phase::Manual {
+        builder = builder.plugin(tauri_plugin_dialog::init());
+    }
+    builder
         .manage(mode)
         .invoke_handler(tauri::generate_handler![
             project_save_trial_write,
             project_save_trial_paused,
             project_save_trial_load,
-            project_save_trial_checkpoint
+            project_save_trial_checkpoint,
+            manual::project_save_trial_create,
+            manual::project_save_trial_open,
+            manual::project_save_trial_manual_save
         ])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
@@ -289,14 +316,15 @@ impl Trial {
         // A live writer can have a journal. Report contention before inspecting SQLite storage.
         let lock = WriterLock::open_existing(&directory)?;
         let path = checked_existing_database(&directory)?;
+        manual::refuse_scripted_database(&path)?;
         let mut writer = Writer::open(&path, lock)?;
         if writer.connection.is_readonly("main")? {
             return Err("trial.sqlite3 is not writable in the resume phase".into());
         }
         configure_writer(&writer.connection)?;
         let snapshot = writer.connection.transaction()?;
-        check_resume_schema(&snapshot)?;
-        let project = read_saved_project(&snapshot, SAVED_REVISION)?;
+        check_project_schema(&snapshot)?;
+        let project = read_saved_project(&snapshot, Some(SAVED_REVISION))?;
         snapshot.commit()?;
         let trial = Self::with_writer(WriteSequence::Resume, directory, writer, project.revision);
         Ok(LoadedResume {
@@ -336,7 +364,7 @@ impl Trial {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if matches!(self.sequence, WriteSequence::Resume) {
-            check_resume_schema(&transaction)?;
+            check_project_schema(&transaction)?;
         }
         let previous: Option<u32> = transaction
             .query_row("SELECT revision FROM project WHERE id = 1", [], |row| {
@@ -503,8 +531,8 @@ fn configure_writer(writer: &Connection) -> TrialResult<()> {
     Ok(())
 }
 
-fn check_resume_schema(connection: &Connection) -> TrialResult<()> {
-    // Only the table created by the save phase is allowed, with no triggers or other objects.
+fn check_project_schema(connection: &Connection) -> TrialResult<()> {
+    // Only the trial's table is allowed, with no triggers or other objects.
     let matches: bool = connection.query_row(
         "SELECT count(*) = 1 AND count(CASE WHEN type = 'table' AND name = 'project'
                  AND tbl_name = 'project' AND rootpage > 0 AND sql = ?1 THEN 1 END) = 1
@@ -621,13 +649,17 @@ struct SavedProject {
 fn load_saved_project(directory: &Path, expected_revision: u32) -> TrialResult<SavedProject> {
     let directory = checked_directory(directory)?;
     let path = checked_existing_database(&directory)?;
+    manual::refuse_scripted_database(&path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let reader = Connection::open_with_flags(&path, flags)?;
     reader.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQL_LENGTH_LIMIT)?;
-    read_saved_project(&reader, expected_revision)
+    read_saved_project(&reader, Some(expected_revision))
 }
 
-fn read_saved_project(reader: &Connection, expected_revision: u32) -> TrialResult<SavedProject> {
+fn read_saved_project(
+    reader: &Connection,
+    expected_revision: Option<u32>,
+) -> TrialResult<SavedProject> {
     let project_is_table: bool = reader.query_row(
         "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
                         WHERE name = 'project' AND type = 'table' AND rootpage > 0)",
@@ -647,11 +679,13 @@ fn read_saved_project(reader: &Connection, expected_revision: u32) -> TrialResul
         return Err("trial.sqlite3 must contain saved project id 1".into());
     }
     let revision = row.get::<_, u32>(1)?;
-    if revision != expected_revision {
-        return Err(format!(
-            "trial.sqlite3 must contain saved revision {expected_revision}, found {revision}"
-        )
-        .into());
+    if let Some(expected_revision) = expected_revision {
+        if revision != expected_revision {
+            return Err(format!(
+                "trial.sqlite3 must contain saved revision {expected_revision}, found {revision}"
+            )
+            .into());
+        }
     }
     let outline = row.get_ref(2)?.as_str()?;
     let chapter_five = row.get_ref(3)?.as_str()?;
@@ -694,18 +728,10 @@ fn checked_existing_database(directory: &Path) -> TrialResult<PathBuf> {
     if !metadata.is_file() || is_link(&metadata) {
         return Err(format!("{DATABASE} must be a regular file, not a link").into());
     }
-    for sidecar in SIDECARS {
-        match fs::symlink_metadata(directory.join(sidecar)) {
-            Ok(_) => return Err(format!("refusing SQLite sidecar {sidecar}").into()),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!("cannot inspect SQLite sidecar {sidecar}: {error}").into())
-            }
-        }
-    }
+    check_no_sidecars(directory)?;
 
-    // The harness hands off a stopped writer's database. Reject WAL mode even if
-    // its sidecars are absent: SQLite can create them on a read-only WAL open.
+    // Reject WAL mode even if its sidecars are absent: SQLite can create them on
+    // a read-only WAL open.
     let mut header = [0; 20];
     File::open(&path)?
         .read_exact(&mut header)
@@ -717,6 +743,19 @@ fn checked_existing_database(directory: &Path) -> TrialResult<PathBuf> {
         return Err(format!("{DATABASE} must use rollback journal format, not WAL").into());
     }
     Ok(path)
+}
+
+fn check_no_sidecars(directory: &Path) -> TrialResult<()> {
+    for sidecar in SIDECARS {
+        match fs::symlink_metadata(directory.join(sidecar)) {
+            Ok(_) => return Err(format!("refusing SQLite sidecar {sidecar}").into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("cannot inspect SQLite sidecar {sidecar}: {error}").into())
+            }
+        }
+    }
+    Ok(())
 }
 
 fn create_marker(directory: &Path, marker: &str) -> TrialResult<()> {
@@ -909,7 +948,7 @@ mod tests {
             .unwrap()
     }
 
-    fn folder_snapshot(path: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    pub(super) fn folder_snapshot(path: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
         let mut entries: Vec<_> = fs::read_dir(path)
             .unwrap()
             .map(|entry| {
@@ -1256,6 +1295,10 @@ mod tests {
         assert_eq!(
             Phase::parse(Some(OsStr::new("reopen"))).unwrap(),
             Phase::Reopen
+        );
+        assert_eq!(
+            Phase::parse(Some(OsStr::new("manual"))).unwrap(),
+            Phase::Manual
         );
         for invalid in ["", "Save", "reopen ", "load"] {
             assert!(Phase::parse(Some(OsStr::new(invalid))).is_err());

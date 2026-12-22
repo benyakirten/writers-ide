@@ -117,7 +117,25 @@ The final process opens the existing database read-only. Rust validates both aut
 
 The harness checks the complete snapshot again after the workspace acknowledges reopening. It compares the project folder entries and file bytes before and after the launch. Isolated refusal cases cover a missing project row, invalid chapter content, and duplicate outline IDs. The workspace displays an error without loading generated chapter text, chapter entries in the outline, or a preview. The harness confirms that all three refusals leave project files unchanged. It removes the temporary folders when the run ends.
 
-The one-row test database is not a project format. Only the dedicated local trial window has the test commands. Rust refuses writes in the final read-only phase. The regular desktop build does not expose the commands. This trial does not choose a folder, add autosave or project Undo, or change native Close. Stopping the first process after a confirmed commit is not a crash-recovery test. The trial verifies that a small project snapshot restores text and outline order together. It does not select a format for real projects or establish manuscript-scale responsiveness or other desktop platform behavior. Opening user projects needs separate review.
+The one-row test database is not a project format. Only the dedicated local trial window has the test commands. Rust refuses writes in the final read-only phase. The regular desktop build does not expose the commands. The automated trial does not choose a folder. It does not add autosave or project Undo or change native Close. Stopping the first process after a confirmed commit is not a crash-recovery test. The trial verifies that a small project snapshot restores text and outline order together. It does not select a format for real projects or establish manuscript-scale responsiveness or other desktop platform behavior. Opening user projects needs separate review.
+
+### Manual workspace Save and Reopen
+
+**Implemented in the feature-gated desktop workspace.** This mode lets you choose where to create a generated sample and reopen it later. It does not open real manuscripts or the automated harness database. It allows one sample project per launch.
+
+1. Build the app with the [desktop trial build command](#desktop-workspace-save-trial). On macOS, launch it from the repository root:
+
+   ```sh
+   WIDE_PROJECT_SAVE_TRIAL_PHASE=manual ./src-tauri/target/debug/writers-ide
+   ```
+
+2. Select **Create Sample Project**. In the native folder dialog, choose an existing parent folder for your sample. The app creates a child named `WIDE Sample Project` and saves the generated chapters as revision 0. It does not replace any existing entry with that name.
+3. Edit Chapter Five. You can also move Chapter Six in the outline. Select **Save Sample Project** and wait until the status says there are no pending edits. The workspace can keep accepting edits during the save. If you make another change while it is saving, that newer change remains pending.
+4. Quit, then run the same launch command again. Select **Open Sample Project** and choose the `WIDE Sample Project` folder itself, not its parent. The saved text and outline order return. You can also make an edit without saving before quitting to confirm that it does not return. Quitting does not save pending edits in this trial.
+
+[Rust opens the folder dialog](../../src-tauri/src/project_save_trial/manual.rs) and keeps the selected path. The WebView cannot pass a path or call the dialog plugin directly. The database header identifies the manual sample and its version. Open takes the writer lock and verifies the marker, schema, and content. It refuses a busy or invalid folder instead of creating another database or loading generated text. Canceling the dialog does not open a project. If Create claims the child folder but cannot initialize it, it reports the failure and leaves the partial folder in place.
+
+Each save updates both authored bodies and their outline order in one transaction. It compares the database revision with the last acknowledged revision before updating. If the app cannot confirm the save, it leaves the draft open. The trial has no recovery UI, autosave, migration, or save-on-close behavior. Use a disposable local parent folder, not a real manuscript or a network share.
 
 ## Acceptance evidence
 
