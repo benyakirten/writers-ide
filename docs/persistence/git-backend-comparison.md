@@ -24,7 +24,7 @@ In the failure tests, a controlled exit before publishing left the old commit in
 
 **Git's staging index is a separate decision.** The staging index records what ordinary Git would include in its next commit. The adapters intentionally leave it alone. When the test starts with an index matching the old commit, regular Git reports the two saved paths as `MM` after Save. One `M` is for the difference between the new commit and the index. The other is for the difference between the index and the visible file. This happens with all three libraries. Before promising ordinary Git editing or staging alongside WIDE, decide whether WIDE should maintain the index and how to preserve someone else's staged changes.
 
-**Recommendation for the next comparison:** Use `git2` as the first desktop packaging baseline, not as the selected backend. All three passed the storage tests, so the next useful evidence is a bundled application run on a machine or VM with no Git installed. Verify the actual application toolchain and target platforms there. Compare packaging and maintenance costs before choosing. Keep Grit and `gix` as candidates; this experiment does not establish a functional winner. It does not compare package size, large-project performance, library update costs, synchronization, or the relationship between Git commits and project Undo.
+**Recommendation:** Use `git2` as the first desktop packaging baseline, not as the selected backend. The [macOS package check](#run-the-macos-package-check) exercises `git2` in the application binary. A clean machine or VM is still needed to verify the bundle on an installation without Git or build tools. Verify the actual application toolchain and other target platforms before choosing. Keep Grit and `gix` as candidates. This experiment does not compare package size across libraries, large-project performance, library update costs, synchronization, or the relationship between Git commits and project Undo.
 
 ## Run the comparison
 
@@ -35,4 +35,22 @@ cargo build --locked --manifest-path tooling/git-backend-trial/Cargo.toml
 python3 -B tooling/git-backend-trial/verify.py
 ```
 
-The [Python driver](../../tooling/git-backend-trial/verify.py) creates and removes its own temporary folders. It runs the [Rust comparison executable](../../tooling/git-backend-trial/src/main.rs) once per operation, so reopen does not reuse in-memory state. The driver locates the ordinary Git executable separately and uses it only as an independent reader and writer. The `PATH` check is not a full clean-machine or packaged application test.
+The [Python driver](../../tooling/git-backend-trial/verify.py) creates and removes its own temporary folders. It runs the [Rust comparison executable](../../tooling/git-backend-trial/src/main.rs) once per operation, so reopen does not reuse in-memory state. The driver locates the ordinary Git executable separately and uses it only as an independent reader and writer. This standalone `PATH` check is not a clean-machine test.
+
+## Run the macOS package check
+
+The opt-in build produces `WIDE Git2 Packaging Trial.app`. It embeds `git2` with vendored libgit2. It does not include `gix` or `grit-lib`. The ordinary build does not enable this dependency. The package runs two native Tauri startup phases. The first creates a disposable sample and saves an edited heading and a moved chapter. The second opens the saved commit in a fresh process. It checks both chapter files and the outline against the commit, and checks that the parent commit still contains the original project. It does not open the project workspace or use a picker. It does not decide how to maintain the staging index.
+
+Build from the repository root on macOS. Use the [project toolchain](../../CONTRIBUTING.md#toolchain) and a macOS C build toolchain. The build toolchain is needed only on the build machine.
+
+```sh
+pnpm exec tauri build --debug --ci \
+  --config src-tauri/tauri.project-save-trial.conf.json \
+  --config src-tauri/tauri.git2-package-trial.conf.json -- --locked
+sh tooling/git-backend-trial/verify_package.sh \
+  'src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app'
+```
+
+The [shell driver](../../tooling/git-backend-trial/verify_package.sh) launches the executable inside the `.app` twice. Each launch uses an empty directory for `PATH`. The driver verifies both success messages and removes its temporary sample when it exits. For a clean-machine check, copy only the `.app` and `verify_package.sh` to a machine or VM that matches the bundle's architecture and has no Git or developer tools installed. In Terminal, run `sh verify_package.sh '/path/to/WIDE Git2 Packaging Trial.app'`. No Cargo, Node.js, Python, or Git is needed there. This is a local debug bundle, not a signed and notarized distribution test.
+
+On the Apple silicon test host, both launches passed with an empty `PATH` and with a macOS test sandbox that denied execution of `git` and `grit` by name. As a control, the same sandbox denied an explicit `/usr/bin/git --version` that worked outside the sandbox. The bundle did not link a shared libgit2. This verifies the tested native save and reopen path on that host. It does not verify a clean installation, the minimum Rust compiler, or other platforms.

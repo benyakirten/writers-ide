@@ -18,6 +18,8 @@ mod plugin_registry;
 #[allow(dead_code)]
 mod plugin_management;
 
+#[cfg(feature = "git2-package-trial")]
+mod git2_package_trial;
 #[cfg(feature = "project-save-trial")]
 mod project_save_trial;
 

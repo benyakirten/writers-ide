@@ -2,10 +2,22 @@
 name = "git-backend-trial"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.90"
 publish = false
 
+[features]
+default = ["comparison"]
+comparison = ["git2", "dep:gix", "dep:grit-lib"]
+git2 = ["dep:git2"]
+
+[[bin]]
+name = "git-backend-trial"
+path = "src/main.rs"
+required-features = ["comparison"]
+
 [dependencies]
-git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"] }
-gix = { version = "=0.91.0", default-features = false, features = ["sha1"] }
-grit-lib = { version = "=0.5.33", default-features = false }
+git2 = { version = "=0.22.0", default-features = false, features = [
+	"vendored-libgit2",
+], optional = true }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1"], optional = true }
+grit-lib = { version = "=0.5.33", default-features = false, optional = true }

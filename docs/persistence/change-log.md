@@ -191,6 +191,8 @@
 
 - Added the [embedded Git comparison](git-backend-comparison.md). A distributed app must not require Git to be installed. `git2`, `gix`, and `grit-lib` passed the same four cases on Apple silicon macOS: save and process reopen with no `git` or `grit` on `PATH`, failures before publication and during refresh, competing and stale writes, and interoperability with ordinary Git after packing objects and refs. All three left Git's staging index unchanged. The test driver observed both staged and unstaged differences after Save when the index still described the old commit. The macOS comparison binary did not link a shared `libgit2`. The existing 19 Python trial tests passed. The comparison leaves the desktop trial unchanged. Clean-machine packaged execution, index policy, and backend selection remain open.
 
+- Added the [macOS packaging check](git-backend-comparison.md#run-the-macos-package-check) with embedded `git2`. The separate `.app` saves a generated project and reopens it in a second native process. Reopen checks the edited commit, its parent, and the visible files. The bundle passed on Apple silicon macOS with an empty `PATH` and with Git execution blocked by a macOS test sandbox. A control invocation of `/usr/bin/git` was refused by that sandbox. The binary had no shared libgit2 dependency. The library comparison and the existing SQLite desktop harness passed again. The default app does not enable the Git library. The existing Git and SQLite workspace modes are unchanged. This does not verify a clean VM, notarized distribution, the minimum Rust compiler, or other targets. Backend selection and staging-index policy remain open.
+
 ## Merged PRs
 
 None recorded.

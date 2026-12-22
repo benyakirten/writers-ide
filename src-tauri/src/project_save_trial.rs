@@ -222,6 +222,11 @@ fn resume_refusal(error: &(dyn Error + 'static)) -> String {
 
 pub(super) fn run(context: Context<Wry>) {
     check_config(&context).expect("invalid project save trial mode");
+    #[cfg(feature = "git2-package-trial")]
+    if let Some(phase) = std::env::var_os("WIDE_GIT2_PACKAGE_TRIAL_PHASE") {
+        super::git2_package_trial::run(context, phase);
+        return;
+    }
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
     let uses_picker = matches!(phase, Phase::Manual | Phase::GitInspect | Phase::GitEdit);

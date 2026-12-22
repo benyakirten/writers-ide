@@ -83,6 +83,15 @@ impl crate::Backend for Adapter {
     }
 }
 
+pub(crate) fn only_parent(root: &Path, id: &str) -> Result<String> {
+    let repo = Repository::open(root)?;
+    let commit = find_commit(&repo, id)?;
+    if commit.parent_count() != 1 {
+        return Err("expected one parent commit".into());
+    }
+    Ok(commit.parent_id(0)?.to_string())
+}
+
 fn main_target(repo: &Repository) -> Result<Option<Oid>> {
     match repo.find_reference(MAIN) {
         Ok(reference) => {
