@@ -31,7 +31,8 @@
 	let savedBaseline = $state<number>();
 	let editorHost = $state<HTMLDivElement>();
 	let editorReady = $state(false);
-	let loadError = $state(false);
+	let loadError = $state('');
+	let loadAlert = $state<HTMLParagraphElement>();
 	let desktopEditor: EditorView | undefined;
 
 	function prepend(text: string): void {
@@ -119,9 +120,31 @@
 		let dispose: (() => void) | undefined;
 		const lifetime = new AbortController();
 		async function loadDraft(): Promise<void> {
-			const { loadDesktopProject } = await import('./desktop-project');
+			const { loadDesktopProject, reportBusyRefusal, writerBusyMessage } =
+				await import('./desktop-project');
 			lifetime.signal.throwIfAborted();
-			const snapshot = await loadDesktopProject(2);
+			let snapshot: DesktopProjectSnapshot;
+			try {
+				snapshot = await loadDesktopProject(2);
+			} catch (error) {
+				lifetime.signal.throwIfAborted();
+				if (error !== writerBusyMessage) {
+					throw error;
+				}
+				loadError = writerBusyMessage;
+				await tick();
+				lifetime.signal.throwIfAborted();
+				const sample = loadAlert?.closest('[aria-label="Sample project"]');
+				if (
+					!sample ||
+					loadAlert?.textContent !== writerBusyMessage ||
+					sample.querySelector('.ProseMirror, [data-chapter-id]')
+				) {
+					throw new Error('The workspace did not refuse editing without a fallback.');
+				}
+				await reportBusyRefusal();
+				return;
+			}
 			lifetime.signal.throwIfAborted();
 			const opened = createChapterDraft(snapshot.doc);
 			revision = snapshot.revision;
@@ -135,7 +158,7 @@
 		}
 		void loadDraft().catch((error: unknown) => {
 			if (!lifetime.signal.aborted) {
-				loadError = true;
+				loadError ||= 'Could not reopen the saved sample project for editing.';
 				console.error('Desktop trial could not resume the chapter', error);
 			}
 		});
@@ -205,7 +228,7 @@
 			{/key}
 		{/if}
 	{:else if loadError}
-		<p role="alert">Could not reopen the saved sample chapter for editing.</p>
+		<p role="alert" bind:this={loadAlert}>{loadError}</p>
 	{:else}
 		<p role="status">Opening the saved sample chapter for editing…</p>
 	{/if}

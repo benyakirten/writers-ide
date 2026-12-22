@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the opt-in desktop save, resume, and read-only reopen trial."""
+"""Verify the opt-in desktop save, writer ownership, and reopen trial."""
 
 import argparse
 import hashlib
@@ -21,11 +21,12 @@ SQLITE_TIMEOUT = 1
 STOP_TIMEOUT = 3
 LOG_TAIL_BYTES = 32 * 1024
 DATABASE = "trial.sqlite3"
+WRITER_BUSY = b"project-save-trial:writer-busy"
 RESUMED = b"project-save-trial:resumed"
 RESUMED_FINISHED = b"project-save-trial:resumed-finished"
 REOPENED = b"project-save-trial:reopened"
 REOPEN_REFUSED = b"project-save-trial:reopen-refused"
-CHECKPOINTS = (RESUMED, RESUMED_FINISHED, REOPENED, REOPEN_REFUSED)
+CHECKPOINTS = (WRITER_BUSY, RESUMED, RESUMED_FINISHED, REOPENED, REOPEN_REFUSED)
 SAVED_OUTLINE = ["chapter-six", "chapter-five"]
 CHAPTER_FIVE_HEADINGS = {2: "A: Harbor approach", 3: "D: A: Harbor approach"}
 
@@ -238,15 +239,17 @@ def snapshot_directory(directory):
     def visit(folder):
         for entry in folder.iterdir():
             relative = entry.relative_to(directory)
-            mode = entry.lstat().st_mode
-            if stat.S_ISDIR(mode):
+            metadata = entry.lstat()
+            if stat.S_ISDIR(metadata.st_mode):
                 entries[relative] = None
                 visit(entry)
-            elif stat.S_ISREG(mode):
+            elif stat.S_ISREG(metadata.st_mode):
                 digest = hashlib.sha256()
-                with entry.open("rb") as file:
-                    for chunk in iter(lambda: file.read(64 * 1024), b""):
-                        digest.update(chunk)
+                # Do not read a locked empty file. Its size already identifies its bytes.
+                if metadata.st_size != 0:
+                    with entry.open("rb") as file:
+                        for chunk in iter(lambda: file.read(64 * 1024), b""):
+                            digest.update(chunk)
                 entries[relative] = digest.digest()
             else:
                 raise TrialError(f"unexpected non-regular project entry: {relative}")
@@ -266,6 +269,30 @@ def require_unchanged(directory, before, label):
             raise TrialError(
                 f"project changed: added={added}, removed={removed}, changed={changed}"
             )
+
+
+def exercise_writer_busy(binary, directory, log_path, owner):
+    database = directory / DATABASE
+    with stage("snapshot project before competing resume"):
+        before = snapshot_directory(directory)
+        if before.get(Path("writer.lock")) is None:
+            raise TrialError("expected a regular writer.lock file")
+        require_running(owner)
+
+    with application(binary, directory, "resume", log_path) as contender:
+        with log_path.open("rb") as log:
+            wait_for_log_checkpoint(contender, log, WRITER_BUSY)
+        check_project(
+            owner, database, "read committed revision 2 with busy contender", 2
+        )
+        require_unchanged(directory, before, "check project at writer-busy checkpoint")
+        with stage("check contender is still running"):
+            require_running(contender)
+
+    check_project(owner, database, "read committed revision 2 after contender stops", 2)
+    require_unchanged(directory, before, "check project after busy contender stops")
+    with stage("check original owner is still running"):
+        require_running(owner)
 
 
 def exercise_reopen(binary, directory, log_path, expected):
@@ -311,7 +338,7 @@ def print_log(log_path, stream):
 
 
 @contextmanager
-def scenario(name, log_path):
+def scenario(name, log_path, *related_logs):
     print(f"Project save trial: {name}", flush=True)
     try:
         with stage(name):
@@ -320,6 +347,9 @@ def scenario(name, log_path):
         print(f"Project save trial failed: {error}", file=sys.stderr)
         print_log(log_path, "stdout")
         print_log(stderr_path(log_path), "stderr")
+        for related_log in related_logs:
+            print_log(related_log, f"stdout ({related_log.name})")
+            print_log(stderr_path(related_log), f"stderr ({related_log.name})")
         raise
 
 
@@ -329,15 +359,19 @@ def run(binary):
         root = Path(temporary).resolve()
         directory = root / "project"
         save_log = root / "save.log"
+        busy_log = root / "writer-busy.log"
         resume_log = root / "resume.log"
         reopen_log = root / "reopen.log"
         try:
             with scenario(
-                "save revision 2 with moved Chapter Six and both bodies", save_log
+                "save revision 2 and refuse a competing writer while idle",
+                save_log,
+                busy_log,
             ):
                 directory.mkdir()
-                with application(binary, directory, "save", save_log) as child:
-                    exercise_save(child, directory)
+                with application(binary, directory, "save", save_log) as owner:
+                    exercise_save(owner, directory)
+                    exercise_writer_busy(binary, directory, busy_log, owner)
 
             with scenario("resume from revision 2 and save revision 3", resume_log):
                 with application(binary, directory, "resume", resume_log) as child:
@@ -370,8 +404,8 @@ def run(binary):
         except TrialError:
             return 1
     print(
-        "Project save trial passed: project commits at revisions 2 and 3, "
-        "read-only reopen, and all three refusals verified."
+        "Project save trial passed: revision 2, idle writer exclusion, "
+        "writer handoff and revision 3, read-only reopen, and all three refusals verified."
     )
     return 0
 

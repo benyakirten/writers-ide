@@ -91,17 +91,25 @@ pnpm exec tauri build --debug --no-bundle --ci --config src-tauri/tauri.project-
 python3 tooling/project-save-trial/verify.py --binary src-tauri/target/debug/writers-ide
 ```
 
-The build command assumes Cargo dependencies are already cached. Omit `--offline` if Cargo needs to fetch them. The command shown uses the macOS executable path. On Windows, use `writers-ide.exe`. The harness drives the workspace automatically. It runs an initial save, an editable restart, a read-only reopen, and three refusal cases. There is no folder to choose or button to press.
+The build command assumes Cargo dependencies are already cached. Omit `--offline` if Cargo needs to fetch them. The command shown uses the macOS executable path. On Windows, use `writers-ide.exe`. The harness drives the workspace automatically. It runs an initial save, a competing writable open, an editable restart, a read-only reopen, and three invalid-data refusal cases. There is no folder to choose or button to press.
 
 The workspace pastes edit A into Chapter Five, then moves Chapter Six before it. It captures both actions in project revision 2 and serializes that snapshot for the bridge. Rust validates and stages the entire revision in a single SQLite transaction, then pauses before commit. While the write waits, the workspace switches to the original editor and back, adds edit B to Chapter Five, and moves Chapter Six back. These changes stay in memory as project revision 4. The preview and outline continue to show the live state after revision 2 commits.
 
-The harness opens a fresh read-only SQLite connection at each checkpoint. It sees no project during the first pause. After release it verifies that revision 2 contains edit A, both chapter bodies, and Chapter Six before Chapter Five. The authored page break is present, but calculated pages are not. The harness stops the writer and waits for it to exit before launching a second process against the same temporary folder.
+The harness opens a fresh read-only SQLite connection at each checkpoint. It sees no project during the first pause. After release it verifies that revision 2 contains edit A, both chapter bodies, and Chapter Six before Chapter Five. The authored page break is present, but calculated pages are not. The harness leaves the writer running after the commit and tries to open the same folder for editing in a second process.
+
+### Refuse a competing writer
+
+Creation makes one fixed `writer.lock` file. Rust takes an operating system lock on it before opening SQLite for writing. A writable reopen must lock that same file. The native writer holds the lock for the lifetime of its SQLite connection, including when no write is pending. It closes the connection before releasing the lock. It does not delete the lock file on handoff.
+
+The harness attempts a writable reopen while the first process is idle. The second workspace shows **Project is already open for editing.** It does not open an editor or fall back to a read-only view. The harness confirms that revision 2 and the project files are unchanged. It stops the refused process, then stops and reaps the original owner. A fresh editable launch can then take the lock. The final read-only launch is explicit and does not take the writer lock.
+
+The lock coordinates cooperating Writer's IDE processes in this fixture. It does not prevent another program from modifying the folder, qualify network shares, or test the normal Close lifecycle.
 
 ### Resume editing after a restart
 
-The second process opens the existing trial database for editing. It checks the expected schema, project row, and committed revision. It does not create a new database or fall back to the generated sample on failure. The workspace starts with edit A and the saved outline order at revision 2, with no pending changes. Neither edit B nor the later move returns.
+After the owner exits, a fresh process opens the existing trial database for editing. It checks the expected schema, project row, and committed revision. It does not create a new database or fall back to the generated sample on failure. The workspace starts with edit A and the saved outline order at revision 2, with no pending changes. Neither edit B nor the later move returns.
 
-The workspace adds edit D and captures revision 3 with the same outline order. Before writing, Rust checks inside the transaction that revision 2 is still committed. The harness reads the complete revision 2 during the pause and verifies the complete revision 3 after release. It stops the second process before the final read-only launch. The harness runs only one process at a time. This does not establish writer ownership for user folders.
+The workspace adds edit D and captures revision 3 with the same outline order. Before writing, Rust checks inside the transaction that revision 2 is still committed. The harness reads the complete revision 2 during the pause and verifies the complete revision 3 after release. It stops the new writer before the final read-only launch. The trial does not open user folders.
 
 ### Reopen the saved chapter
 

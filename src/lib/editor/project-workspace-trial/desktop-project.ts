@@ -7,6 +7,12 @@ import type { DraftSnapshot } from './simulated-writer';
 export type DesktopProjectSnapshot = DraftSnapshot &
 	Readonly<{ order: ChapterOrder; chapterSix: Node }>;
 
+export const writerBusyMessage = 'Project is already open for editing.';
+
+export function reportBusyRefusal(): Promise<void> {
+	return invoke('project_save_trial_checkpoint', { stage: 'writer-busy' });
+}
+
 type StoredProject = {
 	revision: number;
 	outline: string;

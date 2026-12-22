@@ -1,7 +1,8 @@
 use std::{
     error::Error,
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fmt,
+    fs::{self, File, OpenOptions, TryLockError},
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::{
@@ -26,6 +27,8 @@ const LABEL: &str = "project-save-trial";
 const DIRECTORY_ENV: &str = "WIDE_PROJECT_SAVE_TRIAL_DIR";
 const PHASE_ENV: &str = "WIDE_PROJECT_SAVE_TRIAL_PHASE";
 const DATABASE: &str = "trial.sqlite3";
+const WRITER_LOCK: &str = "writer.lock";
+const WRITER_BUSY_MESSAGE: &str = "Project is already open for editing.";
 const SIDECARS: [&str; 3] = [
     "trial.sqlite3-journal",
     "trial.sqlite3-wal",
@@ -105,7 +108,9 @@ impl TrialMode {
                     .loaded
                     .get()
                     .ok_or("project save trial must load the resume baseline first")?;
-                let loaded = loaded.as_ref().map_err(String::clone)?;
+                let loaded = loaded
+                    .as_ref()
+                    .map_err(|error| resume_refusal(error.as_ref()))?;
                 Ok(&loaded.trial)
             }
             Self::Reopen(_) => Err("project save trial is read-only in the reopen phase".into()),
@@ -121,6 +126,15 @@ impl TrialMode {
             Self::Reopen(directory) => load_saved_project(directory, RESUMED_REVISION)
                 .map_err(|error| format!("project save trial reopen refused: {error}")),
         }
+    }
+
+    fn writer_busy_line(&self) -> Result<&'static str, String> {
+        if let Self::Resume(resume) = self {
+            if matches!(resume.loaded.get(), Some(Err(error)) if error.is::<WriterBusy>()) {
+                return Ok("project-save-trial:writer-busy");
+            }
+        }
+        Err("project save trial checkpoint requires a busy resume refusal".into())
     }
 
     fn reopen(&self) -> Result<&Path, String> {
@@ -141,7 +155,7 @@ fn require_trial_directory(directory: Option<&Path>) -> TrialResult<&Path> {
 struct ResumeTrial {
     directory: Option<PathBuf>,
     // A launch has one baseline or one refusal, even if load is requested more than once.
-    loaded: OnceLock<Result<LoadedResume, String>>,
+    loaded: OnceLock<TrialResult<LoadedResume>>,
 }
 
 struct LoadedResume {
@@ -152,13 +166,20 @@ struct LoadedResume {
 impl ResumeTrial {
     fn load(&self) -> Result<SavedProject, String> {
         let loaded = self.loaded.get_or_init(|| {
-            require_trial_directory(self.directory.as_deref())
-                .and_then(Trial::resume)
-                .map_err(|error| format!("project save trial resume refused: {error}"))
+            require_trial_directory(self.directory.as_deref()).and_then(Trial::resume)
         });
-        let loaded = loaded.as_ref().map_err(String::clone)?;
+        let loaded = loaded
+            .as_ref()
+            .map_err(|error| resume_refusal(error.as_ref()))?;
         Ok(loaded.project.clone())
     }
+}
+
+fn resume_refusal(error: &(dyn Error + 'static)) -> String {
+    if error.is::<WriterBusy>() {
+        return WRITER_BUSY_MESSAGE.into();
+    }
+    format!("project save trial resume refused: {error}")
 }
 
 pub(super) fn run(context: Context<Wry>) {
@@ -234,7 +255,7 @@ enum WriteSequence {
 struct Trial {
     sequence: WriteSequence,
     directory: PathBuf,
-    writer: Arc<Mutex<Connection>>,
+    writer: Arc<Mutex<Writer>>,
     paused: AtomicU32,
     committed: AtomicU32,
 }
@@ -246,36 +267,38 @@ impl Trial {
             entry?;
             return Err("project save trial folder must be empty".into());
         }
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(directory.join(WRITER_LOCK))?;
+        let lock = WriterLock::acquire(lock_file)?;
         let path = directory.join(DATABASE);
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
-        let writer = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        configure_writer(&writer)?;
-        writer.execute_batch(PROJECT_SCHEMA)?;
+        let writer = Writer::open(&path, lock)?;
+        configure_writer(&writer.connection)?;
+        writer.connection.execute_batch(PROJECT_SCHEMA)?;
         Ok(Self::with_writer(WriteSequence::Save, directory, writer, 0))
     }
 
     fn resume(directory: &Path) -> TrialResult<LoadedResume> {
-        let path = checked_existing_database(directory)?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut writer = Connection::open_with_flags(&path, flags)?;
-        if writer.is_readonly("main")? {
+        let directory = checked_directory(directory)?;
+        // A live writer can have a journal. Report contention before inspecting SQLite storage.
+        let lock = WriterLock::open_existing(&directory)?;
+        let path = checked_existing_database(&directory)?;
+        let mut writer = Writer::open(&path, lock)?;
+        if writer.connection.is_readonly("main")? {
             return Err("trial.sqlite3 is not writable in the resume phase".into());
         }
-        configure_writer(&writer)?;
-        let snapshot = writer.transaction()?;
+        configure_writer(&writer.connection)?;
+        let snapshot = writer.connection.transaction()?;
         check_resume_schema(&snapshot)?;
         let project = read_saved_project(&snapshot, SAVED_REVISION)?;
         snapshot.commit()?;
-        let directory = path.parent().ok_or("trial.sqlite3 has no parent folder")?;
-        let trial = Self::with_writer(
-            WriteSequence::Resume,
-            directory.to_owned(),
-            writer,
-            project.revision,
-        );
+        let trial = Self::with_writer(WriteSequence::Resume, directory, writer, project.revision);
         Ok(LoadedResume {
             trial: Arc::new(trial),
             project,
@@ -285,7 +308,7 @@ impl Trial {
     fn with_writer(
         sequence: WriteSequence,
         directory: PathBuf,
-        writer: Connection,
+        writer: Writer,
         committed: u32,
     ) -> Self {
         Self {
@@ -299,7 +322,7 @@ impl Trial {
 
     fn write(
         &self,
-        writer: &mut Connection,
+        writer: &mut Writer,
         project: &SavedProject,
         timeout: Duration,
     ) -> TrialResult<u32> {
@@ -309,7 +332,9 @@ impl Trial {
             &project.chapter_five,
             &project.chapter_six,
         )?;
-        let transaction = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let transaction = writer
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if matches!(self.sequence, WriteSequence::Resume) {
             check_resume_schema(&transaction)?;
         }
@@ -387,6 +412,89 @@ impl Trial {
     }
 }
 
+struct Writer {
+    // Fields drop in declaration order, so SQLite closes before the OS lock is released.
+    connection: Connection,
+    _lock: WriterLock,
+}
+
+impl Writer {
+    fn open(path: &Path, lock: WriterLock) -> TrialResult<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let connection = Connection::open_with_flags(path, flags)?;
+        Ok(Self {
+            connection,
+            _lock: lock,
+        })
+    }
+}
+
+struct WriterLock(File);
+
+impl WriterLock {
+    fn open_existing(directory: &Path) -> TrialResult<Self> {
+        let path = directory.join(WRITER_LOCK);
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| format!("cannot inspect existing {WRITER_LOCK}: {error}"))?;
+        check_writer_lock_file(&metadata)?;
+
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        // Don't follow a link or block on a FIFO substituted after the initial check.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let file = options
+            .open(path)
+            .map_err(|error| format!("cannot open {WRITER_LOCK}: {error}"))?;
+        check_writer_lock_file(&file.metadata()?)?;
+        Self::acquire(file)
+    }
+
+    fn acquire(file: File) -> TrialResult<Self> {
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(TryLockError::WouldBlock) => Err(WriterBusy.into()),
+            Err(TryLockError::Error(error)) => {
+                Err(format!("cannot lock {WRITER_LOCK}: {error}").into())
+            }
+        }
+    }
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Release even if a child inherited a descriptor before exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn check_writer_lock_file(metadata: &fs::Metadata) -> TrialResult<()> {
+    if !metadata.is_file() || is_link(metadata) {
+        return Err(format!("{WRITER_LOCK} must be a regular file, not a link").into());
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct WriterBusy;
+
+impl fmt::Display for WriterBusy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(WRITER_BUSY_MESSAGE)
+    }
+}
+
+impl Error for WriterBusy {}
+
 fn configure_writer(writer: &Connection) -> TrialResult<()> {
     writer.busy_timeout(Duration::from_secs(2))?;
     writer.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQL_LENGTH_LIMIT)?;
@@ -425,6 +533,7 @@ enum Stage {
     Finished,
     Resumed,
     ResumedFinished,
+    WriterBusy,
     Reopened,
     ReopenRefused,
 }
@@ -488,6 +597,11 @@ async fn project_save_trial_checkpoint(
         println!("{line}");
         return Ok(());
     }
+    if matches!(stage, Stage::WriterBusy) {
+        let line = state.writer_busy_line()?;
+        println!("{line}");
+        return Ok(());
+    }
     let trial = Arc::clone(state.writer()?);
     tauri::async_runtime::spawn_blocking(move || trial.checkpoint(stage))
         .await
@@ -505,7 +619,8 @@ struct SavedProject {
 }
 
 fn load_saved_project(directory: &Path, expected_revision: u32) -> TrialResult<SavedProject> {
-    let path = checked_existing_database(directory)?;
+    let directory = checked_directory(directory)?;
+    let path = checked_existing_database(&directory)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let reader = Connection::open_with_flags(&path, flags)?;
     reader.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQL_LENGTH_LIMIT)?;
@@ -573,7 +688,6 @@ fn checked_directory(directory: &Path) -> TrialResult<PathBuf> {
 }
 
 fn checked_existing_database(directory: &Path) -> TrialResult<PathBuf> {
-    let directory = checked_directory(directory)?;
     let path = directory.join(DATABASE);
     let metadata = fs::symlink_metadata(&path)
         .map_err(|error| format!("cannot inspect existing {DATABASE}: {error}"))?;
@@ -800,7 +914,15 @@ mod tests {
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                (entry.file_name(), fs::read(entry.path()).unwrap())
+                let name = entry.file_name();
+                // Windows can deny reads from another handle while the lock is held.
+                let bytes = if name == WRITER_LOCK && fs::metadata(entry.path()).unwrap().len() == 0
+                {
+                    Vec::new()
+                } else {
+                    fs::read(entry.path()).unwrap()
+                };
+                (name, bytes)
             })
             .collect();
         entries.sort_unstable();
@@ -855,6 +977,13 @@ mod tests {
             wait_for_marker(directory.path(), "paused-2", Duration::from_secs(3)).unwrap();
             assert_eq!(trial.paused.load(Ordering::Acquire), SAVED_REVISION);
             assert!(trial.writer.try_lock().is_err());
+            let before = folder_snapshot(directory.path());
+            let contender = start_mode(Phase::Resume, directory.path());
+            assert_eq!(
+                contender.load().unwrap_err(),
+                "Project is already open for editing."
+            );
+            assert_eq!(folder_snapshot(directory.path()), before);
             assert_eq!(read_from_disk(&database), None);
             assert!(trial.checkpoint(Stage::Finished).is_err());
             trial.checkpoint(Stage::EditedWhilePaused).unwrap();
@@ -893,6 +1022,7 @@ mod tests {
         let trial = Trial::initialize(directory).unwrap();
         let writer = trial.writer.try_lock().unwrap();
         writer
+            .connection
             .execute(
                 "INSERT INTO project VALUES (1, ?1, ?2, ?3, ?4)",
                 rusqlite::params![
@@ -950,9 +1080,8 @@ mod tests {
         let mut writer = trial.writer.try_lock().unwrap();
         assert!(trial.write(&mut writer, &resumed, Duration::ZERO).is_err());
         drop(writer);
-        drop(other);
-        drop(mode);
 
+        // The explicit read-only phase does not participate in writer admission.
         let before_reopen = folder_snapshot(directory.path());
         let reopen = start_mode(Phase::Reopen, directory.path());
         assert_eq!(reopen.load().unwrap(), resumed);
@@ -961,6 +1090,69 @@ mod tests {
             "project save trial is read-only in the reopen phase"
         );
         assert_eq!(folder_snapshot(directory.path()), before_reopen);
+    }
+
+    #[test]
+    fn writer_admission_hands_off_only_after_the_owned_guard_drops() {
+        let directory = tempfile::tempdir().unwrap();
+        let baseline = saved_project();
+        seed_project(directory.path(), &baseline);
+        let before = folder_snapshot(directory.path());
+
+        let first = start_mode(Phase::Resume, directory.path());
+        assert_eq!(first.load().unwrap(), baseline);
+        assert!(first.writer_busy_line().is_err());
+        let guard = Arc::clone(&first.writer().unwrap().writer)
+            .try_lock_owned()
+            .unwrap();
+        drop(first);
+
+        let refused = start_mode(Phase::Resume, directory.path());
+        assert!(refused.writer_busy_line().is_err());
+        assert_eq!(
+            refused.load().unwrap_err(),
+            "Project is already open for editing."
+        );
+        assert!(refused.writer().is_err());
+        assert_eq!(
+            refused.writer_busy_line().unwrap(),
+            "project-save-trial:writer-busy"
+        );
+        assert_eq!(folder_snapshot(directory.path()), before);
+
+        drop(guard);
+        assert_eq!(
+            refused.load().unwrap_err(),
+            "Project is already open for editing."
+        );
+        let next_launch = start_mode(Phase::Resume, directory.path());
+        assert_eq!(next_launch.load().unwrap(), baseline);
+        assert!(next_launch.writer_busy_line().is_err());
+        assert_eq!(folder_snapshot(directory.path()), before);
+    }
+
+    #[test]
+    fn resume_refuses_a_missing_writer_lock_without_creating_it() {
+        let directory = tempfile::tempdir().unwrap();
+        seed_project(directory.path(), &saved_project());
+        fs::remove_file(directory.path().join(WRITER_LOCK)).unwrap();
+        expect_resume_refusal(directory.path(), "cannot inspect existing writer.lock");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_refuses_a_writer_lock_symlink_without_following_it() {
+        let directory = tempfile::tempdir().unwrap();
+        seed_project(directory.path(), &saved_project());
+        let path = directory.path().join(WRITER_LOCK);
+        let target = directory.path().join("other-file");
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        expect_resume_refusal(
+            directory.path(),
+            "writer.lock must be a regular file, not a link",
+        );
+        assert_eq!(fs::read_link(&path).unwrap(), target);
     }
 
     #[test]
@@ -995,15 +1187,11 @@ mod tests {
         assert!(missing.load().unwrap_err().contains(DIRECTORY_ENV));
 
         let directory = tempfile::tempdir().unwrap();
-        let missing_database = start_mode(Phase::Resume, directory.path());
-        assert!(missing_database
-            .load()
-            .unwrap_err()
-            .contains("cannot inspect existing trial.sqlite3"));
-        assert!(missing_database.writer().is_err());
-        assert!(folder_snapshot(directory.path()).is_empty());
-
+        drop(Trial::initialize(directory.path()).unwrap());
         let database = directory.path().join(DATABASE);
+        fs::remove_file(&database).unwrap();
+        expect_resume_refusal(directory.path(), "cannot inspect existing trial.sqlite3");
+
         for (project, message) in [
             (resumed_project(), "must contain saved revision 2"),
             (
@@ -1028,9 +1216,9 @@ mod tests {
                 "outline must be a permutation",
             ),
         ] {
+            let directory = tempfile::tempdir().unwrap();
             seed_project(directory.path(), &project);
             expect_resume_refusal(directory.path(), message);
-            fs::remove_file(&database).unwrap();
         }
 
         let writer = Connection::open(&database).unwrap();
@@ -1053,6 +1241,7 @@ mod tests {
         let error = resume.load().unwrap_err();
         assert!(error.contains(message), "unexpected error: {error}");
         assert!(resume.writer().is_err());
+        assert!(resume.writer_busy_line().is_err());
         assert_eq!(folder_snapshot(directory), before);
     }
 
@@ -1188,9 +1377,9 @@ mod tests {
                 "outline must be a permutation",
             ),
         ] {
+            let directory = tempfile::tempdir().unwrap();
             seed_project(directory.path(), &project);
             expect_reopen_refusal(directory.path(), message);
-            fs::remove_file(&database).unwrap();
         }
     }
 
