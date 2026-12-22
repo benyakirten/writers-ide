@@ -1,0 +1,314 @@
+use std::{io, path::Path};
+
+#[cfg(unix)]
+use cap_fs_ext::OpenOptionsSyncExt;
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
+use serde::Serialize;
+
+use super::super::{WriterLock, WRITER_LOCK};
+use super::objects::{loose_heads, loose_objects, oid_text, read_main, PreparedCommit, StagedFile};
+use super::{
+    checked_directory, directory_id, inspect, is_link, open_dir, open_regular, read_small_file,
+    validate_project, Inspected, Report, TrialResult, CHAPTERS, FIVE, FIVE_PATH, MANIFEST,
+    MANIFEST_LIMIT, MARKER, MARKER_CONTENTS, SIX, SIX_PATH,
+};
+
+#[cfg(test)]
+mod tests;
+
+const MAIN_HEAD: &[u8] = b"ref: refs/heads/main\n";
+const DIRTY: &str =
+    "Visible Git sample files differ from the saved revision. Nothing was replaced.";
+const STALE: &str = "The Git sample's saved commit changed. Restart the trial before saving.";
+const REPLACED: &str =
+    "The Git sample folder or writer lock changed. Restart the trial before saving.";
+const REFRESH_FAILED: &str = "The last commit was saved, but the visible files were not refreshed. Further saves are blocked in this session.";
+
+type FileId = (u64, u64);
+
+pub(super) struct Editable {
+    snapshot: Inspected,
+    commit: String,
+    layout: RepoIds,
+    writer_id: FileId,
+    _writer: WriterLock,
+    saves_blocked: bool,
+    #[cfg(test)]
+    before_refresh: Option<fn(&Dir)>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SaveReceipt {
+    pub(super) commit: String,
+    pub(super) visible_files_current: bool,
+}
+
+impl Editable {
+    pub(super) fn open(folder: &Path) -> TrialResult<(Self, Report)> {
+        let source = checked_directory(folder)?;
+        let root = Dir::open_ambient_dir(&source, ambient_authority())?;
+        let root_id = directory_id(&root)?;
+        let repo = Repo::open(&root)?;
+        let layout = repo.ids()?;
+        let (writer, writer_id) = acquire_writer(&repo.git)?;
+        let (snapshot, report) = inspect(&source)?;
+        if snapshot.source_id != root_id || layout != Repo::open(&root)?.ids()? {
+            return Err(REPLACED.into());
+        }
+        if !report.differences.is_empty() {
+            return Err(DIRTY.into());
+        }
+        require_base(&repo.heads, &report.commit)?;
+        require_visible(&root, &snapshot)?;
+        let editable = Self {
+            snapshot,
+            commit: report.commit.clone(),
+            layout,
+            writer_id,
+            _writer: writer,
+            saves_blocked: false,
+            #[cfg(test)]
+            before_refresh: None,
+        };
+        editable.verify_writer(&repo.git)?;
+        Ok((editable, report))
+    }
+
+    pub(super) fn save(
+        &mut self,
+        base_commit: &str,
+        outline: &str,
+        chapter_five: &str,
+        chapter_six: &str,
+    ) -> TrialResult<SaveReceipt> {
+        if self.saves_blocked {
+            return Err(REFRESH_FAILED.into());
+        }
+        oid_text(base_commit.as_bytes())?;
+        if base_commit != self.commit {
+            return Err(STALE.into());
+        }
+        if outline.len() > MANIFEST_LIMIT {
+            return Err("The Git sample outline exceeds its size limit.".into());
+        }
+        validate_project(outline, chapter_five, chapter_six)?;
+        let next = Inspected {
+            source: self.snapshot.source.clone(),
+            source_id: self.snapshot.source_id,
+            manifest: encode_manifest(outline)?,
+            chapter_five: chapter_five.to_owned(),
+            chapter_six: chapter_six.to_owned(),
+        };
+        let root = self.open_root()?;
+        let repo = self.verify_repo(&root)?;
+        require_base(&repo.heads, base_commit)?;
+        require_visible(&root, &self.snapshot)?;
+
+        let prepared = PreparedCommit::build(
+            repo.objects.try_clone()?,
+            next.source_id,
+            base_commit,
+            &next.manifest,
+            next.chapter_five.as_bytes(),
+            next.chapter_six.as_bytes(),
+        )?;
+        let commit = prepared.id().to_owned();
+        self.verify_repo(&root)?;
+        let new_ref = format!("{commit}\n");
+        let staged = StagedFile::new(&repo.heads, "main.lock", new_ref.as_bytes())?;
+        require_base(&repo.heads, base_commit)?;
+        require_visible(&root, &self.snapshot)?;
+        prepared.publish_objects()?;
+        self.verify_repo(&root)?;
+        require_visible(&root, &self.snapshot)?;
+        require_base(&repo.heads, base_commit)?;
+        staged.publish("main")?;
+
+        // The ref rename is the commit point. Copy must now use the new bytes even if
+        // refreshing one or more visible files fails.
+        let previous = std::mem::replace(&mut self.snapshot, next);
+        self.commit = commit.clone();
+        #[cfg(test)]
+        if let Some(inject) = self.before_refresh.take() {
+            inject(&root);
+        }
+        self.saves_blocked = refresh_visible(&root, &previous, &self.snapshot).is_err();
+        Ok(SaveReceipt {
+            commit,
+            visible_files_current: !self.saves_blocked,
+        })
+    }
+
+    pub(super) fn copy_to(&self, parent: &Path) -> TrialResult<()> {
+        self.snapshot.copy_to(parent)
+    }
+
+    fn open_root(&self) -> TrialResult<Dir> {
+        let source = checked_directory(&self.snapshot.source)?;
+        let root = Dir::open_ambient_dir(&source, ambient_authority())?;
+        if directory_id(&root)? != self.snapshot.source_id {
+            return Err(REPLACED.into());
+        }
+        Ok(root)
+    }
+
+    fn verify_repo(&self, root: &Dir) -> TrialResult<Repo> {
+        let repo = Repo::open(root)?;
+        if self.layout != repo.ids()? {
+            return Err(REPLACED.into());
+        }
+        self.verify_writer(&repo.git)?;
+        Ok(repo)
+    }
+
+    fn verify_writer(&self, git: &Dir) -> TrialResult<()> {
+        let metadata = open_regular(git, WRITER_LOCK)?.metadata()?;
+        if metadata.nlink() != 1 || self.writer_id != (metadata.dev(), metadata.ino()) {
+            return Err(REPLACED.into());
+        }
+        Ok(())
+    }
+}
+
+struct Repo {
+    git: Dir,
+    heads: Dir,
+    objects: Dir,
+}
+
+#[derive(PartialEq, Eq)]
+struct RepoIds {
+    git: FileId,
+    heads: FileId,
+    objects: FileId,
+}
+
+impl Repo {
+    fn open(root: &Dir) -> TrialResult<Self> {
+        let marker = read_small_file(root, MARKER, MARKER_CONTENTS.len());
+        if !marker.is_ok_and(|bytes| bytes == MARKER_CONTENTS) {
+            return Err("This folder is not a marked WIDE Git sample.".into());
+        }
+        let git = open_dir(root, ".git")?;
+        if read_small_file(&git, "HEAD", MAIN_HEAD.len())? != MAIN_HEAD {
+            return Err("Editable Git samples must use the fixed main branch.".into());
+        }
+        let heads = loose_heads(&git)?;
+        let objects = loose_objects(&git)?;
+        Ok(Self {
+            git,
+            heads,
+            objects,
+        })
+    }
+
+    fn ids(&self) -> io::Result<RepoIds> {
+        Ok(RepoIds {
+            git: directory_id(&self.git)?,
+            heads: directory_id(&self.heads)?,
+            objects: directory_id(&self.objects)?,
+        })
+    }
+}
+
+fn acquire_writer(git: &Dir) -> TrialResult<(WriterLock, FileId)> {
+    let metadata = git.symlink_metadata(WRITER_LOCK)?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.nlink() != 1 {
+        return Err("writer.lock must be a regular file without links.".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    options.nonblock(true);
+    let file = git.open_with(WRITER_LOCK, &options)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.nlink() != 1 {
+        return Err("writer.lock must be a regular file without links.".into());
+    }
+    let id = (metadata.dev(), metadata.ino());
+    let lease = WriterLock::acquire(file.into_std())?;
+    Ok((lease, id))
+}
+
+fn require_base(heads: &Dir, base: &str) -> TrialResult<()> {
+    if read_main(heads)? != base {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+fn require_visible(root: &Dir, previous: &Inspected) -> TrialResult<Dir> {
+    let chapters = open_dir(root, CHAPTERS).map_err(|_| DIRTY)?;
+    require_file(&chapters, FIVE, previous.chapter_five.as_bytes())?;
+    require_file(&chapters, SIX, previous.chapter_six.as_bytes())?;
+    require_file(root, MANIFEST, &previous.manifest)?;
+    Ok(chapters)
+}
+
+fn require_file(dir: &Dir, name: &str, expected: &[u8]) -> TrialResult<()> {
+    let bytes = read_small_file(dir, name, expected.len());
+    if !bytes.is_ok_and(|bytes| bytes == expected) {
+        return Err(DIRTY.into());
+    }
+    Ok(())
+}
+
+fn refresh_visible(root: &Dir, previous: &Inspected, next: &Inspected) -> TrialResult<()> {
+    let chapters = require_visible(root, previous)?;
+    replace_file(
+        &chapters,
+        FIVE,
+        previous.chapter_five.as_bytes(),
+        next.chapter_five.as_bytes(),
+    )?;
+    replace_file(
+        &chapters,
+        SIX,
+        previous.chapter_six.as_bytes(),
+        next.chapter_six.as_bytes(),
+    )?;
+    replace_file(root, MANIFEST, &previous.manifest, &next.manifest)?;
+    require_visible(root, next)?;
+    Ok(())
+}
+
+fn replace_file(dir: &Dir, name: &str, previous: &[u8], next: &[u8]) -> TrialResult<()> {
+    if previous == next {
+        return Ok(());
+    }
+    let temp = format!("{name}.wide-save.lock");
+    let staged = StagedFile::new(dir, &temp, next)?;
+    require_file(dir, name, previous)?;
+    staged.publish(name)
+}
+
+fn encode_manifest(outline: &str) -> TrialResult<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Chapter<'a> {
+        id: &'a str,
+        title: &'static str,
+        path: &'static str,
+    }
+    #[derive(Serialize)]
+    struct Manifest<'a> {
+        chapters: [Chapter<'a>; 2],
+    }
+    fn chapter(id: &str) -> TrialResult<Chapter<'_>> {
+        let (title, path) = match id {
+            "chapter-five" => ("Chapter Five", FIVE_PATH),
+            "chapter-six" => ("Chapter Six", SIX_PATH),
+            _ => return Err("Unexpected chapter ID in the Git sample outline.".into()),
+        };
+        Ok(Chapter { id, title, path })
+    }
+    let [first, second] = serde_json::from_str::<[String; 2]>(outline)?;
+    let chapters = [chapter(&first)?, chapter(&second)?];
+    let mut bytes = serde_json::to_vec_pretty(&Manifest { chapters })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}

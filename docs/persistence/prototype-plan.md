@@ -192,6 +192,27 @@ python3 -B -m unittest discover -s tooling/project-save-trial -v
 
 The [native reader](../../src-tauri/src/project_save_trial/git_inspect.rs) owns both picker paths. It requires the generated sample marker and the known two-chapter layout. It reads the saved commit into a separate temporary Git store without loading the selected repository's configuration. It only accepts the small loose object layout created by the sample generator, not packed objects, linked worktrees, or general repositories. Copy uses the manifest and chapters cached from the inspected commit, even if the source branch has moved. The trial does not modify visible files or rebuild the project in place.
 
+### Edit and save a Git sample in the desktop workspace
+
+**Implemented in a separate feature-gated desktop mode.** The app holds a writer lock for one generated sample until it exits. It opens the sample for editing only when `project.json` and both visible chapter files match the saved commit. A mismatch is refused. The app does not replace files or fall back to read-only mode. Use the [inspection mode](#inspect-a-git-sample-in-the-desktop-workspace) to view or copy a commit without editing it.
+
+1. Build the app with the [desktop trial build command](#desktop-workspace-save-trial). Generate new samples in an existing disposable parent folder. Use a fresh parent if you already have a `WIDE Git Samples` folder. Older generated samples lack the writer lock file needed by editing mode.
+
+   ```sh
+   python3 -B tooling/project-save-trial/make_git_samples.py --parent "/absolute/path/to/disposable-parent"
+   WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit ./src-tauri/target/debug/writers-ide
+   ```
+
+2. Select **Open Git Sample** and choose `WIDE Git Samples/Clean Sample`. Edit Chapter Five's heading and move Chapter Six after Chapter Five. Chapter Six's body is preserved, but only Chapter Five is editable in this workspace.
+3. Select **Save Git Sample**. Wait for the new saved commit and the message that there are no pending edits. Open `project.json` in the sample folder to check the order. Follow the Chapter Five path to `chapters/chapter-five.json` to check the heading.
+4. Quit and rerun the `git-edit` launch command. Open the same folder. Check that the saved heading and outline return in the workspace. If you make more changes and quit without saving, they should not return on the next launch. To check a refusal, launch again and select `WIDE Git Samples/Different Visible File`. No editor should open for that sample.
+
+Save captures both chapter bodies and the current outline. Rust checks the expected base commit and the visible files before advancing the saved revision. The editor remains usable while the save runs. Changes made after capture remain pending and are not added to the running save.
+
+The commit is authoritative. The app refreshes the visible files after publishing it. If it cannot confirm a commit, the workspace reports the failure and keeps the working draft pending. If the commit succeeds but the refresh fails, the workspace says **“Saved, but the visible files are out of date.”** Save is then disabled for that session. **Copy Saved Revision** copies the newly committed manifest and chapters to a new folder outside the sample. It does not copy later pending edits, include Git history, or repair the original. The copy is not a sample that **Open Git Sample** can reopen.
+
+The [native writer](../../src-tauri/src/project_save_trial/git_inspect/edit.rs) uses the sample's fixed `main` branch and loose Git objects. It does not update the Git staging index or reflog. Do not run Git commands that modify the sample or edit its visible files while the trial has it open. The writer lock coordinates WIDE trial sessions, not outside tools. This trial does not add autosave, project Undo, normal-close saving, or support for real manuscripts. How Git commits relate to Undo remains open.
+
 ## Acceptance evidence
 
 | Check                          | Evidence to collect                                                                                                                                                                                                                                                                                                                                                          |

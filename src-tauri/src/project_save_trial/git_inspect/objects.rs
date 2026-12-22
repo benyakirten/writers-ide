@@ -8,7 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cap_std::{ambient_authority, fs::Dir};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
 use tempfile::TempDir;
 
 use super::{
@@ -28,24 +32,34 @@ pub(super) struct Files {
     pub(super) chapter_six: Vec<u8>,
 }
 
+pub(super) fn loose_heads(source_git: &Dir) -> TrialResult<Dir> {
+    for name in ["commondir", "packed-refs"] {
+        refuse_entry(source_git, name)?;
+    }
+    let refs = open_dir(source_git, "refs")?;
+    Ok(open_dir(&refs, "heads")?)
+}
+
+pub(super) fn read_main(heads: &Dir) -> TrialResult<String> {
+    let saved_ref = read_small_file(heads, "main", OID_LENGTH + 1)?;
+    let commit = parse_oid_line(&saved_ref)?;
+    Ok(commit.to_owned())
+}
+
+pub(super) fn loose_objects(source_git: &Dir) -> TrialResult<Dir> {
+    let objects = open_dir(source_git, "objects")?;
+    check_object_layout(&objects)?;
+    Ok(objects)
+}
+
 pub(super) fn read_snapshot(root: &Dir, source_id: (u64, u64)) -> TrialResult<(String, Files)> {
     let source_git = open_dir(root, ".git")?;
-    for name in ["commondir", "packed-refs"] {
-        refuse_entry(&source_git, name)?;
-    }
-    let refs = open_dir(&source_git, "refs")?;
-    let heads = open_dir(&refs, "heads")?;
-    let saved_ref = read_small_file(&heads, "main", OID_LENGTH + 1)?;
-    let commit = saved_ref
-        .strip_suffix(b"\n")
-        .ok_or("Invalid loose main ref.")?;
-    let commit = oid_text(commit)?;
-
-    let source_objects = open_dir(&source_git, "objects")?;
-    check_object_layout(&source_objects)?;
+    let heads = loose_heads(&source_git)?;
+    let commit = read_main(&heads)?;
+    let source_objects = loose_objects(&source_git)?;
     let git = IsolatedGit::new(source_objects, source_id)?;
     // Follow only the pinned commit, its two trees, and the three known blobs.
-    let commit_bytes = git.read(commit, "commit", COMMIT_LIMIT)?;
+    let commit_bytes = git.read(&commit, "commit", COMMIT_LIMIT)?;
     let root_tree = commit_tree(&commit_bytes)?;
     let root_tree = git.read(root_tree, "tree", TREE_LIMIT)?;
     let [chapters, manifest] = read_tree(&root_tree, [("40000", CHAPTERS), ("100644", MANIFEST)])?;
@@ -56,7 +70,7 @@ pub(super) fn read_snapshot(root: &Dir, source_id: (u64, u64)) -> TrialResult<(S
         chapter_five: git.read(&five, "blob", DOCUMENT_LIMIT)?,
         chapter_six: git.read(&six, "blob", DOCUMENT_LIMIT)?,
     };
-    Ok((commit.to_owned(), files))
+    Ok((commit, files))
 }
 
 fn refuse_entry(dir: &Dir, name: &str) -> TrialResult<()> {
@@ -90,7 +104,14 @@ fn check_object_layout(objects: &Dir) -> TrialResult<()> {
     Ok(())
 }
 
-fn oid_text(bytes: &[u8]) -> TrialResult<&str> {
+fn parse_oid_line(bytes: &[u8]) -> TrialResult<&str> {
+    let oid = bytes
+        .strip_suffix(b"\n")
+        .ok_or("Invalid Git object ID line.")?;
+    oid_text(oid)
+}
+
+pub(super) fn oid_text(bytes: &[u8]) -> TrialResult<&str> {
     if bytes.len() != OID_LENGTH
         || !bytes
             .iter()
@@ -129,6 +150,168 @@ fn read_tree(mut tree: &[u8], entries: [(&str, &str); 2]) -> TrialResult<[String
         return Err("Unexpected extra entries in the saved Git tree.".into());
     }
     Ok(ids)
+}
+
+pub(super) struct PreparedCommit {
+    git: IsolatedGit,
+    objects: [WrittenObject; 6],
+}
+
+struct WrittenObject {
+    id: String,
+    kind: &'static str,
+    limit: usize,
+}
+
+impl PreparedCommit {
+    pub(super) fn build(
+        source_objects: Dir,
+        source_id: (u64, u64),
+        base: &str,
+        manifest: &[u8],
+        chapter_five: &[u8],
+        chapter_six: &[u8],
+    ) -> TrialResult<Self> {
+        oid_text(base.as_bytes())?;
+        let git = IsolatedGit::new(source_objects, source_id)?;
+        // Stage and verify only the parent commit. It is needed by commit-tree, but is not
+        // part of the set of objects to publish.
+        git.read(base, "commit", COMMIT_LIMIT)?;
+        let manifest = git.write_blob(manifest, MANIFEST_LIMIT)?;
+        let five = git.write_blob(chapter_five, DOCUMENT_LIMIT)?;
+        let six = git.write_blob(chapter_six, DOCUMENT_LIMIT)?;
+        let chapters = format!(
+            "100644 blob {}\t{FIVE}\n100644 blob {}\t{SIX}\n",
+            five.id, six.id
+        );
+        let chapters = git.write_tree(&chapters)?;
+        let root = format!(
+            "040000 tree {}\t{CHAPTERS}\n100644 blob {}\t{MANIFEST}\n",
+            chapters.id, manifest.id
+        );
+        let root = git.write_tree(&root)?;
+        let command = [
+            "-c",
+            "user.name=WIDE Snapshot Trial",
+            "-c",
+            "user.email=trial@example.invalid",
+            "commit-tree",
+            &root.id,
+            "-p",
+            base,
+            "-m",
+            "Save trial snapshot",
+        ];
+        let commit = git.write_object(&command, b"", "commit", COMMIT_LIMIT)?;
+        Ok(Self {
+            git,
+            objects: [manifest, five, six, chapters, root, commit],
+        })
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.objects[5].id
+    }
+
+    pub(super) fn publish_objects(&self) -> TrialResult<()> {
+        for object in &self.objects {
+            self.publish_object(object)?;
+        }
+        Ok(())
+    }
+
+    fn publish_object(&self, object: &WrittenObject) -> TrialResult<()> {
+        let (prefix, name) = object.id.split_at(2);
+        let scratch = Dir::open_ambient_dir(self.git.scratch.path(), ambient_authority())?;
+        let scratch_objects = open_dir(&scratch, "objects")?;
+        let scratch_bucket = open_dir(&scratch_objects, prefix)?;
+        let compressed = read_small_file(&scratch_bucket, name, LOOSE_LIMIT)?;
+
+        let source = &self.git.source_objects;
+        match source.create_dir(prefix) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        let bucket = open_dir(source, prefix)?;
+        if self.check_existing_object(&bucket, name, object, &compressed)? {
+            return Ok(());
+        }
+        let lock_name = format!("{name}.lock");
+        let staged = StagedFile::new(&bucket, &lock_name, &compressed)?;
+        if !self.check_existing_object(&bucket, name, object, &compressed)? {
+            staged.publish(name)?;
+        }
+        Ok(())
+    }
+
+    fn check_existing_object(
+        &self,
+        bucket: &Dir,
+        name: &str,
+        object: &WrittenObject,
+        compressed: &[u8],
+    ) -> TrialResult<bool> {
+        match bucket.symlink_metadata(name) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+        let existing = read_small_file(bucket, name, LOOSE_LIMIT)?;
+        if existing != compressed {
+            // Git can encode the same object using a different compression level. Verify
+            // its contents instead of replacing an existing object.
+            let expected =
+                self.git
+                    .run(&["cat-file", object.kind, &object.id], b"", object.limit)?;
+            let actual = self.git.read(&object.id, object.kind, object.limit)?;
+            if actual != expected {
+                return Err("An existing loose Git object has unexpected contents.".into());
+            }
+        }
+        Ok(true)
+    }
+}
+
+// Only remove locks we created. In particular, never clear main.lock from another writer.
+pub(super) struct StagedFile<'a> {
+    dir: &'a Dir,
+    name: &'a str,
+    published: bool,
+}
+
+impl<'a> StagedFile<'a> {
+    pub(super) fn new(dir: &'a Dir, name: &'a str, bytes: &[u8]) -> TrialResult<Self> {
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let mut file = dir.open_with(name, &options)?;
+        let staged = Self {
+            dir,
+            name,
+            published: false,
+        };
+        let result = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        result?;
+        Ok(staged)
+    }
+
+    pub(super) fn publish(mut self, destination: &str) -> TrialResult<()> {
+        self.dir.rename(self.name, self.dir, destination)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = self.dir.remove_file(self.name);
+        }
+    }
 }
 
 struct IsolatedGit {
@@ -198,9 +381,34 @@ impl IsolatedGit {
         Ok(body)
     }
 
+    fn write_blob(&self, bytes: &[u8], limit: usize) -> TrialResult<WrittenObject> {
+        self.write_object(
+            &["hash-object", "-w", "--no-filters", "--stdin"],
+            bytes,
+            "blob",
+            limit,
+        )
+    }
+
+    fn write_tree(&self, entries: &str) -> TrialResult<WrittenObject> {
+        self.write_object(&["mktree"], entries.as_bytes(), "tree", TREE_LIMIT)
+    }
+
+    fn write_object(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        kind: &'static str,
+        limit: usize,
+    ) -> TrialResult<WrittenObject> {
+        let output = self.run(args, input, OID_LENGTH + 1)?;
+        let id = parse_oid_line(&output)?.to_owned();
+        Ok(WrittenObject { id, kind, limit })
+    }
+
     fn run(&self, args: &[&str], input: &[u8], output_limit: usize) -> TrialResult<Vec<u8>> {
         if Instant::now() >= self.deadline {
-            return Err("Reading the Git sample timed out.".into());
+            return Err("The isolated Git operation timed out.".into());
         }
         let path = self.scratch.path();
         let mut stdin = tempfile::tempfile_in(path)?;
@@ -214,7 +422,7 @@ impl IsolatedGit {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) => return Err("Git refused a loose sample object.".into()),
+                Ok(Some(_)) => return Err("Git refused an isolated sample operation.".into()),
                 Ok(None) if Instant::now() < self.deadline => {
                     thread::sleep(Duration::from_millis(5))
                 }
@@ -222,7 +430,7 @@ impl IsolatedGit {
                     let _ = child.kill();
                     let _ = child.wait();
                     outcome?;
-                    return Err("Reading the Git sample timed out.".into());
+                    return Err("The isolated Git operation timed out.".into());
                 }
             }
         }

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { openGitSample, type GitInspection } from './git-inspection';
 
-	type Props = { ready: (sample: GitInspection) => Promise<void> };
-	const { ready }: Props = $props();
+	type Props = { ready: (sample: GitInspection) => Promise<void>; editable: boolean };
+	const { ready, editable }: Props = $props();
 	let opening = $state(false);
 	let failure = $state('');
 
@@ -30,6 +30,11 @@
 	<span role="status">Opening a Git sample…</span>
 {:else if failure}
 	<span role="alert">{failure}</span>
+	{#if editable}
+		<span
+			>Use the read-only Git inspection mode to inspect a generated sample without editing it.</span
+		>
+	{/if}
 {/if}
 
 <style>

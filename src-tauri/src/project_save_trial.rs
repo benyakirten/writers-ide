@@ -69,6 +69,7 @@ enum Phase {
     Reopen,
     Manual,
     GitInspect,
+    GitEdit,
 }
 
 impl Phase {
@@ -80,8 +81,9 @@ impl Phase {
             Some(value) if value == "reopen" => Ok(Self::Reopen),
             Some(value) if value == "manual" => Ok(Self::Manual),
             Some(value) if value == "git-inspect" => Ok(Self::GitInspect),
+            Some(value) if value == "git-edit" => Ok(Self::GitEdit),
             _ => Err(format!(
-                "{PHASE_ENV} must be 'save', 'resume', 'reopen', 'manual' or 'git-inspect'"
+                "{PHASE_ENV} must be 'save', 'resume', 'reopen', 'manual', 'git-inspect' or 'git-edit'"
             )
             .into()),
         }
@@ -95,6 +97,7 @@ enum TrialMode {
     Reopen(PathBuf),
     Manual(manual::Session),
     GitInspect(git_inspect::Session),
+    GitEdit(git_inspect::Session),
 }
 
 impl TrialMode {
@@ -111,6 +114,7 @@ impl TrialMode {
             Phase::Reopen => Ok(Self::Reopen(directory.ok_or(MISSING_DIRECTORY)?)),
             Phase::Manual => Ok(Self::Manual(manual::Session::default())),
             Phase::GitInspect => Ok(Self::GitInspect(git_inspect::Session::default())),
+            Phase::GitEdit => Ok(Self::GitEdit(git_inspect::Session::default())),
         }
     }
 
@@ -130,6 +134,7 @@ impl TrialMode {
             Self::Reopen(_) => Err("project save trial is read-only in the reopen phase".into()),
             Self::Manual(_) => Err("scripted writes are unavailable in the manual phase".into()),
             Self::GitInspect(_) => Err("SQLite is unavailable in the Git inspect phase".into()),
+            Self::GitEdit(_) => Err("SQLite is unavailable in the Git edit phase".into()),
         }
     }
 
@@ -143,6 +148,7 @@ impl TrialMode {
                 .map_err(|error| format!("project save trial reopen refused: {error}")),
             Self::Manual(_) => Err("scripted load is unavailable in the manual phase".into()),
             Self::GitInspect(_) => Err("SQLite is unavailable in the Git inspect phase".into()),
+            Self::GitEdit(_) => Err("SQLite is unavailable in the Git edit phase".into()),
         }
     }
 
@@ -218,7 +224,8 @@ pub(super) fn run(context: Context<Wry>) {
     check_config(&context).expect("invalid project save trial mode");
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
-    let directory = if matches!(phase, Phase::Manual | Phase::GitInspect) {
+    let uses_picker = matches!(phase, Phase::Manual | Phase::GitInspect | Phase::GitEdit);
+    let directory = if uses_picker {
         None
     } else {
         std::env::var_os(DIRECTORY_ENV).map(PathBuf::from)
@@ -230,27 +237,30 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::Reopen => format!("{SAVE_TRIAL_FLAG}\n{REOPEN_TRIAL_FLAG}"),
         Phase::Manual => format!("{SAVE_TRIAL_FLAG}\n{}", manual::FLAG),
         Phase::GitInspect => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::FLAG),
+        Phase::GitEdit => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::EDIT_FLAG),
     };
 
     let mut builder = tauri::Builder::default();
-    if matches!(phase, Phase::Manual | Phase::GitInspect) {
+    if uses_picker {
         builder = builder.plugin(tauri_plugin_dialog::init());
     }
-    builder = if phase == Phase::GitInspect {
-        builder.invoke_handler(tauri::generate_handler![
+    builder = match phase {
+        Phase::GitInspect => builder.invoke_handler(tauri::generate_handler![
             git_inspect::project_save_trial_git_open,
             git_inspect::project_save_trial_git_copy
-        ])
-    } else {
-        builder.invoke_handler(tauri::generate_handler![
-            project_save_trial_write,
-            project_save_trial_paused,
-            project_save_trial_load,
-            project_save_trial_checkpoint,
-            manual::project_save_trial_create,
-            manual::project_save_trial_open,
-            manual::project_save_trial_manual_save
-        ])
+        ]),
+        Phase::GitEdit => builder.invoke_handler(git_inspect::edit_handler()),
+        Phase::Save | Phase::Resume | Phase::Reopen | Phase::Manual => {
+            builder.invoke_handler(tauri::generate_handler![
+                project_save_trial_write,
+                project_save_trial_paused,
+                project_save_trial_load,
+                project_save_trial_checkpoint,
+                manual::project_save_trial_create,
+                manual::project_save_trial_open,
+                manual::project_save_trial_manual_save
+            ])
+        }
     };
     builder
         .manage(mode)
@@ -1325,9 +1335,27 @@ mod tests {
             Phase::parse(Some(OsStr::new("manual"))).unwrap(),
             Phase::Manual
         );
-        for invalid in ["", "Save", "reopen ", "load"] {
+        assert_eq!(
+            Phase::parse(Some(OsStr::new("git-edit"))).unwrap(),
+            Phase::GitEdit
+        );
+        for invalid in ["", "Save", "reopen ", "load", "git-edit "] {
             assert!(Phase::parse(Some(OsStr::new(invalid))).is_err());
         }
+    }
+
+    #[test]
+    fn git_edit_starts_without_creating_storage_or_allowing_sqlite_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let mode = start_mode(Phase::GitEdit, directory.path());
+        assert!(matches!(mode, TrialMode::GitEdit(_)));
+        assert!(mode.git_inspect().is_err());
+        assert!(mode.writer().is_err());
+        assert!(mode.load().is_err());
+        assert!(mode.manual().is_err());
+        assert!(mode.reopen().is_err());
+        assert!(mode.writer_busy_line().is_err());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     #[test]

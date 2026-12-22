@@ -10,6 +10,7 @@
 		isDesktopReopenTrial,
 		isDesktopResumeTrial,
 		isDesktopSaveTrial,
+		isGitEditTrial,
 		isGitInspectTrial,
 	} from './desktop-mode';
 	import type { GitInspectionTabData } from './git-inspection';
@@ -30,15 +31,17 @@
 	const resume = isDesktopResumeTrial();
 	const manual = isDesktopManualTrial();
 	const gitInspect = isGitInspectTrial();
+	const gitEdit = isGitEditTrial();
+	const gitSample = gitInspect || gitEdit;
 	const gitReport = $derived(
-		gitInspect ? (data as GitInspectionTabData | undefined)?.gitInspection : undefined,
+		gitSample ? (data as GitInspectionTabData | undefined)?.gitInspection : undefined,
 	);
-	const startsNewDesktopProject = desktop && !reopen && !resume && !manual && !gitInspect;
-	let draft = $state.raw(reopen || resume || manual || gitInspect ? null : createSampleDraft());
+	const startsNewDesktopProject = desktop && !reopen && !resume && !manual && !gitSample;
+	let draft = $state.raw(reopen || resume || manual || gitSample ? null : createSampleDraft());
 	let order = $state.raw<ChapterOrder | undefined>(
 		startsNewDesktopProject ? originalOrder : undefined,
 	);
-	const displayedOrder = $derived(gitReport?.order ?? order);
+	const displayedOrder = $derived(order ?? gitReport?.order);
 	let chapterSix = startsNewDesktopProject ? createSampleChapterSix() : undefined;
 	let revision = $state(0);
 	let savedBaseline = $state<number>();
@@ -126,7 +129,7 @@
 	}
 
 	onMount(() => {
-		if (!resume && !manual) {
+		if (!resume && !manual && !gitEdit) {
 			return mountDraft();
 		}
 
@@ -146,6 +149,15 @@
 		}
 
 		async function loadDraft(): Promise<void> {
+			if (gitEdit) {
+				const report = gitReport;
+				if (!report) {
+					throw new Error('The selected Git sample did not reach its workspace tab.');
+				}
+				const { doc, order, chapterSix } = report;
+				await installSnapshot({ revision: 0, doc, order, chapterSix });
+				return;
+			}
 			if (manual) {
 				const tabData = data as ManualProjectTabData | undefined;
 				if (!tabData?.manualSnapshot) {
@@ -256,7 +268,13 @@
 			{:catch}
 				<p role="alert">Could not load the sample project save controls.</p>
 			{/await}
-		{:else if desktop && !manual && editorReady}
+		{:else if gitEdit && gitReport && editorReady}
+			{#await import('./GitSampleSave.svelte') then { default: GitSampleSave }}
+				<GitSampleSave openedCommit={gitReport.commit} {revision} capture={captureProject} />
+			{:catch}
+				<p role="alert">Could not load the Git sample save controls.</p>
+			{/await}
+		{:else if desktop && !manual && !gitEdit && editorReady}
 			{#await import('./DesktopSaveTrial.svelte') then { default: DesktopSaveTrial }}
 				<DesktopSaveTrial {revision} capture={captureProject} {prepend} {savedBaseline} />
 			{/await}

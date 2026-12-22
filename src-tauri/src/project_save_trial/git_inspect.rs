@@ -18,12 +18,15 @@ use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use super::{checked_directory, validate_project, TrialMode, TrialResult, DOCUMENT_LIMIT};
 
+mod edit;
 mod objects;
 #[cfg(test)]
 mod tests;
 
 pub(super) const FLAG: &str =
     "Object.defineProperty(window, '__writersIdeGitInspectTrial', { value: true });";
+pub(super) const EDIT_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeGitEditTrial', { value: true });";
 const MARKER: &str = ".wide-git-sample";
 const MARKER_CONTENTS: &[u8] = b"wide-git-inspect-sample-v1\n";
 const COPY_FOLDER: &str = "WIDE Saved Revision";
@@ -35,11 +38,32 @@ const FIVE_PATH: &str = "chapters/chapter-five.json";
 const SIX_PATH: &str = "chapters/chapter-six.json";
 const MANIFEST_LIMIT: usize = 4096;
 
-type SessionGuard = OwnedMutexGuard<Option<Inspected>>;
+type SessionGuard = OwnedMutexGuard<Option<Opened>>;
 
-// After the first successful inspection, the captured revision stays active until restart.
+// The first successfully opened sample stays active until restart.
 #[derive(Clone, Default)]
-pub(super) struct Session(Arc<Mutex<Option<Inspected>>>);
+pub(super) struct Session(Arc<Mutex<Option<Opened>>>);
+
+enum Opened {
+    Inspected(Inspected),
+    Editable(edit::Editable),
+}
+
+impl Opened {
+    fn copy_to(&self, parent: &Path) -> TrialResult<()> {
+        match self {
+            Self::Inspected(snapshot) => snapshot.copy_to(parent),
+            Self::Editable(sample) => sample.copy_to(parent),
+        }
+    }
+}
+
+fn access_git(state: &TrialMode) -> Result<(SessionGuard, bool), String> {
+    match state {
+        TrialMode::GitEdit(session) => Ok((session.access()?, true)),
+        _ => Ok((state.git_inspect()?.access()?, false)),
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,7 +170,7 @@ pub(super) async fn project_save_trial_git_open(
     window: WebviewWindow,
     state: State<'_, TrialMode>,
 ) -> Result<Option<Report>, String> {
-    let guard = state.git_inspect()?.access()?;
+    let (guard, editable) = access_git(&state)?;
     if guard.is_some() {
         return Err("A Git sample is already open. Restart the trial to open another.".into());
     }
@@ -155,9 +179,16 @@ pub(super) async fn project_save_trial_git_open(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let (snapshot, report) =
-            inspect(&folder).map_err(|error| format!("Cannot inspect the Git sample: {error}"))?;
-        *guard = Some(snapshot);
+        let (sample, report) = if editable {
+            let (sample, report) = edit::Editable::open(&folder)
+                .map_err(|error| format!("Cannot open the Git sample for editing: {error}"))?;
+            (Opened::Editable(sample), report)
+        } else {
+            let (snapshot, report) = inspect(&folder)
+                .map_err(|error| format!("Cannot inspect the Git sample: {error}"))?;
+            (Opened::Inspected(snapshot), report)
+        };
+        *guard = Some(sample);
         Ok(Some(report))
     })
     .await
@@ -169,7 +200,7 @@ pub(super) async fn project_save_trial_git_copy(
     window: WebviewWindow,
     state: State<'_, TrialMode>,
 ) -> Result<bool, String> {
-    let guard = state.git_inspect()?.access()?;
+    let (guard, _) = access_git(&state)?;
     if guard.is_none() {
         return Err("No Git sample is open.".into());
     }
@@ -183,11 +214,42 @@ pub(super) async fn project_save_trial_git_copy(
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = guard.as_ref().ok_or("No Git sample is open.")?;
-        snapshot
-            .copy_to(&folder)
-            .map_err(|error| error.to_string())?;
+        let sample = guard.as_ref().ok_or("No Git sample is open.")?;
+        sample.copy_to(&folder).map_err(|error| error.to_string())?;
         Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(super) fn edit_handler(
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        project_save_trial_git_open,
+        project_save_trial_git_copy,
+        project_save_trial_git_save
+    ]
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn project_save_trial_git_save(
+    state: State<'_, TrialMode>,
+    base_commit: String,
+    outline: String,
+    chapter_five: String,
+    chapter_six: String,
+) -> Result<edit::SaveReceipt, String> {
+    let TrialMode::GitEdit(session) = state.inner() else {
+        return Err("This project save trial command requires the Git edit phase.".into());
+    };
+    let mut guard = session.access()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(Opened::Editable(sample)) = guard.as_mut() else {
+            return Err("No editable Git sample is open.".into());
+        };
+        sample
+            .save(&base_commit, &outline, &chapter_five, &chapter_six)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?

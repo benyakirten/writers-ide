@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Node } from 'prosemirror-model';
-import { decodeOrder } from './desktop-project';
+import { decodeOrder, encodeProject, type DesktopProjectSnapshot } from './desktop-project';
 import { decodeAuthoredChapter } from './draft';
 import type { ChapterOrder } from './sample';
 
@@ -17,6 +17,7 @@ export type GitInspection = Readonly<{
 	commit: string;
 	order: ChapterOrder;
 	doc: Node;
+	chapterSix: Node;
 	differences: readonly Difference[];
 }>;
 export type GitInspectionTabData = { gitInspection: GitInspection };
@@ -28,8 +29,17 @@ export async function openGitSample(): Promise<GitInspection | null> {
 	}
 	const order = decodeOrder(report.outline);
 	const doc = decodeAuthoredChapter(report.chapterFive);
-	decodeAuthoredChapter(report.chapterSix);
-	return { commit: report.commit, order, doc, differences: report.differences };
+	const chapterSix = decodeAuthoredChapter(report.chapterSix);
+	return { commit: report.commit, order, doc, chapterSix, differences: report.differences };
+}
+
+type GitSaveReceipt = { commit: string; visibleFilesCurrent: boolean };
+
+export function saveGitSample(
+	baseCommit: string,
+	snapshot: DesktopProjectSnapshot,
+): Promise<GitSaveReceipt> {
+	return invoke('project_save_trial_git_save', { baseCommit, ...encodeProject(snapshot) });
 }
 
 export function copySavedRevision(): Promise<boolean> {

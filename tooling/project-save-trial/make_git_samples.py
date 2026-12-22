@@ -21,6 +21,8 @@ def create_sample(folder, saved, visible_five=None):
     trial = GitTrial(folder)
     trial.initialize()
     trial.save(saved, None)
+    with (trial.git_dir / "writer.lock").open("xb"):
+        pass
     if visible_five is not None:
         (folder / CHAPTER_FIVE).write_bytes(visible_five)
 

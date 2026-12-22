@@ -66,7 +66,7 @@ export async function openManualProject(): Promise<DesktopProjectSnapshot | null
 	return result === null ? null : decodeProject(result);
 }
 
-function encodeProject(
+export function encodeProject(
 	snapshot: Omit<DesktopProjectSnapshot, 'revision'>,
 ): Omit<StoredProject, 'revision'> {
 	return {

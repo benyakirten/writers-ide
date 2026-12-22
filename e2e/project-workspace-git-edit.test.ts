@@ -1,0 +1,252 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+const openCommand = 'project_save_trial_git_open';
+const saveCommand = 'project_save_trial_git_save';
+const copyCommand = 'project_save_trial_git_copy';
+const initialCommit = '0123456789abcdef0123456789abcdef01234567';
+const firstCommit = '123456789abcdef0123456789abcdef012345678';
+const secondCommit = '23456789abcdef0123456789abcdef0123456789';
+const pendingMessage = 'This project has pending edits.';
+const cleanMessage = 'There are no pending edits.';
+const refreshWarning = 'Saved, but the visible files are out of date.';
+const dirtyRefusal =
+	'Cannot open the Git sample for editing: Visible Git sample files differ from the saved revision. Nothing was replaced.';
+const seedHeading = 'Harbor approach';
+const originalOrder = ['chapter-five', 'chapter-six'];
+const movedOrder = ['chapter-six', 'chapter-five'];
+
+function chapterFive(heading: string) {
+	return {
+		type: 'doc',
+		content: [
+			{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: heading }] },
+			{
+				type: 'paragraph',
+				content: [{ type: 'text', text: 'The harbor lights came into view just before dawn.' }],
+			},
+			{ type: 'pageEnd' },
+			{ type: 'paragraph', content: [{ type: 'text', text: 'The next passage starts here.' }] },
+		],
+	};
+}
+
+const chapterSix = {
+	type: 'doc',
+	content: [
+		{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'At the quay' }] },
+		{
+			type: 'paragraph',
+			content: [{ type: 'text', text: 'The crew tied up before breakfast.' }],
+		},
+	],
+};
+
+const savedRevision = {
+	commit: initialCommit,
+	outline: JSON.stringify(originalOrder),
+	chapterFive: JSON.stringify(chapterFive(seedHeading)),
+	chapterSix: JSON.stringify(chapterSix),
+	differences: [],
+};
+
+type SaveReceipt = { commit: string; visibleFilesCurrent: boolean };
+type InvokeCall = { command: string; args: unknown };
+type InvokeReply = { result: typeof savedRevision | SaveReceipt | boolean } | { error: string };
+
+interface HandleInvoke {
+	(call: InvokeCall): InvokeReply | Promise<InvokeReply>;
+}
+
+async function mockNativeTrial(page: Page, handle: HandleInvoke): Promise<InvokeCall[]> {
+	const calls: InvokeCall[] = [];
+	await page.exposeFunction('invokeProjectWorkspaceGitEdit', (call: InvokeCall) => {
+		calls.push(call);
+		return handle(call);
+	});
+	await page.addInitScript(() => {
+		async function invoke(command: string, args: unknown) {
+			const handle = Reflect.get(window, 'invokeProjectWorkspaceGitEdit') as HandleInvoke;
+			const reply = await handle({ command, args });
+			if ('error' in reply) {
+				throw reply.error;
+			}
+			return reply.result;
+		}
+		Object.defineProperties(window, {
+			__writersIdeProjectSaveTrial: { value: true },
+			__writersIdeGitEditTrial: { value: true },
+			__TAURI_INTERNALS__: { value: { invoke } },
+		});
+	});
+	return calls;
+}
+
+function gitControls(page: Page) {
+	const workspace = page.getByRole('region', { name: 'Sample project', exact: true });
+	const authored = workspace.getByRole('region', { name: 'Authored chapter', exact: true });
+	const order = workspace.getByRole('list', { name: 'Chapter order', exact: true });
+	return {
+		workspace,
+		open: page.getByRole('button', { name: 'Open Git Sample', exact: true }),
+		save: page.getByRole('button', { name: 'Save Git Sample', exact: true }),
+		copy: page.getByRole('button', { name: 'Copy Saved Revision', exact: true }),
+		draft: authored.getByRole('textbox', { name: 'Edit Chapter Five', exact: true }),
+		chapters: order.getByRole('listitem'),
+		moveBefore: workspace.getByRole('button', {
+			name: 'Move Chapter Six before Chapter Five',
+			exact: true,
+		}),
+		moveAfter: workspace.getByRole('button', {
+			name: 'Move Chapter Six after Chapter Five',
+			exact: true,
+		}),
+	};
+}
+
+async function prependText(page: Page, draft: Locator, text: string) {
+	await draft.locator('h2').click({ position: { x: 1, y: 8 } });
+	await page.keyboard.insertText(text);
+}
+
+function expectSaveCall(call: InvokeCall, baseCommit: string, order: string[], heading: string) {
+	expect(call).toStrictEqual({
+		command: saveCommand,
+		args: {
+			baseCommit,
+			outline: expect.any(String),
+			chapterFive: expect.any(String),
+			chapterSix: expect.any(String),
+		},
+	});
+	const args = call.args as { outline: string; chapterFive: string; chapterSix: string };
+	expect(JSON.parse(args.outline)).toEqual(order);
+	expect(JSON.parse(args.chapterFive)).toEqual(chapterFive(heading));
+	expect(JSON.parse(args.chapterSix)).toEqual(chapterSix);
+}
+
+test('saves a captured Git chapter edit and outline move while later text stays pending', async ({
+	page,
+}) => {
+	const firstSave = Promise.withResolvers<SaveReceipt>();
+	let saves = 0;
+	const calls = await mockNativeTrial(page, async ({ command }) => {
+		if (command === openCommand) {
+			return { result: savedRevision };
+		}
+		if (command === saveCommand) {
+			saves++;
+			if (saves === 1) {
+				return { result: await firstSave.promise };
+			}
+			return { result: { commit: secondCommit, visibleFilesCurrent: true } };
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { open, save, draft, chapters, moveBefore, moveAfter } = gitControls(page);
+	const heading = draft.locator('h2');
+	const pending = page.getByText(pendingMessage, { exact: true });
+	const clean = page.getByText(cleanMessage, { exact: true });
+	await page.goto('/');
+	await expect(open).toBeEnabled();
+	await expect(draft).toHaveCount(0);
+	expect(calls).toEqual([]);
+
+	await open.click();
+	await expect(draft).toBeEditable();
+	await expect(heading).toHaveText(seedHeading);
+	await expect(chapters).toHaveText(['Chapter Five', 'Chapter Six']);
+	await expect(clean).toBeVisible();
+	expect(calls).toEqual([{ command: openCommand, args: {} }]);
+
+	const capturedHeading = `New ${seedHeading}`;
+	await prependText(page, draft, 'New ');
+	await expect(heading).toHaveText(capturedHeading);
+	await expect(pending).toBeVisible();
+	await moveBefore.click();
+	await expect(chapters).toHaveText(['Chapter Six', 'Chapter Five']);
+	await expect(moveAfter).toBeVisible();
+
+	const laterHeading = `Later ${capturedHeading}`;
+	try {
+		await save.click();
+		await expect.poll(() => calls.length).toBe(2);
+		expectSaveCall(calls[1], initialCommit, movedOrder, capturedHeading);
+		await expect(draft).toBeEditable();
+		await prependText(page, draft, 'Later ');
+		await expect(heading).toHaveText(laterHeading);
+	} finally {
+		firstSave.resolve({ commit: firstCommit, visibleFilesCurrent: true });
+	}
+
+	await expect(save).toBeEnabled();
+	await expect(pending).toBeVisible();
+	await expect(clean).toHaveCount(0);
+	await expect(heading).toHaveText(laterHeading);
+	await expect(chapters).toHaveText(['Chapter Six', 'Chapter Five']);
+	await save.click();
+	await expect(clean).toBeVisible();
+	await expect(pending).toHaveCount(0);
+	expect(calls).toHaveLength(3);
+	expectSaveCall(calls[2], firstCommit, movedOrder, laterHeading);
+});
+
+test('warns when a Git commit succeeds but visible files are stale, blocks saving, and copies the revision', async ({
+	page,
+}) => {
+	const calls = await mockNativeTrial(page, ({ command }) => {
+		if (command === openCommand) {
+			return { result: savedRevision };
+		}
+		if (command === saveCommand) {
+			return { result: { commit: firstCommit, visibleFilesCurrent: false } };
+		}
+		if (command === copyCommand) {
+			return { result: true };
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { open, save, copy, draft, moveBefore, moveAfter, chapters } = gitControls(page);
+	await page.goto('/');
+	await open.click();
+	await expect(draft).toBeEditable();
+	await moveBefore.click();
+	await save.click();
+	await expect(page.getByText(refreshWarning, { exact: true })).toBeVisible();
+	await expect(save).toBeDisabled();
+	expect(calls).toHaveLength(2);
+	expect(calls[0]).toEqual({ command: openCommand, args: {} });
+	expectSaveCall(calls[1], initialCommit, movedOrder, seedHeading);
+
+	await moveAfter.click();
+	await expect(chapters).toHaveText(['Chapter Five', 'Chapter Six']);
+	await expect(save).toBeDisabled();
+
+	await copy.click();
+	await expect(page.getByText('Saved revision copied.', { exact: true })).toBeVisible();
+	await expect(save).toBeDisabled();
+	expect(calls.slice(2)).toEqual([{ command: copyCommand, args: {} }]);
+});
+
+test('reports native refusal to open dirty visible files without mounting a writable Git sample', async ({
+	page,
+}) => {
+	const calls = await mockNativeTrial(page, ({ command }) => {
+		if (command === openCommand) {
+			return { error: dirtyRefusal };
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { workspace, open, draft, save } = gitControls(page);
+	await page.goto('/');
+	await open.click();
+	await expect(page.getByRole('alert')).toHaveText(dirtyRefusal);
+	await expect(
+		page.getByText(
+			'Use the read-only Git inspection mode to inspect a generated sample without editing it.',
+		),
+	).toBeVisible();
+	await expect(workspace).toHaveCount(0);
+	await expect(draft).toHaveCount(0);
+	await expect(save).toHaveCount(0);
+	expect(calls).toEqual([{ command: openCommand, args: {} }]);
+});
