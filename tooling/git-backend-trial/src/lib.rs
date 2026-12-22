@@ -8,6 +8,8 @@ mod git2_backend;
 mod gix_backend;
 #[cfg(feature = "comparison")]
 mod grit_backend;
+#[cfg(feature = "comparison")]
+mod index_trial;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -184,7 +186,13 @@ fn run<B: Backend>(root: &Path, args: &[&str]) -> Result<ExitCode> {
 #[cfg(feature = "comparison")]
 pub fn compare(backend: &str, root: &Path, commands: &[&str]) -> Result<ExitCode> {
     match backend {
-        "git2" => run::<git2_backend::Adapter>(root, commands),
+        "git2" => match commands {
+            ["publish-with-index", expected, next] => {
+                require_generated(root)?;
+                index_trial::publish(root, expected, next)
+            }
+            _ => run::<git2_backend::Adapter>(root, commands),
+        },
         "gix" => run::<gix_backend::Adapter>(root, commands),
         "grit" => run::<grit_backend::Adapter>(root, commands),
         _ => Err("unknown backend (expected git2, gix, or grit)".into()),

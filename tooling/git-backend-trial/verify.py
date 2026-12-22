@@ -153,6 +153,114 @@ class GitBackendTest(unittest.TestCase):
                 self.assertEqual(self.worker(backend, root, "head"), winner)
                 self.assertEqual(file_bytes(root), initial)
 
+    def prepare_index_trial(self, label):
+        if not self.git:
+            self.skipTest(
+                "Git is needed to stage changes and inspect the resulting index"
+            )
+        root = self.parent / label
+        base = self.worker("git2", root, "init")
+        self.oracle(root, "reset", "--mixed", "HEAD")
+        prepared = self.worker("git2", root, "prepare", base, "edited")
+        return root, base, prepared
+
+    def test_clean_index_tracks_the_saved_commit(self):
+        root, base, prepared = self.prepare_index_trial("clean-index")
+        unrelated = root / "untracked.txt"
+        unrelated.write_bytes(b"Leave this file alone")
+        self.assertEqual(
+            self.worker("git2", root, "publish-with-index", base, prepared), prepared
+        )
+        self.assertEqual(self.worker("git2", root, "head"), prepared)
+        self.assertEqual(
+            self.export("git2", root, prepared, "index-save"), file_bytes(root)
+        )
+        staged_tree = self.oracle(root, "write-tree")
+        self.assertEqual(staged_tree, self.oracle(root, "rev-parse", "HEAD^{tree}"))
+        self.assertEqual(self.oracle(root, "status", "--porcelain", "--", *FILES), b"")
+        self.assertEqual(unrelated.read_bytes(), b"Leave this file alone")
+        self.assertFalse((root / ".git" / "index.lock").exists())
+
+    def test_staging_after_prepare_is_preserved_without_publishing(self):
+        for name in (FIVE, SIX, "new.txt"):
+            with self.subTest(path=name):
+                root, base, prepared = self.prepare_index_trial(Path(name).stem)
+                original = file_bytes(root)
+                staged_path = root / name
+                staged_content = b"An outside edit staged after Prepare\n"
+                staged_path.write_bytes(staged_content)
+                self.oracle(root, "add", "--", name)
+                if name in original:
+                    # Keep the visible project clean so only the staged change can cause refusal.
+                    staged_path.write_bytes(original[name])
+                index = root / ".git" / "index"
+                staged_bytes = index.read_bytes()
+
+                result = self.call("git2", root, "publish-with-index", base, prepared)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("index differs from the saved tree", result.stderr)
+                self.assertEqual(self.worker("git2", root, "head"), base)
+                self.assertEqual(index.read_bytes(), staged_bytes)
+                self.assertEqual(self.oracle(root, "show", f":{name}"), staged_content)
+                self.assertEqual(file_bytes(root), original)
+                self.assertFalse((root / ".git" / "index.lock").exists())
+
+    def test_unchanged_staging_does_not_allow_overwriting_a_visible_edit(self):
+        root, base, prepared = self.prepare_index_trial("unstaged-edit")
+        index = root / ".git" / "index"
+        index_bytes = index.read_bytes()
+        outside_edit = b"An outside edit that was not staged\n"
+        (root / FIVE).write_bytes(outside_edit)
+        result = self.call("git2", root, "publish-with-index", base, prepared)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn(f"Visible {FIVE} differs", result.stderr)
+        self.assertEqual((root / FIVE).read_bytes(), outside_edit)
+        self.assertEqual(index.read_bytes(), index_bytes)
+        self.assertEqual(self.worker("git2", root, "head"), base)
+        self.assertFalse(index.with_suffix(".lock").exists())
+
+    def test_busy_index_and_stale_branch_refuse_publication(self):
+        root, base, prepared = self.prepare_index_trial("busy-index")
+        original = file_bytes(root)
+        index = root / ".git" / "index"
+        index_bytes = index.read_bytes()
+        busy = index.with_suffix(".lock")
+        busy.write_bytes(b"Other writer holds the index lock")
+        self.worker("git2", root, "publish-with-index", base, prepared, expected=1)
+        self.assertEqual(busy.read_bytes(), b"Other writer holds the index lock")
+        self.assertEqual(self.worker("git2", root, "head"), base)
+        self.assertEqual(index.read_bytes(), index_bytes)
+        self.assertEqual(file_bytes(root), original)
+        busy.unlink()
+
+        other = self.worker("git2", root, "prepare", base, "alternate")
+        self.oracle(root, "update-ref", MAIN, other, base)
+        self.worker("git2", root, "publish-with-index", base, prepared, expected=1)
+        self.assertEqual(self.worker("git2", root, "head"), other)
+        self.assertEqual(index.read_bytes(), index_bytes)
+        self.assertEqual(file_bytes(root), original)
+        self.assertFalse(busy.exists())
+
+    def test_index_stays_old_when_visible_refresh_fails(self):
+        root, base, prepared = self.prepare_index_trial("index-refresh-failure")
+        original = file_bytes(root)
+        index = root / ".git" / "index"
+        index_bytes = index.read_bytes()
+        (root / "project.json.wide-tmp").mkdir()
+        self.assertEqual(
+            self.worker(
+                "git2", root, "publish-with-index", base, prepared, expected=43
+            ),
+            prepared,
+        )
+        self.assertEqual(self.worker("git2", root, "head"), prepared)
+        self.assertEqual(index.read_bytes(), index_bytes)
+        self.assertFalse(index.with_suffix(".lock").exists())
+        saved = self.export("git2", root, prepared, "index-failed-refresh")
+        self.assertEqual((root / MANIFEST).read_bytes(), original[MANIFEST])
+        self.assertNotEqual(saved[MANIFEST], original[MANIFEST])
+        self.assertEqual((root / FIVE).read_bytes(), saved[FIVE])
+
     def test_git_oracle_and_packed_repository(self):
         if not self.git:
             self.skipTest("Git is needed only for the independent oracle")

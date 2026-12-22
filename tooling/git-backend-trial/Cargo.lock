@@ -493,6 +493,7 @@ dependencies = [
  "git2",
  "gix",
  "grit-lib",
+ "tempfile",
 ]
 
 [[package]]

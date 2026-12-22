@@ -113,7 +113,7 @@ fn parse_oid(repo: &Repository, id: &str) -> Result<Oid> {
     Ok(oid)
 }
 
-fn find_commit<'repo>(repo: &'repo Repository, id: &str) -> Result<Commit<'repo>> {
+pub(crate) fn find_commit<'repo>(repo: &'repo Repository, id: &str) -> Result<Commit<'repo>> {
     let oid = parse_oid(repo, id)?;
     Ok(repo.find_commit(oid)?)
 }

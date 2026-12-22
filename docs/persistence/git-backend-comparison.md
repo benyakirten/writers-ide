@@ -22,9 +22,29 @@ For each adapter, one writer saved a heading edit and an outline move. A new pro
 
 In the failure tests, a controlled exit before publishing left the old commit intact. An obstruction during the visible-file refresh left the new commit available to export, with some visible files still out of date. These tests do not simulate power loss or a process stop at an arbitrary point in library code. They also do not prove that multiple processes can safely refresh the visible files at the same time.
 
-**Git's staging index is a separate decision.** The staging index records what ordinary Git would include in its next commit. The adapters intentionally leave it alone. When the test starts with an index matching the old commit, regular Git reports the two saved paths as `MM` after Save. One `M` is for the difference between the new commit and the index. The other is for the difference between the index and the visible file. This happens with all three libraries. Before promising ordinary Git editing or staging alongside WIDE, decide whether WIDE should maintain the index and how to preserve someone else's staged changes.
+**Git's staging index is a separate decision.** The staging index records what ordinary Git would include in its next commit. The adapters intentionally leave it alone. When the test starts with an index matching the old commit, regular Git reports the two saved paths as `MM` after Save. One `M` is for the difference between the new commit and the index. The other is for the difference between the index and the visible file. This happens with all three libraries. A separate [staging-index experiment](#staging-index-experiment) checks a guarded update. The desktop trial still leaves the index alone.
 
 **Recommendation:** Use `git2` as the first desktop packaging baseline, not as the selected backend. The [macOS package check](#run-the-macos-package-check) exercises `git2` in the application binary. The [Windows ARM64 check](#run-the-windows-arm64-check) also passed on a separate runtime VM. A clean-machine run of the macOS bundle is still open. Verify the actual application toolchain and other target platforms before choosing. Keep Grit and `gix` as candidates. This experiment does not compare package size across libraries, large-project performance, library update costs, synchronization, or the relationship between Git commits and project Undo.
+
+## Staging-index experiment
+
+This experiment asks whether a save can leave the project clean in ordinary Git without replacing staged work. It uses the same generated project and a standard Git index that matches the original commit. The test driver uses ordinary Git to create the starting index, stage outside edits, and inspect the results. The save worker uses `git2` to read and encode index data and a Git-compatible lock from `gix` to publish the index. It runs with no `git` on `PATH`. This combination does not select a library for the app.
+
+1. Prepare the next commit without moving the branch. Encode its index in a private temporary file.
+2. Take the same index lock that `git add` uses. While holding it, read the current index and compare its entries to the old commit. Refuse if they differ or if the visible project files changed. An atomic file write alone would not protect the check from a competing writer.
+3. Under that index lock, publish the commit only if the branch still points to the expected base. Refresh the visible files, then publish the index. The ordinary fixture writes no index unless the test calls this separate path.
+
+| Case                                                      | Result                                                                                                                                                                                                                             |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Index and visible project files match the saved commit    | Save publishes the new commit, refreshes the visible files, and updates the index. `git write-tree` matches the new commit's tree. Ordinary Git reports no changes for the saved paths. An unrelated untracked file is left alone. |
+| Someone stages a change after the next commit is prepared | Save refuses publication. The tested cases include the edited chapter, an untouched chapter, and a newly staged file. The exact index bytes and staged content survive.                                                            |
+| A visible chapter changes without being staged            | Save refuses publication and leaves the outside edit and index unchanged.                                                                                                                                                          |
+| The index lock is busy or the branch moved                | Save refuses publication. It does not remove someone else's lock or replace their branch, index, or files.                                                                                                                         |
+| Visible-file refresh fails after the branch advances      | The saved commit is still available. The old index stays in place and the trial reports the incomplete refresh.                                                                                                                    |
+
+The branch, files, and index are separate updates. The experiment does not make them one transaction. It does not handle a tool that edits visible files during the refresh or bypasses Git's index lock. It does not establish behavior for special index formats, unmerged repositories, or reusing the index after a crash. The test starts with an existing index, so initializing one for a new project is also untested here.
+
+**Recommendation for review:** Start with a conservative rule. Refresh an index that still matches the saved commit. If there is already staged work, refuse rather than rewrite it. Do not silently stage the writer's outside changes or erase them. The owner still needs to decide whether a dirty index should block Save or whether a separate supported workflow should preserve and reconcile those staged changes. This test does not set the app's policy.
 
 ## Run the comparison
 
@@ -59,7 +79,7 @@ On the Apple silicon test host, both launches passed with an empty `PATH` and wi
 
 Use a Windows ARM64 VM that has WebView2 but no Git or build tools. Keep the build on a separate machine. The [GitHub Actions workflow](../../.github/workflows/git2_windows_package_trial.yml) builds the debug executable with its frontend embedded on a Windows ARM64 runner. It uploads the executable and a PowerShell verifier as `git2-package-trial-windows-arm64`. This checks a portable executable, not an installer or code signing.
 
-A push that includes a change to the workflow file triggers the build. Do not skip CI on that push. Once the workflow is on the repository's default branch, it can also be dispatched from GitHub Actions. Download the artifact and copy `writers-ide.exe` and `verify_package.ps1` to the VM. Run the verifier in PowerShell with the path to the copied executable:
+This workflow does not run on push. Once it is on the repository's default branch, start it manually from GitHub Actions. Download the artifact and copy `writers-ide.exe` and `verify_package.ps1` to the VM. Run the verifier in PowerShell with the path to the copied executable:
 
 ```powershell
 .\verify_package.ps1 -Binary .\writers-ide.exe
