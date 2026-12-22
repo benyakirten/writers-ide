@@ -137,6 +137,38 @@ The one-row test database is not a project format. Only the dedicated local tria
 
 Each save updates both authored bodies and their outline order in one transaction. It compares the database revision with the last acknowledged revision before updating. If the app cannot confirm the save, it leaves the draft open. The trial has no recovery UI, autosave, migration, or save-on-close behavior. Use a disposable local parent folder, not a real manuscript or a network share.
 
+### Git-backed project layout trial
+
+**Implemented as an isolated Python test.** The [Git trial](../../tooling/project-save-trial/git_snapshot.py) creates disposable repositories with the same two authored chapters used by the SQLite trial. The SQLite path stays unchanged. This test does not connect Git to Writer's IDE or open a user's repository.
+
+```text
+project.json
+chapters/
+  chapter-five.json
+  chapter-six.json
+.git/
+```
+
+The manifest lists chapter titles and their files in outline order. After an uninterrupted save, a person can find the current chapter by following its path in `project.json`. There is one visible file per chapter. Git keeps the previous versions, and the unchanged chapter refers to the same stored content across the two commits.
+
+The writer captures both chapters and the outline together. It builds a Git commit using a private staging area, not the visible files. It publishes the commit by advancing the saved branch reference only if it still points to the expected base. A branch reference names the current commit. Reopen reads the manifest and chapters from that one commit. It does not mix visible files into the saved revision.
+
+The test stops a separate writer process at three points:
+
+| Stop point                                        | Revision that reopens | What a person sees in the folder  |
+| ------------------------------------------------- | --------------------- | --------------------------------- |
+| Before publishing the commit                      | Previous revision     | Previous files                    |
+| After publishing, before refreshing visible files | New revision          | Previous files                    |
+| During the visible file refresh                   | New revision          | Some new files and some old files |
+
+The trial does not automatically replace visible files that differ from the committed snapshot. Reopen leaves them alone, and the next save attempt refuses the mismatch. This avoids treating an outside edit as disposable. The test does not handle a simultaneous outside write during file replacement. It also does not test power loss, large project performance, or Git history integration with Undo. A way to inspect or safely refresh stale visible files still needs a decision before an app trial.
+
+Run the Git and SQLite harness tests from the repository root with Git 2.28 or newer and Python 3.11 or newer installed:
+
+```sh
+python3 -B -m unittest discover -s tooling/project-save-trial -v
+```
+
 ## Acceptance evidence
 
 | Check                          | Evidence to collect                                                                                                                                                                                                                                                                                                                                                          |
