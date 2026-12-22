@@ -145,16 +145,26 @@ fn check_interruption(boundary: SaveBoundary, expected_status: Option<&str>) {
 fn inspect_copy_and_reopen(sample: &Path, boundary: SaveBoundary) {
     let committed = boundary != SaveBoundary::BeforeCommit;
     let (order, chapter_five) = project_content(committed);
-    let (snapshot, report) = inspect_with_backend(sample, Backend::Embedded).unwrap();
+    let (opened, report) = Editable::open_workspace(sample, Backend::Embedded).unwrap();
+    assert!(matches!(opened, Opened::Inspected(_)));
+    let recovery = report
+        .recovery
+        .as_ref()
+        .expect("expected a read-only recovery report");
+    let locks = if boundary == SaveBoundary::BeforeCommit {
+        vec![RecoveryLock::Branch, RecoveryLock::Index]
+    } else {
+        vec![RecoveryLock::Index]
+    };
+    assert_eq!(recovery.locks, locks);
     assert_eq!(report.commit, env::var(EXPECTED_COMMIT_ENV).unwrap());
     assert_eq!(report.outline, order);
     assert_eq!(report.chapter_five, chapter_five);
     assert_eq!(report.chapter_six, OTHER);
     let copy_parent = sample.parent().unwrap();
-    snapshot.copy_to(copy_parent).unwrap();
+    opened.copy_to(copy_parent).unwrap();
     assert_project_files(&copy_parent.join(COPY_FOLDER), committed);
 
-    let opened = Editable::open(sample, Backend::Embedded);
     if boundary == SaveBoundary::AfterCommit {
         assert_eq!(
             report.differences,
@@ -163,28 +173,14 @@ fn inspect_copy_and_reopen(sample: &Path, boundary: SaveBoundary) {
                 kind: DifferenceKind::Changed,
             })
         );
-        assert_eq!(
-            opened
-                .err()
-                .expect("editable open should refuse")
-                .to_string(),
-            DIRTY
-        );
-        return;
+    } else {
+        assert!(report.differences.is_empty());
     }
 
-    assert!(report.differences.is_empty());
-    let (mut editable, reopened) = opened.unwrap();
-    assert_eq!(reopened.commit, report.commit);
-    assert_eq!(reopened.outline, order);
-    assert_eq!(reopened.chapter_five, chapter_five);
-    assert_eq!(reopened.chapter_six, OTHER);
-    let (next_order, next_chapter) = project_content(!committed);
-    let refused = editable
-        .save(&reopened.commit, next_order, next_chapter, OTHER)
-        .err()
-        .expect("Save should refuse the leftover index lock");
-    assert_eq!(refused.to_string(), INDEX_BUSY);
+    // The read-only view does not reserve the WIDE writer lease for its lifetime.
+    let root = Dir::open_ambient_dir(sample, ambient_authority()).unwrap();
+    let git = open_dir(&root, ".git").unwrap();
+    assert!(acquire_writer(&git).is_ok());
 }
 
 fn project_content(edited: bool) -> (&'static str, &'static str) {

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { GitInspection } from '../src/lib/editor/project-workspace-trial/git-inspection';
 
 const openCommand = 'project_save_trial_git_open';
 const saveCommand = 'project_save_trial_git_save';
@@ -44,7 +45,13 @@ const chapterSix = {
 	],
 };
 
-const savedRevision = {
+type OpenReport = Pick<GitInspection, 'commit' | 'differences' | 'recovery'> & {
+	outline: string;
+	chapterFive: string;
+	chapterSix: string;
+};
+
+const savedRevision: OpenReport = {
 	commit: initialCommit,
 	outline: JSON.stringify(originalOrder),
 	chapterFive: JSON.stringify(chapterFive(seedHeading)),
@@ -54,7 +61,7 @@ const savedRevision = {
 
 type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent: boolean };
 type InvokeCall = { command: string; args: unknown };
-type InvokeReply = { result: typeof savedRevision | SaveReceipt | boolean } | { error: string };
+type InvokeReply = { result: OpenReport | SaveReceipt | boolean } | { error: string };
 
 interface HandleInvoke {
 	(call: InvokeCall): InvokeReply | Promise<InvokeReply>;
@@ -280,6 +287,98 @@ test('keeps the Git draft pending and lets the user retry after a staged index r
 	expect(calls).toHaveLength(3);
 	expectSaveCall(calls[2], initialCommit, originalOrder, heading);
 });
+
+const changedPath = 'chapters/chapter-five.json';
+const recoveryCases = [
+	{
+		scenario: 'visible files match but the Git index is locked',
+		differences: [],
+		recovery: { locks: ['index'] },
+		lockLabels: ['Staging index lock'],
+	},
+	{
+		scenario: 'visible files differ and both Git locks are present',
+		differences: [{ path: changedPath, kind: 'changed' }],
+		recovery: { locks: ['branch', 'index'] },
+		lockLabels: ['Branch lock', 'Staging index lock'],
+	},
+	{
+		scenario: 'visible files differ without Git locks',
+		differences: [{ path: changedPath, kind: 'changed' }],
+		recovery: { locks: [] },
+		lockLabels: [],
+	},
+] satisfies Array<
+	Required<Pick<OpenReport, 'differences' | 'recovery'>> & {
+		scenario: string;
+		lockLabels: string[];
+	}
+>;
+
+for (const { scenario, differences, recovery, lockLabels } of recoveryCases) {
+	test(`opens and copies a read-only Git revision when ${scenario}`, async ({ page }) => {
+		const calls = await mockNativeTrial(page, ({ command }) => {
+			if (command === openCommand) {
+				return { result: { ...savedRevision, differences, recovery } };
+			}
+			if (command === copyCommand) {
+				return { result: true };
+			}
+			return { error: `Unexpected Tauri command: ${command}` };
+		});
+		const { workspace, open, save, copy, draft, chapters, moveBefore, moveAfter } =
+			gitControls(page);
+		const inspection = workspace.getByRole('region', { name: 'Saved Git revision', exact: true });
+		const locks = inspection.getByRole('region', { name: 'Git locks at open', exact: true });
+		const visibleDifferences = inspection.getByRole('region', { name: 'Visible File Differences' });
+		const matches = inspection.getByText('Visible files match the saved revision.', {
+			exact: true,
+		});
+		const chapter = workspace.getByLabel('Saved Chapter Five', { exact: true });
+		const preview = workspace.getByRole('region', { name: 'Page preview' }).locator('.ProseMirror');
+
+		await page.goto('/');
+		await open.click();
+		await expect(
+			inspection.getByText(`The saved commit ${initialCommit} is readable.`),
+		).toBeVisible();
+		await expect(chapters).toHaveText(['Chapter Five', 'Chapter Six']);
+		await expect(chapter).toHaveAttribute('contenteditable', 'false');
+		await expect(chapter.getByRole('heading', { name: seedHeading })).toBeVisible();
+		await expect(preview).toHaveAttribute('contenteditable', 'false');
+		await expect(preview.getByRole('heading', { name: seedHeading })).toBeVisible();
+		await expect(draft).toHaveCount(0);
+		await expect(moveBefore).toHaveCount(0);
+		await expect(moveAfter).toHaveCount(0);
+		await expect(save).toHaveCount(0);
+
+		if (differences.length > 0) {
+			await expect(visibleDifferences).toContainText(`${changedPath} — Different contents`);
+			await expect(matches).toHaveCount(0);
+		} else {
+			await expect(matches).toBeVisible();
+			await expect(visibleDifferences).toHaveCount(0);
+		}
+		if (lockLabels.length > 0) {
+			await expect(locks.getByRole('listitem')).toHaveText(lockLabels);
+		} else {
+			await expect(
+				locks.getByText('No Git locks were found when this sample was opened.'),
+			).toBeVisible();
+		}
+		await expect(
+			inspection.getByText(
+				'The copy contains only files from the saved revision. It does not include Git history or unsaved edits.',
+			),
+		).toBeVisible();
+		await copy.click();
+		await expect(inspection.getByText('Saved revision copied.', { exact: true })).toBeVisible();
+		expect(calls).toEqual([
+			{ command: openCommand, args: {} },
+			{ command: copyCommand, args: {} },
+		]);
+	});
+}
 
 test('reports native refusal to open dirty visible files without mounting a writable Git sample', async ({
 	page,

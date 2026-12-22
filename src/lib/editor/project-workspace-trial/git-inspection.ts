@@ -5,12 +5,14 @@ import { decodeAuthoredChapter } from './draft';
 import type { ChapterOrder } from './sample';
 
 type Difference = { path: string; kind: 'changed' | 'missing' | 'not-a-file' };
+type Recovery = { locks: Array<'branch' | 'index'> };
 type StoredInspection = {
 	commit: string;
 	outline: string;
 	chapterFive: string;
 	chapterSix: string;
 	differences: readonly Difference[];
+	recovery?: Recovery;
 };
 
 export type GitInspection = Readonly<{
@@ -19,6 +21,7 @@ export type GitInspection = Readonly<{
 	doc: Node;
 	chapterSix: Node;
 	differences: readonly Difference[];
+	recovery?: Recovery;
 }>;
 export type GitInspectionTabData = { gitInspection: GitInspection };
 
@@ -30,7 +33,8 @@ export async function openGitSample(): Promise<GitInspection | null> {
 	const order = decodeOrder(report.outline);
 	const doc = decodeAuthoredChapter(report.chapterFive);
 	const chapterSix = decodeAuthoredChapter(report.chapterSix);
-	return { commit: report.commit, order, doc, chapterSix, differences: report.differences };
+	const { commit, differences, recovery } = report;
+	return { commit, order, doc, chapterSix, differences, ...(recovery && { recovery }) };
 }
 
 export type GitSaveReceipt = {

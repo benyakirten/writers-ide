@@ -18,8 +18,9 @@ use super::objects::{
 };
 use super::{
     checked_directory, directory_id, inspect_with_backend, is_link, open_dir, open_regular,
-    read_small_file, validate_project, Backend, Inspected, Report, TrialResult, CHAPTERS, FIVE,
-    FIVE_PATH, MANIFEST, MANIFEST_LIMIT, MARKER, MARKER_CONTENTS, SIX, SIX_PATH,
+    read_small_file, validate_project, Backend, Inspected, Opened, ReadOnlyRecovery, RecoveryLock,
+    Report, TrialResult, CHAPTERS, FIVE, FIVE_PATH, MANIFEST, MANIFEST_LIMIT, MARKER,
+    MARKER_CONTENTS, SIX, SIX_PATH,
 };
 
 #[cfg(test)]
@@ -69,21 +70,50 @@ pub(super) struct SaveReceipt {
 }
 
 impl Editable {
-    pub(super) fn open(folder: &Path, backend: Backend) -> TrialResult<(Self, Report)> {
+    pub(super) fn open_workspace(folder: &Path, backend: Backend) -> TrialResult<(Opened, Report)> {
+        let allow_recovery = match backend {
+            Backend::Command => false,
+            #[cfg(feature = "git2-package-trial")]
+            Backend::Embedded => true,
+        };
+        Self::admit(folder, backend, allow_recovery)
+    }
+
+    #[cfg(test)]
+    fn open(folder: &Path, backend: Backend) -> TrialResult<(Self, Report)> {
+        let (opened, report) = Self::open_workspace(folder, backend)?;
+        match opened {
+            Opened::Editable(editable) => Ok((editable, report)),
+            Opened::Inspected(_) => Err("Expected the sample to be editable.".into()),
+        }
+    }
+
+    fn admit(
+        folder: &Path,
+        backend: Backend,
+        allow_recovery: bool,
+    ) -> TrialResult<(Opened, Report)> {
         let source = checked_directory(folder)?;
         let root = Dir::open_ambient_dir(&source, ambient_authority())?;
         let root_id = directory_id(&root)?;
         let repo = Repo::open(&root)?;
         let layout = repo.ids()?;
         let (writer, writer_id) = acquire_writer(&repo.git)?;
-        let (snapshot, report) = inspect_with_backend(&source, backend)?;
+        let (snapshot, mut report) = inspect_with_backend(&source, backend)?;
         if snapshot.source_id != root_id || layout != Repo::open(&root)?.ids()? {
             return Err(REPLACED.into());
+        }
+        require_base(&repo.heads, &report.commit)?;
+        if allow_recovery {
+            let locks = repo.recovery_locks()?;
+            if !locks.is_empty() || !report.differences.is_empty() {
+                report.recovery = Some(ReadOnlyRecovery { locks });
+                return Ok((Opened::Inspected(snapshot), report));
+            }
         }
         if !report.differences.is_empty() {
             return Err(DIRTY.into());
         }
-        require_base(&repo.heads, &report.commit)?;
         require_visible(&root, &snapshot)?;
         let editable = Self {
             backend,
@@ -99,7 +129,7 @@ impl Editable {
             interrupt_at: None,
         };
         editable.verify_writer(&repo.git)?;
-        Ok((editable, report))
+        Ok((Opened::Editable(editable), report))
     }
 
     pub(super) fn save(
@@ -271,6 +301,22 @@ impl Repo {
             heads,
             objects,
         })
+    }
+
+    fn recovery_locks(&self) -> io::Result<Vec<RecoveryLock>> {
+        let mut locks = Vec::new();
+        for (directory, name, lock) in [
+            (&self.heads, "main.lock", RecoveryLock::Branch),
+            (&self.git, "index.lock", RecoveryLock::Index),
+        ] {
+            // Presence blocks writing. It does not establish whether the lock is stale.
+            match directory.symlink_metadata(name) {
+                Ok(_) => locks.push(lock),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(locks)
     }
 
     fn ids(&self) -> io::Result<RepoIds> {

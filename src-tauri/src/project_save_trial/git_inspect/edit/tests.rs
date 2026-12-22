@@ -265,6 +265,41 @@ fn embedded_edit_saves_reopens_and_recovers_without_git_on_path() {
 }
 
 #[cfg(feature = "git2-package-trial")]
+#[test]
+fn embedded_open_recovers_from_a_visible_mismatch_and_keeps_writer_admission() {
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, base) = fixture(parent.path());
+    fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
+    let (opened, report) = Editable::open_workspace(&sample, Backend::Embedded).unwrap();
+    assert!(matches!(opened, Opened::Inspected(_)));
+    assert_eq!(report.commit, base);
+    assert_eq!(report.chapter_five, FIRST);
+    assert_eq!(report.differences.len(), 1);
+    assert!(report.recovery.unwrap().locks.is_empty());
+    assert_eq!(fs::read(sample.join(FIVE_PATH)).unwrap(), EDITED.as_bytes());
+    assert_eq!(
+        Editable::open_workspace(&sample, Backend::Command)
+            .err()
+            .unwrap()
+            .to_string(),
+        DIRTY
+    );
+
+    fs::write(sample.join(FIVE_PATH), FIRST).unwrap();
+    let (writer, report) = Editable::open_workspace(&sample, Backend::Embedded).unwrap();
+    assert!(matches!(writer, Opened::Editable(_)));
+    assert!(report.recovery.is_none());
+    assert_eq!(
+        Editable::open_workspace(&sample, Backend::Embedded)
+            .err()
+            .unwrap()
+            .to_string(),
+        WRITER_BUSY_MESSAGE
+    );
+    drop(writer);
+}
+
+#[cfg(feature = "git2-package-trial")]
 fn run_embedded_edit_phase(sample: &Path, phase: &str) {
     let (mut editable, report) = Editable::open(sample, Backend::Embedded).unwrap();
     match phase {

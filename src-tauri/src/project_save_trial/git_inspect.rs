@@ -77,6 +77,20 @@ pub(super) struct Report {
     chapter_five: String,
     chapter_six: String,
     differences: Vec<Difference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<ReadOnlyRecovery>,
+}
+
+#[derive(Serialize)]
+struct ReadOnlyRecovery {
+    locks: Vec<RecoveryLock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum RecoveryLock {
+    Branch,
+    Index,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -191,9 +205,8 @@ pub(super) async fn project_save_trial_git_open(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let (sample, report) = if let Some(backend) = backend {
-            let (sample, report) = edit::Editable::open(&folder, backend)
-                .map_err(|error| format!("Cannot open the Git sample for editing: {error}"))?;
-            (Opened::Editable(sample), report)
+            edit::Editable::open_workspace(&folder, backend)
+                .map_err(|error| format!("Cannot open the Git sample for editing: {error}"))?
         } else {
             let (snapshot, report) = inspect(&folder)
                 .map_err(|error| format!("Cannot inspect the Git sample: {error}"))?;
@@ -292,6 +305,7 @@ fn inspect_with_backend(folder: &Path, backend: Backend) -> TrialResult<(Inspect
         chapter_five: chapter_five.clone(),
         chapter_six: chapter_six.clone(),
         differences,
+        recovery: None,
     };
     let snapshot = Inspected {
         source,

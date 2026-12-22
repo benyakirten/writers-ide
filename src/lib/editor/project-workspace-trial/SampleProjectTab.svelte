@@ -36,6 +36,7 @@
 	const gitReport = $derived(
 		gitSample ? (data as GitInspectionTabData | undefined)?.gitInspection : undefined,
 	);
+	const gitReadOnly = $derived(gitInspect || gitReport?.recovery !== undefined);
 	const startsNewDesktopProject = desktop && !reopen && !resume && !manual && !gitSample;
 	let draft = $state.raw(reopen || resume || manual || gitSample ? null : createSampleDraft());
 	let order = $state.raw<ChapterOrder | undefined>(
@@ -129,6 +130,9 @@
 	}
 
 	onMount(() => {
+		if (gitReadOnly) {
+			return;
+		}
 		if (!resume && !manual && !gitEdit) {
 			return mountDraft();
 		}
@@ -226,7 +230,7 @@
 									</li>
 								{/each}
 							</ol>
-							{#if draft}
+							{#if draft && !gitReadOnly}
 								<button type="button" data-move-chapter-six onclick={moveChapterSix}>
 									{displayedOrder[0] === 'chapter-six'
 										? 'Move Chapter Six after Chapter Five'
@@ -243,7 +247,7 @@
 			</li>
 		</ul>
 	</nav>
-	{#if gitInspect}
+	{#if gitReadOnly}
 		{#if gitReport}
 			{#await import('./GitInspectionPane.svelte') then { default: GitInspectionPane }}
 				<GitInspectionPane {id} active={tabs.active === id} {activate} report={gitReport} />

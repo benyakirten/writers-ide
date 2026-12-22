@@ -11,11 +11,20 @@
 		missing: 'Missing',
 		'not-a-file': 'Not a regular file',
 	};
+	const lockLabels = {
+		branch: 'Branch lock',
+		index: 'Staging index lock',
+	};
 </script>
 
 <section class="inspection" aria-label="Saved Git revision">
 	<h3>Saved Git revision</h3>
-	<p>Read-only commit <code>{report.commit}</code></p>
+	{#if report.recovery}
+		<p>The saved commit <code>{report.commit}</code> is readable.</p>
+		<p>This sample is open read-only. You can view the saved revision but cannot edit it here.</p>
+	{:else}
+		<p>Read-only commit <code>{report.commit}</code></p>
+	{/if}
 	{#if report.differences.length > 0}
 		<section aria-label="Visible File Differences">
 			<h4>Visible File Differences</h4>
@@ -28,6 +37,25 @@
 		</section>
 	{:else}
 		<p>Visible files match the saved revision.</p>
+	{/if}
+	{#if report.recovery}
+		<section aria-label="Git locks at open">
+			<h4>Git locks at open</h4>
+			{#if report.recovery.locks.length > 0}
+				<ul>
+					{#each report.recovery.locks as lock (lock)}
+						<li>{lockLabels[lock]}</li>
+					{/each}
+				</ul>
+				<p>A lock may belong to an active or interrupted write. The app leaves it in place.</p>
+			{:else}
+				<p>No Git locks were found when this sample was opened.</p>
+			{/if}
+		</section>
+		<p>
+			The copy contains only files from the saved revision. It does not include Git history or
+			unsaved edits.
+		</p>
 	{/if}
 	<SavedRevisionCopy />
 </section>
