@@ -193,6 +193,8 @@
 
 - Added the [macOS packaging check](git-backend-comparison.md#run-the-macos-package-check) with embedded `git2`. The separate `.app` saves a generated project and reopens it in a second native process. Reopen checks the edited commit, its parent, and the visible files. The bundle passed on Apple silicon macOS with an empty `PATH` and with Git execution blocked by a macOS test sandbox. A control invocation of `/usr/bin/git` was refused by that sandbox. The binary had no shared libgit2 dependency. The library comparison and the existing SQLite desktop harness passed again. The default app does not enable the Git library. The existing Git and SQLite workspace modes are unchanged. This does not verify a clean VM, notarized distribution, the minimum Rust compiler, or other targets. Backend selection and staging-index policy remain open.
 
+- Added the [Windows ARM64 build workflow and runtime verifier](git-backend-comparison.md#run-the-windows-arm64-check) for the embedded `git2` check. The runtime VM is accessible over SSH and has WebView2. Git was not found on its `PATH` or in the standard install locations. On the VM, the PowerShell verifier accepted a native ARM64 executable's format but rejected it when it did not report a successful trial phase. The macOS package rebuilt and passed after making the bundle target a build argument. The Windows workflow and positive VM save and reopen remain unverified until the workflow produces an artifact.
+
 ## Merged PRs
 
 None recorded.

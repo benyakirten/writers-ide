@@ -44,7 +44,7 @@ The opt-in build produces `WIDE Git2 Packaging Trial.app`. It embeds `git2` with
 Build from the repository root on macOS. Use the [project toolchain](../../CONTRIBUTING.md#toolchain) and a macOS C build toolchain. The build toolchain is needed only on the build machine.
 
 ```sh
-pnpm exec tauri build --debug --ci \
+pnpm exec tauri build --debug --ci --bundles app \
   --config src-tauri/tauri.project-save-trial.conf.json \
   --config src-tauri/tauri.git2-package-trial.conf.json -- --locked
 sh tooling/git-backend-trial/verify_package.sh \
@@ -54,3 +54,15 @@ sh tooling/git-backend-trial/verify_package.sh \
 The [shell driver](../../tooling/git-backend-trial/verify_package.sh) launches the executable inside the `.app` twice. Each launch uses an empty directory for `PATH`. The driver verifies both success messages and removes its temporary sample when it exits. For a clean-machine check, copy only the `.app` and `verify_package.sh` to a machine or VM that matches the bundle's architecture and has no Git or developer tools installed. In Terminal, run `sh verify_package.sh '/path/to/WIDE Git2 Packaging Trial.app'`. No Cargo, Node.js, Python, or Git is needed there. This is a local debug bundle, not a signed and notarized distribution test.
 
 On the Apple silicon test host, both launches passed with an empty `PATH` and with a macOS test sandbox that denied execution of `git` and `grit` by name. As a control, the same sandbox denied an explicit `/usr/bin/git --version` that worked outside the sandbox. The bundle did not link a shared libgit2. This verifies the tested native save and reopen path on that host. It does not verify a clean installation, the minimum Rust compiler, or other platforms.
+
+## Run the Windows ARM64 check
+
+Use a Windows ARM64 VM that has WebView2 but no Git or build tools. Keep the build on a separate machine. The [GitHub Actions workflow](../../.github/workflows/git2_windows_package_trial.yml) builds the debug executable with its frontend embedded on a Windows ARM64 runner. It uploads the executable and a PowerShell verifier as `git2-package-trial-windows-arm64`. This checks a portable executable, not an installer or code signing.
+
+A push that includes a change to the workflow file triggers the build. Do not skip CI on that push. Once the workflow is on the repository's default branch, it can also be dispatched from GitHub Actions. Download the artifact and copy `writers-ide.exe` and `verify_package.ps1` to the VM. Run the verifier in PowerShell with the path to the copied executable:
+
+```powershell
+.\verify_package.ps1 -Binary .\writers-ide.exe
+```
+
+The verifier checks that the executable is ARM64. It starts it twice, each time with an empty directory on `PATH`. It requires a success message from each process and removes the temporary project afterward. The verifier uses only Windows PowerShell and the runtime required by the executable. The check on the GitHub runner is a build smoke test; the separate runtime VM is the check without Git or developer tools installed.

@@ -1,0 +1,49 @@
+name: Git2 Windows ARM64 Packaging Trial
+
+on:
+  push:
+    paths:
+      - '.github/workflows/git2_windows_package_trial.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the opt-in ARM64 executable with its embedded frontend
+        run: >-
+          pnpm exec tauri build --debug --no-bundle --ci --target aarch64-pc-windows-msvc
+          --config src-tauri/tauri.project-save-trial.conf.json
+          --config src-tauri/tauri.git2-package-trial.conf.json -- --locked
+      - name: Upload executable and runtime verifier
+        uses: actions/upload-artifact@v4
+        with:
+          name: git2-package-trial-windows-arm64
+          path: |
+            src-tauri/target/aarch64-pc-windows-msvc/debug/writers-ide.exe
+            tooling/git-backend-trial/verify_package.ps1
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check the native save and reopen on the build runner
+        shell: powershell
+        run: >-
+          ./tooling/git-backend-trial/verify_package.ps1
+          -Binary src-tauri/target/aarch64-pc-windows-msvc/debug/writers-ide.exe
