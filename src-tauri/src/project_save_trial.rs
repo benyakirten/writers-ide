@@ -23,6 +23,7 @@ use tauri::{
 };
 use tokio::sync::Mutex;
 
+mod git_inspect;
 mod manual;
 
 const LABEL: &str = "project-save-trial";
@@ -67,6 +68,7 @@ enum Phase {
     Resume,
     Reopen,
     Manual,
+    GitInspect,
 }
 
 impl Phase {
@@ -77,7 +79,11 @@ impl Phase {
             Some(value) if value == "resume" => Ok(Self::Resume),
             Some(value) if value == "reopen" => Ok(Self::Reopen),
             Some(value) if value == "manual" => Ok(Self::Manual),
-            _ => Err(format!("{PHASE_ENV} must be 'save', 'resume', 'reopen' or 'manual'").into()),
+            Some(value) if value == "git-inspect" => Ok(Self::GitInspect),
+            _ => Err(format!(
+                "{PHASE_ENV} must be 'save', 'resume', 'reopen', 'manual' or 'git-inspect'"
+            )
+            .into()),
         }
     }
 }
@@ -88,6 +94,7 @@ enum TrialMode {
     Resume(Arc<ResumeTrial>),
     Reopen(PathBuf),
     Manual(manual::Session),
+    GitInspect(git_inspect::Session),
 }
 
 impl TrialMode {
@@ -103,6 +110,7 @@ impl TrialMode {
             }))),
             Phase::Reopen => Ok(Self::Reopen(directory.ok_or(MISSING_DIRECTORY)?)),
             Phase::Manual => Ok(Self::Manual(manual::Session::default())),
+            Phase::GitInspect => Ok(Self::GitInspect(git_inspect::Session::default())),
         }
     }
 
@@ -121,6 +129,7 @@ impl TrialMode {
             }
             Self::Reopen(_) => Err("project save trial is read-only in the reopen phase".into()),
             Self::Manual(_) => Err("scripted writes are unavailable in the manual phase".into()),
+            Self::GitInspect(_) => Err("SQLite is unavailable in the Git inspect phase".into()),
         }
     }
 
@@ -133,6 +142,7 @@ impl TrialMode {
             Self::Reopen(directory) => load_saved_project(directory, RESUMED_REVISION)
                 .map_err(|error| format!("project save trial reopen refused: {error}")),
             Self::Manual(_) => Err("scripted load is unavailable in the manual phase".into()),
+            Self::GitInspect(_) => Err("SQLite is unavailable in the Git inspect phase".into()),
         }
     }
 
@@ -140,6 +150,13 @@ impl TrialMode {
         match self {
             Self::Manual(session) => Ok(session),
             _ => Err("this project save trial command requires the manual phase".into()),
+        }
+    }
+
+    fn git_inspect(&self) -> Result<&git_inspect::Session, String> {
+        match self {
+            Self::GitInspect(session) => Ok(session),
+            _ => Err("this project save trial command requires the Git inspect phase".into()),
         }
     }
 
@@ -201,7 +218,7 @@ pub(super) fn run(context: Context<Wry>) {
     check_config(&context).expect("invalid project save trial mode");
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
-    let directory = if phase == Phase::Manual {
+    let directory = if matches!(phase, Phase::Manual | Phase::GitInspect) {
         None
     } else {
         std::env::var_os(DIRECTORY_ENV).map(PathBuf::from)
@@ -212,15 +229,20 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::Resume => format!("{SAVE_TRIAL_FLAG}\n{RESUME_TRIAL_FLAG}"),
         Phase::Reopen => format!("{SAVE_TRIAL_FLAG}\n{REOPEN_TRIAL_FLAG}"),
         Phase::Manual => format!("{SAVE_TRIAL_FLAG}\n{}", manual::FLAG),
+        Phase::GitInspect => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::FLAG),
     };
 
     let mut builder = tauri::Builder::default();
-    if phase == Phase::Manual {
+    if matches!(phase, Phase::Manual | Phase::GitInspect) {
         builder = builder.plugin(tauri_plugin_dialog::init());
     }
-    builder
-        .manage(mode)
-        .invoke_handler(tauri::generate_handler![
+    builder = if phase == Phase::GitInspect {
+        builder.invoke_handler(tauri::generate_handler![
+            git_inspect::project_save_trial_git_open,
+            git_inspect::project_save_trial_git_copy
+        ])
+    } else {
+        builder.invoke_handler(tauri::generate_handler![
             project_save_trial_write,
             project_save_trial_paused,
             project_save_trial_load,
@@ -229,6 +251,9 @@ pub(super) fn run(context: Context<Wry>) {
             manual::project_save_trial_open,
             manual::project_save_trial_manual_save
         ])
+    };
+    builder
+        .manage(mode)
         .setup(move |app| {
             WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
                 .title("Writer's IDE — Project Save Trial")

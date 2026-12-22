@@ -167,13 +167,30 @@ The trial does not automatically replace visible files that differ from the comm
 
 The test reader opens one saved commit and reports which expected paths have changed, are missing, or are not regular files. The report does not guess why. After a stop during refresh, it can report only `project.json` if the chapter files already match. It also reports a chapter changed outside the test writer without replacing that chapter.
 
-The test can copy the inspected commit into a new folder outside the original project. It writes both chapter files and the matching `project.json`. It uses the commit from the report even if a newer save has advanced the branch. It refuses an existing destination, including an empty folder. The copy contains no Git history. It is for inspecting or recovering one saved revision, not a project backup or an in-place repair. An interrupted copy can be incomplete. The tests verify that the original project stays unchanged. There is no app control for this yet.
+The test can copy the inspected commit into a new folder outside the original project. It writes both chapter files and the matching `project.json`. It uses the commit from the report even if a newer save has advanced the branch. It refuses an existing destination, including an empty folder. The copy contains no Git history. It is for inspecting or recovering one saved revision, not a project backup or an in-place repair. An interrupted copy can be incomplete. The tests verify that the original project stays unchanged.
 
 Run the Git and SQLite harness tests from the repository root with Git 2.28 or newer and Python 3.11 or newer installed:
 
 ```sh
 python3 -B -m unittest discover -s tooling/project-save-trial -v
 ```
+
+### Inspect a Git sample in the desktop workspace
+
+**Implemented in the feature-gated desktop workspace.** This mode opens a generated Git sample read-only next to the original editor. The browser simulation and SQLite trial remain separate. A launch opens one sample. It cannot edit, save, repair the original folder, or open a general Git repository.
+
+1. Build the app with the [desktop trial build command](#desktop-workspace-save-trial). With Git on your `PATH`, generate the samples in an existing disposable parent folder. Replace the path in the first command with that folder. On macOS, run these commands from the repository root:
+
+   ```sh
+   python3 -B tooling/project-save-trial/make_git_samples.py --parent "/absolute/path/to/disposable-parent"
+   WIDE_PROJECT_SAVE_TRIAL_PHASE=git-inspect ./src-tauri/target/debug/writers-ide
+   ```
+
+2. Select **Open Git Sample**. In the native picker, select `WIDE Git Samples/Clean Sample`. The workspace shows Chapter Six before Chapter Five in the outline. The authored chapter and page preview show the saved heading `A: Harbor approach`. The status says the visible files match the saved revision.
+3. Quit and launch the trial again. Select `WIDE Git Samples/Different Visible File`. The visible `chapters/chapter-five.json` says `Unsaved visible heading`. The workspace names that path under **Visible File Differences**, but its chapter and preview still show `A: Harbor approach` from the saved commit. The warning describes what differed when the sample was opened. It does not guess why.
+4. Select **Copy Saved Revision** and choose an existing parent folder outside the sample. The app creates a new child named `WIDE Saved Revision`. Open its `project.json` and follow the Chapter Five path to see the saved heading. The original folder is unchanged. The copy contains no Git history and does not replace any existing entry. A failed copy can leave a partial folder.
+
+The [native reader](../../src-tauri/src/project_save_trial/git_inspect.rs) owns both picker paths. It requires the generated sample marker and the known two-chapter layout. It reads the saved commit into a separate temporary Git store without loading the selected repository's configuration. It only accepts the small loose object layout created by the sample generator, not packed objects, linked worktrees, or general repositories. Copy uses the manifest and chapters cached from the inspected commit, even if the source branch has moved. The trial does not modify visible files or rebuild the project in place.
 
 ## Acceptance evidence
 

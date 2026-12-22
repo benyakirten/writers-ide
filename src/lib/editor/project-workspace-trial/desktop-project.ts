@@ -21,7 +21,7 @@ type StoredProject = {
 	chapterSix: string;
 };
 
-function decodeOrder(json: string): ChapterOrder {
+export function decodeOrder(json: string): ChapterOrder {
 	const order: unknown = JSON.parse(json);
 	if (Array.isArray(order) && order.length === 2) {
 		for (const candidate of [originalOrder, movedOrder]) {

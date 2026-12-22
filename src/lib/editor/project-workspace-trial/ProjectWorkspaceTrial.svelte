@@ -2,24 +2,33 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import tabState from '../state/tab-state.svelte';
 	import tabRegistry from '../state/tab-state-registry.svelte';
-	import { isDesktopManualTrial, isDesktopSaveTrial } from './desktop-mode';
+	import { isDesktopManualTrial, isDesktopSaveTrial, isGitInspectTrial } from './desktop-mode';
 	import type { DesktopProjectSnapshot, ManualProjectTabData } from './desktop-project';
+	import type { GitInspection, GitInspectionTabData } from './git-inspection';
 	import SampleProjectTab from './SampleProjectTab.svelte';
 
 	const trialId = 'project-workspace-trial';
 	const desktop = isDesktopSaveTrial();
 	const manual = isDesktopManualTrial();
+	const gitInspect = isGitInspectTrial();
 	const closeDescription = $props.id();
 	let disposeTab = $state.raw<(() => void) | undefined>();
 	const active = $derived(tabState.active === trialId);
 	let launcher = $state<HTMLButtonElement>();
 	let closeButton = $state<HTMLButtonElement>();
 
-	async function showSample(manualSnapshot?: DesktopProjectSnapshot): Promise<void> {
+	function showSample(manualSnapshot?: DesktopProjectSnapshot): Promise<void> {
+		const data: ManualProjectTabData | undefined = manualSnapshot ? { manualSnapshot } : undefined;
+		return showTrial(data);
+	}
+
+	function showGitSample(gitInspection: GitInspection): Promise<void> {
+		const data: GitInspectionTabData = { gitInspection };
+		return showTrial(data);
+	}
+
+	async function showTrial(data?: ManualProjectTabData | GitInspectionTabData): Promise<void> {
 		if (!disposeTab) {
-			const data: ManualProjectTabData | undefined = manualSnapshot
-				? { manualSnapshot }
-				: undefined;
 			const [, deregister] = tabRegistry.register({ component: SampleProjectTab }, trialId);
 			const remove = tabState.create(trialId, trialId, data);
 			disposeTab = () => {
@@ -44,14 +53,27 @@
 	}
 
 	onMount(() => {
-		if (desktop && !manual) {
+		if (desktop && !manual && !gitInspect) {
 			void showSample();
 		}
 	});
 	onDestroy(removeSample);
 </script>
 
-{#if manual}
+{#if gitInspect}
+	<div class="trial-controls">
+		{#if !disposeTab}
+			{#await import('./GitInspectionLauncher.svelte') then { default: GitInspectionLauncher }}
+				<GitInspectionLauncher ready={showGitSample} />
+			{:catch}
+				<span role="alert">Could not load the Git sample controls.</span>
+			{/await}
+		{:else if !active}
+			<button type="button" onclick={() => showTrial()}>Show Git Sample</button>
+		{/if}
+		<span>Generated Git samples only. Read-only.</span>
+	</div>
+{:else if manual}
 	<div class="trial-controls">
 		{#if !disposeTab}
 			{#await import('./ManualProjectLauncher.svelte') then { default: ManualProjectLauncher }}

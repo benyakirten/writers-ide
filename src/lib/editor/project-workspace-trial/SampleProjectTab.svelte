@@ -10,7 +10,9 @@
 		isDesktopReopenTrial,
 		isDesktopResumeTrial,
 		isDesktopSaveTrial,
+		isGitInspectTrial,
 	} from './desktop-mode';
+	import type { GitInspectionTabData } from './git-inspection';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SampleSaveTrial from './SampleSaveTrial.svelte';
 	import type { DraftSnapshot } from './simulated-writer';
@@ -27,11 +29,16 @@
 	const reopen = isDesktopReopenTrial();
 	const resume = isDesktopResumeTrial();
 	const manual = isDesktopManualTrial();
-	const startsNewDesktopProject = desktop && !reopen && !resume && !manual;
-	let draft = $state.raw(reopen || resume || manual ? null : createSampleDraft());
+	const gitInspect = isGitInspectTrial();
+	const gitReport = $derived(
+		gitInspect ? (data as GitInspectionTabData | undefined)?.gitInspection : undefined,
+	);
+	const startsNewDesktopProject = desktop && !reopen && !resume && !manual && !gitInspect;
+	let draft = $state.raw(reopen || resume || manual || gitInspect ? null : createSampleDraft());
 	let order = $state.raw<ChapterOrder | undefined>(
 		startsNewDesktopProject ? originalOrder : undefined,
 	);
+	const displayedOrder = $derived(gitReport?.order ?? order);
 	let chapterSix = startsNewDesktopProject ? createSampleChapterSix() : undefined;
 	let revision = $state(0);
 	let savedBaseline = $state<number>();
@@ -196,9 +203,9 @@
 				<ul>
 					<li>
 						<span>{sampleProject.book}</span>
-						{#if order}
+						{#if displayedOrder}
 							<ol aria-label="Chapter order">
-								{#each order as chapterId (chapterId)}
+								{#each displayedOrder as chapterId (chapterId)}
 									<li
 										data-chapter-id={chapterId}
 										aria-current={chapterId === 'chapter-five' ? 'true' : undefined}
@@ -209,7 +216,7 @@
 							</ol>
 							{#if draft}
 								<button type="button" data-move-chapter-six onclick={moveChapterSix}>
-									{order[0] === 'chapter-six'
+									{displayedOrder[0] === 'chapter-six'
 										? 'Move Chapter Six after Chapter Five'
 										: 'Move Chapter Six before Chapter Five'}
 								</button>
@@ -224,7 +231,17 @@
 			</li>
 		</ul>
 	</nav>
-	{#if reopen}
+	{#if gitInspect}
+		{#if gitReport}
+			{#await import('./GitInspectionPane.svelte') then { default: GitInspectionPane }}
+				<GitInspectionPane {id} active={tabs.active === id} {activate} report={gitReport} />
+			{:catch}
+				<p role="alert">Could not display the saved Git revision.</p>
+			{/await}
+		{:else}
+			<p role="alert">The saved Git revision did not reach the workspace.</p>
+		{/if}
+	{:else if reopen}
 		{#await import('./DesktopReopenTrial.svelte') then { default: DesktopReopenTrial }}
 			<DesktopReopenTrial {id} active={tabs.active === id} {activate} {restoreOutline} />
 		{/await}

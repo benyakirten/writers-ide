@@ -1,9 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import type { Node } from 'prosemirror-model';
-	import { EditorState } from 'prosemirror-state';
-	import { EditorView } from 'prosemirror-view';
+	import ReadOnlySampleChapter from './ReadOnlySampleChapter.svelte';
 	import {
 		displaysOutlineOrder,
 		loadDesktopProject,
@@ -22,22 +20,6 @@
 	let loaded = $state.raw<DesktopProjectSnapshot>();
 	let errorMessage = $state('');
 	let panel: HTMLElement;
-
-	function renderChapter(host: HTMLElement, doc: Node) {
-		const view = new EditorView(host, {
-			state: EditorState.create({ doc }),
-			editable: () => false,
-			attributes: { tabindex: '0', 'aria-label': 'Reopened Chapter Five' },
-			dispatchTransaction() {},
-			handleDOMEvents: {
-				focus() {
-					activate();
-					return false;
-				},
-			},
-		});
-		return { destroy: () => view.destroy() };
-	}
 
 	function verifyReopenedViews(): void {
 		const expectedHeading = 'D: A: Harbor approach';
@@ -117,10 +99,7 @@
 </section>
 
 {#if loaded}
-	<section aria-label="Authored chapter">
-		<h3>Authored chapter</h3>
-		<div use:renderChapter={loaded.doc}></div>
-	</section>
+	<ReadOnlySampleChapter doc={loaded.doc} label="Reopened Chapter Five" {activate} />
 	{#if active}
 		<SamplePagePreview {id} doc={loaded.doc} />
 	{/if}

@@ -1,0 +1,37 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { Node } from 'prosemirror-model';
+import { decodeOrder } from './desktop-project';
+import { decodeAuthoredChapter } from './draft';
+import type { ChapterOrder } from './sample';
+
+type Difference = { path: string; kind: 'changed' | 'missing' | 'not-a-file' };
+type StoredInspection = {
+	commit: string;
+	outline: string;
+	chapterFive: string;
+	chapterSix: string;
+	differences: readonly Difference[];
+};
+
+export type GitInspection = Readonly<{
+	commit: string;
+	order: ChapterOrder;
+	doc: Node;
+	differences: readonly Difference[];
+}>;
+export type GitInspectionTabData = { gitInspection: GitInspection };
+
+export async function openGitSample(): Promise<GitInspection | null> {
+	const report = await invoke<StoredInspection | null>('project_save_trial_git_open');
+	if (report === null) {
+		return null;
+	}
+	const order = decodeOrder(report.outline);
+	const doc = decodeAuthoredChapter(report.chapterFive);
+	decodeAuthoredChapter(report.chapterSix);
+	return { commit: report.commit, order, doc, differences: report.differences };
+}
+
+export function copySavedRevision(): Promise<boolean> {
+	return invoke('project_save_trial_git_copy');
+}
