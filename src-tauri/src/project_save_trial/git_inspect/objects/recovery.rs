@@ -29,6 +29,29 @@ impl RecoveryHistory {
         source_id: (u64, u64),
         tip: &str,
     ) -> TrialResult<Self> {
+        Self::prepare_with_limit(root, source_id, tip, COMMIT_COUNT_LIMIT)
+    }
+
+    #[cfg(test)]
+    pub(in crate::project_save_trial::git_inspect) fn prepare_benchmark(
+        root: &Dir,
+        source_id: (u64, u64),
+        tip: &str,
+    ) -> TrialResult<Self> {
+        Self::prepare_with_limit(root, source_id, tip, 512)
+    }
+
+    #[cfg(test)]
+    pub(in crate::project_save_trial::git_inspect) fn scratch_path(&self) -> &std::path::Path {
+        self.scratch.path()
+    }
+
+    fn prepare_with_limit(
+        root: &Dir,
+        source_id: (u64, u64),
+        tip: &str,
+        commit_limit: usize,
+    ) -> TrialResult<Self> {
         let tip_id = Oid::from_str(oid_text(tip.as_bytes())?)?;
         let source_git = open_dir(root, ".git")?;
         refuse_entry(&source_git, "commondir")?;
@@ -41,6 +64,7 @@ impl RecoveryHistory {
             git: &git,
             objects: BTreeSet::new(),
             commits: HashSet::new(),
+            commit_limit,
             trees: HashSet::new(),
             active: Vec::new(),
         };
@@ -114,6 +138,7 @@ struct HistoryReader<'a> {
     git: &'a IsolatedGit,
     objects: BTreeSet<String>,
     commits: HashSet<Oid>,
+    commit_limit: usize,
     trees: HashSet<Oid>,
     active: Vec<Oid>,
 }
@@ -124,9 +149,10 @@ impl HistoryReader<'_> {
         repo: &'repo Repository,
         id: Oid,
     ) -> TrialResult<Commit<'repo>> {
-        if self.commits.len() >= COMMIT_COUNT_LIMIT {
+        if self.commits.len() >= self.commit_limit {
             return Err(format!(
-                "Git recovery supports at most {COMMIT_COUNT_LIMIT} reachable commits."
+                "Git recovery supports at most {} reachable commits.",
+                self.commit_limit
             )
             .into());
         }

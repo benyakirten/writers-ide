@@ -12,6 +12,8 @@ use crate::project_save_trial::WRITER_BUSY_MESSAGE;
 mod interruption;
 #[cfg(feature = "git2-package-trial")]
 mod recovery;
+#[cfg(feature = "git2-package-trial")]
+mod recovery_benchmark;
 
 const ORIGINAL_ORDER: &str = r#"["chapter-six","chapter-five"]"#;
 const MOVED_ORDER: &str = r#"["chapter-five","chapter-six"]"#;
