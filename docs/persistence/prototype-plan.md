@@ -241,7 +241,50 @@ The read-only session does not hold a writer lease. It does not switch back to e
 
 To try the view, launch the [embedded workspace](#run-the-editable-git-workspace-without-system-git) and select the generated `Different Visible File` sample. The saved chapter and preview should show the commit, not the differing visible file. The view should list the difference and offer **Copy Saved Revision**. Pick a destination outside the source sample. The workspace should not show any Save or chapter move controls. The [macOS picker walkthrough](change-log.md) verified both this case and a sample whose visible files matched but whose index was locked. It verified that the copy used the saved content and that the original file and lock stayed in place.
 
-To try editable recovery, select **Recover Editable Project** instead. Choose an existing parent outside the original sample. When recovery succeeds, quit the app and relaunch the embedded workspace. Select the new `WIDE Recovered Project` with **Open Git Sample**. Verify the saved heading, then make a new edit and save. If Git is installed on the test machine, `git log --oneline` in the recovered folder should show the new save above the original history.
+#### Manual editable recovery walkthrough (macOS)
+
+Run the command blocks in order in the same Terminal window, starting at the repository root. The commands build the current trial and generate a fresh disposable sample. Git is needed for generation and verification, not for the app launches.
+
+**1. Build, generate a sample, and launch.**
+
+```sh
+pnpm exec tauri build --debug --ci --bundles app \
+  --config src-tauri/tauri.project-save-trial.conf.json \
+  --config src-tauri/tauri.git2-package-trial.conf.json -- --locked
+mkdir -p "$HOME/projects/wide-samples"
+trial_dir=$(mktemp -d "$HOME/projects/wide-samples/editable-recovery.XXXXXX")
+python3 -B tooling/project-save-trial/make_git_samples.py --parent "$trial_dir"
+source_sample="$trial_dir/WIDE Git Samples/Different Visible File"
+recovered_sample="$trial_dir/WIDE Recovered Project"
+printf 'Open this sample: %s\nChoose this recovery parent: %s\n' "$source_sample" "$trial_dir"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit-embedded \
+  './src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+```
+
+Click **Open Git Sample** and select the printed `Different Visible File` folder. It should open read-only and show `A: Harbor approach`. Click **Recover Editable Project** and choose the printed recovery parent, not the source sample. Wait for **Editable recovery project created.** Quit the app.
+
+**2. Relaunch and save an edit in the recovered project.**
+
+```sh
+printf 'Open this recovered project: %s\n' "$recovered_sample"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit-embedded \
+  './src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+```
+
+Click **Open Git Sample** and select the printed `WIDE Recovered Project` folder. It should open for editing at `A: Harbor approach`. Change the heading to `Recovered test: Harbor approach`, click **Save Git Sample**, wait for **There are no pending edits.**, and quit.
+
+**3. Check the new save and the original.**
+
+```sh
+git -C "$recovered_sample" status --short
+git -C "$recovered_sample" --no-pager log --oneline
+test "$(git -C "$recovered_sample" rev-parse 'HEAD^')" = "$(git -C "$source_sample" rev-parse HEAD)" && printf 'New save descends from the original saved commit.\n'
+grep -ioF 'Recovered test: Harbor approach' "$recovered_sample/chapters/chapter-five.json"
+git -C "$source_sample" status --short
+grep -oF 'Unsaved visible heading' "$source_sample/chapters/chapter-five.json"
+```
+
+The recovered status should be empty. Its log should show the new save above the original history. The parent check should print its confirmation. The two heading checks should print the edited heading and the unchanged original visible heading. The original status should still show only the unstaged Chapter Five mismatch.
 
 This does not change the separate system-Git edit or inspection modes. Another WIDE session holding the sample's writer lease still causes Open to refuse. If the saved commit cannot be read, the app reports an open failure rather than presenting a copy as recoverable. Outside changes to the staging index without a Git lock still use the existing Save-time check.
 
