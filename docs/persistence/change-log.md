@@ -211,6 +211,8 @@
 
 - Extended the [standalone recovery benchmark](prototype-plan.md#measure-editable-git-recovery) to compare 16 MiB and 32 MiB budgets under its test-only 512-commit ceiling. The counter charges decoded object bodies, including repeat reads. Both budgets accepted the small samples. Only 32 MiB accepted the 32-commit large sample (26,742,231 decoded bytes). Neither accepted the 64-commit large sample (54,346,359 bytes). Accepted runs preserved the saved tip and ancestry. Refused runs published nothing, and the source file paths and bytes stayed unchanged. The exact-budget test passed and confirmed refusal one byte below the total. The frontend build, explicit benchmark, embedded build check, and both focused Rust configurations passed on macOS. The workspace still refuses more than 32 commits. Neither budget is selected for the app, and this change adds no repair or history-free recovery action.
 
+- Added a [native test for a fresh-history copy](prototype-plan.md#prototype-an-editable-copy-with-fresh-history). History-preserving recovery refused a sample with more than 32 reachable commits and created no folder. The separate prototype wrote the files pinned at Open to a new repository with one parentless commit and a clean index. It did not use the later source save or unsaved files. The copy reopened, saved a child commit, and reopened again. The original file paths and bytes stayed unchanged, including the source history and index lock. On macOS, 45 system-Git tests, 54 embedded tests, and the explicit recovery benchmark passed. Production recovery is unchanged. There is no new workspace action or automatic fallback.
+
 ## Merged PRs
 
 None recorded.

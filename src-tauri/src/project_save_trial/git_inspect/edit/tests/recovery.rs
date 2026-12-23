@@ -1,4 +1,6 @@
-use super::super::super::RECOVERED_FOLDER;
+use git2::{Config, Repository, RepositoryInitOptions, Signature};
+
+use super::super::super::{write_new, RECOVERED_FOLDER};
 use super::*;
 
 #[test]
@@ -117,14 +119,7 @@ fn recovery_refuses_a_missing_historical_blob_before_creating_the_output() {
 #[test]
 fn recovery_refuses_more_than_32_reachable_commits_before_creating_the_output() {
     let parent = tempfile::tempdir().unwrap();
-    let (sample, mut tip) = fixture(parent.path());
-    let (mut writer, _) = Editable::open(&sample, Backend::Embedded).unwrap();
-    for chapter in [EDITED, FIRST].into_iter().cycle().take(32) {
-        let saved = writer.save(&tip, ORIGINAL_ORDER, chapter, OTHER).unwrap();
-        assert!(saved.visible_files_current && saved.index_current);
-        tip = saved.commit;
-    }
-    drop(writer);
+    let (sample, tip) = fixture_over_recovery_limit(parent.path());
     assert_eq!(git(&sample, &["rev-list", "--count", "main"]), "33");
 
     fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
@@ -134,4 +129,126 @@ fn recovery_refuses_more_than_32_reachable_commits_before_creating_the_output() 
     let error = opened.recover_to(parent.path()).unwrap_err();
     assert!(error.to_string().contains("at most 32 reachable commits"));
     assert!(!parent.path().join(RECOVERED_FOLDER).try_exists().unwrap());
+}
+
+#[test]
+fn fresh_history_copy_reopens_and_saves_the_pinned_snapshot_without_its_ancestry() {
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, pinned) = fixture_over_recovery_limit(parent.path());
+    let pinned_tree = git(&sample, &["rev-parse", "main^{tree}"]);
+    let lock = sample.join(LOCK_PATH);
+    fs::write(&lock, []).unwrap();
+    let (opened, report) = Editable::open_workspace(&sample, Backend::Embedded).unwrap();
+    assert_eq!(report.commit, pinned);
+    fs::remove_file(lock).unwrap();
+
+    let (mut writer, _) = Editable::open(&sample, Backend::Embedded).unwrap();
+    let later = writer.save(&pinned, MOVED_ORDER, EDITED, OTHER).unwrap();
+    assert!(later.visible_files_current && later.index_current);
+    drop(writer);
+    fs::write(sample.join(SIX_PATH), EDITED).unwrap();
+    fs::write(sample.join(".git/index.lock"), []).unwrap();
+    fs::write(sample.join("unsaved-notes.txt"), b"Unsaved notes").unwrap();
+    let original_files = source_files(&sample);
+
+    let error = opened.recover_to(parent.path()).unwrap_err();
+    assert!(error.to_string().contains("at most 32 reachable commits"));
+    assert!(!parent.path().join(RECOVERED_FOLDER).try_exists().unwrap());
+
+    let copy = tempfile::tempdir_in(parent.path()).unwrap();
+    let root = write_fresh_history_copy(&opened, &copy).unwrap();
+    let path = copy.path();
+    assert_ne!(root, pinned);
+    assert_eq!(git(path, &["rev-list", "--parents", "main"]), root);
+    assert_eq!(git(path, &["rev-parse", "main^{tree}"]), pinned_tree);
+    assert!(!path.join("unsaved-notes.txt").try_exists().unwrap());
+    assert!(!path.join(".git/index.lock").try_exists().unwrap());
+    assert_eq!(
+        git(path, &["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+    let repo = Repository::open(path).unwrap();
+    let odb = repo.odb().unwrap();
+    for commit in [&pinned, &later.commit] {
+        let id = git2::Oid::from_str(commit).unwrap();
+        assert!(!odb.exists(id));
+    }
+    assert_clean(path);
+
+    let (mut editable, reopened) = Editable::open(path, Backend::Embedded).unwrap();
+    assert_eq!(reopened.commit, root);
+    assert_eq!(reopened.outline, ORIGINAL_ORDER);
+    assert_eq!(reopened.chapter_five, FIRST);
+    assert_eq!(reopened.chapter_six, OTHER);
+    let saved = editable.save(&root, MOVED_ORDER, EDITED, OTHER).unwrap();
+    assert!(saved.visible_files_current && saved.index_current);
+    assert_eq!(
+        git(path, &["rev-list", "--parents", "main"]),
+        format!("{} {root}\n{root}", saved.commit)
+    );
+    assert_clean(path);
+    drop(editable);
+    let (_, reopened) = Editable::open(path, Backend::Embedded).unwrap();
+    assert_eq!(reopened.commit, saved.commit);
+    assert_eq!(reopened.outline, MOVED_ORDER);
+    assert_eq!(reopened.chapter_five, EDITED);
+    assert_eq!(source_files(&sample), original_files);
+}
+
+fn fixture_over_recovery_limit(parent: &Path) -> (PathBuf, String) {
+    let (sample, mut tip) = fixture(parent);
+    let (mut writer, _) = Editable::open(&sample, Backend::Embedded).unwrap();
+    for chapter in [EDITED, FIRST].into_iter().cycle().take(32) {
+        let saved = writer.save(&tip, ORIGINAL_ORDER, chapter, OTHER).unwrap();
+        assert!(saved.visible_files_current && saved.index_current);
+        tip = saved.commit;
+    }
+    (sample, tip)
+}
+
+fn assert_clean(path: &Path) {
+    assert_eq!(
+        git(path, &["--no-optional-locks", "status", "--porcelain"]),
+        ""
+    );
+}
+
+fn write_fresh_history_copy(opened: &Opened, output: &tempfile::TempDir) -> TrialResult<String> {
+    let Opened::Recovery { snapshot, .. } = opened else {
+        return Err("No read-only recovery sample is open.".into());
+    };
+    let directory = snapshot.outside_parent(output.path())?;
+    snapshot.write_saved_files(&directory)?;
+
+    let mut options = RepositoryInitOptions::new();
+    options.external_template(false).no_reinit(true);
+    options.initial_head("main")?;
+    let repo = Repository::init_opts(output.path(), &options)?;
+    repo.set_config(&Config::new()?)?;
+    let mut index = repo.index()?;
+    for path in [FIVE_PATH, SIX_PATH, MANIFEST] {
+        index.add_path(Path::new(path))?;
+    }
+    // Persist the staged entries before building the tree so the index has no tree cache.
+    index.write()?;
+    let tree_id = index.write_tree()?;
+    let tree = repo.find_tree(tree_id)?;
+    let signature = Signature::now("WIDE Snapshot Trial", "trial@example.invalid")?;
+    let commit = repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "Start fresh trial history\n",
+        &tree,
+        &[],
+    )?;
+
+    let git = directory.open_dir(".git")?;
+    git.create_dir_all("info")?;
+    let info = git.open_dir("info")?;
+    let exclude = format!("/{MARKER}\n");
+    info.write("exclude", exclude.as_bytes())?;
+    write_new(&git, WRITER_LOCK, b"")?;
+    write_new(&directory, MARKER, MARKER_CONTENTS)?;
+    Ok(commit.to_string())
 }

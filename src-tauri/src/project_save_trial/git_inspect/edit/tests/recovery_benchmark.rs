@@ -189,21 +189,6 @@ fn measure_case(case: Case) {
     }
 }
 
-fn source_files(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
-    let mut files = std::collections::BTreeMap::new();
-    for entry in fs::read_dir(folder).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
-            files.extend(source_files(&path));
-        } else {
-            let bytes = fs::read(&path).unwrap();
-            files.insert(path, bytes);
-        }
-    }
-    files
-}
-
 fn seed_history(parent: &Path, commits: usize, paragraphs: usize) -> (PathBuf, String, usize) {
     let (sample, mut tip) = fixture(parent);
     let (mut writer, _) = Editable::open(&sample, Backend::Embedded).unwrap();

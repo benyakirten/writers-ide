@@ -343,7 +343,15 @@ All samples in the timing runs opened and accepted an outline move. Ordinary Git
 
 Each accepted budget run published a folder with the original saved `main` commit and its complete ancestry. Refused runs left the destination empty. The source file paths and bytes stayed unchanged. The regular boundary test uses ordinary Git to calculate the decoded total independently. The exact budget succeeds, and one byte less is refused.
 
-These are local measurements of synthetic text in loose Git objects. They do not predict performance for real manuscripts, packed histories, assets, or other machines. The benchmark does not measure UI responsiveness or power-loss durability. Neither budget is selected for the app. An explicit option to create an editable project from the saved revision without its earlier history remains a separate decision. Do not fall back to a history-free copy without the writer's choice.
+These are local measurements of synthetic text in loose Git objects. They do not predict performance for real manuscripts, packed histories, assets, or other machines. The benchmark does not measure UI responsiveness or power-loss durability. Neither budget is selected for the app. The [fresh-history prototype](#prototype-an-editable-copy-with-fresh-history) tests a separate approach. It does not change either limit.
+
+### Prototype an editable copy with fresh history
+
+A [native test](../../src-tauri/src/project_save_trial/git_inspect/edit/tests/recovery.rs) creates a separate editable folder from the saved files held by a read-only session. The workspace pins those files at Open. The test uses embedded Git to start a new repository with one commit on `main` and a clean staging index. It does not copy the original commits or read the ancestor revisions to build the new folder.
+
+The test opens a generated sample with 33 commits, then advances the source and changes its visible files. History-preserving recovery refuses and creates no folder. The test calls the fresh-history prototype separately. Ordinary Git confirms that the new repository has one parentless commit with exactly the pinned files. The copy starts clean, opens for editing, and saves a child commit. A second reopen reads the new save. The original files, Git history, and index lock stay unchanged.
+
+The prototype runs only in native tests. There is no picker action or automatic fallback. A future workspace option would need separate approval and must tell the writer that earlier revisions stay in the original folder and are not available from the new one. This test does not cover real manuscripts, packed histories, or recovery after power loss.
 
 ## Acceptance evidence
 

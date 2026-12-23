@@ -48,6 +48,22 @@ fn git(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(result.stdout).unwrap().trim().to_owned()
 }
 
+#[cfg(feature = "git2-package-trial")]
+fn source_files(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            files.extend(source_files(&path));
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            files.insert(path, bytes);
+        }
+    }
+    files
+}
+
 fn fixture(parent: &Path) -> (PathBuf, String) {
     let sample = parent.join("sample");
     fs::create_dir(&sample).unwrap();
