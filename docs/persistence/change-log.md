@@ -217,6 +217,8 @@
 
 - Added [catalog-first tests](git-backend-comparison.md#open-the-catalog-before-reading-chapters) for the standalone visible-file Git layout. Open read the manifest even when every chapter body was unavailable. The selected chapter loaded when its body was the only one restored. A missing chapter did not fall back to its visible file. After `main` advanced, the existing reader kept the old catalog and chapter; a fresh Open returned the new committed version despite an unsaved visible edit. The three regular Rust tests, the explicit layout benchmark, nine Git interoperability cases, and Clippy passed on macOS. This is a storage test only. It does not change desktop Open or define reload behavior.
 
+- Added a [standalone stale-save test](git-backend-comparison.md#save-from-a-pinned-revision). Two readers pinned the same commit and prepared different edits to one chapter. After the first save advanced `main`, the second save was refused using its original base. The newer commit and visible files stayed in place, the old reader stayed pinned, and the caller kept its draft in memory. There was no automatic retry. The four regular Rust tests, the explicit layout benchmark, nine Git interoperability cases, and Clippy passed on macOS. This does not change desktop Save or define reload, merge, or draft recovery after closing.
+
 ## Merged PRs
 
 None recorded.

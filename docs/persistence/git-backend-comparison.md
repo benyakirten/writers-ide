@@ -88,6 +88,14 @@ The second test selects one chapter, then saves a change to a different chapter 
 
 These tests run with the comparison crate's regular Rust tests. They do not change how the desktop opens a project or checks for dirty files. They do not define reload behavior, how long an old commit stays available, or what the app should do if its objects disappear.
 
+## Save from a pinned revision
+
+A [standalone native test](../../tooling/git-backend-trial/src/layout_benchmark.rs) opens two readers on the same saved commit. Each save uses the commit pinned at Open as its expected base. The first save changes a chapter and reorders the outline. The second reader then tries to save a competing draft of that chapter from the old base.
+
+The branch update refuses the stale save while holding the ref lock. It does not retry against the new tip or refresh the visible files. A fresh Open reads the winning chapter and outline. The old reader stays pinned, and the caller still has its draft in memory. Preparing the refused save may have written Git objects, but no branch points to the refused commit.
+
+The test does not change desktop behavior. It does not define a reload or merge flow, or preserve drafts after the caller closes.
+
 ## Run the comparison
 
 Run these commands from the repository root. Use Rust 1.95 or newer, a native C build toolchain for the bundled libgit2, and Python 3.11 or newer. The first build downloads the locked dependencies if they are not cached. Regular Git is optional for the basic library checks, but install it on the test driver to include the interoperability cases.
