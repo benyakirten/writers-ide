@@ -374,22 +374,27 @@ struct IsolatedGit {
     engine: Engine,
 }
 
+fn scratch_repository(source_id: (u64, u64)) -> TrialResult<TempDir> {
+    let temp_parent = env::temp_dir().canonicalize()?;
+    let directory = Dir::open_ambient_dir(&temp_parent, ambient_authority())?;
+    if has_ancestor(&directory, source_id)? {
+        return Err("The application temporary folder is inside the Git sample.".into());
+    }
+    let scratch = tempfile::Builder::new()
+        .prefix("wide-git-inspect-")
+        .tempdir_in(temp_parent)?;
+    let path = scratch.path();
+    // Do not make any repository metadata from the picked folder available to Git.
+    fs::create_dir(path.join("objects"))?;
+    fs::create_dir(path.join("refs"))?;
+    fs::write(path.join("HEAD"), b"ref: refs/heads/main\n")?;
+    Ok(scratch)
+}
+
 impl IsolatedGit {
     fn new(source_objects: Dir, source_id: (u64, u64), backend: Backend) -> TrialResult<Self> {
-        let temp_parent = env::temp_dir().canonicalize()?;
-        let directory = Dir::open_ambient_dir(&temp_parent, ambient_authority())?;
-        if has_ancestor(&directory, source_id)? {
-            return Err("The application temporary folder is inside the Git sample.".into());
-        }
-        let scratch = tempfile::Builder::new()
-            .prefix("wide-git-inspect-")
-            .tempdir_in(temp_parent)?;
+        let scratch = scratch_repository(source_id)?;
         let path = scratch.path();
-        fs::create_dir(path.join("objects"))?;
-        fs::create_dir(path.join("refs"))?;
-        fs::write(path.join("HEAD"), b"ref: refs/heads/main\n")?;
-        // This is a synthetic bare repository. No config, hooks, index, alternates, or refs
-        // from the picked repository are made available to Git.
         let engine = match backend {
             Backend::Command => Engine::Command {
                 program: git_program()?,

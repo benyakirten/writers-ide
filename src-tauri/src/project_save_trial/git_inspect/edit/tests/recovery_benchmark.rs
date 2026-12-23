@@ -108,8 +108,9 @@ fn measure_case(case: Case) {
         assert_eq!(history.files.chapter_six, snapshot.chapter_six.as_bytes());
 
         let start = Instant::now();
-        Inspected::fresh_folder(&destination, RECOVERED_FOLDER).unwrap();
-        snapshot.write_recovered(&destination, &history).unwrap();
+        snapshot
+            .publish_editable_copy(&destination, RECOVERED_FOLDER, &history)
+            .unwrap();
         let publish = start.elapsed();
         let recovered = output.path().join(RECOVERED_FOLDER);
         let scratch_bytes = file_bytes(history.scratch_path());
@@ -172,8 +173,9 @@ fn measure_case(case: Case) {
             Ok(history) => {
                 assert!(fits, "{} unexpectedly fit {budget} bytes", case.label);
                 assert_eq!(history.verified_bytes(), verified_bytes);
-                Inspected::fresh_folder(&destination, RECOVERED_FOLDER).unwrap();
-                snapshot.write_recovered(&destination, &history).unwrap();
+                snapshot
+                    .publish_editable_copy(&destination, RECOVERED_FOLDER, &history)
+                    .unwrap();
                 assert_eq!(git(&recovered, &["rev-list", "main"]), original_history);
                 "accepted"
             }

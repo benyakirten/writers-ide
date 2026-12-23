@@ -33,6 +33,8 @@ const MARKER_CONTENTS: &[u8] = b"wide-git-inspect-sample-v1\n";
 const COPY_FOLDER: &str = "WIDE Saved Revision";
 #[cfg(feature = "git2-package-trial")]
 const RECOVERED_FOLDER: &str = "WIDE Recovered Project";
+#[cfg(feature = "git2-package-trial")]
+const FRESH_HISTORY_FOLDER: &str = "WIDE Fresh History Project";
 const MANIFEST: &str = "project.json";
 const CHAPTERS: &str = "chapters";
 const FIVE: &str = "chapter-five.json";
@@ -76,6 +78,14 @@ impl Opened {
             return Err("No read-only recovery sample is open.".into());
         };
         snapshot.recover_to(parent, commit)
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    fn copy_without_history_to(&self, parent: &Path) -> TrialResult<()> {
+        let Self::Recovery { snapshot, .. } = self else {
+            return Err("No read-only recovery sample is open.".into());
+        };
+        snapshot.copy_without_history_to(parent)
     }
 }
 
@@ -272,24 +282,49 @@ async fn project_save_trial_git_recover(
     window: WebviewWindow,
     state: State<'_, TrialMode>,
 ) -> Result<bool, String> {
-    let (guard, backend) = access_git(&state)?;
+    pick_editable_copy(window, &state, EditableCopy::PreserveHistory).await
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[tauri::command]
+async fn project_save_trial_git_copy_without_history(
+    window: WebviewWindow,
+    state: State<'_, TrialMode>,
+) -> Result<bool, String> {
+    pick_editable_copy(window, &state, EditableCopy::FreshHistory).await
+}
+
+#[cfg(feature = "git2-package-trial")]
+enum EditableCopy {
+    PreserveHistory,
+    FreshHistory,
+}
+
+#[cfg(feature = "git2-package-trial")]
+async fn pick_editable_copy(
+    window: WebviewWindow,
+    state: &TrialMode,
+    kind: EditableCopy,
+) -> Result<bool, String> {
+    let (guard, backend) = access_git(state)?;
     if backend != Some(Backend::Embedded) || !matches!(*guard, Some(Opened::Recovery { .. })) {
         return Err("Editable recovery requires a read-only recovery sample.".into());
     }
-    let (guard, parent) = pick_folder(
-        window,
-        guard,
-        "Choose a parent folder for WIDE Recovered Project",
-    )
-    .await?;
+    let title = match kind {
+        EditableCopy::PreserveHistory => "Choose a parent folder for WIDE Recovered Project",
+        EditableCopy::FreshHistory => "Choose a parent folder for WIDE Fresh History Project",
+    };
+    let (guard, parent) = pick_folder(window, guard, title).await?;
     let Some(parent) = parent else {
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
         let sample = guard.as_ref().ok_or("No Git sample is open.")?;
-        sample
-            .recover_to(&parent)
-            .map_err(|error| error.to_string())?;
+        let result = match kind {
+            EditableCopy::PreserveHistory => sample.recover_to(&parent),
+            EditableCopy::FreshHistory => sample.copy_without_history_to(&parent),
+        };
+        result.map_err(|error| error.to_string())?;
         Ok(true)
     })
     .await
@@ -303,6 +338,8 @@ pub(super) fn edit_handler(
         project_save_trial_git_copy,
         #[cfg(feature = "git2-package-trial")]
         project_save_trial_git_recover,
+        #[cfg(feature = "git2-package-trial")]
+        project_save_trial_git_copy_without_history,
         project_save_trial_git_save
     ]
 }
@@ -486,15 +523,44 @@ impl Inspected {
         {
             return Err("The saved commit no longer matches the inspected revision.".into());
         }
-        Self::fresh_folder(&destination_parent, RECOVERED_FOLDER)?;
-        self.write_recovered(&destination_parent, &history).map_err(|error| {
-            format!("Could not finish {RECOVERED_FOLDER}: {error}. The new folder was left in place.").into()
-        })
+        self.publish_editable_copy(&destination_parent, RECOVERED_FOLDER, &history)
     }
 
     #[cfg(feature = "git2-package-trial")]
-    fn write_recovered(&self, parent: &Dir, history: &objects::RecoveryHistory) -> TrialResult<()> {
-        let folder = open_dir(parent, RECOVERED_FOLDER)?;
+    fn copy_without_history_to(&self, parent: &Path) -> TrialResult<()> {
+        let destination_parent = self.outside_parent(parent)?;
+        let files = objects::Files {
+            manifest: self.manifest.clone(),
+            chapter_five: self.chapter_five.as_bytes().to_vec(),
+            chapter_six: self.chapter_six.as_bytes().to_vec(),
+        };
+        let history = objects::RecoveryHistory::prepare_fresh(files, self.source_id)?;
+        self.publish_editable_copy(&destination_parent, FRESH_HISTORY_FOLDER, &history)
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    fn publish_editable_copy(
+        &self,
+        parent: &Dir,
+        name: &str,
+        history: &objects::RecoveryHistory,
+    ) -> TrialResult<()> {
+        Self::fresh_folder(parent, name)?;
+        self.write_recovered(parent, name, history)
+            .map_err(|error| {
+                format!("Could not finish {name}: {error}. The new folder was left in place.")
+                    .into()
+            })
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    fn write_recovered(
+        &self,
+        parent: &Dir,
+        name: &str,
+        history: &objects::RecoveryHistory,
+    ) -> TrialResult<()> {
+        let folder = open_dir(parent, name)?;
         if has_ancestor(&folder, self.source_id)? {
             return Err("The new folder is inside the Git sample folder.".into());
         }

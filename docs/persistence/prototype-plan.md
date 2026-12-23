@@ -234,10 +234,13 @@ The embedded path uses vendored libgit2 to read, write, and validate objects and
 
 **Implemented in the embedded workspace.** When the saved commit is readable but the visible files differ or a Git branch or index lock is present, **Open Git Sample** shows the saved revision read-only. The view reports the readable commit, the visible file comparison, and any Git locks separately. It does not decide whether a lock is active or left over from an interruption. It does not open the editor, allow outline moves, or offer Save.
 
-The read-only session does not hold a writer lease. It does not switch back to editing if a lock disappears. It offers two different actions. Both leave the original folder and its locks in place.
+The read-only session does not hold a writer lease. It does not switch back to editing if a lock disappears. It offers three actions. All leave the original folder and its locks in place.
 
 - **Copy Saved Revision** exports the committed `project.json` and chapter files as plain files in `WIDE Saved Revision`. It does not include Git history or create a folder that **Open Git Sample** can open.
-- **Recover Editable Project** creates a `WIDE Recovered Project` folder with the committed files, a clean staging index, and the Git history reachable from the saved `main` commit shown at Open. It preserves the original commit IDs. It does not include unsaved edits, other branch names, or unreachable commits. The trial verifies the history before creating the folder. It refuses missing objects, unsupported history, or more than 32 reachable commits rather than exporting an incomplete history. Neither action replaces an existing folder. If writing a recovery folder fails, the app may leave a partial folder without a sample marker.
+- **Recover Editable Project** creates a `WIDE Recovered Project` folder with the committed files, a clean staging index, and the Git history reachable from the saved `main` commit shown at Open. It preserves the original commit IDs. It does not include unsaved edits, other branch names, or unreachable commits. The trial verifies the history before creating the folder. It refuses missing objects, unsupported history, or more than 32 reachable commits rather than exporting an incomplete history.
+- **Create Editable Copy Without History** starts an editable project from the saved revision shown at Open. Confirm the choice before selecting a destination. The new `WIDE Fresh History Project` folder has one new commit and a clean staging index. Earlier revisions stay in the original and are not available in the copy. See [Create an editable copy without history](#create-an-editable-copy-without-history).
+
+Choose a destination outside the original sample. None of the actions replaces an existing folder. If writing an editable copy fails, the app may leave a partial folder without a sample marker.
 
 To try the view, launch the [embedded workspace](#run-the-editable-git-workspace-without-system-git) and select the generated `Different Visible File` sample. The saved chapter and preview should show the commit, not the differing visible file. The view should list the difference and offer **Copy Saved Revision**. Pick a destination outside the source sample. The workspace should not show any Save or chapter move controls. The [macOS picker walkthrough](change-log.md) verified both this case and a sample whose visible files matched but whose index was locked. It verified that the copy used the saved content and that the original file and lock stayed in place.
 
@@ -343,15 +346,66 @@ All samples in the timing runs opened and accepted an outline move. Ordinary Git
 
 Each accepted budget run published a folder with the original saved `main` commit and its complete ancestry. Refused runs left the destination empty. The source file paths and bytes stayed unchanged. The regular boundary test uses ordinary Git to calculate the decoded total independently. The exact budget succeeds, and one byte less is refused.
 
-These are local measurements of synthetic text in loose Git objects. They do not predict performance for real manuscripts, packed histories, assets, or other machines. The benchmark does not measure UI responsiveness or power-loss durability. Neither budget is selected for the app. The [fresh-history prototype](#prototype-an-editable-copy-with-fresh-history) tests a separate approach. It does not change either limit.
+These are local measurements of synthetic text in loose Git objects. They do not predict performance for real manuscripts, packed histories, assets, or other machines. The benchmark does not measure UI responsiveness or power-loss durability. Neither budget is selected for the app. [Creating an editable copy without history](#create-an-editable-copy-without-history) is a separate action. It does not change either limit.
 
-### Prototype an editable copy with fresh history
+### Create an editable copy without history
 
-A [native test](../../src-tauri/src/project_save_trial/git_inspect/edit/tests/recovery.rs) creates a separate editable folder from the saved files held by a read-only session. The workspace pins those files at Open. The test uses embedded Git to start a new repository with one commit on `main` and a clean staging index. It does not copy the original commits or read the ancestor revisions to build the new folder.
+**Implemented in the embedded workspace for generated samples.** When the workspace shows a readable saved revision in its [read-only recovery view](#inspect-and-copy-a-blocked-embedded-git-sample), the writer can choose **Create Editable Copy Without History**. The confirmation explains what is left behind before **Choose Destination** opens the folder picker. Canceling either step creates nothing. The action is never an automatic fallback.
 
-The test opens a generated sample with 33 commits, then advances the source and changes its visible files. History-preserving recovery refuses and creates no folder. The test calls the fresh-history prototype separately. Ordinary Git confirms that the new repository has one parentless commit with exactly the pinned files. The copy starts clean, opens for editing, and saves a child commit. A second reopen reads the new save. The original files, Git history, and index lock stay unchanged.
+Embedded Git starts a separate repository with one commit on `main`, the saved files pinned at Open, and a clean staging index. It does not read the ancestors or copy the original commits. Restart the trial and select `WIDE Fresh History Project` to edit and save the copy. The read-only source session does not switch to the new folder.
 
-The prototype runs only in native tests. There is no picker action or automatic fallback. A future workspace option would need separate approval and must tell the writer that earlier revisions stay in the original folder and are not available from the new one. This test does not cover real manuscripts, packed histories, or recovery after power loss.
+A [native test](../../src-tauri/src/project_save_trial/git_inspect/edit/tests/recovery.rs) confirms that history-preserving recovery refuses a sample with more than 32 commits while a separate fresh-history request succeeds. The new folder contains the pinned files even after a later source save and visible changes. It reopens, saves a child commit, and reopens again. The original files, Git history, and index lock stay unchanged. The trial does not cover real manuscripts, packed histories, or recovery after power loss.
+
+#### Manual copy without history walkthrough (macOS)
+
+Run these blocks in order in the same Terminal from the repository root. Use the current debug bundle from the [macOS package guide](git-backend-comparison.md#run-the-macos-package-check). Ordinary Git generates and checks the disposable sample. The app launches with an empty `PATH`.
+
+**1. Generate the sample and launch.**
+
+```sh
+mkdir -p "$HOME/projects/wide-samples"
+trial_dir=$(mktemp -d "$HOME/projects/wide-samples/fresh-history.XXXXXX")
+python3 -B tooling/project-save-trial/make_git_samples.py --parent "$trial_dir"
+source_sample="$trial_dir/WIDE Git Samples/Different Visible File"
+fresh_sample="$trial_dir/WIDE Fresh History Project"
+trial_app='./src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+printf 'Open: %s\nChoose this destination parent: %s\n' "$source_sample" "$trial_dir"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit-embedded "$trial_app"
+```
+
+Open `Different Visible File`. It should show `A: Harbor approach` read-only. Click **Create Editable Copy Without History**. The confirmation should explain where earlier revisions stay. Click **Cancel** and check that no picker opens. Open the confirmation again, click **Choose Destination**, and cancel the picker. No success message should appear. Quit the app.
+
+**2. Check cancellation and relaunch.**
+
+```sh
+test ! -e "$fresh_sample" && printf 'Canceled copy left no folder.\n'
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit-embedded "$trial_app"
+```
+
+The cancellation check should print its confirmation. Open the same source again. Choose **Create Editable Copy Without History**, confirm, and select the printed destination parent. Wait for **Editable copy without history created.** Quit the app.
+
+**3. Check the new root and reopen the copy.**
+
+```sh
+git -C "$fresh_sample" status --short
+git -C "$fresh_sample" rev-list --count HEAD
+test "$(git -C "$fresh_sample" rev-parse 'HEAD^{tree}')" = "$(git -C "$source_sample" rev-parse 'HEAD^{tree}')" && printf 'Copy starts from the saved files.\n'
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-edit-embedded "$trial_app"
+```
+
+Status should be empty, the commit count should be `1`, and the saved-files check should print its confirmation. Open `WIDE Fresh History Project`. It should open for editing at `A: Harbor approach`. Change the heading to `Fresh copy: Harbor approach`, click **Save Git Sample**, wait for **There are no pending edits.**, and quit.
+
+**4. Check the save and the original.**
+
+```sh
+git -C "$fresh_sample" status --short
+git -C "$fresh_sample" rev-list --count HEAD
+grep -oF 'Fresh copy: Harbor approach' "$fresh_sample/chapters/chapter-five.json"
+git -C "$source_sample" status --short
+grep -oF 'Unsaved visible heading' "$source_sample/chapters/chapter-five.json"
+```
+
+The copy should be clean with `2` commits and the new heading. The source should still show its unstaged Chapter Five change and its unchanged visible heading.
 
 ## Acceptance evidence
 

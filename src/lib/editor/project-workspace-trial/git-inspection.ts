@@ -57,3 +57,7 @@ export function copySavedRevision(): Promise<boolean> {
 export function recoverEditableProject(): Promise<boolean> {
 	return invoke('project_save_trial_git_recover');
 }
+
+export function createEditableCopyWithoutHistory(): Promise<boolean> {
+	return invoke('project_save_trial_git_copy_without_history');
+}

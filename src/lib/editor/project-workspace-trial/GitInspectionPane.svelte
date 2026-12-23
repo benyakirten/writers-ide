@@ -1,5 +1,9 @@
 <script lang="ts">
-	import { recoverEditableProject, type GitInspection } from './git-inspection';
+	import {
+		createEditableCopyWithoutHistory,
+		recoverEditableProject,
+		type GitInspection,
+	} from './git-inspection';
 	import ReadOnlySampleChapter from './ReadOnlySampleChapter.svelte';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SavedRevisionCopy from './SavedRevisionCopy.svelte';
@@ -15,25 +19,37 @@
 		branch: 'Branch lock',
 		index: 'Staging index lock',
 	};
-	let recovering = $state(false);
-	let recovered = $state(false);
+	type RecoveryKind = 'preserve' | 'fresh';
+	let pending = $state<RecoveryKind>();
+	let recovered = $state<RecoveryKind>();
 	let recoveryFailure = $state('');
+	let confirmation = $state<HTMLDialogElement>();
 
-	async function recover(): Promise<void> {
-		if (recovering) {
+	async function recover(kind: RecoveryKind): Promise<void> {
+		if (pending) {
 			return;
 		}
-		recovering = true;
-		recovered = false;
+		pending = kind;
+		recovered = undefined;
 		recoveryFailure = '';
 		try {
-			recovered = await recoverEditableProject();
+			const request = kind === 'fresh' ? createEditableCopyWithoutHistory : recoverEditableProject;
+			const created = await request();
+			if (created) {
+				recovered = kind;
+			}
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			recoveryFailure = `Could not recover an editable project: ${message}`;
+			const action = kind === 'fresh' ? 'create an editable copy' : 'recover an editable project';
+			recoveryFailure = `Could not ${action}: ${message}`;
 		} finally {
-			recovering = false;
+			pending = undefined;
 		}
+	}
+
+	function confirmFreshHistory(): void {
+		confirmation?.close();
+		void recover('fresh');
 	}
 </script>
 
@@ -80,18 +96,41 @@
 	<SavedRevisionCopy />
 	{#if report.recovery}
 		<section class="editable-recovery" aria-label="Editable project recovery">
-			<button type="button" onclick={recover} disabled={recovering}>Recover Editable Project</button
-			>
+			<button type="button" onclick={() => recover('preserve')} disabled={Boolean(pending)}>
+				Recover Editable Project
+			</button>
 			<p>
 				The new project preserves the Git history reachable from the saved <code>main</code>
 				branch. It does not include unsaved changes. The original project stays unchanged.
 			</p>
-			{#if recovering}
+			<button type="button" onclick={() => confirmation?.showModal()} disabled={Boolean(pending)}>
+				Create Editable Copy Without History
+			</button>
+			<dialog
+				bind:this={confirmation}
+				aria-label="Create Editable Copy Without History"
+				aria-describedby={`${id}-fresh-history-description`}
+			>
+				<p id={`${id}-fresh-history-description`}>
+					The copy starts with the saved revision shown here. Earlier revisions stay in the original
+					project and will not be available in the copy.
+				</p>
+				<button type="button" onclick={() => confirmation?.close()}>Cancel</button>
+				<button type="button" onclick={confirmFreshHistory}>Choose Destination</button>
+			</dialog>
+			{#if pending === 'preserve'}
 				<p role="status">Preparing editable recovery…</p>
-			{:else if recovered}
+			{:else if pending === 'fresh'}
+				<p role="status">Preparing editable copy…</p>
+			{:else if recovered === 'preserve'}
 				<div role="status">
 					<p>Editable recovery project created.</p>
 					<p>Restart the trial and select <strong>WIDE Recovered Project</strong>.</p>
+				</div>
+			{:else if recovered === 'fresh'}
+				<div role="status">
+					<p>Editable copy without history created.</p>
+					<p>Restart the trial and select <strong>WIDE Fresh History Project</strong>.</p>
 				</div>
 			{:else if recoveryFailure}
 				<p role="alert">{recoveryFailure}</p>
@@ -115,6 +154,21 @@
 		border: 1px solid currentColor;
 		border-radius: 0.25rem;
 		padding: 0.25rem 0.75rem;
+	}
+
+	dialog {
+		max-width: min(28rem, calc(100vw - 2rem));
+		padding: 1.5rem;
+		border: 1px solid currentColor;
+		border-radius: 0.5rem;
+	}
+
+	dialog::backdrop {
+		background: rgb(0 0 0 / 45%);
+	}
+
+	dialog p {
+		margin-block-end: 1rem;
 	}
 
 	code {

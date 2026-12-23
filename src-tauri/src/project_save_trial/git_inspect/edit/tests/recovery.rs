@@ -1,6 +1,6 @@
-use git2::{Config, Repository, RepositoryInitOptions, Signature};
+use git2::Repository;
 
-use super::super::super::{write_new, RECOVERED_FOLDER};
+use super::super::super::{FRESH_HISTORY_FOLDER, RECOVERED_FOLDER};
 use super::*;
 
 #[test]
@@ -155,9 +155,15 @@ fn fresh_history_copy_reopens_and_saves_the_pinned_snapshot_without_its_ancestry
     assert!(error.to_string().contains("at most 32 reachable commits"));
     assert!(!parent.path().join(RECOVERED_FOLDER).try_exists().unwrap());
 
-    let copy = tempfile::tempdir_in(parent.path()).unwrap();
-    let root = write_fresh_history_copy(&opened, &copy).unwrap();
-    let path = copy.path();
+    assert!(!parent
+        .path()
+        .join(FRESH_HISTORY_FOLDER)
+        .try_exists()
+        .unwrap());
+    opened.copy_without_history_to(parent.path()).unwrap();
+    let copy = parent.path().join(FRESH_HISTORY_FOLDER);
+    let path = copy.as_path();
+    let root = git(path, &["rev-parse", "main"]);
     assert_ne!(root, pinned);
     assert_eq!(git(path, &["rev-list", "--parents", "main"]), root);
     assert_eq!(git(path, &["rev-parse", "main^{tree}"]), pinned_tree);
@@ -213,42 +219,32 @@ fn assert_clean(path: &Path) {
     );
 }
 
-fn write_fresh_history_copy(opened: &Opened, output: &tempfile::TempDir) -> TrialResult<String> {
-    let Opened::Recovery { snapshot, .. } = opened else {
-        return Err("No read-only recovery sample is open.".into());
-    };
-    let directory = snapshot.outside_parent(output.path())?;
-    snapshot.write_saved_files(&directory)?;
+#[test]
+fn fresh_history_copy_requires_recovery_and_refuses_inside_or_existing_destinations() {
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, _) = fixture(parent.path());
+    let (opened, _) = Editable::open_workspace(&sample, Backend::Embedded).unwrap();
+    let error = opened.copy_without_history_to(parent.path()).unwrap_err();
+    assert!(error.to_string().contains("No read-only recovery sample"));
+    assert!(!parent
+        .path()
+        .join(FRESH_HISTORY_FOLDER)
+        .try_exists()
+        .unwrap());
+    drop(opened);
 
-    let mut options = RepositoryInitOptions::new();
-    options.external_template(false).no_reinit(true);
-    options.initial_head("main")?;
-    let repo = Repository::init_opts(output.path(), &options)?;
-    repo.set_config(&Config::new()?)?;
-    let mut index = repo.index()?;
-    for path in [FIVE_PATH, SIX_PATH, MANIFEST] {
-        index.add_path(Path::new(path))?;
-    }
-    // Persist the staged entries before building the tree so the index has no tree cache.
-    index.write()?;
-    let tree_id = index.write_tree()?;
-    let tree = repo.find_tree(tree_id)?;
-    let signature = Signature::now("WIDE Snapshot Trial", "trial@example.invalid")?;
-    let commit = repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "Start fresh trial history\n",
-        &tree,
-        &[],
-    )?;
+    fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
+    let (opened, _) = Editable::open_workspace(&sample, Backend::Embedded).unwrap();
+    let error = opened.copy_without_history_to(&sample).unwrap_err();
+    assert!(error.to_string().contains("outside the Git sample folder"));
+    assert!(!sample.join(FRESH_HISTORY_FOLDER).try_exists().unwrap());
 
-    let git = directory.open_dir(".git")?;
-    git.create_dir_all("info")?;
-    let info = git.open_dir("info")?;
-    let exclude = format!("/{MARKER}\n");
-    info.write("exclude", exclude.as_bytes())?;
-    write_new(&git, WRITER_LOCK, b"")?;
-    write_new(&directory, MARKER, MARKER_CONTENTS)?;
-    Ok(commit.to_string())
+    let existing = parent.path().join(FRESH_HISTORY_FOLDER);
+    fs::create_dir(&existing).unwrap();
+    let manifest = existing.join(MANIFEST);
+    fs::write(&manifest, b"Keep this file").unwrap();
+    let error = opened.copy_without_history_to(parent.path()).unwrap_err();
+    assert!(error.to_string().contains("already exists"));
+    assert_eq!(fs::read(&manifest).unwrap(), b"Keep this file");
+    assert_eq!(fs::read_dir(existing).unwrap().count(), 1);
 }

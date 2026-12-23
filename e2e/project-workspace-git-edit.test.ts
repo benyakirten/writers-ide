@@ -5,6 +5,8 @@ const openCommand = 'project_save_trial_git_open';
 const saveCommand = 'project_save_trial_git_save';
 const copyCommand = 'project_save_trial_git_copy';
 const recoverCommand = 'project_save_trial_git_recover';
+const freshCopyCommand = 'project_save_trial_git_copy_without_history';
+const freshCopyLabel = 'Create Editable Copy Without History';
 const recoverySuccess = 'Editable recovery project created.';
 const initialCommit = '0123456789abcdef0123456789abcdef01234567';
 const firstCommit = '123456789abcdef0123456789abcdef012345678';
@@ -312,6 +314,7 @@ test('offers only the plain-file copy for ordinary read-only Git inspection', as
 	await open.click();
 	await expect(copy).toBeVisible();
 	await expect(recover).toHaveCount(0);
+	await expect(page.getByRole('button', { name: freshCopyLabel, exact: true })).toHaveCount(0);
 });
 
 const changedPath = 'chapters/chapter-five.json';
@@ -412,6 +415,54 @@ for (const { scenario, differences, recovery, lockLabels } of recoveryCases) {
 		]);
 	});
 }
+
+test('requires confirmation before choosing a folder for an editable copy without history', async ({
+	page,
+}) => {
+	let attempts = 0;
+	const calls = await mockNativeTrial(page, ({ command }) => {
+		if (command === openCommand) {
+			return { result: { ...savedRevision, recovery: { locks: ['index'] } } };
+		}
+		if (command === freshCopyCommand) {
+			attempts += 1;
+			return { result: attempts > 1 };
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { open, workspace, save } = gitControls(page);
+	const freshCopy = workspace.getByRole('button', { name: freshCopyLabel, exact: true });
+	const confirmation = workspace.getByRole('dialog', { name: freshCopyLabel, exact: true });
+	const choose = confirmation.getByRole('button', { name: 'Choose Destination', exact: true });
+	const recovery = workspace.getByRole('region', { name: 'Editable project recovery' });
+	const status = recovery.getByRole('status');
+
+	await page.goto('/');
+	await open.click();
+	await freshCopy.click();
+	await expect(confirmation).toHaveAccessibleDescription(
+		/Earlier revisions stay in the original project/,
+	);
+	await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(confirmation).not.toBeVisible();
+	expect(calls).toEqual([{ command: openCommand, args: {} }]);
+
+	await freshCopy.click();
+	await choose.click();
+	await expect(freshCopy).toBeEnabled();
+	await expect(status).toHaveCount(0);
+	expect(attempts).toBe(1);
+
+	await freshCopy.click();
+	await choose.click();
+	await expect(status).toContainText('Editable copy without history created.');
+	await expect(status).toContainText('WIDE Fresh History Project');
+	await expect(save).toHaveCount(0);
+	expect(calls.slice(1)).toEqual([
+		{ command: freshCopyCommand, args: {} },
+		{ command: freshCopyCommand, args: {} },
+	]);
+});
 
 test('clears an editable recovery failure when the user retries and cancels', async ({ page }) => {
 	const retry = Promise.withResolvers<InvokeReply>();

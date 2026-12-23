@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::super::{Difference, DifferenceKind, RECOVERED_FOLDER};
+use super::super::super::{Difference, DifferenceKind, FRESH_HISTORY_FOLDER, RECOVERED_FOLDER};
 use super::*;
 
 const BOUNDARY_ENV: &str = "WIDE_GIT_EDIT_TEST_BOUNDARY";
@@ -149,6 +149,13 @@ fn check_interruption(boundary: SaveBoundary, expected_status: Option<&str>) {
     let original_history = git(&sample, &["rev-list", &head]);
     let recovered_history = git(&recovered, &["rev-list", "main^1"]);
     assert_eq!(original_history, recovered_history);
+    let fresh_copy = parent.path().join(FRESH_HISTORY_FOLDER);
+    assert_eq!(git(&fresh_copy, &["rev-list", "--count", "main"]), "1");
+    assert_eq!(
+        git(&fresh_copy, &["rev-parse", "main^{tree}"]),
+        git(&sample, &["rev-parse", "main^{tree}"])
+    );
+    assert_eq!(git(&fresh_copy, &["status", "--porcelain"]), "");
     assert_eq!(source_files(&sample), interrupted, "{boundary:?}");
 }
 
@@ -174,6 +181,13 @@ fn inspect_copy_and_reopen(sample: &Path, boundary: SaveBoundary) {
     let copy_parent = sample.parent().unwrap();
     opened.copy_to(copy_parent).unwrap();
     assert_project_files(&copy_parent.join(COPY_FOLDER), committed);
+
+    opened.copy_without_history_to(copy_parent).unwrap();
+    let fresh_copy = copy_parent.join(FRESH_HISTORY_FOLDER);
+    assert_project_files(&fresh_copy, committed);
+    let (_, fresh_report) = Editable::open(&fresh_copy, Backend::Embedded).unwrap();
+    assert_ne!(fresh_report.commit, report.commit);
+    assert!(fresh_report.differences.is_empty());
 
     if boundary == SaveBoundary::AfterCommit {
         assert_eq!(

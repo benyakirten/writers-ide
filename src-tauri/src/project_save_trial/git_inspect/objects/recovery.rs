@@ -1,14 +1,15 @@
 use std::collections::{BTreeSet, HashSet};
 
 use cap_std::{ambient_authority, fs::Dir};
-use git2::{Commit, Config, Index, Oid, Repository};
+use git2::{Commit, Config, FileMode, Index, Oid, Repository, Signature, Tree};
 use tempfile::TempDir;
 
 use super::super::{decode_outline, validate_project, write_new, MARKER};
 use super::{
     commit_tree, loose_objects, oid_text, open_dir, read_small_file, read_tree, refuse_entry,
-    Backend, Files, IsolatedGit, TrialResult, CHAPTERS, COMMIT_LIMIT, DOCUMENT_LIMIT, FIVE, INDEX,
-    INDEX_LIMIT, LOOSE_LIMIT, MANIFEST, MANIFEST_LIMIT, SIX, TREE_LIMIT,
+    scratch_repository, Backend, Files, IsolatedGit, TrialResult, CHAPTERS, COMMIT_LIMIT,
+    DOCUMENT_LIMIT, FIVE, INDEX, INDEX_LIMIT, LOOSE_LIMIT, MANIFEST, MANIFEST_LIMIT, SIX,
+    TREE_LIMIT,
 };
 use crate::project_save_trial::WRITER_LOCK;
 
@@ -51,6 +52,49 @@ impl RecoveryHistory {
         tip: &str,
     ) -> TrialResult<Self> {
         Self::prepare_with_limits(root, source_id, tip, Limits::workspace())
+    }
+
+    pub(in crate::project_save_trial::git_inspect) fn prepare_fresh(
+        files: Files,
+        source_id: (u64, u64),
+    ) -> TrialResult<Self> {
+        let scratch = scratch_repository(source_id)?;
+        let repo = Repository::open_bare(scratch.path())?;
+        repo.set_config(&Config::new()?)?;
+
+        let five = repo.blob(&files.chapter_five)?;
+        let six = repo.blob(&files.chapter_six)?;
+        let manifest = repo.blob(&files.manifest)?;
+        let mut chapters = repo.treebuilder(None)?;
+        chapters.insert(FIVE, five, FileMode::Blob.into())?;
+        chapters.insert(SIX, six, FileMode::Blob.into())?;
+        let chapters_id = chapters.write()?;
+        let mut root = repo.treebuilder(None)?;
+        root.insert(CHAPTERS, chapters_id, FileMode::Tree.into())?;
+        root.insert(MANIFEST, manifest, FileMode::Blob.into())?;
+        let root_id = root.write()?;
+        let tree = repo.find_tree(root_id)?;
+        let signature = Signature::now("WIDE Snapshot Trial", "trial@example.invalid")?;
+        let commit = repo.commit(
+            None,
+            &signature,
+            &signature,
+            "Start fresh trial history\n",
+            &tree,
+            &[],
+        )?;
+        let ids = [five, six, manifest, chapters_id, root_id, commit];
+        let objects = ids.into_iter().map(|id| id.to_string()).collect();
+        let index = write_plain_index(&scratch, &tree)?;
+        Ok(Self {
+            files,
+            tip: commit.to_string(),
+            index,
+            objects,
+            scratch,
+            #[cfg(test)]
+            verified_bytes: 0,
+        })
     }
 
     #[cfg(test)]
@@ -111,18 +155,7 @@ impl RecoveryHistory {
         reader.visit_parents(&repo, &commit)?;
 
         let tree = repo.find_tree(tree_id)?;
-        let index_path = git.scratch.path().join(INDEX);
-        let mut tree_index = Index::new()?;
-        tree_index.read_tree(&tree)?;
-        // Write only the staged entries. The save guard also accepts a plain index with
-        // no tree cache, so recovery need not carry or generate index extensions.
-        let mut index = Index::open(&index_path)?;
-        for entry in tree_index.iter() {
-            index.add(&entry)?;
-        }
-        index.write()?;
-        let scratch = Dir::open_ambient_dir(git.scratch.path(), ambient_authority())?;
-        let index = read_small_file(&scratch, INDEX, INDEX_LIMIT)?;
+        let index = write_plain_index(&git.scratch, &tree)?;
         Ok(Self {
             files,
             tip: tip.to_owned(),
@@ -171,6 +204,20 @@ impl RecoveryHistory {
         write_new(&heads, "main", pinned_ref.as_bytes())?;
         write_new(&git, "HEAD", b"ref: refs/heads/main\n")
     }
+}
+
+fn write_plain_index(scratch: &TempDir, tree: &Tree<'_>) -> TrialResult<Vec<u8>> {
+    let index_path = scratch.path().join(INDEX);
+    let mut tree_index = Index::new()?;
+    tree_index.read_tree(tree)?;
+    // Write only the staged entries. The save guard accepts a plain index with no tree cache.
+    let mut index = Index::open(&index_path)?;
+    for entry in tree_index.iter() {
+        index.add(&entry)?;
+    }
+    index.write()?;
+    let directory = Dir::open_ambient_dir(scratch.path(), ambient_authority())?;
+    read_small_file(&directory, INDEX, INDEX_LIMIT)
 }
 
 struct HistoryReader<'a> {
