@@ -43,6 +43,126 @@ fn visible_git_layout_preserves_saved_bytes_and_ancestry() -> Result<()> {
 }
 
 #[test]
+fn catalog_first_open_does_not_require_unselected_chapter_bodies() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let chapters = small_manuscript(root)?;
+    let catalog = manifest(&chapters, 0);
+    let tip = seed(root, &chapters, &catalog)?;
+    let withheld = withhold_chapters(root, tip, &chapters)?;
+
+    let opened = PinnedRevision::open(root)?;
+    assert_eq!(opened.commit, tip);
+    assert_eq!(opened.catalog, catalog);
+
+    // Only the selected body is available. The other committed paths still exist in the tree.
+    let (object, hidden) = &withheld[1];
+    fs::rename(hidden, object)?;
+    let selected = opened.read_chapter(&chapters[1].path)?;
+    assert_eq!(selected, chapters[1].bytes);
+    for chapter in [&chapters[0], &chapters[2]] {
+        let error = opened.read_chapter(&chapter.path).unwrap_err();
+        let error = error.downcast_ref::<git2::Error>().unwrap();
+        assert_eq!(error.code(), git2::ErrorCode::NotFound);
+    }
+    Ok(())
+}
+
+#[test]
+fn selecting_chapters_keeps_the_open_commit_when_main_advances() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let chapters = small_manuscript(root)?;
+    let catalog = manifest(&chapters, 0);
+    let tip = seed(root, &chapters, &catalog)?;
+    let opened = PinnedRevision::open(root)?;
+    assert_eq!(opened.commit, tip);
+    assert_eq!(opened.catalog, catalog);
+    let first_selection = opened.read_chapter(&chapters[1].path)?;
+    assert_eq!(first_selection, chapters[1].bytes);
+
+    let newer_body = chapter_body(0, 1, 2);
+    let newer_catalog = manifest(&chapters, 1);
+    let newer_tip = save(root, tip, &chapters[0], &newer_body, &newer_catalog)?;
+    assert_ne!(newer_tip, tip);
+    fs::write(root.join(&chapters[0].path), b"Unsaved visible chapter")?;
+
+    // This is the first request for the chapter that changed after Open.
+    let second_selection = opened.read_chapter(&chapters[0].path)?;
+    assert_eq!(second_selection, chapters[0].bytes);
+    assert_eq!(opened.catalog, catalog);
+
+    let reopened = PinnedRevision::open(root)?;
+    assert_eq!(reopened.commit, newer_tip);
+    assert_eq!(reopened.catalog, newer_catalog);
+    let reopened_chapter = reopened.read_chapter(&chapters[0].path)?;
+    assert_eq!(reopened_chapter, newer_body);
+    assert_eq!(
+        fs::read(root.join(&chapters[0].path))?,
+        b"Unsaved visible chapter"
+    );
+    Ok(())
+}
+
+fn small_manuscript(root: &Path) -> Result<Vec<Chapter>> {
+    Adapter::init(root)?;
+    fs::create_dir(root.join(CHAPTERS))?;
+    let chapters = (0..3).map(|id| Chapter::generate(id, 2)).collect();
+    Ok(chapters)
+}
+
+fn withhold_chapters(
+    root: &Path,
+    tip: Oid,
+    chapters: &[Chapter],
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let repo = Repository::open(root)?;
+    let tree = repo.find_commit(tip)?.tree()?;
+    let mut withheld = Vec::new();
+    for chapter in chapters {
+        let entry = tree.get_path(&chapter.path)?;
+        let id = entry.id().to_string();
+        let (bucket, name) = id.split_at(2);
+        let object = repo.path().join("objects").join(bucket).join(name);
+        let hidden = object.with_extension("withheld");
+        fs::rename(&object, &hidden)?;
+        withheld.push((object, hidden));
+    }
+    Ok(withheld)
+}
+
+struct PinnedRevision {
+    repo: Repository,
+    commit: Oid,
+    tree: Oid,
+    catalog: Vec<u8>,
+}
+
+impl PinnedRevision {
+    fn open(root: &Path) -> Result<Self> {
+        let repo = Repository::open(root)?;
+        let (commit, tree, catalog) = {
+            let saved = repo.find_reference("refs/heads/main")?;
+            let commit = saved.peel_to_commit()?;
+            let tree = commit.tree()?;
+            let catalog = read_blob(&repo, &tree, Path::new(MANIFEST))?;
+            (commit.id(), tree.id(), catalog)
+        };
+        Ok(Self {
+            repo,
+            commit,
+            tree,
+            catalog,
+        })
+    }
+
+    fn read_chapter(&self, path: &Path) -> Result<Vec<u8>> {
+        let tree = self.repo.find_tree(self.tree)?;
+        read_blob(&self.repo, &tree, path)
+    }
+}
+
+#[test]
 #[ignore = "run explicitly to measure generated manuscripts"]
 fn benchmark_visible_git_layout() -> Result<()> {
     let cases = [

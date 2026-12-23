@@ -78,6 +78,16 @@ cargo test --locked --manifest-path tooling/git-backend-trial/Cargo.toml \
   benchmark_visible_git_layout -- --ignored --nocapture
 ```
 
+## Open the catalog before reading chapters
+
+Two [standalone native tests](../../tooling/git-backend-trial/src/layout_benchmark.rs) check a three-chapter project. Open pins the commit named by `main` and reads `project.json` from its tree. The test supplies a generated chapter path when it requests a body. The reader uses the pinned tree and does not read the visible chapter file. This tests the storage reads, not catalog parsing or an editor API.
+
+The first test withholds every chapter body from the temporary Git repository before Open. The catalog still opens. After restoring only the body for the selected chapter, the reader returns that body. A request for either missing chapter fails rather than reading a visible file.
+
+The second test selects one chapter, then saves a change to a different chapter and reorders the outline through a separate repository handle. The open reader returns the old contents when it first selects the changed chapter. Its catalog stays unchanged. A fresh Open sees the new catalog and committed body, even when the visible file has an unsaved edit.
+
+These tests run with the comparison crate's regular Rust tests. They do not change how the desktop opens a project or checks for dirty files. They do not define reload behavior, how long an old commit stays available, or what the app should do if its objects disappear.
+
 ## Run the comparison
 
 Run these commands from the repository root. Use Rust 1.95 or newer, a native C build toolchain for the bundled libgit2, and Python 3.11 or newer. The first build downloads the locked dependencies if they are not cached. Regular Git is optional for the basic library checks, but install it on the test driver to include the interoperability cases.

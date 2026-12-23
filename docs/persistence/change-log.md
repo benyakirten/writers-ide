@@ -215,6 +215,8 @@
 
 - Added a [standalone manuscript-scale Git layout benchmark](git-backend-comparison.md#measure-the-visible-file-layout-at-manuscript-scale) for a save that edits one chapter and moves it in the outline. It varies chapter count (24 to 96), bytes per chapter (15,970 to 126,850), and commits (61 to 601) one at a time. Local Apple silicon debug medians were 3.53–4.78 ms for Save and 3.89–24.00 ms for a full reopen. The catalog and selected chapter stayed much cheaper than reading all chapters. The deeper history did not show a clear increase because neither timed operation walks ancestors. The native smoke test, explicit benchmark, and nine existing interoperability cases passed. These timings exclude desktop index maintenance, visible-file checks, and editor work. The app, format and backend decisions, and recovery limits are unchanged.
 
+- Added [catalog-first tests](git-backend-comparison.md#open-the-catalog-before-reading-chapters) for the standalone visible-file Git layout. Open read the manifest even when every chapter body was unavailable. The selected chapter loaded when its body was the only one restored. A missing chapter did not fall back to its visible file. After `main` advanced, the existing reader kept the old catalog and chapter; a fresh Open returned the new committed version despite an unsaved visible edit. The three regular Rust tests, the explicit layout benchmark, nine Git interoperability cases, and Clippy passed on macOS. This is a storage test only. It does not change desktop Open or define reload behavior.
+
 ## Merged PRs
 
 None recorded.

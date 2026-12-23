@@ -161,7 +161,7 @@ The test stops a separate writer process at three points:
 | After publishing, before refreshing visible files | New revision          | Previous files                    |
 | During the visible file refresh                   | New revision          | Some new files and some old files |
 
-The trial does not automatically replace visible files that differ from the committed snapshot. Reopen leaves them alone, and the next save attempt refuses the mismatch. The test does not handle a simultaneous outside write during file replacement. It also does not test power loss or Git history integration with Undo. A separate [manuscript-scale benchmark](git-backend-comparison.md#measure-the-visible-file-layout-at-manuscript-scale) measures saving and reading this layout with more chapters, larger chapter files, and deeper history.
+The trial does not automatically replace visible files that differ from the committed snapshot. Reopen leaves them alone, and the next save attempt refuses the mismatch. The test does not handle a simultaneous outside write during file replacement. It also does not test power loss or Git history integration with Undo. A separate [manuscript-scale benchmark](git-backend-comparison.md#measure-the-visible-file-layout-at-manuscript-scale) measures saving and reading this layout with more chapters, larger chapter files, and deeper history. A [catalog-first test](git-backend-comparison.md#open-the-catalog-before-reading-chapters) reads selected chapters from the revision pinned at Open, even if `main` later advances. Neither test changes desktop Open.
 
 #### Inspect and copy a saved Git revision
 
