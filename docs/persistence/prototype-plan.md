@@ -400,7 +400,7 @@ Status should be empty, the commit count should be `1`, and the saved-files chec
 ```sh
 git -C "$fresh_sample" status --short
 git -C "$fresh_sample" rev-list --count HEAD
-grep -oF 'Fresh copy: Harbor approach' "$fresh_sample/chapters/chapter-five.json"
+grep -ioF 'Fresh copy: Harbor approach' "$fresh_sample/chapters/chapter-five.json"
 git -C "$source_sample" status --short
 grep -oF 'Unsaved visible heading' "$source_sample/chapters/chapter-five.json"
 ```
