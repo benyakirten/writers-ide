@@ -21,6 +21,8 @@ mod embedded;
 mod recovery;
 #[cfg(feature = "git2-package-trial")]
 pub(super) use recovery::RecoveryHistory;
+#[cfg(all(test, feature = "git2-package-trial"))]
+pub(super) use recovery::BYTE_BUDGET_EXCEEDED;
 
 use super::{
     has_ancestor, open_dir, read_at_most, read_small_file, TrialResult, CHAPTERS, DOCUMENT_LIMIT,

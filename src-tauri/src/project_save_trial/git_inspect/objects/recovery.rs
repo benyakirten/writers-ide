@@ -13,6 +13,9 @@ use super::{
 use crate::project_save_trial::WRITER_LOCK;
 
 const COMMIT_COUNT_LIMIT: usize = 32;
+#[cfg(test)]
+pub(in crate::project_save_trial::git_inspect) const BYTE_BUDGET_EXCEEDED: &str =
+    "Git recovery exceeded its decoded-object byte budget.";
 const UNSUPPORTED_COMMIT: &str = "Unsupported commit header in the saved Git history.";
 
 pub(in crate::project_save_trial::git_inspect) struct RecoveryHistory {
@@ -21,6 +24,24 @@ pub(in crate::project_save_trial::git_inspect) struct RecoveryHistory {
     index: Vec<u8>,
     objects: BTreeSet<String>,
     scratch: TempDir,
+    #[cfg(test)]
+    verified_bytes: usize,
+}
+
+struct Limits {
+    commits: usize,
+    #[cfg(test)]
+    bytes: usize,
+}
+
+impl Limits {
+    fn workspace() -> Self {
+        Self {
+            commits: COMMIT_COUNT_LIMIT,
+            #[cfg(test)]
+            bytes: usize::MAX,
+        }
+    }
 }
 
 impl RecoveryHistory {
@@ -29,7 +50,7 @@ impl RecoveryHistory {
         source_id: (u64, u64),
         tip: &str,
     ) -> TrialResult<Self> {
-        Self::prepare_with_limit(root, source_id, tip, COMMIT_COUNT_LIMIT)
+        Self::prepare_with_limits(root, source_id, tip, Limits::workspace())
     }
 
     #[cfg(test)]
@@ -37,8 +58,22 @@ impl RecoveryHistory {
         root: &Dir,
         source_id: (u64, u64),
         tip: &str,
+        bytes: usize,
     ) -> TrialResult<Self> {
-        Self::prepare_with_limit(root, source_id, tip, 512)
+        Self::prepare_with_limits(
+            root,
+            source_id,
+            tip,
+            Limits {
+                commits: 512,
+                bytes,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(in crate::project_save_trial::git_inspect) fn verified_bytes(&self) -> usize {
+        self.verified_bytes
     }
 
     #[cfg(test)]
@@ -46,11 +81,11 @@ impl RecoveryHistory {
         self.scratch.path()
     }
 
-    fn prepare_with_limit(
+    fn prepare_with_limits(
         root: &Dir,
         source_id: (u64, u64),
         tip: &str,
-        commit_limit: usize,
+        limits: Limits,
     ) -> TrialResult<Self> {
         let tip_id = Oid::from_str(oid_text(tip.as_bytes())?)?;
         let source_git = open_dir(root, ".git")?;
@@ -64,7 +99,9 @@ impl RecoveryHistory {
             git: &git,
             objects: BTreeSet::new(),
             commits: HashSet::new(),
-            commit_limit,
+            limits,
+            #[cfg(test)]
+            verified_bytes: 0,
             trees: HashSet::new(),
             active: Vec::new(),
         };
@@ -91,6 +128,8 @@ impl RecoveryHistory {
             tip: tip.to_owned(),
             index,
             objects: reader.objects,
+            #[cfg(test)]
+            verified_bytes: reader.verified_bytes,
             scratch: git.scratch,
         })
     }
@@ -138,7 +177,9 @@ struct HistoryReader<'a> {
     git: &'a IsolatedGit,
     objects: BTreeSet<String>,
     commits: HashSet<Oid>,
-    commit_limit: usize,
+    limits: Limits,
+    #[cfg(test)]
+    verified_bytes: usize,
     trees: HashSet<Oid>,
     active: Vec<Oid>,
 }
@@ -149,10 +190,10 @@ impl HistoryReader<'_> {
         repo: &'repo Repository,
         id: Oid,
     ) -> TrialResult<Commit<'repo>> {
-        if self.commits.len() >= self.commit_limit {
+        if self.commits.len() >= self.limits.commits {
             return Err(format!(
                 "Git recovery supports at most {} reachable commits.",
-                self.commit_limit
+                self.limits.commits
             )
             .into());
         }
@@ -204,11 +245,23 @@ impl HistoryReader<'_> {
     fn read_object(&mut self, id: &str, kind: &str, limit: usize) -> TrialResult<Vec<u8>> {
         // Keep the first verified loose file for publication. A shared object still needs
         // to satisfy the type and size limit for each role (for example, a manifest blob).
-        if self.objects.contains(id) {
-            return self.git.read_local(id, kind, limit);
+        let already_staged = self.objects.contains(id);
+        let body = if already_staged {
+            self.git.read_local(id, kind, limit)?
+        } else {
+            self.git.read(id, kind, limit)?
+        };
+        #[cfg(test)]
+        {
+            // Count verified bodies before parsing them, including shared objects read again.
+            if body.len() > self.limits.bytes - self.verified_bytes {
+                return Err(BYTE_BUDGET_EXCEEDED.into());
+            }
+            self.verified_bytes += body.len();
         }
-        let body = self.git.read(id, kind, limit)?;
-        self.objects.insert(id.to_owned());
+        if !already_staged {
+            self.objects.insert(id.to_owned());
+        }
         Ok(body)
     }
 }

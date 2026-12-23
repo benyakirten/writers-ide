@@ -209,6 +209,8 @@
 
 - Added the [standalone editable Git recovery benchmark](prototype-plan.md#measure-editable-git-recovery). It measures history verification, folder writing, temporary file bytes, reopen, and the next Save. A local macOS debug run recovered 512 small revisions in a median 863 ms. Recovering 32 revisions of an 842 KiB chapter took 1,097 ms; 64 took 2,192 ms and used 8.65 MiB of temporary file data. All four fixtures reopened and accepted a new Save with complete prior ancestry. The explicit benchmark and both focused Rust configurations passed. The 512-commit limit is test-only. The workspace still refuses more than 32 commits and does not offer a history-free fallback.
 
+- Extended the [standalone recovery benchmark](prototype-plan.md#measure-editable-git-recovery) to compare 16 MiB and 32 MiB budgets under its test-only 512-commit ceiling. The counter charges decoded object bodies, including repeat reads. Both budgets accepted the small samples. Only 32 MiB accepted the 32-commit large sample (26,742,231 decoded bytes). Neither accepted the 64-commit large sample (54,346,359 bytes). Accepted runs preserved the saved tip and ancestry. Refused runs published nothing, and the source file paths and bytes stayed unchanged. The exact-budget test passed and confirmed refusal one byte below the total. The frontend build, explicit benchmark, embedded build check, and both focused Rust configurations passed on macOS. The workspace still refuses more than 32 commits. Neither budget is selected for the app, and this change adds no repair or history-free recovery action.
+
 ## Merged PRs
 
 None recorded.

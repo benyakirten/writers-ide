@@ -304,12 +304,17 @@ The old index bytes remain unchanged at all three stop points. The interruption 
 
 The [standalone native benchmark](../../src-tauri/src/project_save_trial/git_inspect/edit/tests/recovery_benchmark.rs) varies the number of commits and the size of the edited chapter. It creates disposable two-chapter projects through the embedded writer. After the seed commit, each save changes only a short revision label in Chapter Five. Chapter Six stays unchanged. The benchmark reuses the workspace's history verification and folder writer. Only the test can run with a limit of 512 commits. The workspace still refuses more than 32.
 
+The benchmark times three runs per fixture without a byte budget. It then reuses each fixture to try 16 MiB and 32 MiB alongside the 512-commit limit. It counts the decoded bytes in each verified object body, including repeat reads of shared objects. This estimates verification work, not elapsed time, peak memory, or disk use. The test charges each read after decoding and before processing the body. The read that crosses the budget can still decode up to that object's existing size limit, such as 1 MiB for a chapter. The workspace does not use either byte budget.
+
 #### Commands (macOS)
 
-Run from the repository root with the project toolchain, a C compiler for vendored libgit2, and Git for the fixture and independent checks. The command builds the frontend, then runs the ignored benchmark explicitly. It does not launch an app or access a real manuscript.
+Run from the repository root with the project toolchain, a C compiler for vendored libgit2, and Git for the fixture and independent checks. The commands build the frontend, run the regular budget boundary test, and then run the ignored benchmark explicitly. It does not launch an app or access a real manuscript.
 
 ```sh
 pnpm build
+TAURI_CONFIG="$(cat src-tauri/tauri.project-save-trial.conf.json)" \
+  cargo test --manifest-path src-tauri/Cargo.toml --locked \
+  --features git2-package-trial recovery_byte_budget_counts_repeat_reads_and_accepts_exact_total
 TAURI_CONFIG="$(cat src-tauri/tauri.project-save-trial.conf.json)" \
   cargo test --manifest-path src-tauri/Cargo.toml --locked \
   --features git2-package-trial benchmark_embedded_editable_recovery \
@@ -322,14 +327,23 @@ Local Apple silicon macOS 27.0.1 debug run, median of three recoveries per fixtu
 
 | Reachable commits | Saved Chapter Five size | Recovery | Temporary files | Recovered folder | Open  | Next Save |
 | ----------------- | ----------------------- | -------- | --------------- | ---------------- | ----- | --------- |
-| 32                | 255 B                   | 72 ms    | 16 KiB          | 17 KiB           | 5 ms  | 39 ms     |
-| 512               | 256 B                   | 863 ms   | 259 KiB         | 259 KiB          | 5 ms  | 47 ms     |
-| 32                | 842 KiB                 | 1,097 ms | 4.26 MiB        | 5.08 MiB         | 39 ms | 73 ms     |
-| 64                | 842 KiB                 | 2,192 ms | 8.65 MiB        | 9.47 MiB         | 38 ms | 73 ms     |
+| 32                | 255 B                   | 64 ms    | 16 KiB          | 17 KiB           | 4 ms  | 34 ms     |
+| 512               | 256 B                   | 802 ms   | 259 KiB         | 259 KiB          | 4 ms  | 45 ms     |
+| 32                | 842 KiB                 | 1,071 ms | 4.26 MiB        | 5.08 MiB         | 38 ms | 73 ms     |
+| 64                | 842 KiB                 | 2,174 ms | 8.65 MiB        | 9.47 MiB         | 38 ms | 75 ms     |
 
-All recovered samples opened and accepted an outline move. Ordinary Git confirmed that each new commit retained the complete prior ancestry and that the saved files showed no changes. For the 64-commit large chapter, verification and staging took about 2.14 s of the total. The 32-commit large chapter took longer to recover than the 512-commit small chapter. Commit count alone is not a good estimate of recovery cost in these fixtures. Larger chapter blobs add verification work and temporary files even when each revision changes only a few characters.
+All samples in the timing runs opened and accepted an outline move. Ordinary Git confirmed that each new commit retained the complete prior ancestry and that the saved files showed no changes. The 32-commit large chapter took longer to recover and required more decoding than the 512-commit small chapter. Larger chapter blobs add verification work and temporary files even when each revision changes only a few characters.
 
-These are local measurements of synthetic text in loose Git objects. They do not predict performance for real manuscripts, packed histories, assets, or other machines. The benchmark does not measure UI responsiveness or power-loss durability. Before changing the workspace limit, compare a byte-bounded recovery policy and an explicit option to create an editable project from the saved revision without its earlier history. Do not fall back to a history-free copy without the writer's choice.
+| Reachable commits | Saved Chapter Five size | Total decoded bytes | 16 MiB budget | 32 MiB budget |
+| ----------------- | ----------------------- | ------------------- | ------------- | ------------- |
+| 32                | 255 B                   | 30,802              | Accepted      | Accepted      |
+| 512               | 256 B                   | 496,814             | Accepted      | Accepted      |
+| 32                | 842 KiB                 | 26,742,231          | Refused       | Accepted      |
+| 64                | 842 KiB                 | 54,346,359          | Refused       | Refused       |
+
+Each accepted budget run published a folder with the original saved `main` commit and its complete ancestry. Refused runs left the destination empty. The source file paths and bytes stayed unchanged. The regular boundary test uses ordinary Git to calculate the decoded total independently. The exact budget succeeds, and one byte less is refused.
+
+These are local measurements of synthetic text in loose Git objects. They do not predict performance for real manuscripts, packed histories, assets, or other machines. The benchmark does not measure UI responsiveness or power-loss durability. Neither budget is selected for the app. An explicit option to create an editable project from the saved revision without its earlier history remains a separate decision. Do not fall back to a history-free copy without the writer's choice.
 
 ## Acceptance evidence
 
