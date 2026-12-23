@@ -46,6 +46,38 @@ The branch, files, and index are separate updates. The experiment does not make 
 
 **Approved for the editable desktop trial:** Refresh an index that still matches the saved commit. Refuse Save if there is already staged work. The [workspace trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace) follows this rule in both its system Git and [embedded Git](prototype-plan.md#run-the-editable-git-workspace-without-system-git) modes. It does not stage or reconcile outside changes. No index policy has been selected for real projects.
 
+## Measure the visible-file layout at manuscript scale
+
+The [standalone Rust benchmark](../../tooling/git-backend-trial/src/layout_benchmark.rs) creates disposable projects. Each has a readable `project.json` with chapter IDs and paths in outline order. Each chapter has one visible JSON file. Embedded `git2` provides Git operations for this measurement. The benchmark does not choose a library for the app.
+
+Each measured save changes one chapter heading and swaps the first two outline entries. The writer uses the previous tree entries for unchanged chapters. It writes the changed objects, publishes a commit against the expected branch tip, then refreshes only that chapter and the manifest. Reopen reads from the saved commit, not the visible files. Seven runs per fixture verify the saved bytes, the unchanged chapters, and the visible files after Save. A separate check counts the final ancestry. Those checks are outside the timings.
+
+### Results
+
+Local Apple silicon macOS 27.0.1 debug run. The figures are medians of seven saves and reopens per fixture. The history column counts commits before the measured saves. Every reopen uses a fresh repository handle in the same process. The operating system's file cache is not cleared.
+
+| Chapters | Bytes per chapter | Initial commits | Save (ms) | Open catalog (ms) | Read selected chapter (ms) | Reopen all (ms) |
+| -------: | ----------------: | --------------: | --------: | ----------------: | -------------------------: | --------------: |
+|       24 |            15,970 |              61 |     3.607 |             0.314 |                      0.191 |           3.939 |
+|       96 |            15,970 |              61 |     3.756 |             0.348 |                      0.233 |          22.563 |
+|       24 |           126,850 |              61 |     4.779 |             0.314 |                      1.048 |          24.002 |
+|       24 |            15,970 |             601 |     3.531 |             0.311 |                      0.186 |           3.892 |
+
+**Open catalog** includes opening the repository and reading the committed manifest. **Read selected chapter** is the additional time to read one chapter from that same commit. **Reopen all** is the elapsed time from opening the repository through reading every chapter. These are byte reads, not JSON decoding or editor startup.
+
+In these fixtures, reading only the catalog and one chapter avoided most of the cost of a full read. A larger edited chapter increased the cost of Save and the selected read. The deeper history showed no clear increase in these timings. Neither measured path walks the ancestry. This is not a claim that history depth has no cost for recovery or history browsing.
+
+The benchmark does not measure the desktop writer's staging-index maintenance, visible-file checks, or durability work. It only tests loose Git objects and generated text on one machine. It does not measure packed history, external edits, cold process startup, or UI responsiveness. It does not change the desktop trial's chapter count or recovery limits.
+
+### Run the benchmark
+
+Use the toolchain in [Run the comparison](#run-the-comparison). Run from the repository root. The test generates and removes its own repositories. It does not start the app or invoke ordinary Git.
+
+```sh
+cargo test --locked --manifest-path tooling/git-backend-trial/Cargo.toml \
+  benchmark_visible_git_layout -- --ignored --nocapture
+```
+
 ## Run the comparison
 
 Run these commands from the repository root. Use Rust 1.95 or newer, a native C build toolchain for the bundled libgit2, and Python 3.11 or newer. The first build downloads the locked dependencies if they are not cached. Regular Git is optional for the basic library checks, but install it on the test driver to include the interoperability cases.

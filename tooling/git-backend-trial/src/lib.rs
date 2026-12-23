@@ -10,6 +10,8 @@ mod gix_backend;
 mod grit_backend;
 #[cfg(feature = "comparison")]
 mod index_trial;
+#[cfg(all(test, feature = "comparison"))]
+mod layout_benchmark;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
