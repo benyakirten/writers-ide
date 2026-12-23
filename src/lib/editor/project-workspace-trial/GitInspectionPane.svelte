@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { GitInspection } from './git-inspection';
+	import { recoverEditableProject, type GitInspection } from './git-inspection';
 	import ReadOnlySampleChapter from './ReadOnlySampleChapter.svelte';
 	import SamplePagePreview from './SamplePagePreview.svelte';
 	import SavedRevisionCopy from './SavedRevisionCopy.svelte';
@@ -15,6 +15,26 @@
 		branch: 'Branch lock',
 		index: 'Staging index lock',
 	};
+	let recovering = $state(false);
+	let recovered = $state(false);
+	let recoveryFailure = $state('');
+
+	async function recover(): Promise<void> {
+		if (recovering) {
+			return;
+		}
+		recovering = true;
+		recovered = false;
+		recoveryFailure = '';
+		try {
+			recovered = await recoverEditableProject();
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			recoveryFailure = `Could not recover an editable project: ${message}`;
+		} finally {
+			recovering = false;
+		}
+	}
 </script>
 
 <section class="inspection" aria-label="Saved Git revision">
@@ -58,6 +78,26 @@
 		</p>
 	{/if}
 	<SavedRevisionCopy />
+	{#if report.recovery}
+		<section class="editable-recovery" aria-label="Editable project recovery">
+			<button type="button" onclick={recover} disabled={recovering}>Recover Editable Project</button
+			>
+			<p>
+				The new project preserves the Git history reachable from the saved <code>main</code>
+				branch. It does not include unsaved changes. The original project stays unchanged.
+			</p>
+			{#if recovering}
+				<p role="status">Preparing editable recovery…</p>
+			{:else if recovered}
+				<div role="status">
+					<p>Editable recovery project created.</p>
+					<p>Restart the trial and select <strong>WIDE Recovered Project</strong>.</p>
+				</div>
+			{:else if recoveryFailure}
+				<p role="alert">{recoveryFailure}</p>
+			{/if}
+		</section>
+	{/if}
 </section>
 
 <ReadOnlySampleChapter doc={report.doc} label="Saved Chapter Five" {activate} />
@@ -66,8 +106,15 @@
 {/if}
 
 <style>
-	.inspection > * {
+	.inspection > *,
+	.editable-recovery > * {
 		margin-block-end: 0.5rem;
+	}
+
+	.editable-recovery button {
+		border: 1px solid currentColor;
+		border-radius: 0.25rem;
+		padding: 0.25rem 0.75rem;
 	}
 
 	code {

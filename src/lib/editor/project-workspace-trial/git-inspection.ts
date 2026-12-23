@@ -53,3 +53,7 @@ export function saveGitSample(
 export function copySavedRevision(): Promise<boolean> {
 	return invoke('project_save_trial_git_copy');
 }
+
+export function recoverEditableProject(): Promise<boolean> {
+	return invoke('project_save_trial_git_recover');
+}

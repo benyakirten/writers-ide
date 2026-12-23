@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::super::{Difference, DifferenceKind};
+use super::super::super::{Difference, DifferenceKind, RECOVERED_FOLDER};
 use super::*;
 
 const BOUNDARY_ENV: &str = "WIDE_GIT_EDIT_TEST_BOUNDARY";
@@ -139,6 +139,16 @@ fn check_interruption(boundary: SaveBoundary, expected_status: Option<&str>) {
         "{boundary:?}: inspect/copy/reopen child: {exit}"
     );
     assert_project_files(&parent.path().join(COPY_FOLDER), head != base);
+    let recovered = parent.path().join(RECOVERED_FOLDER);
+    assert_eq!(git(&recovered, &["rev-parse", "main^1"]), head);
+    assert_eq!(
+        git(&recovered, &["rev-parse", "main^{tree}"]),
+        git(&recovered, &["write-tree"])
+    );
+    assert_eq!(git(&recovered, &["status", "--porcelain"]), "");
+    let original_history = git(&sample, &["rev-list", &head]);
+    let recovered_history = git(&recovered, &["rev-list", "main^1"]);
+    assert_eq!(original_history, recovered_history);
     assert_eq!(source_files(&sample), interrupted, "{boundary:?}");
 }
 
@@ -146,7 +156,7 @@ fn inspect_copy_and_reopen(sample: &Path, boundary: SaveBoundary) {
     let committed = boundary != SaveBoundary::BeforeCommit;
     let (order, chapter_five) = project_content(committed);
     let (opened, report) = Editable::open_workspace(sample, Backend::Embedded).unwrap();
-    assert!(matches!(opened, Opened::Inspected(_)));
+    assert!(matches!(opened, Opened::Recovery { .. }));
     let recovery = report
         .recovery
         .as_ref()
@@ -181,6 +191,19 @@ fn inspect_copy_and_reopen(sample: &Path, boundary: SaveBoundary) {
     let root = Dir::open_ambient_dir(sample, ambient_authority()).unwrap();
     let git = open_dir(&root, ".git").unwrap();
     assert!(acquire_writer(&git).is_ok());
+
+    opened.recover_to(copy_parent).unwrap();
+    let recovered = copy_parent.join(RECOVERED_FOLDER);
+    assert_project_files(&recovered, committed);
+    let (mut editable, recovered_report) = Editable::open(&recovered, Backend::Embedded).unwrap();
+    assert_eq!(recovered_report.commit, report.commit);
+    assert!(recovered_report.differences.is_empty());
+    let (next_order, next_chapter) = project_content(!committed);
+    let saved = editable
+        .save(&recovered_report.commit, next_order, next_chapter, OTHER)
+        .unwrap();
+    assert!(saved.visible_files_current && saved.index_current);
+    assert_project_files(&recovered, !committed);
 }
 
 fn project_content(edited: bool) -> (&'static str, &'static str) {

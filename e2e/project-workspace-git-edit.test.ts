@@ -4,6 +4,8 @@ import type { GitInspection } from '../src/lib/editor/project-workspace-trial/gi
 const openCommand = 'project_save_trial_git_open';
 const saveCommand = 'project_save_trial_git_save';
 const copyCommand = 'project_save_trial_git_copy';
+const recoverCommand = 'project_save_trial_git_recover';
+const recoverySuccess = 'Editable recovery project created.';
 const initialCommit = '0123456789abcdef0123456789abcdef01234567';
 const firstCommit = '123456789abcdef0123456789abcdef012345678';
 const secondCommit = '23456789abcdef0123456789abcdef0123456789';
@@ -67,13 +69,17 @@ interface HandleInvoke {
 	(call: InvokeCall): InvokeReply | Promise<InvokeReply>;
 }
 
-async function mockNativeTrial(page: Page, handle: HandleInvoke): Promise<InvokeCall[]> {
+async function mockNativeTrial(
+	page: Page,
+	handle: HandleInvoke,
+	mode: 'edit' | 'inspect' = 'edit',
+): Promise<InvokeCall[]> {
 	const calls: InvokeCall[] = [];
 	await page.exposeFunction('invokeProjectWorkspaceGitEdit', (call: InvokeCall) => {
 		calls.push(call);
 		return handle(call);
 	});
-	await page.addInitScript(() => {
+	await page.addInitScript((mode) => {
 		async function invoke(command: string, args: unknown) {
 			const handle = Reflect.get(window, 'invokeProjectWorkspaceGitEdit') as HandleInvoke;
 			const reply = await handle({ command, args });
@@ -84,10 +90,11 @@ async function mockNativeTrial(page: Page, handle: HandleInvoke): Promise<Invoke
 		}
 		Object.defineProperties(window, {
 			__writersIdeProjectSaveTrial: { value: true },
-			__writersIdeGitEditTrial: { value: true },
+			__writersIdeGitEditTrial: { value: mode === 'edit' },
+			__writersIdeGitInspectTrial: { value: mode === 'inspect' },
 			__TAURI_INTERNALS__: { value: { invoke } },
 		});
-	});
+	}, mode);
 	return calls;
 }
 
@@ -100,6 +107,7 @@ function gitControls(page: Page) {
 		open: page.getByRole('button', { name: 'Open Git Sample', exact: true }),
 		save: page.getByRole('button', { name: 'Save Git Sample', exact: true }),
 		copy: page.getByRole('button', { name: 'Copy Saved Revision', exact: true }),
+		recover: page.getByRole('button', { name: 'Recover Editable Project', exact: true }),
 		draft: authored.getByRole('textbox', { name: 'Edit Chapter Five', exact: true }),
 		chapters: order.getByRole('listitem'),
 		moveBefore: workspace.getByRole('button', {
@@ -288,6 +296,24 @@ test('keeps the Git draft pending and lets the user retry after a staged index r
 	expectSaveCall(calls[2], initialCommit, originalOrder, heading);
 });
 
+test('offers only the plain-file copy for ordinary read-only Git inspection', async ({ page }) => {
+	await mockNativeTrial(
+		page,
+		({ command }) => {
+			if (command === openCommand) {
+				return { result: savedRevision };
+			}
+			return { error: `Unexpected Tauri command: ${command}` };
+		},
+		'inspect',
+	);
+	const { open, copy, recover } = gitControls(page);
+	await page.goto('/');
+	await open.click();
+	await expect(copy).toBeVisible();
+	await expect(recover).toHaveCount(0);
+});
+
 const changedPath = 'chapters/chapter-five.json';
 const recoveryCases = [
 	{
@@ -316,17 +342,17 @@ const recoveryCases = [
 >;
 
 for (const { scenario, differences, recovery, lockLabels } of recoveryCases) {
-	test(`opens and copies a read-only Git revision when ${scenario}`, async ({ page }) => {
+	test(`copies and recovers a read-only Git revision when ${scenario}`, async ({ page }) => {
 		const calls = await mockNativeTrial(page, ({ command }) => {
 			if (command === openCommand) {
 				return { result: { ...savedRevision, differences, recovery } };
 			}
-			if (command === copyCommand) {
+			if (command === copyCommand || command === recoverCommand) {
 				return { result: true };
 			}
 			return { error: `Unexpected Tauri command: ${command}` };
 		});
-		const { workspace, open, save, copy, draft, chapters, moveBefore, moveAfter } =
+		const { workspace, open, save, copy, recover, draft, chapters, moveBefore, moveAfter } =
 			gitControls(page);
 		const inspection = workspace.getByRole('region', { name: 'Saved Git revision', exact: true });
 		const locks = inspection.getByRole('region', { name: 'Git locks at open', exact: true });
@@ -373,12 +399,61 @@ for (const { scenario, differences, recovery, lockLabels } of recoveryCases) {
 		).toBeVisible();
 		await copy.click();
 		await expect(inspection.getByText('Saved revision copied.', { exact: true })).toBeVisible();
+		await recover.click();
+		await expect(inspection.getByText(recoverySuccess, { exact: true })).toBeVisible();
+		await expect(
+			inspection.getByText('Restart the trial and select WIDE Recovered Project.', { exact: true }),
+		).toBeVisible();
+		await expect(chapter).toHaveAttribute('contenteditable', 'false');
 		expect(calls).toEqual([
 			{ command: openCommand, args: {} },
 			{ command: copyCommand, args: {} },
+			{ command: recoverCommand, args: {} },
 		]);
 	});
 }
+
+test('clears an editable recovery failure when the user retries and cancels', async ({ page }) => {
+	const retry = Promise.withResolvers<InvokeReply>();
+	let attempts = 0;
+	const calls = await mockNativeTrial(page, ({ command }) => {
+		if (command === openCommand) {
+			return { result: { ...savedRevision, recovery: { locks: ['index'] } } };
+		}
+		if (command === recoverCommand) {
+			attempts++;
+			if (attempts === 1) {
+				return { error: 'The destination is not writable.' };
+			}
+			return retry.promise;
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { open, recover } = gitControls(page);
+	const recovery = page.getByRole('region', { name: 'Editable project recovery' });
+	const alert = recovery.getByRole('alert');
+	await page.goto('/');
+	await open.click();
+	await recover.click();
+	await expect(alert).toHaveText(
+		'Could not recover an editable project: The destination is not writable.',
+	);
+	try {
+		await recover.click();
+		await expect(recover).toBeDisabled();
+		await expect(alert).toHaveCount(0);
+		await expect(recovery.getByRole('status')).toHaveText('Preparing editable recovery…');
+	} finally {
+		retry.resolve({ result: false });
+	}
+	await expect(recover).toBeEnabled();
+	await expect(recovery.getByRole('status')).toHaveCount(0);
+	await expect(alert).toHaveCount(0);
+	expect(calls.slice(1)).toEqual([
+		{ command: recoverCommand, args: {} },
+		{ command: recoverCommand, args: {} },
+	]);
+});
 
 test('reports native refusal to open dirty visible files without mounting a writable Git sample', async ({
 	page,

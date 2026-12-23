@@ -17,6 +17,10 @@ use tempfile::TempDir;
 
 #[cfg(feature = "git2-package-trial")]
 mod embedded;
+#[cfg(feature = "git2-package-trial")]
+mod recovery;
+#[cfg(feature = "git2-package-trial")]
+pub(super) use recovery::RecoveryHistory;
 
 use super::{
     has_ancestor, open_dir, read_at_most, read_small_file, TrialResult, CHAPTERS, DOCUMENT_LIMIT,

@@ -31,6 +31,8 @@ pub(super) const EDIT_FLAG: &str =
 const MARKER: &str = ".wide-git-sample";
 const MARKER_CONTENTS: &[u8] = b"wide-git-inspect-sample-v1\n";
 const COPY_FOLDER: &str = "WIDE Saved Revision";
+#[cfg(feature = "git2-package-trial")]
+const RECOVERED_FOLDER: &str = "WIDE Recovered Project";
 const MANIFEST: &str = "project.json";
 const CHAPTERS: &str = "chapters";
 const FIVE: &str = "chapter-five.json";
@@ -50,6 +52,11 @@ pub(super) struct Session {
 
 enum Opened {
     Inspected(Inspected),
+    #[cfg(feature = "git2-package-trial")]
+    Recovery {
+        snapshot: Inspected,
+        commit: String,
+    },
     Editable(edit::Editable),
 }
 
@@ -57,8 +64,18 @@ impl Opened {
     fn copy_to(&self, parent: &Path) -> TrialResult<()> {
         match self {
             Self::Inspected(snapshot) => snapshot.copy_to(parent),
+            #[cfg(feature = "git2-package-trial")]
+            Self::Recovery { snapshot, .. } => snapshot.copy_to(parent),
             Self::Editable(sample) => sample.copy_to(parent),
         }
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    fn recover_to(&self, parent: &Path) -> TrialResult<()> {
+        let Self::Recovery { snapshot, commit } = self else {
+            return Err("No read-only recovery sample is open.".into());
+        };
+        snapshot.recover_to(parent, commit)
     }
 }
 
@@ -77,15 +94,18 @@ pub(super) struct Report {
     chapter_five: String,
     chapter_six: String,
     differences: Vec<Difference>,
+    #[cfg(feature = "git2-package-trial")]
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery: Option<ReadOnlyRecovery>,
 }
 
+#[cfg(feature = "git2-package-trial")]
 #[derive(Serialize)]
 struct ReadOnlyRecovery {
     locks: Vec<RecoveryLock>,
 }
 
+#[cfg(feature = "git2-package-trial")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum RecoveryLock {
@@ -246,11 +266,43 @@ pub(super) async fn project_save_trial_git_copy(
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(feature = "git2-package-trial")]
+#[tauri::command]
+async fn project_save_trial_git_recover(
+    window: WebviewWindow,
+    state: State<'_, TrialMode>,
+) -> Result<bool, String> {
+    let (guard, backend) = access_git(&state)?;
+    if backend != Some(Backend::Embedded) || !matches!(*guard, Some(Opened::Recovery { .. })) {
+        return Err("Editable recovery requires a read-only recovery sample.".into());
+    }
+    let (guard, parent) = pick_folder(
+        window,
+        guard,
+        "Choose a parent folder for WIDE Recovered Project",
+    )
+    .await?;
+    let Some(parent) = parent else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let sample = guard.as_ref().ok_or("No Git sample is open.")?;
+        sample
+            .recover_to(&parent)
+            .map_err(|error| error.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 pub(super) fn edit_handler(
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         project_save_trial_git_open,
         project_save_trial_git_copy,
+        #[cfg(feature = "git2-package-trial")]
+        project_save_trial_git_recover,
         project_save_trial_git_save
     ]
 }
@@ -305,6 +357,7 @@ fn inspect_with_backend(folder: &Path, backend: Backend) -> TrialResult<(Inspect
         chapter_five: chapter_five.clone(),
         chapter_six: chapter_six.clone(),
         differences,
+        #[cfg(feature = "git2-package-trial")]
         recovery: None,
     };
     let snapshot = Inspected {
@@ -371,20 +424,29 @@ fn compare_file(dir: &Dir, name: &str, expected: &[u8]) -> TrialResult<Option<Di
 }
 
 impl Inspected {
-    fn copy_to(&self, parent: &Path) -> TrialResult<()> {
+    fn outside_parent(&self, parent: &Path) -> TrialResult<Dir> {
         let parent = checked_directory(parent)?;
         let directory = Dir::open_ambient_dir(&parent, ambient_authority())?;
         if parent.starts_with(&self.source) || has_ancestor(&directory, self.source_id)? {
             return Err("Choose a destination outside the Git sample folder.".into());
         }
-        match directory.create_dir(COPY_FOLDER) {
+        Ok(directory)
+    }
+
+    fn fresh_folder(directory: &Dir, name: &str) -> TrialResult<()> {
+        match directory.create_dir(name) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(format!("{COPY_FOLDER} already exists. Nothing was replaced.").into());
+                return Err(format!("{name} already exists. Nothing was replaced.").into());
             }
             Err(error) => return Err(error.into()),
         }
-        // Do not remove a partial copy: another process could already be using the new folder.
+        Ok(())
+    }
+
+    fn copy_to(&self, parent: &Path) -> TrialResult<()> {
+        let directory = self.outside_parent(parent)?;
+        Self::fresh_folder(&directory, COPY_FOLDER)?;
         self.write_copy(&directory).map_err(|error| {
             format!("Could not finish {COPY_FOLDER}: {error}. The new folder was left in place.")
                 .into()
@@ -396,11 +458,50 @@ impl Inspected {
         if has_ancestor(&copy, self.source_id)? {
             return Err("The new folder is inside the Git sample folder.".into());
         }
-        copy.create_dir(CHAPTERS)?;
-        let chapters = open_dir(&copy, CHAPTERS)?;
+        self.write_saved_files(&copy)
+    }
+
+    fn write_saved_files(&self, folder: &Dir) -> TrialResult<()> {
+        folder.create_dir(CHAPTERS)?;
+        let chapters = open_dir(folder, CHAPTERS)?;
         write_new(&chapters, FIVE, self.chapter_five.as_bytes())?;
         write_new(&chapters, SIX, self.chapter_six.as_bytes())?;
-        write_new(&copy, MANIFEST, &self.manifest)
+        write_new(folder, MANIFEST, &self.manifest)
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    fn recover_to(&self, parent: &Path, commit: &str) -> TrialResult<()> {
+        let destination_parent = self.outside_parent(parent)?;
+        let source = checked_directory(&self.source)?;
+        let root = Dir::open_ambient_dir(&source, ambient_authority())?;
+        if directory_id(&root)? != self.source_id
+            || read_small_file(&root, MARKER, MARKER_CONTENTS.len())? != MARKER_CONTENTS
+        {
+            return Err("The original Git sample changed since it was opened.".into());
+        }
+        let history = objects::RecoveryHistory::prepare(&root, self.source_id, commit)?;
+        if history.files.manifest != self.manifest
+            || history.files.chapter_five != self.chapter_five.as_bytes()
+            || history.files.chapter_six != self.chapter_six.as_bytes()
+        {
+            return Err("The saved commit no longer matches the inspected revision.".into());
+        }
+        Self::fresh_folder(&destination_parent, RECOVERED_FOLDER)?;
+        self.write_recovered(&destination_parent, &history).map_err(|error| {
+            format!("Could not finish {RECOVERED_FOLDER}: {error}. The new folder was left in place.").into()
+        })
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    fn write_recovered(&self, parent: &Dir, history: &objects::RecoveryHistory) -> TrialResult<()> {
+        let folder = open_dir(parent, RECOVERED_FOLDER)?;
+        if has_ancestor(&folder, self.source_id)? {
+            return Err("The new folder is inside the Git sample folder.".into());
+        }
+        history.write_repository(&folder)?;
+        self.write_saved_files(&folder)?;
+        // Do not admit an incomplete recovered project as a writable sample.
+        write_new(&folder, MARKER, MARKER_CONTENTS)
     }
 }
 

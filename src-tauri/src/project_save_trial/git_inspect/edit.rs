@@ -18,10 +18,11 @@ use super::objects::{
 };
 use super::{
     checked_directory, directory_id, inspect_with_backend, is_link, open_dir, open_regular,
-    read_small_file, validate_project, Backend, Inspected, Opened, ReadOnlyRecovery, RecoveryLock,
-    Report, TrialResult, CHAPTERS, FIVE, FIVE_PATH, MANIFEST, MANIFEST_LIMIT, MARKER,
-    MARKER_CONTENTS, SIX, SIX_PATH,
+    read_small_file, validate_project, Backend, Inspected, Opened, Report, TrialResult, CHAPTERS,
+    FIVE, FIVE_PATH, MANIFEST, MANIFEST_LIMIT, MARKER, MARKER_CONTENTS, SIX, SIX_PATH,
 };
+#[cfg(feature = "git2-package-trial")]
+use super::{ReadOnlyRecovery, RecoveryLock};
 
 #[cfg(test)]
 mod tests;
@@ -71,44 +72,40 @@ pub(super) struct SaveReceipt {
 
 impl Editable {
     pub(super) fn open_workspace(folder: &Path, backend: Backend) -> TrialResult<(Opened, Report)> {
-        let allow_recovery = match backend {
-            Backend::Command => false,
-            #[cfg(feature = "git2-package-trial")]
-            Backend::Embedded => true,
-        };
-        Self::admit(folder, backend, allow_recovery)
+        Self::admit(folder, backend)
     }
 
     #[cfg(test)]
     fn open(folder: &Path, backend: Backend) -> TrialResult<(Self, Report)> {
         let (opened, report) = Self::open_workspace(folder, backend)?;
-        match opened {
-            Opened::Editable(editable) => Ok((editable, report)),
-            Opened::Inspected(_) => Err("Expected the sample to be editable.".into()),
-        }
+        let Opened::Editable(editable) = opened else {
+            return Err("Expected the sample to be editable.".into());
+        };
+        Ok((editable, report))
     }
 
-    fn admit(
-        folder: &Path,
-        backend: Backend,
-        allow_recovery: bool,
-    ) -> TrialResult<(Opened, Report)> {
+    fn admit(folder: &Path, backend: Backend) -> TrialResult<(Opened, Report)> {
         let source = checked_directory(folder)?;
         let root = Dir::open_ambient_dir(&source, ambient_authority())?;
         let root_id = directory_id(&root)?;
         let repo = Repo::open(&root)?;
         let layout = repo.ids()?;
         let (writer, writer_id) = acquire_writer(&repo.git)?;
-        let (snapshot, mut report) = inspect_with_backend(&source, backend)?;
+        let (snapshot, report) = inspect_with_backend(&source, backend)?;
         if snapshot.source_id != root_id || layout != Repo::open(&root)?.ids()? {
             return Err(REPLACED.into());
         }
         require_base(&repo.heads, &report.commit)?;
-        if allow_recovery {
+        #[cfg(feature = "git2-package-trial")]
+        if backend == Backend::Embedded {
             let locks = repo.recovery_locks()?;
             if !locks.is_empty() || !report.differences.is_empty() {
-                report.recovery = Some(ReadOnlyRecovery { locks });
-                return Ok((Opened::Inspected(snapshot), report));
+                let opened = Opened::Recovery {
+                    snapshot,
+                    commit: report.commit.clone(),
+                };
+                let recovery = Some(ReadOnlyRecovery { locks });
+                return Ok((opened, Report { recovery, ..report }));
             }
         }
         if !report.differences.is_empty() {
@@ -303,6 +300,7 @@ impl Repo {
         })
     }
 
+    #[cfg(feature = "git2-package-trial")]
     fn recovery_locks(&self) -> io::Result<Vec<RecoveryLock>> {
         let mut locks = Vec::new();
         for (directory, name, lock) in [

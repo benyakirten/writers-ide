@@ -10,6 +10,8 @@ use crate::project_save_trial::WRITER_BUSY_MESSAGE;
 
 #[cfg(feature = "git2-package-trial")]
 mod interruption;
+#[cfg(feature = "git2-package-trial")]
+mod recovery;
 
 const ORIGINAL_ORDER: &str = r#"["chapter-six","chapter-five"]"#;
 const MOVED_ORDER: &str = r#"["chapter-five","chapter-six"]"#;
@@ -271,7 +273,7 @@ fn embedded_open_recovers_from_a_visible_mismatch_and_keeps_writer_admission() {
     let (sample, base) = fixture(parent.path());
     fs::write(sample.join(FIVE_PATH), EDITED).unwrap();
     let (opened, report) = Editable::open_workspace(&sample, Backend::Embedded).unwrap();
-    assert!(matches!(opened, Opened::Inspected(_)));
+    assert!(matches!(opened, Opened::Recovery { .. }));
     assert_eq!(report.commit, base);
     assert_eq!(report.chapter_five, FIRST);
     assert_eq!(report.differences.len(), 1);
