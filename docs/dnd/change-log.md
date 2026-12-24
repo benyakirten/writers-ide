@@ -4,7 +4,9 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ## In progress
 
-None.
+### [PR #93](https://github.com/benyakirten/writers-ide/pull/93) — Svelte drag-and-drop diagnostics
+
+**In progress / unmerged.** Updated the internal draggable, droppable, and sortable wrappers to supply live props to the installed DnD hooks. The active docking components and transfer rules are unchanged. `pnpm check` passed with zero diagnostics, and all 194 default Chromium and WebKit cases passed, including docking.
 
 ## Merged PRs
 
