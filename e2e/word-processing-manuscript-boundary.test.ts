@@ -13,8 +13,9 @@ async function report(page: Page): Promise<Report> {
 	return JSON.parse(await output.innerText());
 }
 
-async function openFixture(page: Page) {
-	await page.goto('/?case=manuscript-boundary');
+async function openFixture(page: Page, paginated = false) {
+	const name = paginated ? 'editable-manuscript-pages' : 'manuscript-boundary';
+	await page.goto(`/?case=${name}`);
 	const editor = page.getByRole('textbox', { name: 'Manuscript' });
 	await expect(editor).toBeEditable();
 	return editor;
@@ -200,6 +201,102 @@ for (const direction of ['forward', 'backward'] as const) {
 		await expectUndoRedo(page, original, changed, { anchor, head });
 	});
 }
+
+test('keyboard selection survives page reflow before a cross-chapter replacement', async ({
+	page,
+}) => {
+	const editor = await openFixture(page, true);
+	const original = await report(page);
+	const chapterTwo = editor.locator('p').nth(1);
+	await expect(chapterTwo).toHaveAttribute('data-page-start', 'automatic');
+	await expect(editor.locator('p').last()).toHaveAttribute('data-page-start', 'explicit');
+	const before = await chapterTwo.boundingBox();
+	const edge = [0, leftLength];
+	const head = [2, 1];
+	await placeCaret(editor.locator('p').first(), 'end');
+	await expectSelection(page, edge, edge);
+	await page.keyboard.press('Shift+ArrowRight');
+	await expectSelection(page, edge, [2, 0]);
+	await page.keyboard.press('Shift+ArrowRight');
+	await expectSelection(page, edge, head);
+
+	await page.getByRole('button', { name: 'Use wide pages' }).click();
+	await expect(chapterTwo).not.toHaveAttribute('data-page-start');
+	const after = await chapterTwo.boundingBox();
+	if (!before || !after) {
+		throw new Error('Expected Chapter Two to be visible before and after reflow');
+	}
+	expect(before.y - after.y).toBeGreaterThan(30);
+	await expectSelection(page, edge, head);
+	await expect.poll(() => report(page)).toEqual(original);
+	await page.keyboard.insertText('N');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	await expect(editor.locator('p').first()).toHaveText(
+		'Keep this left; cut hereNut here; keep this right',
+	);
+	const changed = await report(page);
+	expect(changed.chapters.map(({ id }) => id)).toEqual(['chapter-one']);
+	expect(changed.chapters[0].blocks.slice(-2)).toEqual(original.chapters[1].blocks.slice(-2));
+	expect(changed.undo).toBe(1);
+
+	await page.getByRole('button', { name: 'Use narrow pages' }).click();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect.poll(() => report(page)).toEqual({ ...original, redo: 1 });
+	await expectSelection(page, edge, head);
+	await expect(chapterTwo).toHaveAttribute('data-page-start', 'automatic');
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	await expect.poll(() => report(page)).toEqual(changed);
+});
+
+test('a backward mouse drag crosses the measured page gap and merges only on Delete', async ({
+	page,
+}) => {
+	const editor = await openFixture(page, true);
+	const original = await report(page);
+	await expect(editor.locator('p').nth(1)).toHaveAttribute('data-page-start', 'automatic');
+	const leftOffset = 'Keep this left; '.length;
+	const rightOffset = 'cut here; '.length;
+	const left = await caretPoint(editor.locator('strong'), leftOffset);
+	const right = await caretPoint(editor.locator('em'), rightOffset);
+	expect(right.y - left.y).toBeGreaterThan(32);
+	await page.mouse.move(right.x, right.y);
+	await page.mouse.down();
+	await page.mouse.move(left.x, left.y, { steps: 16 });
+	await page.mouse.up();
+	const anchor = [2, rightOffset];
+	const head = [0, leftOffset];
+	await expectSelection(page, anchor, head);
+	await expect.poll(() => report(page)).toEqual(original);
+	await page.keyboard.press('Delete');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	await expect(editor.locator('p').first()).toHaveText('Keep this left; keep this right');
+	const changed = await report(page);
+	expect(changed.undo).toBe(1);
+	await expectUndoRedo(page, original, changed, { anchor, head });
+});
+
+test('scrolling to the next page keeps Chapter Two in the same editable surface', async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 500, height: 170 });
+	const editor = await openFixture(page, true);
+	const second = editor.locator('p').nth(1);
+	await expect(second).toHaveAttribute('data-page-start', 'automatic');
+	const original = await report(page);
+	await expect(editor.locator('p').first()).toBeInViewport();
+	await expect(second).not.toBeInViewport();
+	await page.mouse.move(120, 130);
+	await page.mouse.wheel(0, 170);
+	await expect(second).toBeInViewport();
+	await placeCaret(second, 'start');
+	await expectSelection(page, [2, 0], [2, 0]);
+	await page.keyboard.insertText('New prose: ');
+	await expect(second).toHaveText('New prose: cut here; keep this right');
+	const changed = await report(page);
+	expect(changed.chapters.map(({ id }) => id)).toEqual(['chapter-one', 'chapter-two']);
+	expect(changed.chapters[0]).toEqual(original.chapters[0]);
+	await expectUndoRedo(page, original, changed);
+});
 
 test('deleting an explicit page break leaves the chapter boundary intact', async ({ page }) => {
 	const editor = await openFixture(page);

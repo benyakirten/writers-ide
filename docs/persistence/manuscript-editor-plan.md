@@ -42,11 +42,17 @@ Undo and Redo for edits in the open manuscript do not require durable Undo histo
 
 ## Current browser fixture
 
-The [two-chapter boundary fixture](../../e2e/fixtures/word-processing/ManuscriptBoundaryFixture.svelte) is the first implementation slice. It uses one continuous, unpaginated ProseMirror view. A fixture-only marker identifies the following chapter. The browser checks derive chapter IDs and bodies from the edited document. They verify Backspace and Delete at the boundary, deletion and replacement of a range that includes it, and Undo and Redo. They also verify that an explicit page break is independent of the chapter boundary.
+The [two-chapter boundary fixture](../../e2e/fixtures/word-processing/ManuscriptBoundaryFixture.svelte) uses one continuous ProseMirror view. It has an unpaginated mode and a mode with measured page gaps. A fixture-only marker identifies the following chapter. The browser checks derive chapter IDs and bodies from the edited document. They verify Backspace and Delete at the boundary, deletion and replacement of a range that includes it, and Undo and Redo. They also verify that an explicit page break is independent of the chapter boundary.
 
 The fixture handles **Shift+Left Arrow** and **Shift+Right Arrow** when the moving end of a selection is next to a chapter marker. It moves that end to the nearest text position across the marker and keeps the fixed end in place. It leaves movement within text to the browser. This avoids Chromium collapsing the selection while crossing the marker. Reversing direction retracts the selection across the same boundary. Moving a selection does not edit the document or create an Undo entry.
 
-The [browser cases](../../e2e/word-processing-manuscript-boundary.test.ts) use real horizontal key presses and mouse drags in both directions. They check the editor's selection before deleting and verify that Undo restores the selection as well as the chapters. Separate replacement and paste cases set the selection directly. The paste case uses a synthetic clipboard event. The fixture uses left-to-right sample text. It does not test bidirectional text, selection while scrolling, composition, editable page layout, or disk persistence. The normal app and its saved format are unchanged.
+The [browser cases](../../e2e/word-processing-manuscript-boundary.test.ts) use real horizontal key presses and mouse drags in both directions. They check the editor's selection before deleting and verify that Undo restores the selection as well as the chapters. Separate replacement and paste cases set the selection directly. The paste case uses a synthetic clipboard event. The fixture uses left-to-right sample text. It does not test bidirectional text, selection while scrolling, composition, or disk persistence.
+
+### Measured page gaps in the editable view
+
+The [page layout probe](../../e2e/fixtures/word-processing/manuscript-page-layout.ts) measures rendered blocks. It places an automatic gap when the next block will not fit and respects an explicit page break. It adds spacing to the editable view. It does not add page nodes to the document or split a paragraph across pages. Resizing the page or editing the text recalculates the gaps without adding Undo entries.
+
+The browser tests scroll from Chapter One into Chapter Two and keep typing in the same editor. They drag a selection across a visible page gap, then delete it to merge the chapters. Another test creates a cross-chapter selection with the keyboard and widens the pages until the gap disappears. The selection stays in place. Typing replaces the intended text. Undo at the narrower width restores the selection and both chapters. These cases test whole-block breaks in a small document. Page-spanning paragraphs, bounded layout for long manuscripts, and the packaged app still need evidence. The normal app and its saved format are unchanged.
 
 ## Implementation order and acceptance
 

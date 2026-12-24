@@ -12,7 +12,7 @@ Pagination is **model-mutating**. This means it changes the document structure, 
 
 The owner chose this as the quickest straightforward starting point. Keep it working unless a separate task approves a change. The accepted project direction uses ProseMirror-based rich text. It does not introduce a second live rich-text model to keep in sync. The complete project model is not implemented yet.
 
-The [approved manuscript editor plan](../persistence/manuscript-editor-plan.md) describes editing directly on displayed pages across chapter boundaries. It separates automatic page layout from what the writer saves. The plan does not choose a new pagination representation or change the current paginator.
+The [approved manuscript editor plan](../persistence/manuscript-editor-plan.md) describes editing directly on displayed pages across chapter boundaries. It separates automatic page layout from what the writer saves. The plan does not choose a new production pagination representation or change the current paginator. A [browser fixture](../persistence/manuscript-editor-plan.md#measured-page-gaps-in-the-editable-view) measures whole blocks and adds page gaps to one editable view without changing its document. It tests chapter selection and edits through reflow. It does not split paragraphs or establish a layout strategy for long manuscripts.
 
 ## Source map
 

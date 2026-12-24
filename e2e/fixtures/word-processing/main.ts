@@ -32,6 +32,9 @@ switch (fixtureCase) {
 	case 'authored-project-history':
 		mount(AuthoredProjectHistoryFixture, { target });
 		break;
+	case 'editable-manuscript-pages':
+		mount(ManuscriptBoundaryFixture, { target, props: { paginated: true } });
+		break;
 	case 'manuscript-boundary':
 		mount(ManuscriptBoundaryFixture, { target });
 		break;

@@ -4,22 +4,57 @@
 	import { onMount } from 'svelte';
 	import 'prosemirror-view/style/prosemirror.css';
 	import { createBoundaryFixture, inspectChapters } from './manuscript-boundary';
+	import { measureManuscriptPages } from './manuscript-page-layout';
+
+	const { paginated = false }: { paginated?: boolean } = $props();
 
 	let host: HTMLDivElement;
 	let report = $state('');
 	let selection = $state('');
+	let narrow = $state(true);
 
 	onMount(() => {
+		let frame = 0;
 		const view = new EditorView(host, {
 			state: createBoundaryFixture(),
 			attributes: { 'aria-label': 'Manuscript', role: 'textbox', 'aria-multiline': 'true' },
 			dispatchTransaction(this: EditorView, transaction) {
 				this.updateState(this.state.apply(transaction));
 				publish(this);
+				if (transaction.docChanged) {
+					scheduleLayout();
+				}
 			},
 		});
+		function scheduleLayout(): void {
+			if (!paginated || frame !== 0) {
+				return;
+			}
+			frame = requestAnimationFrame(() => {
+				frame = 0;
+				const { doc } = view.state;
+				const decorations = measureManuscriptPages(view);
+				view.setProps({ decorations: (state) => (state.doc === doc ? decorations : null) });
+			});
+		}
+
+		let width = 0;
+		const observer = paginated
+			? new ResizeObserver(([entry]) => {
+					if (entry.contentRect.width !== width) {
+						width = entry.contentRect.width;
+						scheduleLayout();
+					}
+				})
+			: undefined;
+		observer?.observe(host);
+		scheduleLayout();
 		publish(view);
-		return () => view.destroy();
+		return () => {
+			observer?.disconnect();
+			cancelAnimationFrame(frame);
+			view.destroy();
+		};
 	});
 
 	function publish(view: EditorView): void {
@@ -38,7 +73,16 @@
 </script>
 
 <h1>Manuscript boundary fixture</h1>
-<div class="manuscript" bind:this={host}></div>
+{#if paginated}
+	<button
+		type="button"
+		onmousedown={(event) => event.preventDefault()}
+		onclick={() => (narrow = !narrow)}
+	>
+		{narrow ? 'Use wide pages' : 'Use narrow pages'}
+	</button>
+{/if}
+<div class="manuscript" class:paginated class:narrow bind:this={host}></div>
 <output data-testid="manuscript-report" data-selection={selection}>{report}</output>
 
 <style>
@@ -47,8 +91,43 @@
 		padding: 1rem;
 	}
 
+	.paginated {
+		width: 350px;
+	}
+
+	.paginated.narrow {
+		width: 158px;
+	}
+
+	.paginated :global(.ProseMirror > *) {
+		position: relative;
+		margin: 0;
+	}
+
+	.paginated :global(.ProseMirror > p) {
+		padding-block: 4px;
+		font: 16px / 20px monospace;
+	}
+
+	.paginated :global(.ProseMirror > [data-page-start]) {
+		margin-block-start: var(--fixture-page-offset);
+	}
+
+	.paginated :global(.ProseMirror > [data-page-start]::before) {
+		position: absolute;
+		inset: -25px 0 auto;
+		border-block: 1px solid #a9a9a9;
+		height: 12px;
+		background: #efefef;
+		content: '';
+		pointer-events: none;
+	}
+
 	.manuscript :global([data-chapter-boundary]) {
 		border-block-start: 1px dashed currentColor;
+	}
+
+	.manuscript:not(.paginated) :global([data-chapter-boundary]) {
 		margin-block: 0.5rem;
 	}
 </style>

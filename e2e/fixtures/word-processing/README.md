@@ -55,7 +55,7 @@ Run `pnpm test:word-processing e2e/word-processing-authored-project-history.test
 
 ## Manuscript chapter boundary
 
-The `/?case=manuscript-boundary` route opens two chapters in one unpaginated editor. It tests horizontal keyboard selection and mouse drags across the boundary in both directions. It also tests deleting the selection and restoring the chapters and selection through Undo. It does not write project files or use the production paginator. Run the focused browser cases from the repository root with `pnpm test:word-processing word-processing-manuscript-boundary.test.ts`. See the [manuscript plan](../../../docs/persistence/manuscript-editor-plan.md#current-browser-fixture) for what the tests cover and what still needs evidence.
+The `/?case=manuscript-boundary` route opens two chapters in one unpaginated editor. It tests horizontal keyboard selection and mouse drags across the boundary in both directions. It also tests deleting the selection and restoring the chapters and selection through Undo. The `/?case=editable-manuscript-pages` route measures whole blocks and displays page gaps in that same editable view. It tests selection and editing across the gaps and after changing page width. Neither route writes project files or uses the production paginator. Run the focused browser cases from the repository root with `pnpm test:word-processing word-processing-manuscript-boundary.test.ts`. See the [manuscript plan](../../../docs/persistence/manuscript-editor-plan.md#current-browser-fixture) for what the tests cover and what still needs evidence.
 
 ## Authored save-source comparison
 
