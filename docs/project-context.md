@@ -93,6 +93,8 @@ Stored content will need versioning and migration rules. An import/export format
 
 The future direction is to separate calculated page boundaries from authored content. Text, formatting and explicit page breaks would remain stored content. Calculated layout could differ between views. The [authored-content investigation](persistence/authored-content.md) shows that the current model alone cannot always identify automatic filler or split headings. The [authored save-source decision](persistence/authored-content.md#next-decision-where-saved-chapters-come-from) compares what a save would read from the paginated editor or a separate authored model. A production change requires design review and owner approval. See [pagination context](pagination/context.md).
 
+**Approved next workflow:** the [main manuscript editor](persistence/manuscript-editor-plan.md) will let writers scroll, select, and edit directly on pages across chapters. Deleting a chapter boundary will merge chapters without exposing how chapter files are stored. The behavior is approved. The internal editor and layout design still needs review.
+
 ### Open storage decisions
 
 The [first desktop project workflow](persistence/context.md#first-desktop-project-workflow) can create, open, and manually save local folders from the regular app. It stores a flat chapter outline and authored chapter bodies. The editor is continuous. Paginated preview is read-only. The versioned folder and embedded Git snapshots cover this first workflow, not the full project model or a long-term format commitment.

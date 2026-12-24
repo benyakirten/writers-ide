@@ -12,6 +12,8 @@ Pagination is **model-mutating**. This means it changes the document structure, 
 
 The owner chose this as the quickest straightforward starting point. Keep it working unless a separate task approves a change. The accepted project direction uses ProseMirror-based rich text. It does not introduce a second live rich-text model to keep in sync. The complete project model is not implemented yet.
 
+The [approved manuscript editor plan](../persistence/manuscript-editor-plan.md) describes editing directly on displayed pages across chapter boundaries. It separates automatic page layout from what the writer saves. The plan does not choose a new pagination representation or change the current paginator.
+
 ## Source map
 
 Links here are relative to this file.

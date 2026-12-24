@@ -12,6 +12,8 @@ The first folder format uses a readable manifest and one JSON file per chapter. 
 
 **Validation.** On macOS, 749 native library tests passed and three helpers or probes were ignored by the default runner. The local project cases cover a separate process stopping before and after publication with no Git on `PATH`. The existing embedded trial suite passed 67 cases with two ignored. The updated `pnpm test:smoke` suite passed in Chromium and WebKit. A separate workspace and smoke sweep passed 64 cases across both engines. The browser cases mock the native bridge. `pnpm check`, scoped frontend lint, Rust formatting and Clippy passed. The regular macOS debug bundle built, and a startup probe stayed running with an empty `PATH`. The interactive packaged Create, Save, Quit, and Reopen walkthrough has not been verified. Windows and Linux desktop validation remains open.
 
+**Planned manuscript integration.** Recorded the [approved manuscript experience](manuscript-editor-plan.md) for the next implementation slice. The main editor will show one editable, paginated manuscript. Writers can scroll, select, and edit across chapters. Deleting a chapter boundary merges chapters and Undo restores their structure. File actions stay app-owned. The first Project Outline and Insert Elements plugins contribute controls without owning the draft or Save. The plan defines the save and recovery requirements for a merge. No runtime code changed for this design update.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

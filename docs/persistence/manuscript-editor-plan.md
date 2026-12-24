@@ -1,0 +1,47 @@
+# Editable manuscript in the main workspace
+
+**Approved behavior, not yet implemented.** This plan describes how a writer will create, edit, navigate, and save one paginated manuscript in the regular desktop app. The [first desktop project workflow](context.md#first-desktop-project-workflow) already saves individual chapters through a separate Projects workspace. It does not yet provide the experience below.
+
+## Write and navigate in one document
+
+Open a project and write directly on the pages in the main editor. Scroll past the last page of Chapter 1 and continue into Chapter 2 without opening another editor or changing modes. The project follows outline order. Clicking a chapter in the outline scrolls to its start in the same manuscript. It does not replace the current editor with an isolated chapter view.
+
+A writer can move the caret, select with the mouse or keyboard, type, cut, paste, and delete across both page and chapter boundaries. Undo and Redo work across those boundaries. A single cross-chapter edit is one Undo action, even when it changes more than one saved chapter. The writer does not need to know which files contain the selected text.
+
+The app loads the outline first. It loads chapter bodies and lays out pages as the writer moves through the manuscript. Opening a project must not load and lay out every chapter. Navigation, reflow, and loading more pages must not change the authored text or create Undo entries.
+
+## Merge chapters by deleting the boundary
+
+A **chapter boundary** is the editable division between two adjacent chapters. It is distinct from the chapter title and from a page break. The editor shows a subtle marker at the division. A tooltip can explain it: **Chapter boundary · Delete to merge chapters**. The marker is an editing aid. It is not text and does not appear in print or exported content.
+
+- Press **Backspace** immediately after the boundary or **Delete** immediately before it to remove the boundary. No separate command or confirmation is required.
+- Deleting or replacing a selection that includes the boundary also removes it. Text within the selection is deleted or replaced as usual. Surviving text from the following chapter becomes part of the preceding chapter. Its formatting and any explicit page breaks outside the selection remain intact.
+- The merged chapter retains the preceding chapter's identity. The following chapter no longer appears as a separate outline entry. **Undo** restores both chapters, their outline entries, and any text removed by that edit. **Redo** reapplies the edit.
+- Editing a visible chapter title without removing the boundary does not merge chapters. Deleting an explicit page break does not merge chapters either. An automatic page break is a layout result, never a chapter boundary.
+
+For example, place the caret at the end of Chapter 1 just before the boundary with Chapter 2. Press **Delete**. Chapter 2's surviving text now follows Chapter 1's text, and the outline shows one chapter in place of the two. Undo once to restore the two chapters. The same rule applies whether the boundary appears at a page edge or within the visible page layout.
+
+## File menu and bundled tools
+
+The app owns an in-window **File** menu. **New Project…** and **Open Project…** use the native folder picker. **Save Project** and **Cmd/Ctrl+S** save the whole project, not just the chapter at the caret. **Close Project** keeps the existing **Stay Open** and **Discard Unsaved Edits** choices for unsaved changes. The workflow does not require a terminal, a Git installation, or a CI run.
+
+| Bundled plugin      | First version                                                                                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Project Outline** | A docked view lists chapters in order and highlights the current chapter. Select a chapter to jump to it. Add, rename, or reorder chapters through project actions owned by the app.               |
+| **Insert Elements** | A small toolbar inserts or sets a paragraph, heading, or explicit page break at the editor selection. These are ordinary undoable edits. Text formatting stays with the existing formatting tools. |
+
+The plugins display state and request actions. They do not own drafts, receive filesystem access, or implement Save. Disabling either plugin removes its controls without closing the manuscript, losing edits, or disabling File actions. Reuse existing bundled presentation and editing contracts where they fit. This plan does not introduce a public project or element-insertion API.
+
+## Save authored content, not page layout
+
+The authored manuscript records what the writer created: text, formatting, chapter structure, and explicit page breaks. The page layout shows that content and maps editing actions back to it. Resizing the editor can move automatic page breaks without changing what Save stores. The [prior save-source experiments](authored-content.md#next-decision-where-saved-chapters-come-from) explain why reading the displayed page structure alone is not enough. This plan does not select the internal editor representation, selection mapping, or layout strategy. Keep the existing paginated editor working while those details are designed and tested.
+
+Separate chapter files and stable IDs remain storage details. Save captures the outline and changed chapter bodies together. For a merge, the new commit contains the combined chapter and omits the retired chapter. The [current writer](../../src-tauri/src/local_project/storage.rs) refuses chapter removal. Supporting merges requires a guarded removal path. Do not remove the retired visible file before the commit is published or remove a file that changed outside WIDE. The previous saved revision remains readable. If refreshing the visible files or index fails after publication, report the committed revision, block further writes, and preserve **Copy Saved Revision**. Keep **Check Save** for uncertain replies. Edits made during a save stay pending.
+
+Undo and Redo for edits in the open manuscript do not require durable Undo history after restarting the app. Autosave, Save and Close, and export implementation are outside this scope.
+
+## Implementation order and acceptance
+
+1. **Prove the editing path first.** Use two chapters in one editable paginated surface. Scroll from the last page of one chapter into the next. Use mouse and keyboard selections across automatic page breaks and across the chapter boundary. Verify typing, cut, paste, deletion, Undo and Redo. Include a resize between actions. Check real text composition in a packaged WebView, not only synthetic browser events.
+2. **Prove the merge on disk.** Test Backspace and Delete at the boundary, plus deletion and replacement of a range that includes it. Check that editing a title and deleting a page break do not merge chapters. Delete a boundary, Undo, Redo, Save, and reopen. Check the merged text, surviving formatting and explicit breaks, outline, visible files, index, and previous saved revision. Cover outside changes, interruption before and after publication, and edits arriving during Save.
+3. **Verify the regular app workflow.** In a packaged desktop build, use **File → New Project**, write on the pages, add and jump to another chapter with **Project Outline**, and insert an explicit break with **Insert Elements**. Save with **Cmd/Ctrl+S**, quit, and reopen through **File → Open Project**. Verify the order, text, and break. Disable each plugin and confirm the draft and File actions still work. Keep the existing automated trials. The packaged app must pass this workflow without using them.
