@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isTauri } from '@tauri-apps/api/core';
 	import { onMount, tick } from 'svelte';
 	import { TooltipProvider } from '@writers-ide/components';
 	import TooltipManager from '$lib/services/tooltip.svelte';
@@ -26,6 +27,12 @@
 	let lease = $state.raw<BundledSessionLease | null>(null);
 	let startupError = $state('');
 	let showProjectTrial = $state(false);
+	let localProjectsAvailable = $state(false);
+	let showLocalProjects = $state(false);
+
+	function revealLocalProjects(): void {
+		showLocalProjects = true;
+	}
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -108,6 +115,11 @@
 					!nativeManaged &&
 					(isDesktopSaveTrial() ||
 						new URLSearchParams(window.location.search).get('project-workspace-trial') === '1');
+				localProjectsAvailable =
+					!managedStartup &&
+					!nativeManaged &&
+					!isDesktopSaveTrial() &&
+					(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
@@ -180,8 +192,26 @@
 				{/if}
 			</aside>
 		{/if}
-		<Editor onplugins={openPluginManager}>
+		<Editor
+			onplugins={openPluginManager}
+			projectWorkspace={localProjectsAvailable ? localProjects : undefined}
+			showProjectWorkspace={showLocalProjects}
+		>
 			{#snippet workspaceControls()}
+				{#if localProjectsAvailable}
+					<div class="workspace-switch">
+						<button type="button" aria-pressed={showLocalProjects} onclick={revealLocalProjects}>
+							Projects
+						</button>
+						<button
+							type="button"
+							aria-pressed={!showLocalProjects}
+							onclick={() => (showLocalProjects = false)}
+						>
+							Editor
+						</button>
+					</div>
+				{/if}
 				{#if showProjectTrial}
 					{#await import('$lib/editor/project-workspace-trial/ProjectWorkspaceTrial.svelte') then { default: ProjectWorkspaceTrial }}
 						<ProjectWorkspaceTrial />
@@ -195,6 +225,14 @@
 {:else}
 	<p>Starting workspace…</p>
 {/if}
+
+{#snippet localProjects()}
+	{#await import('$lib/editor/local-project/LocalProjectWorkspace.svelte') then { default: LocalProjectWorkspace }}
+		<LocalProjectWorkspace reveal={revealLocalProjects} />
+	{:catch}
+		<p role="alert">Could not load the project workspace.</p>
+	{/await}
+{/snippet}
 
 <dialog
 	bind:this={managerDialog}
@@ -234,6 +272,17 @@
 		margin-bottom: 1rem;
 	}
 
+	.workspace-switch {
+		display: flex;
+		gap: 0.5rem;
+		padding: 0.25rem 1rem;
+	}
+
+	.workspace-switch button[aria-pressed='true'] {
+		font-weight: bold;
+	}
+
+	.workspace-switch button,
 	form button {
 		border: 1px solid currentColor;
 		border-radius: 0.25rem;

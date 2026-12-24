@@ -42,7 +42,14 @@
 	let {
 		onplugins,
 		workspaceControls,
-	}: { onplugins?: (launcher: HTMLButtonElement) => void; workspaceControls?: Snippet } = $props();
+		projectWorkspace,
+		showProjectWorkspace = false,
+	}: {
+		onplugins?: (launcher: HTMLButtonElement) => void;
+		workspaceControls?: Snippet;
+		projectWorkspace?: Snippet;
+		showProjectWorkspace?: boolean;
+	} = $props();
 
 	let active = $state<DockDragSource | null>(null);
 	let announcement = $state('');
@@ -343,7 +350,16 @@
 			<div class="main-container">
 				{@render verticalDock(VerticalBarPosition.InlineStart)}
 				<VerticalBaseBar />
-				<main class="main"><MainView /></main>
+				<main class="main">
+					{#if projectWorkspace}
+						<div class="workspace-pane" hidden={showProjectWorkspace}><MainView /></div>
+						<div class="workspace-pane" hidden={!showProjectWorkspace}>
+							{@render projectWorkspace()}
+						</div>
+					{:else}
+						<MainView />
+					{/if}
+				</main>
 				{@render verticalDock(VerticalBarPosition.InlineEnd)}
 			</div>
 			{@render horizontalDock(HorizontalBarPosition.WindowBlockEnd)}
@@ -391,6 +407,12 @@
 		position: relative;
 		display: flex;
 		flex-direction: column;
+	}
+	.workspace-pane:not([hidden]) {
+		min-height: 0;
+		min-width: 0;
+		flex: 1;
+		display: flex;
 	}
 	.vertical-dock {
 		display: flex;

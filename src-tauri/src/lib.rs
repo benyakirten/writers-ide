@@ -20,6 +20,8 @@ mod plugin_management;
 
 #[cfg(feature = "git2-package-trial")]
 mod git2_package_trial;
+#[cfg(not(any(feature = "session-close-safety", feature = "project-save-trial")))]
+mod local_project;
 #[cfg(feature = "project-save-trial")]
 mod project_save_trial;
 
@@ -55,11 +57,11 @@ pub fn run() {
 
 #[cfg(not(any(feature = "session-close-safety", feature = "project-save-trial")))]
 fn run_mode(context: tauri::Context<tauri::Wry>) {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
-        .run(context)
-        .expect("error while running tauri application");
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    local_project::install(builder)
+        .build(context)
+        .expect("error while building tauri application")
+        .run(local_project::run_event);
 }
 
 #[cfg(feature = "project-save-trial")]

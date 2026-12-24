@@ -1,0 +1,658 @@
+<script lang="ts">
+	import { listen } from '@tauri-apps/api/event';
+	import type { Node } from 'prosemirror-model';
+	import { onMount } from 'svelte';
+	import ChapterEditor from './ChapterEditor.svelte';
+	import ChapterPreview from './ChapterPreview.svelte';
+	import { blankChapter, decodeChapter } from './document';
+	import {
+		bodyIsDirty,
+		checkProjectSave,
+		closeProject,
+		copySavedProject,
+		createProject,
+		finishExit,
+		newChapterId,
+		openProject,
+		readChapter,
+		sameOutline,
+		saveProject,
+		type Chapter,
+		type ChapterDraft,
+		type ProjectOutline,
+		type SaveCapture,
+		type SaveReceipt,
+	} from './project';
+
+	type Operation = 'picker' | 'save' | 'check' | 'copy' | 'close';
+	type CloseAction = 'project' | 'exit';
+	const { reveal }: { reveal: () => void } = $props();
+
+	let base = $state.raw<ProjectOutline>();
+	let chapters = $state.raw<readonly Chapter[]>([]);
+	let drafts = $state.raw<ReadonlyMap<string, ChapterDraft>>(new Map());
+	let selectedId = $state<string>();
+	let chapterError = $state('');
+	let readGeneration = 0;
+	let operation = $state<Operation>();
+	let uncertain = $state.raw<SaveCapture>();
+	let blocked = $state('');
+	let notice = $state('');
+	let problem = $state('');
+	let composing = $state(false);
+	let closePrompt = $state<CloseAction>();
+	let closeDialog = $state<HTMLDialogElement>();
+	let namingProject = $state(false);
+	let projectTitle = $state('');
+	let renamingChapter = $state(false);
+	let chapterTitle = $state('');
+	let showPreview = $state(false);
+
+	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
+	const selectedChapter = $derived(chapters[selectedIndex]);
+	const selectedDraft = $derived(selectedId ? drafts.get(selectedId) : undefined);
+	const dirtyBodies = $derived.by(() => {
+		const changed = new Map<string, Node>();
+		for (const [id, draft] of drafts) {
+			if (bodyIsDirty(draft)) {
+				changed.set(id, draft.doc);
+			}
+		}
+		return changed;
+	});
+	const dirty = $derived(
+		Boolean(base && (!sameOutline(chapters, base.chapters) || dirtyBodies.size)),
+	);
+	const navigationLocked = $derived(composing || renamingChapter);
+
+	function errorText(error: unknown): string {
+		return error instanceof Error ? error.message : String(error);
+	}
+
+	function clearFeedback(): void {
+		problem = '';
+		notice = '';
+	}
+
+	function putDraft(id: string, draft: ChapterDraft): void {
+		const updated = new Map(drafts);
+		updated.set(id, draft);
+		drafts = updated;
+	}
+
+	async function selectChapter(id: string): Promise<void> {
+		if (!base || navigationLocked || operation === 'close') {
+			return;
+		}
+		const request = ++readGeneration;
+		selectedId = id;
+		chapterError = '';
+		if (drafts.has(id)) {
+			return;
+		}
+		try {
+			const document = await readChapter(id);
+			if (request !== readGeneration) {
+				return;
+			}
+			const doc = decodeChapter(document);
+			putDraft(id, { doc, saved: doc });
+		} catch (error) {
+			if (request === readGeneration) {
+				chapterError = `Could not load this chapter: ${errorText(error)}`;
+			}
+		}
+	}
+
+	async function pickProject(action: 'create' | 'open'): Promise<void> {
+		if (operation || base || (action === 'create' && !projectTitle.trim())) {
+			return;
+		}
+		operation = 'picker';
+		clearFeedback();
+		try {
+			const result =
+				action === 'create' ? await createProject(projectTitle.trim()) : await openProject();
+			if (!result) {
+				return;
+			}
+			base = result;
+			chapters = result.chapters;
+			namingProject = false;
+			projectTitle = '';
+			const first = chapters[0];
+			if (first) {
+				void selectChapter(first.id);
+			}
+		} catch (error) {
+			const verb = action === 'create' ? 'create' : 'open';
+			problem = `Could not ${verb} the project: ${errorText(error)}`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	function addChapter(): void {
+		if (navigationLocked) {
+			return;
+		}
+		const id = newChapterId();
+		chapters = [...chapters, { id, title: `Chapter ${chapters.length + 1}` }];
+		putDraft(id, { doc: blankChapter(), saved: null });
+		void selectChapter(id);
+	}
+
+	function beginRename(): void {
+		if (!selectedChapter || navigationLocked) {
+			return;
+		}
+		chapterTitle = selectedChapter.title;
+		renamingChapter = true;
+	}
+
+	function renameChapter(event: SubmitEvent): void {
+		event.preventDefault();
+		const title = chapterTitle.trim();
+		if (!title || !selectedChapter) {
+			return;
+		}
+		const id = selectedChapter.id;
+		chapters = chapters.map((chapter) => (chapter.id === id ? { id, title } : chapter));
+		renamingChapter = false;
+	}
+
+	function moveChapter(offset: -1 | 1): void {
+		const index = selectedIndex;
+		const destination = index + offset;
+		if (navigationLocked || index < 0 || destination < 0 || destination >= chapters.length) {
+			return;
+		}
+		const order = [...chapters];
+		[order[index], order[destination]] = [order[destination], order[index]];
+		chapters = order;
+	}
+
+	function editChapter(id: string, doc: Node): void {
+		const draft = drafts.get(id);
+		if (id === selectedId && draft) {
+			putDraft(id, { doc, saved: draft.saved });
+		}
+	}
+
+	function recordReceipt(capture: SaveCapture, receipt: SaveReceipt): void {
+		if (!base) {
+			return;
+		}
+		base = { ...base, commit: receipt.commit, chapters: capture.chapters };
+		const updated = new Map(drafts);
+		for (const [id, saved] of capture.bodies) {
+			const live = updated.get(id);
+			if (live) {
+				updated.set(id, { doc: live.doc, saved });
+			}
+		}
+		drafts = updated;
+		uncertain = undefined;
+		clearFeedback();
+
+		if (!receipt.visibleFilesCurrent || !receipt.indexCurrent) {
+			const stale =
+				!receipt.visibleFilesCurrent && !receipt.indexCurrent
+					? 'the visible chapter files and the Git staging index are out of date'
+					: !receipt.visibleFilesCurrent
+						? 'the visible chapter files are out of date'
+						: 'the Git staging index is out of date';
+			blocked = `The save committed, but ${stale}. Further saves are blocked. You can copy the saved revision.`;
+		} else {
+			notice = 'Saved.';
+		}
+	}
+
+	async function save(): Promise<void> {
+		if (!base || !dirty || navigationLocked || operation || uncertain || blocked || closePrompt) {
+			return;
+		}
+		const capture: SaveCapture = {
+			attempt: crypto.randomUUID(),
+			baseCommit: base.commit,
+			chapters,
+			bodies: dirtyBodies,
+		};
+		operation = 'save';
+		clearFeedback();
+		try {
+			const receipt = await saveProject(capture);
+			recordReceipt(capture, receipt);
+		} catch (error) {
+			uncertain = capture;
+			clearFeedback();
+			problem = `Could not confirm Save: ${errorText(error)} Your working draft is still open.`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	async function checkSave(): Promise<void> {
+		const capture = uncertain;
+		if (!capture || operation || closePrompt) {
+			return;
+		}
+		operation = 'check';
+		clearFeedback();
+		try {
+			const receipt = await checkProjectSave(capture);
+			if (receipt === null) {
+				uncertain = undefined;
+				notice = 'The save did not commit. You can try Save again.';
+			} else {
+				recordReceipt(capture, receipt);
+			}
+		} catch (error) {
+			clearFeedback();
+			problem = `Could not check Save: ${errorText(error)} Your working draft is still open.`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	async function copySaved(): Promise<void> {
+		if (!base || uncertain || operation || closePrompt) {
+			return;
+		}
+		operation = 'copy';
+		clearFeedback();
+		try {
+			if (await copySavedProject()) {
+				notice = 'Saved revision copied. Pending edits were not included.';
+			}
+		} catch (error) {
+			problem = `Could not copy the saved revision: ${errorText(error)}`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	function requestClose(action: CloseAction): void {
+		if (operation) {
+			if (operation === 'save' || operation === 'check') {
+				notice = 'Wait for Save or Check Save to finish before closing.';
+			} else if (operation === 'picker' || operation === 'copy') {
+				notice = 'Finish choosing a folder before closing.';
+			}
+			return;
+		}
+		if (!base) {
+			return;
+		}
+		if (closePrompt) {
+			if (action === 'exit') {
+				closePrompt = 'exit';
+			}
+			return;
+		}
+		if (dirty || uncertain || navigationLocked) {
+			closePrompt = action;
+			return;
+		}
+		void performClose(action);
+	}
+
+	function dismissClosePrompt(): void {
+		closeDialog?.close();
+		closePrompt = undefined;
+	}
+
+	async function performClose(action: CloseAction): Promise<void> {
+		if (!base || operation) {
+			return;
+		}
+		operation = 'close';
+		dismissClosePrompt();
+		clearFeedback();
+		try {
+			await closeProject();
+			readGeneration++;
+			base = undefined;
+			chapters = [];
+			drafts = new Map();
+			selectedId = undefined;
+			chapterError = '';
+			uncertain = undefined;
+			blocked = '';
+			composing = false;
+			renamingChapter = false;
+			showPreview = false;
+			if (action === 'exit') {
+				await finishExit();
+			}
+		} catch (error) {
+			problem = `Could not ${base ? 'close the project' : 'finish exiting'}: ${errorText(error)}`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	$effect(() => {
+		if (closePrompt && closeDialog && !closeDialog.open) {
+			closeDialog.showModal();
+		}
+	});
+
+	onMount(() => {
+		let stopped = false;
+		let unlisten: (() => void) | undefined;
+		void listen('local-project-exit-requested', () => {
+			if (base || operation) {
+				reveal();
+			}
+			requestClose('exit');
+		})
+			.then((stop) => {
+				if (stopped) {
+					stop();
+				} else {
+					unlisten = stop;
+				}
+			})
+			.catch((error: unknown) => {
+				if (!stopped) {
+					problem = `Could not listen for window close requests: ${errorText(error)}`;
+				}
+			});
+		return () => {
+			stopped = true;
+			unlisten?.();
+		};
+	});
+</script>
+
+<section class="workspace" aria-label="Local project workspace">
+	<div inert={operation === 'close'}>
+		{#if !base}
+			<h1>Projects</h1>
+			<p>Create a project or open one from this computer.</p>
+			<div class="actions">
+				<button
+					type="button"
+					disabled={!!operation || namingProject}
+					onclick={() => (namingProject = true)}>New Project</button
+				>
+				<button
+					type="button"
+					disabled={!!operation || namingProject}
+					onclick={() => pickProject('open')}>Open Project</button
+				>
+			</div>
+			{#if namingProject}
+				<form
+					onsubmit={(event) => {
+						event.preventDefault();
+						void pickProject('create');
+					}}
+				>
+					<label
+						>Project title <input
+							bind:value={projectTitle}
+							required
+							disabled={!!operation}
+						/></label
+					>
+					<p>The project will be created in a new folder inside the folder you choose.</p>
+					<div class="actions">
+						<button type="submit" disabled={!!operation || !projectTitle.trim()}
+							>Choose Parent Folder</button
+						>
+						<button type="button" disabled={!!operation} onclick={() => (namingProject = false)}
+							>Cancel</button
+						>
+					</div>
+				</form>
+			{/if}
+		{:else}
+			<header>
+				<h1>{base.title}</h1>
+				<div class="actions">
+					<button
+						type="button"
+						onclick={save}
+						disabled={!dirty || navigationLocked || !!operation || !!uncertain || !!blocked}
+						>Save</button
+					>
+					{#if uncertain}
+						<button type="button" onclick={checkSave} disabled={!!operation}>Check Save</button>
+					{/if}
+					<button type="button" onclick={copySaved} disabled={!!operation || !!uncertain}
+						>Copy Saved Revision</button
+					>
+					<button type="button" onclick={() => requestClose('project')} disabled={!!operation}
+						>Close Project</button
+					>
+				</div>
+				<p role="status">
+					{#if operation === 'save'}Saving…
+					{:else if operation === 'check'}Checking Save…
+					{:else if uncertain}The last save is unconfirmed.
+					{:else if dirty}There are unsaved edits.
+					{:else}There are no unsaved edits.
+					{/if}
+				</p>
+				{#if blocked}<p role="alert">{blocked}</p>{/if}
+			</header>
+		{/if}
+
+		{#if notice}<p role="status">{notice}</p>{/if}
+		{#if problem}<p role="alert">{problem}</p>{/if}
+
+		{#if base}
+			<div class="panes">
+				<nav aria-label="Project outline">
+					<h2>Chapters</h2>
+					<ol>
+						{#each chapters as chapter (chapter.id)}
+							<li>
+								<button
+									type="button"
+									aria-current={selectedId === chapter.id ? 'true' : undefined}
+									disabled={navigationLocked}
+									onclick={() => selectChapter(chapter.id)}>{chapter.title}</button
+								>
+							</li>
+						{/each}
+					</ol>
+					<div class="actions">
+						<button type="button" onclick={addChapter} disabled={navigationLocked}
+							>Add Chapter</button
+						>
+						{#if selectedChapter}
+							<button type="button" onclick={beginRename} disabled={navigationLocked}
+								>Rename Chapter</button
+							>
+							<button
+								type="button"
+								onclick={() => moveChapter(-1)}
+								disabled={navigationLocked || selectedIndex === 0}>Move Up</button
+							>
+							<button
+								type="button"
+								onclick={() => moveChapter(1)}
+								disabled={navigationLocked || selectedIndex === chapters.length - 1}
+								>Move Down</button
+							>
+						{/if}
+					</div>
+					{#if renamingChapter}
+						<form onsubmit={renameChapter}>
+							<label>Chapter title <input bind:value={chapterTitle} required /></label>
+							<div class="actions">
+								<button type="submit" disabled={!chapterTitle.trim()}>Apply Name</button>
+								<button type="button" onclick={() => (renamingChapter = false)}
+									>Cancel Rename</button
+								>
+							</div>
+						</form>
+					{/if}
+				</nav>
+
+				<section class="writing" aria-label="Chapter editor">
+					{#if selectedChapter}
+						{@const id = selectedChapter.id}
+						<h2>{selectedChapter.title}</h2>
+						{#if selectedDraft}
+							{#key id}
+								<ChapterEditor
+									doc={selectedDraft.doc}
+									onEdit={(doc) => editChapter(id, doc)}
+									onComposition={(active) => (composing = active)}
+								/>
+							{/key}
+							<div class="actions">
+								<button
+									type="button"
+									aria-expanded={showPreview}
+									onclick={() => (showPreview = !showPreview)}
+								>
+									{showPreview ? 'Hide Page Preview' : 'Show Page Preview'}
+								</button>
+							</div>
+							{#if showPreview}<ChapterPreview {id} doc={selectedDraft.doc} />{/if}
+						{:else if chapterError}
+							<p role="alert">{chapterError}</p>
+							<button type="button" onclick={() => selectChapter(id)}>Retry Chapter</button>
+						{:else}
+							<p role="status">Loading chapter…</p>
+						{/if}
+					{:else}
+						<p>Add a chapter to start writing.</p>
+					{/if}
+				</section>
+			</div>
+		{/if}
+	</div>
+
+	{#if closePrompt}
+		{@const action = closePrompt}
+		<dialog
+			bind:this={closeDialog}
+			aria-label="Unsaved edits"
+			oncancel={(event) => {
+				event.preventDefault();
+				dismissClosePrompt();
+			}}
+		>
+			<h2>Close with unsaved edits?</h2>
+			<p>Stay open to keep working. Discarding edits cannot be undone.</p>
+			{#if uncertain}<p>The last save is unconfirmed. Stay open to check it.</p>{/if}
+			<div class="actions">
+				<button type="button" onclick={dismissClosePrompt}>Stay Open</button>
+				<button type="button" onclick={() => performClose(action)}>Discard Unsaved Edits</button>
+			</div>
+		</dialog>
+	{/if}
+</section>
+
+<style>
+	.workspace {
+		box-sizing: border-box;
+		width: 100%;
+		height: 100%;
+		overflow: auto;
+		padding: 1rem;
+	}
+
+	h1 {
+		font-size: 1.5rem;
+		font-weight: bold;
+		overflow-wrap: anywhere;
+	}
+
+	h2 {
+		font-size: 1.15rem;
+		font-weight: bold;
+		overflow-wrap: anywhere;
+	}
+
+	p {
+		margin-block: 0.5rem;
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin-block: 0.5rem;
+	}
+
+	.panes {
+		display: grid;
+		grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
+		gap: 1rem;
+		margin-block-start: 1rem;
+	}
+
+	nav {
+		border-inline-end: 1px solid hsl(var(--border));
+		padding-inline-end: 0.75rem;
+	}
+
+	ol {
+		list-style: decimal;
+		padding-inline-start: 1.5rem;
+	}
+
+	li {
+		margin-block: 0.25rem;
+	}
+
+	li button {
+		max-width: 100%;
+		text-align: start;
+		overflow-wrap: anywhere;
+	}
+
+	[aria-current='true'] {
+		font-weight: bold;
+		background: hsl(var(--accent));
+		color: hsl(var(--accent-foreground));
+	}
+
+	button,
+	input {
+		border: 1px solid hsl(var(--border));
+		border-radius: 0.25rem;
+		padding: 0.3rem 0.6rem;
+	}
+
+	button:disabled {
+		opacity: 0.55;
+	}
+
+	input {
+		display: block;
+		max-width: 100%;
+	}
+
+	dialog {
+		max-width: min(28rem, calc(100% - 2rem));
+		margin: auto;
+		padding: 1rem;
+		border: 1px solid hsl(var(--border));
+		border-radius: 0.4rem;
+		background: hsl(var(--background));
+		color: hsl(var(--foreground));
+	}
+
+	dialog::backdrop {
+		background: rgb(0 0 0 / 45%);
+	}
+
+	@media (max-width: 620px) {
+		.panes {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		nav {
+			border-inline-end: 0;
+			border-block-end: 1px solid hsl(var(--border));
+		}
+	}
+</style>

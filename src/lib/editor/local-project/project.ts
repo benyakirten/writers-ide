@@ -1,0 +1,77 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { Node } from 'prosemirror-model';
+
+export type Chapter = Readonly<{ id: string; title: string }>;
+export type ProjectOutline = Readonly<{
+	commit: string;
+	title: string;
+	chapters: readonly Chapter[];
+}>;
+export type ChapterDraft = Readonly<{ doc: Node; saved: Node | null }>;
+export type SaveCapture = Readonly<{
+	attempt: string;
+	baseCommit: string;
+	chapters: readonly Chapter[];
+	bodies: ReadonlyMap<string, Node>;
+}>;
+export type SaveReceipt = Readonly<{
+	commit: string;
+	visibleFilesCurrent: boolean;
+	indexCurrent: boolean;
+}>;
+
+export function sameOutline(left: readonly Chapter[], right: readonly Chapter[]): boolean {
+	return (
+		left.length === right.length &&
+		left.every((chapter, index) => {
+			const other = right[index];
+			return chapter.id === other.id && chapter.title === other.title;
+		})
+	);
+}
+
+export function bodyIsDirty({ doc, saved }: ChapterDraft): boolean {
+	return saved === null || !doc.eq(saved);
+}
+
+export function newChapterId(): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(16));
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function createProject(title: string): Promise<ProjectOutline | null> {
+	return invoke('local_project_create', { title });
+}
+
+export function openProject(): Promise<ProjectOutline | null> {
+	return invoke('local_project_open');
+}
+
+export function readChapter(id: string): Promise<string> {
+	return invoke('local_project_chapter', { id });
+}
+
+export function saveProject(capture: SaveCapture): Promise<SaveReceipt> {
+	const { attempt, baseCommit, chapters, bodies } = capture;
+	const edits = Array.from(bodies, ([id, doc]) => ({ id, document: JSON.stringify(doc.toJSON()) }));
+	return invoke('local_project_save', { attempt, baseCommit, chapters, edits });
+}
+
+export function checkProjectSave({
+	attempt,
+	baseCommit,
+}: SaveCapture): Promise<SaveReceipt | null> {
+	return invoke('local_project_check_save', { attempt, baseCommit });
+}
+
+export function copySavedProject(): Promise<boolean> {
+	return invoke('local_project_copy_saved');
+}
+
+export function closeProject(): Promise<void> {
+	return invoke('local_project_close');
+}
+
+export function finishExit(): Promise<void> {
+	return invoke('local_project_finish_exit');
+}

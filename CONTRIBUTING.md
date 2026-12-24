@@ -473,6 +473,8 @@ The suites have different purposes:
 
 `test:smoke` includes the dedicated pagination-selection regressions.
 They check carets through page creation and forward/reversed ranges through formatting, reflow and undo.
+
+The smoke suite also tests [the desktop Projects workspace](docs/persistence/context.md#first-desktop-project-workflow) through the regular app route. These browser tests mock the desktop bridge. They do not run the native picker or write real project files. The Native Registry workflow's Rust library suite runs the native project storage tests.
 The suite replaced the old starter `<h1>` test.
 
 The task, plugin, runtime-profile and word-processing suites each build a separate small test application.

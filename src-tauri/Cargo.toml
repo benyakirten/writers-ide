@@ -16,8 +16,8 @@ name = "writers_ide_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-project-save-trial = ["tauri/custom-protocol", "rusqlite/limits", "dep:tauri-plugin-dialog", "dep:tempfile"]
-git2-package-trial = ["project-save-trial", "dep:git-backend-trial", "dep:git2"]
+project-save-trial = ["tauri/custom-protocol", "rusqlite/limits", "dep:tempfile"]
+git2-package-trial = ["project-save-trial", "dep:git-backend-trial"]
 session-close-safety = ["dep:gtk", "dep:webkit2gtk", "tauri/custom-protocol"]
 
 [build-dependencies]
@@ -25,10 +25,10 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 git-backend-trial = { path = "../tooling/git-backend-trial", default-features = false, features = ["git2"], optional = true }
-git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"], optional = true }
+git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"] }
 tauri = { version = "2.12.5", features = [] }
 tauri-plugin-opener = "2.7.3"
-tauri-plugin-dialog = { version = "=2.8.0", optional = true }
+tauri-plugin-dialog = "=2.8.0"
 tempfile = { version = "3.27.0", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
