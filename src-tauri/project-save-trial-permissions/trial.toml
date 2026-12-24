@@ -10,6 +10,8 @@ commands.allow = [
   "project_save_trial_open",
   "project_save_trial_manual_save",
   "project_save_trial_git_open",
+  "project_save_trial_git_catalog_open",
+  "project_save_trial_git_catalog_chapter",
   "project_save_trial_git_copy",
   "project_save_trial_git_recover",
   "project_save_trial_git_copy_without_history",

@@ -192,6 +192,41 @@ python3 -B -m unittest discover -s tooling/project-save-trial -v
 
 The [native reader](../../src-tauri/src/project_save_trial/git_inspect.rs) owns both picker paths. It requires the generated sample marker and the known two-chapter layout. It reads the saved commit into a separate temporary Git store without loading the selected repository's configuration. It only accepts the small loose object layout created by the sample generator, not packed objects, linked worktrees, or general repositories. Copy uses the manifest and chapters cached from the inspected commit, even if the source branch has moved. The trial does not modify visible files or rebuild the project in place.
 
+### Open a Git catalog in the desktop workspace
+
+**Implemented in the opt-in embedded trial.** **Open Git Catalog** accepts the existing marked two-chapter samples. It pins the commit named by `main` and shows the outline from its committed `project.json`. It does not load either chapter body at Open. Selecting a chapter reads and validates that body from the pinned commit. A missing or invalid body reports an error without closing the outline. The trial never uses the visible chapter file as a fallback.
+
+The view does not check whether the visible files match the commit. It has no Save, outline editing, copy, or recovery controls. A later source save does not change the open catalog. Quit and reopen to see a newer commit. The editable and eager inspection modes are unchanged.
+
+The view reports the native catalog and chapter read times. The chapter response time also includes the request to Rust and decoding in the WebView. It excludes rendering. The catalog number starts after the folder picker returns.
+
+#### Native read timings
+
+A [native comparison](../../src-tauri/src/project_save_trial/git_inspect/tests.rs) used a generated sample with two chapter bodies of about 560 KB each. In seven local Apple silicon macOS debug runs, the medians were 1.80 ms for the catalog, 19.05 ms for the selected chapter, and 44.55 ms for eager embedded inspection. Eager inspection reads both bodies and compares the visible files. The catalog path skips those comparisons and defers the other body. These timings do not measure picker latency, cold startup, or rendering. The separate [manuscript-scale benchmark](git-backend-comparison.md#measure-the-visible-file-layout-at-manuscript-scale) varies chapter count and history depth.
+
+#### Manual catalog picker walkthrough (macOS)
+
+Use the current debug bundle from the [macOS package guide](git-backend-comparison.md#run-the-macos-package-check). Run from the repository root. Ordinary Git generates the disposable sample, but the app launches with an empty `PATH`.
+
+```sh
+mkdir -p "$HOME/projects/wide-samples"
+trial_dir=$(mktemp -d "$HOME/projects/wide-samples/git-catalog.XXXXXX")
+python3 -B tooling/project-save-trial/make_git_samples.py --parent "$trial_dir"
+source_sample="$trial_dir/WIDE Git Samples/Different Visible File"
+printf 'Open this sample: %s\n' "$source_sample"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-embedded \
+  './src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+```
+
+Click **Open Git Catalog** and select `Different Visible File`. The outline should show **Chapter Six** then **Chapter Five**, with neither body displayed. Select **Chapter Five**. It should show the saved heading `A: Harbor approach`, not the unsaved visible heading. Select **Chapter Six** to check that the body changes. Neither selection should offer Save or recovery controls. Quit the app and check the original:
+
+```sh
+git -C "$source_sample" status --short
+grep -oF 'Unsaved visible heading' "$source_sample/chapters/chapter-five.json"
+```
+
+The source should still show its original unstaged Chapter Five change and its unsaved heading.
+
 ### Edit and save a Git sample in the desktop workspace
 
 **Implemented in a separate feature-gated desktop mode.** The app holds a writer lock for one generated sample until it exits. It opens the sample for editing only when `project.json` and both visible chapter files match the saved commit. A mismatch is refused. The app does not replace files or fall back to read-only mode. Use the [inspection mode](#inspect-a-git-sample-in-the-desktop-workspace) to view or copy a commit without editing it.

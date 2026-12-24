@@ -70,6 +70,8 @@ enum Phase {
     Manual,
     GitInspect,
     GitEdit(git_inspect::Backend),
+    #[cfg(feature = "git2-package-trial")]
+    GitCatalog,
 }
 
 impl Phase {
@@ -86,12 +88,18 @@ impl Phase {
             Some(value) if value == "git-edit-embedded" => {
                 Ok(Self::GitEdit(git_inspect::Backend::Embedded))
             }
+            #[cfg(feature = "git2-package-trial")]
+            Some(value) if value == "git-catalog-embedded" => Ok(Self::GitCatalog),
             #[cfg(not(feature = "git2-package-trial"))]
             Some(value) if value == "git-edit-embedded" => {
                 Err("The embedded Git edit phase requires a git2-package-trial build.".into())
             }
+            #[cfg(not(feature = "git2-package-trial"))]
+            Some(value) if value == "git-catalog-embedded" => {
+                Err("The embedded Git catalog phase requires a git2-package-trial build.".into())
+            }
             _ => Err(format!(
-                "{PHASE_ENV} must be 'save', 'resume', 'reopen', 'manual', 'git-inspect' or 'git-edit'"
+                "Invalid {PHASE_ENV}. Use 'save', 'resume', 'reopen', 'manual', 'git-inspect', or 'git-edit'. Embedded builds also accept 'git-edit-embedded' and 'git-catalog-embedded'."
             )
             .into()),
         }
@@ -106,6 +114,8 @@ enum TrialMode {
     Manual(manual::Session),
     GitInspect(git_inspect::Session),
     GitEdit(git_inspect::Session),
+    #[cfg(feature = "git2-package-trial")]
+    GitCatalog(git_inspect::catalog::Session),
 }
 
 impl TrialMode {
@@ -123,6 +133,8 @@ impl TrialMode {
             Phase::Manual => Ok(Self::Manual(manual::Session::default())),
             Phase::GitInspect => Ok(Self::GitInspect(git_inspect::Session::default())),
             Phase::GitEdit(backend) => Ok(Self::GitEdit(git_inspect::Session::new(backend))),
+            #[cfg(feature = "git2-package-trial")]
+            Phase::GitCatalog => Ok(Self::GitCatalog(git_inspect::catalog::Session::default())),
         }
     }
 
@@ -143,6 +155,8 @@ impl TrialMode {
             Self::Manual(_) => Err("scripted writes are unavailable in the manual phase".into()),
             Self::GitInspect(_) => Err("SQLite is unavailable in the Git inspect phase".into()),
             Self::GitEdit(_) => Err("SQLite is unavailable in the Git edit phase".into()),
+            #[cfg(feature = "git2-package-trial")]
+            Self::GitCatalog(_) => Err("SQLite is unavailable in the Git catalog phase".into()),
         }
     }
 
@@ -157,6 +171,8 @@ impl TrialMode {
             Self::Manual(_) => Err("scripted load is unavailable in the manual phase".into()),
             Self::GitInspect(_) => Err("SQLite is unavailable in the Git inspect phase".into()),
             Self::GitEdit(_) => Err("SQLite is unavailable in the Git edit phase".into()),
+            #[cfg(feature = "git2-package-trial")]
+            Self::GitCatalog(_) => Err("SQLite is unavailable in the Git catalog phase".into()),
         }
     }
 
@@ -237,7 +253,12 @@ pub(super) fn run(context: Context<Wry>) {
     }
     let phase_env = std::env::var_os(PHASE_ENV);
     let phase = Phase::parse(phase_env.as_deref()).expect("invalid project save trial phase");
-    let uses_picker = matches!(phase, Phase::Manual | Phase::GitInspect | Phase::GitEdit(_));
+    let uses_picker = match phase {
+        Phase::Save | Phase::Resume | Phase::Reopen => false,
+        Phase::Manual | Phase::GitInspect | Phase::GitEdit(_) => true,
+        #[cfg(feature = "git2-package-trial")]
+        Phase::GitCatalog => true,
+    };
     let directory = if uses_picker {
         None
     } else {
@@ -251,6 +272,8 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::Manual => format!("{SAVE_TRIAL_FLAG}\n{}", manual::FLAG),
         Phase::GitInspect => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::FLAG),
         Phase::GitEdit(_) => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::EDIT_FLAG),
+        #[cfg(feature = "git2-package-trial")]
+        Phase::GitCatalog => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::catalog::FLAG),
     };
 
     let mut builder = tauri::Builder::default();
@@ -263,6 +286,11 @@ pub(super) fn run(context: Context<Wry>) {
             git_inspect::project_save_trial_git_copy
         ]),
         Phase::GitEdit(_) => builder.invoke_handler(git_inspect::edit_handler()),
+        #[cfg(feature = "git2-package-trial")]
+        Phase::GitCatalog => builder.invoke_handler(tauri::generate_handler![
+            git_inspect::catalog::project_save_trial_git_catalog_open,
+            git_inspect::catalog::project_save_trial_git_catalog_chapter,
+        ]),
         Phase::Save | Phase::Resume | Phase::Reopen | Phase::Manual => {
             builder.invoke_handler(tauri::generate_handler![
                 project_save_trial_write,
@@ -1360,9 +1388,27 @@ mod tests {
         );
         #[cfg(not(feature = "git2-package-trial"))]
         assert!(embedded.is_err());
+        let catalog = Phase::parse(Some(OsStr::new("git-catalog-embedded")));
+        #[cfg(feature = "git2-package-trial")]
+        assert_eq!(catalog.unwrap(), Phase::GitCatalog);
+        #[cfg(not(feature = "git2-package-trial"))]
+        assert!(catalog.is_err());
         for invalid in ["", "Save", "reopen ", "load", "git-edit "] {
             assert!(Phase::parse(Some(OsStr::new(invalid))).is_err());
         }
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    #[test]
+    fn git_catalog_starts_without_creating_storage_or_allowing_other_trial_modes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mode = start_mode(Phase::GitCatalog, directory.path());
+        assert!(matches!(mode, TrialMode::GitCatalog(_)));
+        assert!(mode.git_inspect().is_err());
+        assert!(mode.writer().is_err());
+        assert!(mode.load().is_err());
+        assert!(mode.manual().is_err());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     #[test]

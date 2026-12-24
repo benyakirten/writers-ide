@@ -1,20 +1,23 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
 	import tabState from '../state/tab-state.svelte';
-	import tabRegistry from '../state/tab-state-registry.svelte';
+	import tabRegistry, { type TabComponent } from '../state/tab-state-registry.svelte';
 	import {
 		isDesktopManualTrial,
 		isDesktopSaveTrial,
+		isGitCatalogTrial,
 		isGitEditTrial,
 		isGitInspectTrial,
 	} from './desktop-mode';
 	import type { DesktopProjectSnapshot, ManualProjectTabData } from './desktop-project';
+	import type { GitCatalog, GitCatalogTabData } from './git-catalog';
 	import type { GitInspection, GitInspectionTabData } from './git-inspection';
 	import SampleProjectTab from './SampleProjectTab.svelte';
 
 	const trialId = 'project-workspace-trial';
 	const desktop = isDesktopSaveTrial();
 	const manual = isDesktopManualTrial();
+	const gitCatalog = isGitCatalogTrial();
 	const gitEdit = isGitEditTrial();
 	const gitSample = gitEdit || isGitInspectTrial();
 	const closeDescription = $props.id();
@@ -33,9 +36,18 @@
 		return showTrial(data);
 	}
 
-	async function showTrial(data?: ManualProjectTabData | GitInspectionTabData): Promise<void> {
+	async function showGitCatalog(catalog: GitCatalog): Promise<void> {
+		const { default: GitCatalogTab } = await import('./GitCatalogTab.svelte');
+		const data: GitCatalogTabData = { catalog };
+		await showTrial(data, GitCatalogTab);
+	}
+
+	async function showTrial(
+		data?: ManualProjectTabData | GitInspectionTabData | GitCatalogTabData,
+		component: TabComponent = SampleProjectTab,
+	): Promise<void> {
 		if (!disposeTab) {
-			const [, deregister] = tabRegistry.register({ component: SampleProjectTab }, trialId);
+			const [, deregister] = tabRegistry.register({ component }, trialId);
 			const remove = tabState.create(trialId, trialId, data);
 			disposeTab = () => {
 				remove();
@@ -59,14 +71,27 @@
 	}
 
 	onMount(() => {
-		if (desktop && !manual && !gitSample) {
+		if (desktop && !manual && !gitSample && !gitCatalog) {
 			void showSample();
 		}
 	});
 	onDestroy(removeSample);
 </script>
 
-{#if gitSample}
+{#if gitCatalog}
+	<div class="trial-controls">
+		{#if !disposeTab}
+			{#await import('./GitCatalogLauncher.svelte') then { default: GitCatalogLauncher }}
+				<GitCatalogLauncher ready={showGitCatalog} />
+			{:catch}
+				<span role="alert">Could not load the Git catalog controls.</span>
+			{/await}
+		{:else if !active}
+			<button type="button" onclick={() => showTrial()}>Show Git Catalog</button>
+		{/if}
+		<span>Generated Git samples only. Read-only.</span>
+	</div>
+{:else if gitSample}
 	<div class="trial-controls">
 		{#if !disposeTab}
 			{#await import('./GitInspectionLauncher.svelte') then { default: GitInspectionLauncher }}

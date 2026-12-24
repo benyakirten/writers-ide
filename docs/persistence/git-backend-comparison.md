@@ -86,7 +86,7 @@ The first test withholds every chapter body from the temporary Git repository be
 
 The second test selects one chapter, then saves a change to a different chapter and reorders the outline through a separate repository handle. The open reader returns the old contents when it first selects the changed chapter. Its catalog stays unchanged. A fresh Open sees the new catalog and committed body, even when the visible file has an unsaved edit.
 
-These tests run with the comparison crate's regular Rust tests. They do not change how the desktop opens a project or checks for dirty files. They do not define reload behavior, how long an old commit stays available, or what the app should do if its objects disappear.
+These tests run with the comparison crate's regular Rust tests. The separate [read-only desktop catalog trial](prototype-plan.md#open-a-git-catalog-in-the-desktop-workspace) exercises this read order with the real workspace and generated two-chapter samples. It does not change how the editable trial opens a project or checks for dirty files. They do not define reload behavior, how long an old commit stays available, or what the app should do if its objects disappear.
 
 ## Save from a pinned revision
 

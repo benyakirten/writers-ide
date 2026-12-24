@@ -18,6 +18,8 @@ use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use super::{checked_directory, validate_project, TrialMode, TrialResult, DOCUMENT_LIMIT};
 
+#[cfg(feature = "git2-package-trial")]
+pub(super) mod catalog;
 mod edit;
 mod objects;
 pub(super) use objects::Backend;
@@ -190,11 +192,11 @@ impl Session {
     }
 }
 
-async fn pick_folder(
+async fn pick_folder<G: Send + 'static>(
     window: WebviewWindow,
-    guard: SessionGuard,
+    guard: G,
     title: &'static str,
-) -> Result<(SessionGuard, Option<PathBuf>), String> {
+) -> Result<(G, Option<PathBuf>), String> {
     let (sender, receiver) = oneshot::channel();
     let parent = window.clone();
     window

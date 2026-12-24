@@ -8,6 +8,10 @@ export function isDesktopReopenTrial(): boolean {
 	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeProjectReopenTrial') === true;
 }
 
+export function isGitCatalogTrial(): boolean {
+	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeGitCatalogTrial') === true;
+}
+
 export function isGitEditTrial(): boolean {
 	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeGitEditTrial') === true;
 }

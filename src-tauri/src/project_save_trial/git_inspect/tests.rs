@@ -66,6 +66,104 @@ fn save_fixture(folder: &Path, message: &str) -> String {
     git(folder, &["rev-parse", "refs/heads/main"])
 }
 
+#[cfg(feature = "git2-package-trial")]
+#[test]
+fn catalog_loads_only_the_requested_body() {
+    use super::catalog::{Catalog, Chapter};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, commit) = fixture(directory.path());
+    let [five, six] = [FIVE_PATH, SIX_PATH].map(|path| {
+        let expression = format!("{commit}:{path}");
+        let id = git(&folder, &["rev-parse", &expression]);
+        let (bucket, name) = id.split_at(2);
+        folder.join(".git/objects").join(bucket).join(name)
+    });
+    let five_bytes = fs::read(&five).unwrap();
+    fs::remove_file(&five).unwrap();
+    fs::remove_file(&six).unwrap();
+    let (catalog, report) = Catalog::open(&folder).unwrap();
+    assert_eq!(report.commit, commit);
+    assert_eq!(report.outline, r#"["chapter-six","chapter-five"]"#);
+    fs::write(&five, five_bytes).unwrap();
+    assert_eq!(catalog.read(Chapter::ChapterFive).unwrap().document, FIRST);
+    assert!(catalog.read(Chapter::ChapterSix).is_err());
+    assert_eq!(fs::read_to_string(folder.join(SIX_PATH)).unwrap(), OTHER);
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
+fn catalog_pins_main_and_does_not_read_or_change_the_working_files() {
+    use super::catalog::{Catalog, Chapter};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, commit) = fixture(directory.path());
+    let (catalog, _) = Catalog::open(&folder).unwrap();
+    fs::write(folder.join(FIVE_PATH), SECOND).unwrap();
+    let newer_commit = save_fixture(&folder, "later");
+    assert_ne!(commit, newer_commit);
+    fs::write(folder.join(FIVE_PATH), b"Unsaved visible contents").unwrap();
+    let index_lock = folder.join(".git/index.lock");
+    fs::write(&index_lock, b"Outside Git lock").unwrap();
+
+    assert_eq!(catalog.read(Chapter::ChapterFive).unwrap().document, FIRST);
+    let (fresh, report) = Catalog::open(&folder).unwrap();
+    assert_eq!(report.commit, newer_commit);
+    assert_eq!(fresh.read(Chapter::ChapterFive).unwrap().document, SECOND);
+    assert_eq!(
+        fs::read(folder.join(FIVE_PATH)).unwrap(),
+        b"Unsaved visible contents"
+    );
+    assert_eq!(fs::read(index_lock).unwrap(), b"Outside Git lock");
+    fs::remove_file(folder.join(MARKER)).unwrap();
+    assert!(Catalog::open(&folder).is_err());
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
+#[ignore = "run explicitly to compare the native desktop read paths"]
+fn measure_desktop_catalog_read() {
+    use super::catalog::{Catalog, Chapter};
+    use std::time::Instant;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, _) = fixture(directory.path());
+    let doc = |name: &str| {
+        let words = "The harbor lights were visible across the water. ".repeat(4);
+        let blocks: Vec<_> = (0..2048)
+            .map(|i| serde_json::json!({ "type": "paragraph", "content": [{ "type": "text", "text": format!("{name} {i}: {words}") }] }))
+            .collect();
+        serde_json::json!({ "type": "doc", "content": blocks }).to_string()
+    };
+    let five = doc("Chapter Five");
+    let six = doc("Chapter Six");
+    fs::write(folder.join(FIVE_PATH), &five).unwrap();
+    fs::write(folder.join(SIX_PATH), &six).unwrap();
+    let tip = save_fixture(&folder, "large chapters");
+
+    println!(
+        "chapter_five_bytes={}, chapter_six_bytes={}",
+        five.len(),
+        six.len()
+    );
+    println!("run,catalog_ms,selected_ms,eager_inspection_ms");
+    for run in 1..=7 {
+        let (catalog, report) = Catalog::open(&folder).unwrap();
+        let selected = catalog.read(Chapter::ChapterFive).unwrap();
+        let start = Instant::now();
+        let (_, eager) = inspect_with_backend(&folder, Backend::Embedded).unwrap();
+        let eager_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(report.commit, tip);
+        assert_eq!(selected.document, five);
+        assert_eq!(eager.chapter_five, five);
+        assert_eq!(eager.chapter_six, six);
+        println!(
+            "{run},{:.3},{:.3},{eager_ms:.3}",
+            report.read_ms, selected.read_ms
+        );
+    }
+}
+
 #[test]
 fn clean_sample_returns_committed_bodies_and_normalized_outline() {
     let directory = tempfile::tempdir().unwrap();

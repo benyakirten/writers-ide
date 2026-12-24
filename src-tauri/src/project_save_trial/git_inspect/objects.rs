@@ -79,24 +79,55 @@ pub(super) fn read_snapshot(
     source_id: (u64, u64),
     backend: Backend,
 ) -> TrialResult<(String, Files)> {
-    let source_git = open_dir(root, ".git")?;
-    let heads = loose_heads(&source_git)?;
-    let commit = read_main(&heads)?;
-    let source_objects = loose_objects(&source_git)?;
-    let git = IsolatedGit::new(source_objects, source_id, backend)?;
-    // Follow only the pinned commit, its two trees, and the three known blobs.
-    let commit_bytes = git.read(&commit, "commit", COMMIT_LIMIT)?;
-    let root_tree = commit_tree(&commit_bytes)?;
-    let root_tree = git.read(root_tree, "tree", TREE_LIMIT)?;
-    let [chapters, manifest] = read_tree(&root_tree, [("40000", CHAPTERS), ("100644", MANIFEST)])?;
-    let chapters = git.read(&chapters, "tree", TREE_LIMIT)?;
-    let [five, six] = read_tree(&chapters, [("100644", FIVE), ("100644", SIX)])?;
+    let snapshot = SnapshotObjects::open(root, source_id, backend)?;
+    let [five, six] = snapshot.chapter_ids()?;
     let files = Files {
-        manifest: git.read(&manifest, "blob", MANIFEST_LIMIT)?,
-        chapter_five: git.read(&five, "blob", DOCUMENT_LIMIT)?,
-        chapter_six: git.read(&six, "blob", DOCUMENT_LIMIT)?,
+        manifest: snapshot.read_manifest()?,
+        chapter_five: snapshot.read_body(&five)?,
+        chapter_six: snapshot.read_body(&six)?,
     };
-    Ok((commit, files))
+    Ok((snapshot.commit, files))
+}
+
+pub(super) struct SnapshotObjects {
+    git: IsolatedGit,
+    pub(super) commit: String,
+    chapters: String,
+    manifest: String,
+}
+
+impl SnapshotObjects {
+    pub(super) fn open(root: &Dir, source_id: (u64, u64), backend: Backend) -> TrialResult<Self> {
+        let source_git = open_dir(root, ".git")?;
+        let heads = loose_heads(&source_git)?;
+        let commit = read_main(&heads)?;
+        let source_objects = loose_objects(&source_git)?;
+        let git = IsolatedGit::new(source_objects, source_id, backend)?;
+        let commit_bytes = git.read(&commit, "commit", COMMIT_LIMIT)?;
+        let root_tree = commit_tree(&commit_bytes)?;
+        let root_tree = git.read(root_tree, "tree", TREE_LIMIT)?;
+        let [chapters, manifest] =
+            read_tree(&root_tree, [("40000", CHAPTERS), ("100644", MANIFEST)])?;
+        Ok(Self {
+            git,
+            commit,
+            chapters,
+            manifest,
+        })
+    }
+
+    pub(super) fn read_manifest(&self) -> TrialResult<Vec<u8>> {
+        self.git.read(&self.manifest, "blob", MANIFEST_LIMIT)
+    }
+
+    pub(super) fn chapter_ids(&self) -> TrialResult<[String; 2]> {
+        let chapters = self.git.read(&self.chapters, "tree", TREE_LIMIT)?;
+        read_tree(&chapters, [("100644", FIVE), ("100644", SIX)])
+    }
+
+    pub(super) fn read_body(&self, id: &str) -> TrialResult<Vec<u8>> {
+        self.git.read(id, "blob", DOCUMENT_LIMIT)
+    }
 }
 
 fn refuse_entry(dir: &Dir, name: &str) -> TrialResult<()> {
