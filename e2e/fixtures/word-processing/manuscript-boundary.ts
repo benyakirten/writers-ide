@@ -105,6 +105,23 @@ export function createBoundaryFixture(): EditorState {
 		pageEnd.create(),
 		paragraph.create(null, schema.text('After the explicit break.')),
 	]);
+	return createFixtureState(doc);
+}
+
+export function createSpanningParagraphFixture(): EditorState {
+	const opening = schema.text('Before dawn. ', [schema.marks.bold.create()]);
+	const prose = schema.text(
+		'The ferry passed the bridge in the early mist. Lights glowed along the empty quay. ' +
+			'A sailor folded the map and left it on the bench. Farther out, a bell rang twice. ' +
+			'The harbor grew quiet as the tide turned. A lamp burned in the window until morning. ',
+	);
+	const ending = schema.text('The watch ended.', [schema.marks.italic.create()]);
+	const paragraph = schema.nodes.paragraph.create(null, [opening, prose, ending]);
+	const doc = schema.topNodeType.create(null, paragraph);
+	return createFixtureState(doc);
+}
+
+function createFixtureState(doc: Node): EditorState {
 	return EditorState.create({
 		doc,
 		plugins: [

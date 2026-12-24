@@ -298,6 +298,129 @@ test('scrolling to the next page keeps Chapter Two in the same editable surface'
 	await expectUndoRedo(page, original, changed);
 });
 
+async function openSpanningParagraph(page: Page): Promise<Locator> {
+	await page.goto('/?case=editable-spanning-paragraph');
+	const editor = page.getByRole('textbox', { name: 'Manuscript' });
+	await expect(editor).toBeEditable();
+	return editor.locator('p');
+}
+
+async function measureColumnBreak(paragraph: Locator) {
+	return paragraph.evaluate((element) => {
+		const editor = element.closest<HTMLElement>('[contenteditable]');
+		if (!editor) {
+			throw new Error('Expected a paragraph in the editable surface');
+		}
+		const rightEdge = editor.getBoundingClientRect().right;
+		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+		const range = document.createRange();
+		const points: { offset: number; x: number; y: number; followingColumn: boolean }[] = [];
+		let base = 0;
+		let text = walker.nextNode();
+		while (text) {
+			const length = text.textContent?.length ?? 0;
+			for (let i = 0; i < length; i++) {
+				range.setStart(text, i);
+				range.setEnd(text, i + 1);
+				const box = range.getBoundingClientRect();
+				if (box.width > 0) {
+					points.push({
+						offset: base + i,
+						x: box.left + box.width / 4,
+						y: box.top + box.height / 2,
+						followingColumn: box.left > rightEdge,
+					});
+				}
+			}
+			base += length;
+			text = walker.nextNode();
+		}
+		const index = points.findIndex(({ followingColumn }) => followingColumn);
+		if (index < 4 || index + 3 >= points.length) {
+			throw new Error('Expected visible text on both sides of the first column break');
+		}
+		return { offset: points[index].offset, first: points[index - 4], second: points[index + 3] };
+	});
+}
+
+for (const input of ['keyboard', 'mouse'] as const) {
+	for (const direction of ['forward', 'backward'] as const) {
+		test(`${input} selects a paragraph across columns ${direction} and preserves the range on resize`, async ({
+			page,
+		}) => {
+			const paragraph = await openSpanningParagraph(page);
+			const original = await report(page);
+			const chapter = original.chapters[0];
+			const [paragraphBlock] = chapter.blocks;
+			const [opening, prose, ending] = paragraphBlock.content!;
+			const text = opening.text + prose.text + ending.text;
+			const before = await measureColumnBreak(paragraph);
+			const forward = direction === 'forward';
+			const [start, end] = forward ? [before.first, before.second] : [before.second, before.first];
+			const anchor = [0, start.offset];
+			const head = [0, end.offset];
+			const from = before.first.offset;
+			const to = before.second.offset;
+			expect(from).toBeGreaterThan(opening.text.length);
+			expect(to).toBeLessThan(opening.text.length + prose.text.length);
+			if (input === 'keyboard') {
+				await page.mouse.click(start.x, start.y);
+				await expectSelection(page, anchor, anchor);
+				const key = forward ? 'Shift+ArrowRight' : 'Shift+ArrowLeft';
+				for (let i = from; i < to; i++) {
+					await page.keyboard.press(key);
+				}
+			} else {
+				await page.mouse.move(start.x, start.y);
+				await page.mouse.down();
+				await page.mouse.move(end.x, end.y, { steps: 16 });
+				await page.mouse.up();
+			}
+			await expectSelection(page, anchor, head);
+			const selectedText = text.slice(from, to);
+			await expect
+				.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+				.toBe(selectedText);
+
+			await page.getByRole('button', { name: 'Use wide pages' }).click();
+			const after = await measureColumnBreak(paragraph);
+			expect(after.offset).toBeGreaterThan(to);
+			await expectSelection(page, anchor, head);
+			await expect
+				.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+				.toBe(selectedText);
+			await expect.poll(() => report(page)).toEqual(original);
+
+			const replacement = input === 'keyboard' ? '[new]' : '';
+			if (input === 'keyboard') {
+				await page.keyboard.insertText(replacement);
+			} else {
+				await page.keyboard.press('Delete');
+			}
+			const expectedProse =
+				prose.text.slice(0, from - opening.text.length) +
+				replacement +
+				prose.text.slice(to - opening.text.length);
+			const expected = {
+				chapters: [
+					{
+						...chapter,
+						blocks: [
+							{ ...paragraphBlock, content: [opening, { ...prose, text: expectedProse }, ending] },
+						],
+					},
+				],
+				undo: 1,
+				redo: 0,
+			};
+			await expect.poll(() => report(page)).toEqual(expected);
+			await expect(paragraph).toHaveCount(1);
+			await page.getByRole('button', { name: 'Use narrow pages' }).click();
+			await expectUndoRedo(page, original, expected, { anchor, head });
+		});
+	}
+}
+
 test('deleting an explicit page break leaves the chapter boundary intact', async ({ page }) => {
 	const editor = await openFixture(page);
 	await placeCaret(editor.locator('p').nth(1), 'end');

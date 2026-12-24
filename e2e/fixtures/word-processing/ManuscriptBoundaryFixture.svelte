@@ -3,10 +3,15 @@
 	import { EditorView } from 'prosemirror-view';
 	import { onMount } from 'svelte';
 	import 'prosemirror-view/style/prosemirror.css';
-	import { createBoundaryFixture, inspectChapters } from './manuscript-boundary';
+	import {
+		createBoundaryFixture,
+		createSpanningParagraphFixture,
+		inspectChapters,
+	} from './manuscript-boundary';
 	import { measureManuscriptPages } from './manuscript-page-layout';
 
-	const { paginated = false }: { paginated?: boolean } = $props();
+	const { paginated = false, fragmented = false }: { paginated?: boolean; fragmented?: boolean } =
+		$props();
 
 	let host: HTMLDivElement;
 	let report = $state('');
@@ -16,7 +21,7 @@
 	onMount(() => {
 		let frame = 0;
 		const view = new EditorView(host, {
-			state: createBoundaryFixture(),
+			state: fragmented ? createSpanningParagraphFixture() : createBoundaryFixture(),
 			attributes: { 'aria-label': 'Manuscript', role: 'textbox', 'aria-multiline': 'true' },
 			dispatchTransaction(this: EditorView, transaction) {
 				this.updateState(this.state.apply(transaction));
@@ -73,7 +78,7 @@
 </script>
 
 <h1>Manuscript boundary fixture</h1>
-{#if paginated}
+{#if paginated || fragmented}
 	<button
 		type="button"
 		onmousedown={(event) => event.preventDefault()}
@@ -82,13 +87,36 @@
 		{narrow ? 'Use wide pages' : 'Use narrow pages'}
 	</button>
 {/if}
-<div class="manuscript" class:paginated class:narrow bind:this={host}></div>
+<div class="manuscript" class:paginated class:fragmented class:narrow bind:this={host}></div>
 <output data-testid="manuscript-report" data-selection={selection}>{report}</output>
 
 <style>
 	.manuscript {
 		max-width: 35rem;
 		padding: 1rem;
+	}
+
+	.fragmented {
+		width: 365px;
+	}
+
+	.fragmented.narrow {
+		width: 228px;
+	}
+
+	.fragmented :global(.ProseMirror) {
+		height: 100px;
+		column-count: 1;
+		column-fill: auto;
+		column-gap: 40px;
+		column-rule: 1px solid #a9a9a9;
+		font: 16px / 20px monospace;
+	}
+
+	.fragmented :global(.ProseMirror > p) {
+		margin: 0;
+		orphans: 1;
+		widows: 1;
 	}
 
 	.paginated {

@@ -52,7 +52,15 @@ The [browser cases](../../e2e/word-processing-manuscript-boundary.test.ts) use r
 
 The [page layout probe](../../e2e/fixtures/word-processing/manuscript-page-layout.ts) measures rendered blocks. It places an automatic gap when the next block will not fit and respects an explicit page break. It adds spacing to the editable view. It does not add page nodes to the document or split a paragraph across pages. Resizing the page or editing the text recalculates the gaps without adding Undo entries.
 
-The browser tests scroll from Chapter One into Chapter Two and keep typing in the same editor. They drag a selection across a visible page gap, then delete it to merge the chapters. Another test creates a cross-chapter selection with the keyboard and widens the pages until the gap disappears. The selection stays in place. Typing replaces the intended text. Undo at the narrower width restores the selection and both chapters. These cases test whole-block breaks in a small document. Page-spanning paragraphs, bounded layout for long manuscripts, and the packaged app still need evidence. The normal app and its saved format are unchanged.
+The browser tests scroll from Chapter One into Chapter Two and keep typing in the same editor. They drag a selection across a visible page gap, then delete it to merge the chapters. Another test creates a cross-chapter selection with the keyboard and widens the pages until the gap disappears. The selection stays in place. Typing replaces the intended text. Undo at the narrower width restores the selection and both chapters. These cases test whole-block breaks in a small document. The normal app and its saved format are unchanged.
+
+### One paragraph across page columns
+
+The `/?case=editable-spanning-paragraph` browser fixture lets CSS flow one editable paragraph across fixed-height columns. The columns sit side by side. They model a break inside a paragraph, not the vertically stacked pages intended for the app. The paragraph stays one ProseMirror node. Resizing changes where the browser wraps it without adding a break to the document or changing Undo history.
+
+The browser cases measure where the text continues into the next column. They use real Shift+Arrow presses and mouse drags to select across that break in both directions. Then they widen the columns so the break moves beyond the selection. The tests check that the same text remains selected. They type a replacement or press Delete, then verify one authored paragraph with the surrounding bold and italic text unchanged. Undo restores the exact text and selection. Redo reapplies the edit.
+
+This is evidence for one short, left-to-right example. It does not test vertical page stacking, navigation during scrolling, native text composition, long manuscripts, or Save and Reopen. It does not choose the app's layout approach.
 
 ## Implementation order and acceptance
 

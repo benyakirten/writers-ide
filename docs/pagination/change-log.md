@@ -6,9 +6,9 @@ After a confirmed merge, move the entry to `Merged PRs` in chronological merge o
 
 ## In progress
 
-### `bh/continue-persistance-work` — Editable manuscript page-gap evidence
+### `bh/continue-persistance-work` — Editable manuscript pagination evidence
 
-**In progress / unmerged.** The [browser fixture](../persistence/manuscript-editor-plan.md#measured-page-gaps-in-the-editable-view) measures whole blocks and adds visual page gaps without changing the authored document. Chromium and WebKit verify that cross-chapter selections survive a resize and that Undo still restores the previous chapter structure and selection. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for validation. The production paginator and schema are unchanged. Paragraph splits and manuscript-scale layout remain open.
+**In progress / unmerged.** The [browser fixture](../persistence/manuscript-editor-plan.md#measured-page-gaps-in-the-editable-view) measures whole blocks and adds visual page gaps without changing the authored document. Chromium and WebKit verify that cross-chapter selections survive a resize and that Undo still restores the previous chapter structure and selection. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for validation. A [separate mode](../persistence/manuscript-editor-plan.md#one-paragraph-across-page-columns) tests a break within one editable paragraph. CSS flows the paragraph across horizontal columns without adding document nodes. It preserves the selected text when the break moves and preserves the paragraph and surrounding marks through an edit. The production paginator and schema are unchanged. Vertically stacked pages and manuscript-scale layout remain open.
 
 ## Merged PRs
 
