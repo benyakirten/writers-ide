@@ -64,6 +64,7 @@
 				plugins: view.state.plugins.length,
 				baselinePlugins: baseline.length,
 				editable: view.editable,
+				composing: view.composing,
 				mounted: !view.isDestroyed && view.dom.isConnected,
 				sameDOM: mountedDOM.get(viewId) === view.dom,
 				capturedDoc: captured?.state.doc === view.state.doc,
@@ -251,7 +252,7 @@
 		<button onclick={() => run(() => confirm(true))}>Queue roots and confirm</button>
 		<button onclick={() => run(removeMetadata)}>Remove presentation metadata</button>
 		<button onclick={() => run(shutdown)}>Shutdown real session</button>
-		<button onclick={inspect}>Inspect discard fence</button>
+		<button data-testid="inspect-discard-fence" onclick={inspect}>Inspect discard fence</button>
 	{/if}
 	<output data-testid="discard-fence-state">{summary}</output>
 	<output data-testid="discard-fence-error">{failure}</output>

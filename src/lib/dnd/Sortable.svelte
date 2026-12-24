@@ -26,8 +26,8 @@
 		isSorting,
 		isOver,
 	} = useSortable({
-		id: id,
-		data,
+		id: () => id,
+		data: () => data,
 	});
 
 	const style = $derived(

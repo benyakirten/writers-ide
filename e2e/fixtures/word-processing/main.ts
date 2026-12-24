@@ -1,10 +1,36 @@
 import { mount } from 'svelte';
 import WordProcessingFixture from './WordProcessingFixture.svelte';
 import DiscardFence from './DiscardFence.svelte';
+import AuthoredContentFixture from './AuthoredContentFixture.svelte';
+import LayoutMarkersFixture from './LayoutMarkersFixture.svelte';
+import AuthoredProjectHistoryFixture from './AuthoredProjectHistoryFixture.svelte';
+import AuthoredSaveSourceFixture from './AuthoredSaveSourceFixture.svelte';
+import AuthoredPreviewFixture from './AuthoredPreviewFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
 	throw new Error('Missing word-processing fixture mount point');
 }
 const fixtureCase = new URLSearchParams(window.location.search).get('case');
-mount(fixtureCase === 'discard-fence' ? DiscardFence : WordProcessingFixture, { target });
+switch (fixtureCase) {
+	case 'discard-fence':
+		mount(DiscardFence, { target });
+		break;
+	case 'authored-content':
+		mount(AuthoredContentFixture, { target });
+		break;
+	case 'layout-markers':
+		mount(LayoutMarkersFixture, { target });
+		break;
+	case 'authored-preview':
+		mount(AuthoredPreviewFixture, { target });
+		break;
+	case 'authored-save-source':
+		mount(AuthoredSaveSourceFixture, { target });
+		break;
+	case 'authored-project-history':
+		mount(AuthoredProjectHistoryFixture, { target });
+		break;
+	default:
+		mount(WordProcessingFixture, { target });
+}

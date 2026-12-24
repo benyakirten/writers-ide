@@ -1,0 +1,55 @@
+{
+	"type": "doc",
+	"content": [
+		{
+			"type": "heading",
+			"attrs": { "level": 2 },
+			"content": [{ "type": "text", "text": "Harbor approach" }]
+		},
+		{
+			"type": "blockquote",
+			"content": [
+				{
+					"type": "paragraph",
+					"attrs": { "indent": 1, "align": "start" },
+					"content": [
+						{ "type": "text", "marks": [{ "type": "italic" }], "text": "Wait for the tide." }
+					]
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"attrs": { "indent": 2, "align": "center" },
+			"content": [
+				{
+					"type": "text",
+					"marks": [{ "type": "bold" }],
+					"text": "The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills. The map shows the harbor before dawn and the road through the hills."
+				}
+			]
+		},
+		{
+			"type": "paragraph",
+			"attrs": { "indent": 1, "align": "start" },
+			"content": [
+				{ "type": "text", "text": "Chart: " },
+				{
+					"type": "image",
+					"attrs": {
+						"src": "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='16'%3E%3Crect%20width='24'%20height='16'%20fill='navy'/%3E%3C/svg%3E",
+						"alt": "Harbor chart",
+						"title": "North inlet"
+					}
+				}
+			]
+		},
+		{ "type": "paragraph", "attrs": { "indent": 0, "align": "end" } },
+		{ "type": "pageEnd" },
+		{
+			"type": "paragraph",
+			"attrs": { "indent": 1, "align": "start" },
+			"content": [{ "type": "text", "text": "The next passage starts here." }]
+		}
+	]
+}

@@ -1,0 +1,5 @@
+{
+  "productName": "WIDE Git2 Packaging Trial",
+  "identifier": "com.writers-ide.git2-package-trial",
+  "build": { "features": ["git2-package-trial"] }
+}

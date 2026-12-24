@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, type Snippet } from 'svelte';
 	import {
 		DndContext,
 		DragOverlay,
@@ -39,7 +39,10 @@
 	import PageLayout from './state/page-layout.svelte';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 
-	let { onplugins }: { onplugins?: (launcher: HTMLButtonElement) => void } = $props();
+	let {
+		onplugins,
+		workspaceControls,
+	}: { onplugins?: (launcher: HTMLButtonElement) => void; workspaceControls?: Snippet } = $props();
 
 	let active = $state<DockDragSource | null>(null);
 	let announcement = $state('');
@@ -333,6 +336,7 @@
 		>
 			{@render horizontalDock(HorizontalBarPosition.WindowBlockStart)}
 			<HorizontalBaseBar {onplugins} />
+			{@render workspaceControls?.()}
 			{#each FloaterBarState.visibleBars as bar, index (bar.id)}
 				<FloaterBar {bar} {index} items={bar.data.items} />
 			{/each}

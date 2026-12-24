@@ -65,6 +65,8 @@ The opt-in browser fixture uses production `MainView`, docked bars and floating 
 
 The installed `@dnd-kit-svelte` packages handle drag gestures, including floating movement. Committed layout state does not change during hover. Only a lightweight preview moves. This avoids mounting duplicate feature components and subscriptions. It also avoids repeatedly resizing the editor and triggering pagination during a drag.
 
+The internal `Draggable`, `Droppable`, and `Sortable` wrappers pass reactive options to the DnD hooks. The hooks read those options from the current props. The workbench uses the separate docking components listed below.
+
 **Activation and targets.** Mouse dragging starts after six pixels of movement. Touch requires a 200 ms hold with eight pixels of tolerance. Keyboard dragging and relocation menus are also available.
 
 Persistent insertion slots reserve 28 px in docks and 16 px between items. Within 64 px of a target, its actual hit area grows proportionally by up to 12 px per side along its narrow axis. The hit area grows inside a stationary slot, without shifting layout. Horizontal item sizing reserves insertion space before distributing capacity units. The workbench clips target growth at viewport edges.

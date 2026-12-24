@@ -6,7 +6,10 @@
 	let { id, data, children }: { id: string; data: Record<string, unknown>; children: Snippet } =
 		$props();
 
-	const { transform, listeners, attributes, node } = useDraggable({ id, data });
+	const { transform, listeners, attributes, node } = useDraggable({
+		id: () => id,
+		data: () => data,
+	});
 
 	const style = $derived(
 		transform.current ? `transform: ${CSS.Translate.toString(transform.current)};` : '',

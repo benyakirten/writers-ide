@@ -1,0 +1,21 @@
+[[permission]]
+identifier = "allow-project-save-trial"
+description = "Allows the trial WebView to request scripted trial operations, manual sample operations, or Git sample operations. Only the Git edit phase can save a Git sample."
+commands.allow = [
+  "project_save_trial_write",
+  "project_save_trial_paused",
+  "project_save_trial_load",
+  "project_save_trial_checkpoint",
+  "project_save_trial_create",
+  "project_save_trial_open",
+  "project_save_trial_manual_save",
+  "project_save_trial_git_open",
+  "project_save_trial_git_catalog_open",
+  "project_save_trial_git_catalog_chapter",
+  "project_save_trial_git_catalog_verify",
+  "project_save_trial_git_catalog_enable_editing",
+  "project_save_trial_git_copy",
+  "project_save_trial_git_recover",
+  "project_save_trial_git_copy_without_history",
+  "project_save_trial_git_save",
+]

@@ -140,7 +140,10 @@ test('recovers replacement setup when select-all is displaced outside the editor
 		if (!(root instanceof HTMLElement)) {
 			throw new Error('Expected an HTML editor');
 		}
-		function displaceSelectAll(event: KeyboardEvent) {
+		function displaceSelectAll(event: Event) {
+			if (!(event instanceof KeyboardEvent)) {
+				return;
+			}
 			if (event.key.toLowerCase() !== 'a' || !(event.ctrlKey || event.metaKey)) {
 				return;
 			}
