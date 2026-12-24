@@ -40,6 +40,12 @@ Separate chapter files and stable IDs remain storage details. Save captures the 
 
 Undo and Redo for edits in the open manuscript do not require durable Undo history after restarting the app. Autosave, Save and Close, and export implementation are outside this scope.
 
+## Current browser fixture
+
+The [two-chapter boundary fixture](../../e2e/fixtures/word-processing/ManuscriptBoundaryFixture.svelte) is the first implementation slice. It uses one continuous, unpaginated ProseMirror view. A fixture-only marker identifies the following chapter. The browser checks derive chapter IDs and bodies from the edited document. They verify Backspace and Delete at the boundary, deletion and replacement of a range that includes it, and Undo and Redo. They also verify that an explicit page break is independent of the chapter boundary.
+
+The [range cases](../../e2e/word-processing-manuscript-boundary.test.ts) set the browser selection directly. The paste case dispatches a synthetic clipboard event. These tests do not validate mouse dragging, native keyboard range movement, composition, layout, or disk persistence. A keyboard probe found that Chromium's native Shift+Right Arrow did not reliably extend the range across this marker. Mapping selection and editing on displayed pages remains the next design and test step. The normal app and its saved format are unchanged.
+
 ## Implementation order and acceptance
 
 1. **Prove the editing path first.** Use two chapters in one editable paginated surface. Scroll from the last page of one chapter into the next. Use mouse and keyboard selections across automatic page breaks and across the chapter boundary. Verify typing, cut, paste, deletion, Undo and Redo. Include a resize between actions. Check real text composition in a packaged WebView, not only synthetic browser events.

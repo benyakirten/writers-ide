@@ -6,6 +6,7 @@ import LayoutMarkersFixture from './LayoutMarkersFixture.svelte';
 import AuthoredProjectHistoryFixture from './AuthoredProjectHistoryFixture.svelte';
 import AuthoredSaveSourceFixture from './AuthoredSaveSourceFixture.svelte';
 import AuthoredPreviewFixture from './AuthoredPreviewFixture.svelte';
+import ManuscriptBoundaryFixture from './ManuscriptBoundaryFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
@@ -30,6 +31,9 @@ switch (fixtureCase) {
 		break;
 	case 'authored-project-history':
 		mount(AuthoredProjectHistoryFixture, { target });
+		break;
+	case 'manuscript-boundary':
+		mount(ManuscriptBoundaryFixture, { target });
 		break;
 	default:
 		mount(WordProcessingFixture, { target });

@@ -53,6 +53,10 @@ Open `/?case=authored-project-history`. **Select across an automatic page bounda
 
 Run `pnpm test:word-processing e2e/word-processing-authored-project-history.test.ts`. See the [experiment](../../../docs/persistence/authored-project-history.md) for the history boundary and the comparison with marker repair.
 
+## Manuscript chapter boundary
+
+The `/?case=manuscript-boundary` route opens two chapters in one unpaginated editor. It tests deletion of the boundary and restoration through Undo and Redo. It does not write project files or use the production paginator. Run the focused browser cases from the repository root with `pnpm test:word-processing word-processing-manuscript-boundary.test.ts`. See the [manuscript plan](../../../docs/persistence/manuscript-editor-plan.md#current-browser-fixture) for what the tests cover and what still needs evidence.
+
 ## Authored save-source comparison
 
 Open `/?case=authored-save-source`. Select **Mark layout at 520** to edit the paginated model, or **Keep authored at 520** to edit the authored model through the page view. The buttons for 360 use a narrower starting width. Each button prepares a selection across two paragraphs. Press `x`, then choose **Use narrower pages**, **Undo**, **Redo**, and **Reopen chapter**. Expand **Inspect save-source comparison** to see the authored snapshots, expected output and any refusal to save. The fixture uses no storage commands.
