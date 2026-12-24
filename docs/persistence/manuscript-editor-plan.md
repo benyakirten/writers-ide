@@ -60,7 +60,15 @@ The `/?case=editable-spanning-paragraph` browser fixture lets CSS flow one edita
 
 The browser cases measure where the text continues into the next column. They use real Shift+Arrow presses and mouse drags to select across that break in both directions. Then they widen the columns so the break moves beyond the selection. The tests check that the same text remains selected. They type a replacement or press Delete, then verify one authored paragraph with the surrounding bold and italic text unchanged. Undo restores the exact text and selection. Redo reapplies the edit.
 
-This is evidence for one short, left-to-right example. It does not test vertical page stacking, navigation during scrolling, native text composition, long manuscripts, or Save and Reopen. It does not choose the app's layout approach.
+This mode is a horizontal comparison. It does not choose the app's layout approach.
+
+### One paragraph across stacked pages
+
+The `/?case=editable-stacked-paragraph` mode measures a hidden copy of the authored paragraph at the editor's current width. It adds a visual gap before the sixth rendered line in the editable view. ProseMirror renders the gap as a decoration, so it does not add a page break to the document. The paragraph remains one authored node. The editor recalculates the gap after a resize or an edit.
+
+The browser tests verify that the text after the gap is below the text before it. They select across the gap with the keyboard and mouse in both directions, then widen the page. The gap moves past the selection, but the selected text stays the same. Typing or deleting changes exactly that range. The snapshot still contains one paragraph with the surrounding bold and italic text. Undo at the original width restores the text and selection. Redo reapplies the edit.
+
+The probe handles one gap in one left-to-right paragraph. It measures the sample's text positions directly. It does not establish a bounded layout strategy for long manuscripts. It does not test real text composition, selection while scrolling, or disk persistence. The normal app and its saved format are unchanged.
 
 ## Implementation order and acceptance
 

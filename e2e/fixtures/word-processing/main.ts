@@ -32,6 +32,9 @@ switch (fixtureCase) {
 	case 'authored-project-history':
 		mount(AuthoredProjectHistoryFixture, { target });
 		break;
+	case 'editable-stacked-paragraph':
+		mount(ManuscriptBoundaryFixture, { target, props: { stacked: true } });
+		break;
 	case 'editable-spanning-paragraph':
 		mount(ManuscriptBoundaryFixture, { target, props: { fragmented: true } });
 		break;

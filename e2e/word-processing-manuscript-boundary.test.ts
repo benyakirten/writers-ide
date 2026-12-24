@@ -298,23 +298,28 @@ test('scrolling to the next page keeps Chapter Two in the same editable surface'
 	await expectUndoRedo(page, original, changed);
 });
 
-async function openSpanningParagraph(page: Page): Promise<Locator> {
-	await page.goto('/?case=editable-spanning-paragraph');
+async function openSpanningParagraph(page: Page, stacked: boolean): Promise<Locator> {
+	const route = stacked ? 'editable-stacked-paragraph' : 'editable-spanning-paragraph';
+	await page.goto(`/?case=${route}`);
 	const editor = page.getByRole('textbox', { name: 'Manuscript' });
 	await expect(editor).toBeEditable();
 	return editor.locator('p');
 }
 
-async function measureColumnBreak(paragraph: Locator) {
-	return paragraph.evaluate((element) => {
+async function measureParagraphBreak(paragraph: Locator, stacked: boolean) {
+	return paragraph.evaluate((element, stacked) => {
 		const editor = element.closest<HTMLElement>('[contenteditable]');
 		if (!editor) {
 			throw new Error('Expected a paragraph in the editable surface');
 		}
 		const rightEdge = editor.getBoundingClientRect().right;
+		const gap = element.querySelector('[data-stacked-page-gap]')?.getBoundingClientRect();
+		if (stacked && !gap) {
+			throw new Error('Expected a measured page gap inside the paragraph');
+		}
 		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
 		const range = document.createRange();
-		const points: { offset: number; x: number; y: number; followingColumn: boolean }[] = [];
+		const points: { offset: number; x: number; y: number; followingPage: boolean }[] = [];
 		let base = 0;
 		let text = walker.nextNode();
 		while (text) {
@@ -328,96 +333,111 @@ async function measureColumnBreak(paragraph: Locator) {
 						offset: base + i,
 						x: box.left + box.width / 4,
 						y: box.top + box.height / 2,
-						followingColumn: box.left > rightEdge,
+						followingPage: gap ? box.top >= gap.bottom : box.left > rightEdge,
 					});
 				}
 			}
 			base += length;
 			text = walker.nextNode();
 		}
-		const index = points.findIndex(({ followingColumn }) => followingColumn);
+		const index = points.findIndex(({ followingPage }) => followingPage);
 		if (index < 4 || index + 3 >= points.length) {
-			throw new Error('Expected visible text on both sides of the first column break');
+			throw new Error('Expected visible text on both sides of the first page break');
 		}
 		return { offset: points[index].offset, first: points[index - 4], second: points[index + 3] };
-	});
+	}, stacked);
 }
 
-for (const input of ['keyboard', 'mouse'] as const) {
-	for (const direction of ['forward', 'backward'] as const) {
-		test(`${input} selects a paragraph across columns ${direction} and preserves the range on resize`, async ({
-			page,
-		}) => {
-			const paragraph = await openSpanningParagraph(page);
-			const original = await report(page);
-			const chapter = original.chapters[0];
-			const [paragraphBlock] = chapter.blocks;
-			const [opening, prose, ending] = paragraphBlock.content!;
-			const text = opening.text + prose.text + ending.text;
-			const before = await measureColumnBreak(paragraph);
-			const forward = direction === 'forward';
-			const [start, end] = forward ? [before.first, before.second] : [before.second, before.first];
-			const anchor = [0, start.offset];
-			const head = [0, end.offset];
-			const from = before.first.offset;
-			const to = before.second.offset;
-			expect(from).toBeGreaterThan(opening.text.length);
-			expect(to).toBeLessThan(opening.text.length + prose.text.length);
-			if (input === 'keyboard') {
-				await page.mouse.click(start.x, start.y);
-				await expectSelection(page, anchor, anchor);
-				const key = forward ? 'Shift+ArrowRight' : 'Shift+ArrowLeft';
-				for (let i = from; i < to; i++) {
-					await page.keyboard.press(key);
+for (const stacked of [false, true]) {
+	const layout = stacked ? 'stacked pages' : 'columns';
+	for (const input of ['keyboard', 'mouse'] as const) {
+		for (const direction of ['forward', 'backward'] as const) {
+			test(`${input} selects a paragraph across ${layout} ${direction} and preserves the range on resize`, async ({
+				page,
+			}) => {
+				const paragraph = await openSpanningParagraph(page, stacked);
+				if (stacked) {
+					await expect(paragraph.locator('[data-stacked-page-gap]')).toBeVisible();
 				}
-			} else {
-				await page.mouse.move(start.x, start.y);
-				await page.mouse.down();
-				await page.mouse.move(end.x, end.y, { steps: 16 });
-				await page.mouse.up();
-			}
-			await expectSelection(page, anchor, head);
-			const selectedText = text.slice(from, to);
-			await expect
-				.poll(() => page.evaluate(() => window.getSelection()?.toString()))
-				.toBe(selectedText);
+				const original = await report(page);
+				const chapter = original.chapters[0];
+				const [paragraphBlock] = chapter.blocks;
+				const [opening, prose, ending] = paragraphBlock.content!;
+				const text = opening.text + prose.text + ending.text;
+				const before = await measureParagraphBreak(paragraph, stacked);
+				if (stacked) {
+					expect(before.second.y - before.first.y).toBeGreaterThan(40);
+				}
+				const forward = direction === 'forward';
+				const [start, end] = forward
+					? [before.first, before.second]
+					: [before.second, before.first];
+				const anchor = [0, start.offset];
+				const head = [0, end.offset];
+				const from = before.first.offset;
+				const to = before.second.offset;
+				expect(from).toBeGreaterThan(opening.text.length);
+				expect(to).toBeLessThan(opening.text.length + prose.text.length);
+				if (input === 'keyboard') {
+					await page.mouse.click(start.x, start.y);
+					await expectSelection(page, anchor, anchor);
+					const key = forward ? 'Shift+ArrowRight' : 'Shift+ArrowLeft';
+					for (let i = from; i < to; i++) {
+						await page.keyboard.press(key);
+					}
+				} else {
+					await page.mouse.move(start.x, start.y);
+					await page.mouse.down();
+					await page.mouse.move(end.x, end.y, { steps: 16 });
+					await page.mouse.up();
+				}
+				await expectSelection(page, anchor, head);
+				const selectedText = text.slice(from, to);
+				await expect
+					.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+					.toBe(selectedText);
 
-			await page.getByRole('button', { name: 'Use wide pages' }).click();
-			const after = await measureColumnBreak(paragraph);
-			expect(after.offset).toBeGreaterThan(to);
-			await expectSelection(page, anchor, head);
-			await expect
-				.poll(() => page.evaluate(() => window.getSelection()?.toString()))
-				.toBe(selectedText);
-			await expect.poll(() => report(page)).toEqual(original);
+				await page.getByRole('button', { name: 'Use wide pages' }).click();
+				await expect
+					.poll(async () => (await measureParagraphBreak(paragraph, stacked)).offset)
+					.toBeGreaterThan(to);
+				await expectSelection(page, anchor, head);
+				await expect
+					.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+					.toBe(selectedText);
+				await expect.poll(() => report(page)).toEqual(original);
 
-			const replacement = input === 'keyboard' ? '[new]' : '';
-			if (input === 'keyboard') {
-				await page.keyboard.insertText(replacement);
-			} else {
-				await page.keyboard.press('Delete');
-			}
-			const expectedProse =
-				prose.text.slice(0, from - opening.text.length) +
-				replacement +
-				prose.text.slice(to - opening.text.length);
-			const expected = {
-				chapters: [
-					{
-						...chapter,
-						blocks: [
-							{ ...paragraphBlock, content: [opening, { ...prose, text: expectedProse }, ending] },
-						],
-					},
-				],
-				undo: 1,
-				redo: 0,
-			};
-			await expect.poll(() => report(page)).toEqual(expected);
-			await expect(paragraph).toHaveCount(1);
-			await page.getByRole('button', { name: 'Use narrow pages' }).click();
-			await expectUndoRedo(page, original, expected, { anchor, head });
-		});
+				const replacement = input === 'keyboard' ? '[new]' : '';
+				if (input === 'keyboard') {
+					await page.keyboard.insertText(replacement);
+				} else {
+					await page.keyboard.press('Delete');
+				}
+				const expectedProse =
+					prose.text.slice(0, from - opening.text.length) +
+					replacement +
+					prose.text.slice(to - opening.text.length);
+				const expected = {
+					chapters: [
+						{
+							...chapter,
+							blocks: [
+								{
+									...paragraphBlock,
+									content: [opening, { ...prose, text: expectedProse }, ending],
+								},
+							],
+						},
+					],
+					undo: 1,
+					redo: 0,
+				};
+				await expect.poll(() => report(page)).toEqual(expected);
+				await expect(paragraph).toHaveCount(1);
+				await page.getByRole('button', { name: 'Use narrow pages' }).click();
+				await expectUndoRedo(page, original, expected, { anchor, head });
+			});
+		}
 	}
 }
 

@@ -9,9 +9,13 @@
 		inspectChapters,
 	} from './manuscript-boundary';
 	import { measureManuscriptPages } from './manuscript-page-layout';
+	import { measureStackedParagraph } from './manuscript-stacked-paragraph';
 
-	const { paginated = false, fragmented = false }: { paginated?: boolean; fragmented?: boolean } =
-		$props();
+	const {
+		paginated = false,
+		fragmented = false,
+		stacked = false,
+	}: { paginated?: boolean; fragmented?: boolean; stacked?: boolean } = $props();
 
 	let host: HTMLDivElement;
 	let report = $state('');
@@ -21,7 +25,7 @@
 	onMount(() => {
 		let frame = 0;
 		const view = new EditorView(host, {
-			state: fragmented ? createSpanningParagraphFixture() : createBoundaryFixture(),
+			state: fragmented || stacked ? createSpanningParagraphFixture() : createBoundaryFixture(),
 			attributes: { 'aria-label': 'Manuscript', role: 'textbox', 'aria-multiline': 'true' },
 			dispatchTransaction(this: EditorView, transaction) {
 				this.updateState(this.state.apply(transaction));
@@ -32,26 +36,27 @@
 			},
 		});
 		function scheduleLayout(): void {
-			if (!paginated || frame !== 0) {
+			if ((!paginated && !stacked) || frame !== 0) {
 				return;
 			}
 			frame = requestAnimationFrame(() => {
 				frame = 0;
 				const { doc } = view.state;
-				const decorations = measureManuscriptPages(view);
+				const decorations = stacked ? measureStackedParagraph(view) : measureManuscriptPages(view);
 				view.setProps({ decorations: (state) => (state.doc === doc ? decorations : null) });
 			});
 		}
 
 		let width = 0;
-		const observer = paginated
-			? new ResizeObserver(([entry]) => {
-					if (entry.contentRect.width !== width) {
-						width = entry.contentRect.width;
-						scheduleLayout();
-					}
-				})
-			: undefined;
+		const observer =
+			paginated || stacked
+				? new ResizeObserver(([entry]) => {
+						if (entry.contentRect.width !== width) {
+							width = entry.contentRect.width;
+							scheduleLayout();
+						}
+					})
+				: undefined;
 		observer?.observe(host);
 		scheduleLayout();
 		publish(view);
@@ -78,7 +83,7 @@
 </script>
 
 <h1>Manuscript boundary fixture</h1>
-{#if paginated || fragmented}
+{#if paginated || fragmented || stacked}
 	<button
 		type="button"
 		onmousedown={(event) => event.preventDefault()}
@@ -87,7 +92,14 @@
 		{narrow ? 'Use wide pages' : 'Use narrow pages'}
 	</button>
 {/if}
-<div class="manuscript" class:paginated class:fragmented class:narrow bind:this={host}></div>
+<div
+	class="manuscript"
+	class:paginated
+	class:fragmented
+	class:stacked
+	class:narrow
+	bind:this={host}
+></div>
 <output data-testid="manuscript-report" data-selection={selection}>{report}</output>
 
 <style>
@@ -96,12 +108,32 @@
 		padding: 1rem;
 	}
 
-	.fragmented {
+	.fragmented,
+	.stacked {
 		width: 365px;
 	}
 
-	.fragmented.narrow {
+	.fragmented.narrow,
+	.stacked.narrow {
 		width: 228px;
+	}
+
+	.stacked :global(.ProseMirror) {
+		font: 16px / 20px monospace;
+	}
+
+	.stacked :global(.ProseMirror > p) {
+		margin: 0;
+	}
+
+	.stacked :global([data-stacked-page-gap]) {
+		display: block;
+		box-sizing: border-box;
+		height: 40px;
+		border-block: 1px solid #a9a9a9;
+		background: #efefef;
+		pointer-events: none;
+		user-select: none;
 	}
 
 	.fragmented :global(.ProseMirror) {
