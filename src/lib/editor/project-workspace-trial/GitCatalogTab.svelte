@@ -1,7 +1,13 @@
 <script lang="ts">
 	import type { Node } from 'prosemirror-model';
+	import { onMount } from 'svelte';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
-	import { readGitCatalogChapter, type GitCatalogTabData } from './git-catalog';
+	import {
+		readGitCatalogChapter,
+		verifyGitCatalog,
+		type GitCatalogTabData,
+		type GitCatalogVerification,
+	} from './git-catalog';
 	import ReadOnlySampleChapter from './ReadOnlySampleChapter.svelte';
 	import type { ChapterId } from './sample';
 
@@ -12,6 +18,37 @@
 	let loaded = $state.raw<LoadedChapter>();
 	let loading = $state<ChapterId>();
 	let failure = $state('');
+	let verification = $state.raw<GitCatalogVerification>();
+	let verificationFailure = $state('');
+	const fileDifferences = {
+		changed: 'Different contents',
+		missing: 'Missing',
+		'not-a-file': 'Not a regular file',
+	};
+
+	async function check(commit: string, signal: AbortSignal): Promise<void> {
+		try {
+			const report = await verifyGitCatalog();
+			if (!signal.aborted) {
+				if (report.commit !== commit) {
+					throw new Error('The check did not match the open saved revision.');
+				}
+				verification = report;
+			}
+		} catch (error) {
+			if (!signal.aborted) {
+				verificationFailure = error instanceof Error ? error.message : String(error);
+			}
+		}
+	}
+
+	onMount(() => {
+		const lifetime = new AbortController();
+		if (catalog) {
+			void check(catalog.commit, lifetime.signal);
+		}
+		return () => lifetime.abort();
+	});
 
 	async function selectChapter(chapter: ChapterId): Promise<void> {
 		if (loading) {
@@ -37,7 +74,7 @@
 {#if catalog}
 	<section class="catalog" aria-label="Read-only Git catalog">
 		<h2>Read-only Git catalog</h2>
-		<p>Saved commit <code>{catalog.commit}</code>. Visible files have not been checked.</p>
+		<p>Saved commit <code>{catalog.commit}</code>. This view stays read-only.</p>
 		<p>Catalog read: {catalog.readMs.toFixed(2)} ms in Rust.</p>
 		<ol aria-label="Chapter order">
 			{#each catalog.order as chapter (chapter)}
@@ -51,6 +88,36 @@
 				</li>
 			{/each}
 		</ol>
+		<section class="verification" aria-label="Project verification" aria-live="polite">
+			{#if verification}
+				{@const { outcome } = verification}
+				{#if outcome.status === 'verified'}
+					<p>
+						Verified: the visible files and staging index matched the open revision during the
+						check.
+					</p>
+				{:else if outcome.status === 'differences-found'}
+					<p>Differences found.</p>
+					<ul>
+						{#each outcome.files as file (file.path)}
+							<li><code>{file.path}</code> — {fileDifferences[file.kind]}</li>
+						{/each}
+						{#if !outcome.indexMatches}
+							<li>
+								The staging index does not match the open revision or uses an unsupported format.
+							</li>
+						{/if}
+					</ul>
+				{:else}
+					<p>Check interrupted: {outcome.reason}</p>
+				{/if}
+				<p>Verification: {verification.elapsedMs.toFixed(2)} ms in Rust.</p>
+			{:else if verificationFailure}
+				<p>Check interrupted: {verificationFailure}</p>
+			{:else}
+				<p>Checking the visible files and staging index…</p>
+			{/if}
+		</section>
 		{#if loading}
 			<p role="status">Loading {titles[loading]}…</p>
 		{:else if failure}
@@ -79,6 +146,11 @@
 		display: grid;
 		gap: 0.5rem;
 		padding: 1rem;
+	}
+
+	.verification ul {
+		list-style: disc;
+		padding-inline-start: 1.5rem;
 	}
 
 	ol {

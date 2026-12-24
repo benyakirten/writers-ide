@@ -290,6 +290,7 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::GitCatalog => builder.invoke_handler(tauri::generate_handler![
             git_inspect::catalog::project_save_trial_git_catalog_open,
             git_inspect::catalog::project_save_trial_git_catalog_chapter,
+            git_inspect::catalog::project_save_trial_git_catalog_verify,
         ]),
         Phase::Save | Phase::Resume | Phase::Reopen | Phase::Manual => {
             builder.invoke_handler(tauri::generate_handler![

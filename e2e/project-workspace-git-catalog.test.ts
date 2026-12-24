@@ -1,7 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { GitCatalogVerification } from '../src/lib/editor/project-workspace-trial/git-catalog';
 
 const openCommand = 'project_save_trial_git_catalog_open';
 const chapterCommand = 'project_save_trial_git_catalog_chapter';
+const verifyCommand = 'project_save_trial_git_catalog_verify';
 const catalog = {
 	commit: '0123456789abcdef0123456789abcdef01234567',
 	outline: JSON.stringify(['chapter-six', 'chapter-five']),
@@ -10,7 +12,9 @@ const catalog = {
 
 type Call = { command: string; args: unknown };
 type Reply =
-	| { result: typeof catalog | { document: string; readMs: number } | null }
+	| {
+			result: typeof catalog | { document: string; readMs: number } | GitCatalogVerification | null;
+	  }
 	| { error: string };
 interface MockInvoke {
 	(call: Call): Reply | Promise<Reply>;
@@ -22,6 +26,10 @@ function chapter(heading: string): Reply {
 		content: [{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: heading }] }],
 	});
 	return { result: { document, readMs: 3 } };
+}
+
+function verification(outcome: GitCatalogVerification['outcome']): Reply {
+	return { result: { commit: catalog.commit, elapsedMs: 12.5, outcome } };
 }
 
 async function mockCatalog(page: Page, handle: MockInvoke): Promise<Call[]> {
@@ -52,6 +60,7 @@ function controls(page: Page) {
 	const view = page.getByRole('region', { name: 'Read-only Git catalog', exact: true });
 	return {
 		view,
+		checked: view.getByRole('region', { name: 'Project verification' }),
 		open: page.getByRole('button', { name: 'Open Git Catalog', exact: true }),
 		order: view.getByRole('list', { name: 'Chapter order' }),
 		five: view.getByRole('button', { name: 'Chapter Five', exact: true }),
@@ -64,9 +73,13 @@ test('opens the outline before reading a body and shows only the requested saved
 	page,
 }) => {
 	const held = Promise.withResolvers<Reply>();
+	const background = Promise.withResolvers<Reply>();
 	const calls = await mockCatalog(page, ({ command, args }) => {
 		if (command === openCommand) {
 			return { result: catalog };
+		}
+		if (command === verifyCommand) {
+			return background.promise;
 		}
 		if (command === chapterCommand) {
 			const selection = args as { chapter: string };
@@ -74,17 +87,22 @@ test('opens the outline before reading a body and shows only the requested saved
 		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
-	const { open, view, order, authored, five, six } = controls(page);
+	const { open, view, checked, order, authored, five, six } = controls(page);
 	await page.goto('/');
 	await open.click();
 	await expect(order.getByRole('listitem')).toHaveText(['Chapter Six', 'Chapter Five']);
 	await expect(view).toContainText(catalog.commit);
-	await expect(view).toContainText('Visible files have not been checked.');
+	await expect(checked).toHaveText('Checking the visible files and staging index…');
 	await expect(authored).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /save|copy|recover|move chapter/i })).toHaveCount(
 		0,
 	);
-	expect(calls).toEqual([{ command: openCommand, args: {} }]);
+	await expect
+		.poll(() => calls)
+		.toEqual([
+			{ command: openCommand, args: {} },
+			{ command: verifyCommand, args: {} },
+		]);
 
 	await six.click();
 	try {
@@ -102,10 +120,17 @@ test('opens the outline before reading a body and shows only the requested saved
 	await five.click();
 	await expect(authored.getByRole('heading', { name: 'Harbor approach' })).toBeVisible();
 	await expect(authored.getByLabel('Saved Chapter Six')).toHaveCount(0);
-	expect(calls.slice(1)).toEqual([
+	expect(calls.slice(2)).toEqual([
 		{ command: chapterCommand, args: { chapter: 'chapter-six' } },
 		{ command: chapterCommand, args: { chapter: 'chapter-five' } },
 	]);
+	background.resolve(verification({ status: 'verified' }));
+	await expect(checked).toContainText('Verified: the visible files and staging index matched');
+	await expect(authored.getByLabel('Saved Chapter Five')).toHaveAttribute(
+		'contenteditable',
+		'false',
+	);
+	await expect(view.getByRole('button', { name: /enable editing|save/i })).toHaveCount(0);
 });
 
 test('allows retry after picker cancellation and keeps the outline after a chapter read fails', async ({
@@ -118,13 +143,20 @@ test('allows retry after picker cancellation and keeps the outline after a chapt
 			opens += 1;
 			return { result: opens === 1 ? null : catalog };
 		}
+		if (command === verifyCommand) {
+			return verification({
+				status: 'differences-found',
+				files: [{ path: 'chapters/chapter-five.json', kind: 'changed' }],
+				indexMatches: false,
+			});
+		}
 		if (command === chapterCommand) {
 			reads += 1;
 			return reads === 1 ? { error: 'Saved object unavailable.' } : chapter('At the quay');
 		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
-	const { open, view, six, authored, order } = controls(page);
+	const { open, view, checked, six, authored, order } = controls(page);
 	await page.goto('/');
 	await open.click();
 	await expect(open).toBeEnabled();
@@ -135,8 +167,35 @@ test('allows retry after picker cancellation and keeps the outline after a chapt
 		'Could not load Chapter Six: Saved object unavailable.',
 	);
 	await expect(order.getByRole('listitem')).toHaveCount(2);
+	await expect(checked).toContainText('Differences found.');
+	await expect(checked).toContainText('chapters/chapter-five.json — Different contents');
+	await expect(checked).toContainText('The staging index does not match');
 	await expect(authored).toHaveCount(0);
 	await six.click();
 	await expect(authored.getByRole('heading', { name: 'At the quay' })).toBeVisible();
 	await expect(view.getByRole('alert')).toHaveCount(0);
+});
+
+test('shows a branch change as interrupted and keeps the pinned chapter available', async ({
+	page,
+}) => {
+	await mockCatalog(page, ({ command }) => {
+		if (command === openCommand) {
+			return { result: catalog };
+		}
+		if (command === verifyCommand) {
+			return verification({ status: 'check-interrupted', reason: 'Saved main changed.' });
+		}
+		if (command === chapterCommand) {
+			return chapter('Harbor approach');
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { open, view, five, checked, authored } = controls(page);
+	await page.goto('/');
+	await open.click();
+	await expect(checked).toContainText('Check interrupted: Saved main changed.');
+	await expect(view).toContainText(catalog.commit);
+	await five.click();
+	await expect(authored.getByRole('heading', { name: 'Harbor approach' })).toBeVisible();
 });

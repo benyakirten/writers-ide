@@ -196,13 +196,15 @@ The [native reader](../../src-tauri/src/project_save_trial/git_inspect.rs) owns 
 
 **Implemented in the opt-in embedded trial.** **Open Git Catalog** accepts the existing marked two-chapter samples. It pins the commit named by `main` and shows the outline from its committed `project.json`. It does not load either chapter body at Open. Selecting a chapter reads and validates that body from the pinned commit. A missing or invalid body reports an error without closing the outline. The trial never uses the visible chapter file as a fallback.
 
-The view does not check whether the visible files match the commit. It has no Save, outline editing, copy, or recovery controls. A later source save does not change the open catalog. Quit and reopen to see a newer commit. The editable and eager inspection modes are unchanged.
+After the outline opens, the view checks the visible manifest, both chapter files, and the Git staging index in the background. You can select chapters while the check runs. Verification uses separate scratch space. It does not write to the source or take locks there. It reports **Verified** when the files and index match the pinned commit during the check. **Differences found** lists mismatched files and reports an index mismatch or unsupported format. **Check interrupted** means the check could not finish, for example because `main` advanced, the index changed, or a Git lock was present.
+
+Verification is a point-in-time check, not a guarantee that the folder will stay unchanged or that it is safe to write. The view has no Save, outline editing, copy, or recovery controls. A later source save does not change the open catalog. Quit and reopen to see a newer commit. The editable and eager inspection modes are unchanged.
 
 The view reports the native catalog and chapter read times. The chapter response time also includes the request to Rust and decoding in the WebView. It excludes rendering. The catalog number starts after the folder picker returns.
 
 #### Native read timings
 
-A [native comparison](../../src-tauri/src/project_save_trial/git_inspect/tests.rs) used a generated sample with two chapter bodies of about 560 KB each. In seven local Apple silicon macOS debug runs, the medians were 1.80 ms for the catalog, 19.05 ms for the selected chapter, and 44.55 ms for eager embedded inspection. Eager inspection reads both bodies and compares the visible files. The catalog path skips those comparisons and defers the other body. These timings do not measure picker latency, cold startup, or rendering. The separate [manuscript-scale benchmark](git-backend-comparison.md#measure-the-visible-file-layout-at-manuscript-scale) varies chapter count and history depth.
+A [native comparison](../../src-tauri/src/project_save_trial/git_inspect/tests.rs) used a generated sample with two chapter bodies of about 560 KB each. In seven local Apple silicon macOS debug runs, the medians were 1.74 ms for the catalog, 19.35 ms for the selected chapter, 44.37 ms for eager embedded inspection, and 46.39 ms for background verification. Eager inspection reads both bodies and compares the visible files before it returns. In the catalog trial, that work stays off the Open path. Verification reads both committed bodies, compares the visible files and the index, then checks the branch and index again. These timings do not measure picker latency, cold startup, or rendering. The separate [manuscript-scale benchmark](git-backend-comparison.md#measure-the-visible-file-layout-at-manuscript-scale) varies chapter count and history depth.
 
 #### Manual catalog picker walkthrough (macOS)
 
@@ -213,19 +215,21 @@ mkdir -p "$HOME/projects/wide-samples"
 trial_dir=$(mktemp -d "$HOME/projects/wide-samples/git-catalog.XXXXXX")
 python3 -B tooling/project-save-trial/make_git_samples.py --parent "$trial_dir"
 source_sample="$trial_dir/WIDE Git Samples/Different Visible File"
-printf 'Open this sample: %s\n' "$source_sample"
-env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-embedded \
-  './src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+clean_sample="$trial_dir/WIDE Git Samples/Clean Sample"
+trial_app='./src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+printf 'Open first: %s\nOpen second: %s\n' "$source_sample" "$clean_sample"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-embedded "$trial_app"
 ```
 
-Click **Open Git Catalog** and select `Different Visible File`. The outline should show **Chapter Six** then **Chapter Five**, with neither body displayed. Select **Chapter Five**. It should show the saved heading `A: Harbor approach`, not the unsaved visible heading. Select **Chapter Six** to check that the body changes. Neither selection should offer Save or recovery controls. Quit the app and check the original:
+Click **Open Git Catalog** and select `Different Visible File`. The outline should show **Chapter Six** then **Chapter Five**, with neither body displayed. Select **Chapter Five**. It should show the saved heading `A: Harbor approach`, not the unsaved visible heading. Select **Chapter Six** to check that the body changes. The verification result should say **Differences found** and list `chapters/chapter-five.json`. Neither selection should offer Save or recovery controls. Quit the app, check the original, and relaunch:
 
 ```sh
 git -C "$source_sample" status --short
 grep -oF 'Unsaved visible heading' "$source_sample/chapters/chapter-five.json"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-embedded "$trial_app"
 ```
 
-The source should still show its original unstaged Chapter Five change and its unsaved heading.
+The source should still show its original unstaged Chapter Five change and its unsaved heading. In the relaunched app, open `Clean Sample`. The verification result should say **Verified**, and the catalog should still have no Save or recovery controls.
 
 ### Edit and save a Git sample in the desktop workspace
 

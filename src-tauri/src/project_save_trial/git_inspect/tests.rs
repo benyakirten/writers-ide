@@ -121,9 +121,114 @@ fn catalog_pins_main_and_does_not_read_or_change_the_working_files() {
 
 #[cfg(feature = "git2-package-trial")]
 #[test]
+fn catalog_verification_reports_visible_and_staged_differences_without_writing() {
+    use super::catalog::{Catalog, VerificationOutcome};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, commit) = fixture(directory.path());
+    let (catalog, _) = Catalog::open(&folder).unwrap();
+    let index_path = folder.join(".git/index");
+    let original_index = fs::read(&index_path).unwrap();
+    let clean = catalog.verification_target().run(|| {});
+    assert_eq!(clean.commit, commit);
+    assert!(matches!(clean.outcome, VerificationOutcome::Verified));
+    assert_eq!(fs::read(&index_path).unwrap(), original_index);
+
+    fs::write(folder.join(FIVE_PATH), SECOND).unwrap();
+    let visible = catalog.verification_target().run(|| {});
+    let VerificationOutcome::DifferencesFound {
+        files,
+        index_matches,
+    } = visible.outcome
+    else {
+        panic!("expected visible differences");
+    };
+    assert!(index_matches);
+    assert_eq!(
+        files,
+        [Difference {
+            path: FIVE_PATH,
+            kind: DifferenceKind::Changed
+        }]
+    );
+
+    git(&folder, &["add", "--", FIVE_PATH]);
+    let staged_index = fs::read(&index_path).unwrap();
+    fs::write(folder.join(FIVE_PATH), FIRST).unwrap();
+    let staged = catalog.verification_target().run(|| {});
+    let VerificationOutcome::DifferencesFound {
+        files,
+        index_matches,
+    } = staged.outcome
+    else {
+        panic!("expected staged differences");
+    };
+    assert!(!index_matches);
+    assert!(files.is_empty());
+    assert_eq!(fs::read(&index_path).unwrap(), staged_index);
+    assert_eq!(fs::read_to_string(folder.join(FIVE_PATH)).unwrap(), FIRST);
+    assert_eq!(git(&folder, &["rev-parse", "main"]), commit);
+    assert!(!folder.join(".git/index.lock").exists());
+    assert!(!folder.join(".git/refs/heads/main.lock").exists());
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
+fn catalog_verification_interrupts_on_lock_or_index_change() {
+    use super::catalog::{Catalog, VerificationOutcome};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, _) = fixture(directory.path());
+    let (catalog, _) = Catalog::open(&folder).unwrap();
+    let index_lock = folder.join(".git/index.lock");
+    fs::write(&index_lock, b"Outside lock").unwrap();
+    let busy = catalog.verification_target().run(|| {});
+    assert!(
+        matches!(busy.outcome, VerificationOutcome::CheckInterrupted { reason } if reason.contains("index.lock"))
+    );
+    assert_eq!(fs::read(&index_lock).unwrap(), b"Outside lock");
+    fs::remove_file(index_lock).unwrap();
+
+    let changed = catalog.verification_target().run(|| {
+        fs::write(folder.join(FIVE_PATH), SECOND).unwrap();
+        git(&folder, &["add", "--", FIVE_PATH]);
+    });
+    assert!(
+        matches!(changed.outcome, VerificationOutcome::CheckInterrupted { reason } if reason.contains("staging index changed"))
+    );
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
+fn catalog_verification_interrupts_if_main_advances_during_the_check() {
+    use super::catalog::{Catalog, Chapter, VerificationOutcome};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, pinned) = fixture(directory.path());
+    let (catalog, _) = Catalog::open(&folder).unwrap();
+    let report = catalog.verification_target().run(|| {
+        fs::write(folder.join(FIVE_PATH), SECOND).unwrap();
+        let newer = save_fixture(&folder, "newer during verification");
+        assert_ne!(newer, pinned);
+        assert_eq!(catalog.read(Chapter::ChapterFive).unwrap().document, FIRST);
+    });
+    assert_eq!(report.commit, pinned);
+    assert!(
+        matches!(report.outcome, VerificationOutcome::CheckInterrupted { reason } if reason.contains("Saved main changed"))
+    );
+    let (reopened, report) = Catalog::open(&folder).unwrap();
+    assert_ne!(report.commit, pinned);
+    assert!(matches!(
+        reopened.verification_target().run(|| {}).outcome,
+        VerificationOutcome::Verified
+    ));
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
 #[ignore = "run explicitly to compare the native desktop read paths"]
 fn measure_desktop_catalog_read() {
-    use super::catalog::{Catalog, Chapter};
+    use super::catalog::{Catalog, Chapter, VerificationOutcome};
     use std::time::Instant;
 
     let directory = tempfile::tempdir().unwrap();
@@ -146,7 +251,7 @@ fn measure_desktop_catalog_read() {
         five.len(),
         six.len()
     );
-    println!("run,catalog_ms,selected_ms,eager_inspection_ms");
+    println!("run,catalog_ms,selected_ms,eager_inspection_ms,verification_ms");
     for run in 1..=7 {
         let (catalog, report) = Catalog::open(&folder).unwrap();
         let selected = catalog.read(Chapter::ChapterFive).unwrap();
@@ -157,9 +262,14 @@ fn measure_desktop_catalog_read() {
         assert_eq!(selected.document, five);
         assert_eq!(eager.chapter_five, five);
         assert_eq!(eager.chapter_six, six);
+        let verification = catalog.verification_target().run(|| {});
+        assert!(matches!(
+            verification.outcome,
+            VerificationOutcome::Verified
+        ));
         println!(
-            "{run},{:.3},{:.3},{eager_ms:.3}",
-            report.read_ms, selected.read_ms
+            "{run},{:.3},{:.3},{eager_ms:.3},{:.3}",
+            report.read_ms, selected.read_ms, verification.elapsed_ms
         );
     }
 }

@@ -92,6 +92,8 @@ pub(super) fn read_snapshot(
 pub(super) struct SnapshotObjects {
     git: IsolatedGit,
     pub(super) commit: String,
+    #[cfg(feature = "git2-package-trial")]
+    tree: String,
     chapters: String,
     manifest: String,
 }
@@ -104,13 +106,15 @@ impl SnapshotObjects {
         let source_objects = loose_objects(&source_git)?;
         let git = IsolatedGit::new(source_objects, source_id, backend)?;
         let commit_bytes = git.read(&commit, "commit", COMMIT_LIMIT)?;
-        let root_tree = commit_tree(&commit_bytes)?;
-        let root_tree = git.read(root_tree, "tree", TREE_LIMIT)?;
+        let tree = commit_tree(&commit_bytes)?;
+        let root_tree = git.read(tree, "tree", TREE_LIMIT)?;
         let [chapters, manifest] =
             read_tree(&root_tree, [("40000", CHAPTERS), ("100644", MANIFEST)])?;
         Ok(Self {
             git,
             commit,
+            #[cfg(feature = "git2-package-trial")]
+            tree: tree.to_owned(),
             chapters,
             manifest,
         })
@@ -127,6 +131,14 @@ impl SnapshotObjects {
 
     pub(super) fn read_body(&self, id: &str) -> TrialResult<Vec<u8>> {
         self.git.read(id, "blob", DOCUMENT_LIMIT)
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    pub(super) fn index_matches(&self, original: &[u8]) -> TrialResult<bool> {
+        let Engine::Embedded(engine) = &self.git.engine else {
+            return Err("Catalog verification requires embedded Git.".into());
+        };
+        engine.index_matches(self.git.scratch.path(), &self.tree, original)
     }
 }
 

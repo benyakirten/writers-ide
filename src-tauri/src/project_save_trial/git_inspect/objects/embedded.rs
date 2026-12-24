@@ -109,23 +109,7 @@ impl Embedded {
         }
         let repo = self.repository()?;
         let private = tempfile::tempdir_in(scratch)?;
-        let expected_path = private.path().join("expected");
-        let base = repo.find_tree(parse_id(base_tree)?)?;
-        let mut expected = Index::open(&expected_path)?;
-        expected.read_tree(&base)?;
-        expected.write()?;
-        let canonical = read_index_bytes(&expected_path)?;
-        if !has_plain_index_layout(original, &canonical, &expected) {
-            return Err(INDEX_DIRTY.into());
-        }
-
-        let original_path = private.path().join("original");
-        fs::write(&original_path, original)?;
-        let actual = Index::open(&original_path).map_err(|_| INDEX_DIRTY)?;
-        if actual.len() != expected.len() || actual.has_conflicts() {
-            return Err(INDEX_DIRTY.into());
-        }
-        if !actual.iter().zip(expected.iter()).all(same_entry) {
+        if !matches_index(&repo, private.path(), base_tree, original)? {
             return Err(INDEX_DIRTY.into());
         }
 
@@ -136,6 +120,47 @@ impl Embedded {
         replacement.write()?;
         read_index_bytes(&replacement_path)
     }
+
+    pub(super) fn index_matches(
+        &self,
+        scratch: &Path,
+        tree: &str,
+        original: &[u8],
+    ) -> TrialResult<bool> {
+        if original.len() > INDEX_LIMIT {
+            return Ok(false);
+        }
+        let repo = self.repository()?;
+        let private = tempfile::tempdir_in(scratch)?;
+        matches_index(&repo, private.path(), tree, original)
+    }
+}
+
+fn matches_index(
+    repo: &Repository,
+    private: &Path,
+    tree: &str,
+    original: &[u8],
+) -> TrialResult<bool> {
+    let expected_path = private.join("expected");
+    let base = repo.find_tree(parse_id(tree)?)?;
+    let mut expected = Index::open(&expected_path)?;
+    expected.read_tree(&base)?;
+    expected.write()?;
+    let canonical = read_index_bytes(&expected_path)?;
+    if !has_plain_index_layout(original, &canonical, &expected) {
+        return Ok(false);
+    }
+
+    let original_path = private.join("original");
+    fs::write(&original_path, original)?;
+    let Ok(actual) = Index::open(&original_path) else {
+        return Ok(false);
+    };
+    if actual.len() != expected.len() || actual.has_conflicts() {
+        return Ok(false);
+    }
+    Ok(actual.iter().zip(expected.iter()).all(same_entry))
 }
 
 fn parse_id(id: &str) -> TrialResult<Oid> {
