@@ -12,7 +12,7 @@ cargo build --offline --locked --features desktop --manifest-path prototypes/sav
 ./prototypes/save-reopen/src-tauri/target/debug/save-reopen-fixture
 ```
 
-On Windows, use `save-reopen-fixture.exe`. If you set a custom Cargo target directory, run the binary from that directory instead. Every launch creates a fresh sample project. The **Disk inspection** controls use fresh read-only connections to reopen the project on disk during the session. Quitting is not a save action for this disposable fixture. There is no autosave policy or production close prompt.
+On Windows, use `save-reopen-fixture.exe`. If you set a custom Cargo target directory, run the binary from that directory instead. Launching with no arguments creates a fresh sample project. The separate [path-based sample mode](#open-a-sample-project-by-path) can reopen a generated project. The **Disk inspection** controls use fresh read-only connections to reopen the project on disk during the session. Quitting is not a save action for this disposable fixture. There is no autosave policy or production close prompt.
 
 ## Try a delayed save
 
@@ -41,7 +41,7 @@ The note field is a draft until **Apply note edit**. The **Inspect live session 
 
 ### Try Save and close
 
-Use the default `--project-session` mode. Edit Chapter Six and select **Apply Chapter Six edit**. Select **Save and close** to save the accepted revision and reload the editor from the same temporary project folder.
+Launch with `--project-session`, not the separate `--project-session-autosave` mode. Edit Chapter Six and select **Apply Chapter Six edit**. Select **Save and close** to save the accepted revision and reload the editor from the same temporary project folder.
 
 To see why the editor might stay open, try these cases:
 

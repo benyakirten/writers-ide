@@ -135,6 +135,6 @@ This workflow does not run on push. Once it is on the repository's default branc
 .\verify_package.ps1 -Binary .\writers-ide.exe
 ```
 
-The verifier checks that the executable is ARM64. It starts it twice, each time with an empty directory on `PATH`. It requires a success message and a zero exit code from each process. It removes the temporary project afterward. The verifier uses only Windows PowerShell and the runtime required by the executable.
+The verifier checks that the executable is ARM64. It starts it twice, each time with an empty directory on `PATH`. It requires a success message and a zero exit code from each process. It removes the temporary project afterward. The verifier uses only Windows PowerShell and the runtime required by the executable. Like the macOS package probe, it checks native startup save and reopen. It does not open the workspace or exercise the picker, recovery, catalog, or editing handoff.
 
 The verifier passed on the GitHub runner and in an interactive PowerShell window on a separate Windows 11 ARM64 VM. Git was absent from the VM's `PATH` and the standard installation directories. Running over SSH on that VM produced both storage success messages, but neither process exited on its own. The verifier treats that as a failure. Use an interactive PowerShell window for the runtime check. The cause of the SSH shutdown timeout is not established.

@@ -437,14 +437,13 @@ fn scratch_repository(source_id: (u64, u64)) -> TrialResult<TempDir> {
 impl IsolatedGit {
     fn new(source_objects: Dir, source_id: (u64, u64), backend: Backend) -> TrialResult<Self> {
         let scratch = scratch_repository(source_id)?;
-        let path = scratch.path();
         let engine = match backend {
             Backend::Command => Engine::Command {
                 program: git_program()?,
                 deadline: Instant::now() + GIT_TIME_LIMIT,
             },
             #[cfg(feature = "git2-package-trial")]
-            Backend::Embedded => Engine::Embedded(embedded::Embedded::open(path)?),
+            Backend::Embedded => Engine::Embedded(embedded::Embedded::open(scratch.path())?),
         };
         Ok(Self {
             source_objects,
