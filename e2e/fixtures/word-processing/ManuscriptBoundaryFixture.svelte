@@ -7,6 +7,7 @@
 
 	let host: HTMLDivElement;
 	let report = $state('');
+	let selection = $state('');
 
 	onMount(() => {
 		const view = new EditorView(host, {
@@ -23,6 +24,11 @@
 
 	function publish(view: EditorView): void {
 		const { state } = view;
+		const { $anchor: anchor, $head: head } = state.selection;
+		selection = JSON.stringify({
+			anchor: [anchor.index(0), anchor.parentOffset],
+			head: [head.index(0), head.parentOffset],
+		});
 		report = JSON.stringify({
 			chapters: inspectChapters(state.doc),
 			undo: undoDepth(state),
@@ -33,7 +39,7 @@
 
 <h1>Manuscript boundary fixture</h1>
 <div class="manuscript" bind:this={host}></div>
-<output data-testid="manuscript-report">{report}</output>
+<output data-testid="manuscript-report" data-selection={selection}>{report}</output>
 
 <style>
 	.manuscript {

@@ -15,7 +15,9 @@ async function report(page: Page): Promise<Report> {
 
 async function openFixture(page: Page) {
 	await page.goto('/?case=manuscript-boundary');
-	return page.getByRole('textbox', { name: 'Manuscript' });
+	const editor = page.getByRole('textbox', { name: 'Manuscript' });
+	await expect(editor).toBeEditable();
+	return editor;
 }
 
 async function placeCaret(block: Locator, edge: 'start' | 'end'): Promise<void> {
@@ -29,9 +31,17 @@ async function placeCaret(block: Locator, edge: 'start' | 'end'): Promise<void> 
 	}, edge);
 }
 
-async function expectUndoRedo(page: Page, original: Report, changed: Report): Promise<void> {
+async function expectUndoRedo(
+	page: Page,
+	original: Report,
+	changed: Report,
+	selection?: { anchor: number[]; head: number[] },
+): Promise<void> {
 	await page.keyboard.press('ControlOrMeta+z');
 	await expect.poll(() => report(page)).toEqual({ ...original, redo: 1 });
+	if (selection) {
+		await expectSelection(page, selection.anchor, selection.head);
+	}
 	await page.keyboard.press('ControlOrMeta+Shift+z');
 	await expect.poll(() => report(page)).toEqual(changed);
 }
@@ -98,6 +108,96 @@ for (const action of ['Delete', 'replace', 'paste'] as const) {
 		expect(changed.chapters[0].blocks.slice(-2)).toEqual(original.chapters[1].blocks.slice(-2));
 		expect(changed.undo).toBe(1);
 		await expectUndoRedo(page, original, changed);
+	});
+}
+
+const leftLength = 'Keep this left; cut here'.length;
+
+async function expectSelection(page: Page, anchor: number[], head: number[]): Promise<void> {
+	await expect(page.getByTestId('manuscript-report')).toHaveAttribute(
+		'data-selection',
+		JSON.stringify({ anchor, head }),
+	);
+}
+
+for (const direction of ['forward', 'backward'] as const) {
+	test(`Shift+Arrow extends a ${direction} selection across a chapter boundary`, async ({
+		page,
+	}) => {
+		const editor = await openFixture(page);
+		const original = await report(page);
+		const forward = direction === 'forward';
+		const edge = forward ? [0, leftLength] : [2, 0];
+		const nextEdge = forward ? [2, 0] : [0, leftLength];
+		const nextText = forward ? [2, 1] : [0, leftLength - 1];
+		const key = forward ? 'Shift+ArrowRight' : 'Shift+ArrowLeft';
+		await placeCaret(editor.locator('p').nth(forward ? 0 : 1), forward ? 'end' : 'start');
+		await expectSelection(page, edge, edge);
+		await page.keyboard.press(key);
+		await expectSelection(page, edge, nextEdge);
+		const reverseKey = forward ? 'Shift+ArrowLeft' : 'Shift+ArrowRight';
+		await page.keyboard.press(reverseKey);
+		await expectSelection(page, edge, edge);
+		await page.keyboard.press(key);
+		await expectSelection(page, edge, nextEdge);
+		await page.keyboard.press(key);
+		await expectSelection(page, edge, nextText);
+		await expect
+			.poll(() => page.evaluate(() => window.getSelection()?.toString().trim()))
+			.toBe(forward ? 'c' : 'e');
+		await expect.poll(() => report(page)).toEqual(original);
+
+		await page.keyboard.press('Delete');
+		await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+		const changed = await report(page);
+		const expected = forward
+			? 'Keep this left; cut hereut here; keep this right'
+			: 'Keep this left; cut hercut here; keep this right';
+		await expect(editor.locator('p').first()).toHaveText(expected);
+		expect(changed.undo).toBe(1);
+		await expectUndoRedo(page, original, changed, { anchor: edge, head: nextText });
+	});
+}
+
+async function caretPoint(text: Locator, offset: number) {
+	return text.evaluate((element, offset) => {
+		const node = element.firstChild;
+		if (!node) {
+			throw new Error('Expected a text node to measure the drag endpoint');
+		}
+		const range = document.createRange();
+		range.setStart(node, offset);
+		range.collapse(true);
+		const bounds = range.getBoundingClientRect();
+		return { x: bounds.x, y: bounds.y + bounds.height / 2 };
+	}, offset);
+}
+
+for (const direction of ['forward', 'backward'] as const) {
+	test(`a ${direction} mouse drag selects through the chapter boundary`, async ({ page }) => {
+		const editor = await openFixture(page);
+		const original = await report(page);
+		const leftOffset = 'Keep this left; '.length;
+		const rightOffset = 'cut here; '.length;
+		const left = await caretPoint(editor.locator('strong'), leftOffset);
+		const right = await caretPoint(editor.locator('em'), rightOffset);
+		const forward = direction === 'forward';
+		const [start, end] = forward ? [left, right] : [right, left];
+		await page.mouse.move(start.x, start.y);
+		await page.mouse.down();
+		await page.mouse.move(end.x, end.y, { steps: 12 });
+		await page.mouse.up();
+		const anchor = forward ? [0, leftOffset] : [2, rightOffset];
+		const head = forward ? [2, rightOffset] : [0, leftOffset];
+		await expectSelection(page, anchor, head);
+		await expect.poll(() => report(page)).toEqual(original);
+
+		await page.keyboard.press('Delete');
+		await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+		await expect(editor.locator('p').first()).toHaveText('Keep this left; keep this right');
+		const changed = await report(page);
+		expect(changed.undo).toBe(1);
+		await expectUndoRedo(page, original, changed, { anchor, head });
 	});
 }
 

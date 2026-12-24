@@ -1,8 +1,8 @@
 import { baseKeymap } from 'prosemirror-commands';
 import { closeHistory, history, redo, undo } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
-import { Schema, type Node } from 'prosemirror-model';
-import { EditorState, type Command } from 'prosemirror-state';
+import { Schema, type Node, type ResolvedPos } from 'prosemirror-model';
+import { EditorState, TextSelection, type Command } from 'prosemirror-state';
 
 const schema = new Schema({
 	nodes: {
@@ -36,26 +36,60 @@ const schema = new Schema({
 	},
 });
 
+function adjacentBoundary(position: ResolvedPos, direction: -1 | 1) {
+	if (position.depth !== 1 || !position.parent.isTextblock) {
+		return null;
+	}
+	const expectedOffset = direction < 0 ? 0 : position.parent.content.size;
+	if (position.parentOffset !== expectedOffset) {
+		return null;
+	}
+	const edge = direction < 0 ? position.before() : position.after();
+	const resolved = position.doc.resolve(edge);
+	const neighbor = direction < 0 ? resolved.nodeBefore : resolved.nodeAfter;
+	if (neighbor?.type !== schema.nodes.chapterBoundary) {
+		return null;
+	}
+	const from = direction < 0 ? edge - neighbor.nodeSize : edge;
+	return { from, to: from + neighbor.nodeSize };
+}
+
+function extendAcrossBoundary(direction: -1 | 1): Command {
+	return (state, dispatch, view) => {
+		const { selection } = state;
+		if (!(selection instanceof TextSelection) || view?.composing) {
+			return false;
+		}
+		const boundary = adjacentBoundary(selection.$head, direction);
+		if (!boundary) {
+			return false;
+		}
+		const farEdge = direction < 0 ? boundary.from : boundary.to;
+		const resolved = state.doc.resolve(farEdge);
+		const next = direction < 0 ? resolved.nodeBefore : resolved.nodeAfter;
+		if (!next?.isTextblock) {
+			return false;
+		}
+		// Some browsers collapse the range when moving across the non-editable marker.
+		// Move just the head to the adjacent text edge; leave movement inside text to the browser.
+		const head = farEdge + direction;
+		const extended = TextSelection.create(state.doc, selection.anchor, head);
+		dispatch?.(state.tr.setSelection(extended).scrollIntoView());
+		return true;
+	};
+}
+
 function removeAdjacentBoundary(direction: -1 | 1): Command {
 	return (state, dispatch, view) => {
 		const { selection } = state;
-		const { $from } = selection;
-		if (!selection.empty || $from.depth !== 1 || view?.composing) {
+		if (!selection.empty || view?.composing) {
 			return false;
 		}
-		const atEdge =
-			direction < 0 ? $from.parentOffset === 0 : $from.parentOffset === $from.parent.content.size;
-		if (!atEdge) {
+		const boundary = adjacentBoundary(selection.$from, direction);
+		if (!boundary) {
 			return false;
 		}
-		const edge = direction < 0 ? $from.before() : $from.after();
-		const $edge = state.doc.resolve(edge);
-		const neighbor = direction < 0 ? $edge.nodeBefore : $edge.nodeAfter;
-		if (neighbor?.type !== schema.nodes.chapterBoundary) {
-			return false;
-		}
-		const from = direction < 0 ? edge - neighbor.nodeSize : edge;
-		dispatch?.(closeHistory(state.tr.delete(from, from + neighbor.nodeSize)).scrollIntoView());
+		dispatch?.(closeHistory(state.tr.delete(boundary.from, boundary.to)).scrollIntoView());
 		return true;
 	};
 }
@@ -78,6 +112,8 @@ export function createBoundaryFixture(): EditorState {
 			keymap({
 				Backspace: removeAdjacentBoundary(-1),
 				Delete: removeAdjacentBoundary(1),
+				'Shift-ArrowLeft': extendAcrossBoundary(-1),
+				'Shift-ArrowRight': extendAcrossBoundary(1),
 				'Mod-z': undo,
 				'Mod-Shift-z': redo,
 			}),
