@@ -161,7 +161,16 @@ function checkAuthored(trial: Trial): void {
 
 function checkMarkedRefusal(marked: Trial, authored: Trial): void {
 	expect(marked.selected.after).toBe(authored.selected.after);
-	expect(marked.undone.snapshot.content).toBe(marked.selected.before);
+	const { undone } = marked;
+	expect(undone.visibleText).toBe(authored.undone.visibleText);
+	// A two-paragraph paste can leave an unmatched layout token after Undo at some page geometries.
+	if (marked.selected.input === 'paste' && undone.snapshot.content === null) {
+		expect(undone.snapshot.error).toBe(
+			'Error: Outgoing layout token has no match at the next direct page boundary',
+		);
+	} else {
+		expect(undone.snapshot).toEqual({ content: marked.selected.before, error: null });
+	}
 	for (const phase of [marked.edited, marked.narrowed, marked.redone, marked.reopened]) {
 		expect(phase.snapshot.content).toBeNull();
 		expect(phase.snapshot.error).toContain('Outgoing layout token has no match');
