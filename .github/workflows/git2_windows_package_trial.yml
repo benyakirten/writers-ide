@@ -1,4 +1,4 @@
-name: Git2 Windows ARM64 Packaging Triall
+name: Git2 Windows ARM64 Packaging Trial
 
 on:
   workflow_dispatch:

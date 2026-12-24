@@ -260,6 +260,11 @@ impl VerificationTarget {
         if current.index != original.index {
             return Err("The Git staging index changed during the check.".into());
         }
+        let current_files =
+            visible_differences(&current.root, &manifest, &chapter_five, &chapter_six)?;
+        if current_files != files {
+            return Err("Visible Git sample files changed during the check.".into());
+        }
         if files.is_empty() && index_matches {
             Ok(VerificationOutcome::Verified)
         } else {

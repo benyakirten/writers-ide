@@ -200,6 +200,22 @@ fn catalog_verification_interrupts_on_lock_or_index_change() {
 
 #[cfg(feature = "git2-package-trial")]
 #[test]
+fn catalog_verification_interrupts_on_visible_file_change() {
+    use super::catalog::{Catalog, VerificationOutcome};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (folder, _) = fixture(directory.path());
+    let (catalog, _) = Catalog::open(&folder).unwrap();
+    let changed = catalog.verification_target().run(|| {
+        fs::write(folder.join(FIVE_PATH), SECOND).unwrap();
+    });
+    assert!(
+        matches!(changed.outcome, VerificationOutcome::CheckInterrupted { reason } if reason.contains("Visible Git sample files changed"))
+    );
+}
+
+#[cfg(feature = "git2-package-trial")]
+#[test]
 fn catalog_verification_interrupts_if_main_advances_during_the_check() {
     use super::catalog::{Catalog, Chapter, VerificationOutcome};
 
