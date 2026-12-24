@@ -231,6 +231,63 @@ env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-embedded "$trial_app"
 
 The source should still show its original unstaged Chapter Five change and its unsaved heading. In the relaunched app, open `Clean Sample`. The verification result should say **Verified**, and the catalog should still have no Save or recovery controls.
 
+### Enable editing from a Git catalog
+
+**Implemented in a separate opt-in embedded trial for marked two-chapter samples.** The catalog opens read-only and verifies the visible files and staging index in the background. Once the check reports **Verified**, the view offers **Enable Editing**. That result does not grant write access by itself.
+
+When the writer clicks **Enable Editing**, the app acquires the existing WIDE writer lease. It checks that `main` still points to the pinned commit, the visible files still match it, and the staging index is clean. It refuses Git branch or index locks. A refusal keeps the catalog and any selected chapter open read-only. It does not advance the pinned commit, change files, or clear locks. A successful check opens the existing sample editor on Chapter Five and holds the lease until the app exits. Every Save still runs the existing Save guards. The separate read-only catalog mode never offers this action.
+
+#### Manual Enable Editing walkthrough (macOS)
+
+Use the current debug bundle. Run the blocks in order in the same Terminal from the repository root. The app launches with an empty `PATH`. Ordinary Git is only used to generate and check the disposable samples.
+
+**1. Open, enable editing, and save on a clean sample.**
+
+```sh
+mkdir -p "$HOME/projects/wide-samples"
+trial_dir=$(mktemp -d "$HOME/projects/wide-samples/catalog-edit.XXXXXX")
+mkdir "$trial_dir/success" "$trial_dir/refusal"
+python3 -B tooling/project-save-trial/make_git_samples.py --parent "$trial_dir/success"
+python3 -B tooling/project-save-trial/make_git_samples.py --parent "$trial_dir/refusal"
+success_sample="$trial_dir/success/WIDE Git Samples/Clean Sample"
+refusal_sample="$trial_dir/refusal/WIDE Git Samples/Clean Sample"
+trial_app='./src-tauri/target/debug/bundle/macos/WIDE Git2 Packaging Trial.app/Contents/MacOS/writers-ide'
+printf 'Open first: %s\nOpen second: %s\n' "$success_sample" "$refusal_sample"
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-edit-embedded "$trial_app"
+```
+
+Click **Open Git Catalog** and select `Clean Sample` inside `success/WIDE Git Samples`. The Terminal prints this path after `Open first:`. Wait for **Verified** and check that there is no Save button yet. Click **Enable Editing**. The Chapter Five editor should open with `A: Harbor approach`. Change it to `Enabled: Harbor approach`, click **Save Git Sample**, wait for **There are no pending edits.**, and quit.
+
+**2. Check the save and open the second clean sample.**
+
+```sh
+git -C "$success_sample" status --short
+git -C "$success_sample" rev-list --count HEAD
+grep -ioF 'Enabled: Harbor approach' "$success_sample/chapters/chapter-five.json"
+refusal_tip=$(git -C "$refusal_sample" rev-parse HEAD)
+env PATH= WIDE_PROJECT_SAVE_TRIAL_PHASE=git-catalog-edit-embedded "$trial_app" &
+```
+
+The status command should print nothing. The commit count should print `2`, and the heading check should print `Enabled: Harbor approach`. In the relaunched app, open `Clean Sample` inside `refusal/WIDE Git Samples`. The Terminal prints this path after `Open second:`. Wait for **Verified** and leave the app open without clicking **Enable Editing** yet.
+
+**3. Stage an outside file after verification.**
+
+```sh
+printf 'Outside staged note\n' > "$refusal_sample/outside.txt"
+git -C "$refusal_sample" add -- outside.txt
+```
+
+Switch back to the app and click **Enable Editing**. The app should report that the staging index differs. The catalog should stay read-only with no Save controls. Quit the app.
+
+**4. Check that the refusal preserved the commit and staged file.**
+
+```sh
+test "$(git -C "$refusal_sample" rev-parse HEAD)" = "$refusal_tip" && printf 'Saved commit unchanged.\n'
+git -C "$refusal_sample" status --short
+```
+
+The check should print `Saved commit unchanged.` and Git should report `A  outside.txt`.
+
 ### Edit and save a Git sample in the desktop workspace
 
 **Implemented in a separate feature-gated desktop mode.** The app holds a writer lock for one generated sample until it exits. It opens the sample for editing only when `project.json` and both visible chapter files match the saved commit. A mismatch is refused. The app does not replace files or fall back to read-only mode. Use the [inspection mode](#inspect-a-git-sample-in-the-desktop-workspace) to view or copy a commit without editing it.

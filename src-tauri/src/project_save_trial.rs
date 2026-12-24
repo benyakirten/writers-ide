@@ -72,6 +72,8 @@ enum Phase {
     GitEdit(git_inspect::Backend),
     #[cfg(feature = "git2-package-trial")]
     GitCatalog,
+    #[cfg(feature = "git2-package-trial")]
+    GitCatalogEdit,
 }
 
 impl Phase {
@@ -90,16 +92,18 @@ impl Phase {
             }
             #[cfg(feature = "git2-package-trial")]
             Some(value) if value == "git-catalog-embedded" => Ok(Self::GitCatalog),
+            #[cfg(feature = "git2-package-trial")]
+            Some(value) if value == "git-catalog-edit-embedded" => Ok(Self::GitCatalogEdit),
             #[cfg(not(feature = "git2-package-trial"))]
             Some(value) if value == "git-edit-embedded" => {
                 Err("The embedded Git edit phase requires a git2-package-trial build.".into())
             }
             #[cfg(not(feature = "git2-package-trial"))]
-            Some(value) if value == "git-catalog-embedded" => {
+            Some(value) if value == "git-catalog-embedded" || value == "git-catalog-edit-embedded" => {
                 Err("The embedded Git catalog phase requires a git2-package-trial build.".into())
             }
             _ => Err(format!(
-                "Invalid {PHASE_ENV}. Use 'save', 'resume', 'reopen', 'manual', 'git-inspect', or 'git-edit'. Embedded builds also accept 'git-edit-embedded' and 'git-catalog-embedded'."
+                "Invalid {PHASE_ENV}. Use 'save', 'resume', 'reopen', 'manual', 'git-inspect', or 'git-edit'. Embedded builds also accept 'git-edit-embedded', 'git-catalog-embedded', and 'git-catalog-edit-embedded'."
             )
             .into()),
         }
@@ -135,6 +139,10 @@ impl TrialMode {
             Phase::GitEdit(backend) => Ok(Self::GitEdit(git_inspect::Session::new(backend))),
             #[cfg(feature = "git2-package-trial")]
             Phase::GitCatalog => Ok(Self::GitCatalog(git_inspect::catalog::Session::default())),
+            #[cfg(feature = "git2-package-trial")]
+            Phase::GitCatalogEdit => Ok(Self::GitCatalog(
+                git_inspect::catalog::Session::with_editing(),
+            )),
         }
     }
 
@@ -257,7 +265,7 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::Save | Phase::Resume | Phase::Reopen => false,
         Phase::Manual | Phase::GitInspect | Phase::GitEdit(_) => true,
         #[cfg(feature = "git2-package-trial")]
-        Phase::GitCatalog => true,
+        Phase::GitCatalog | Phase::GitCatalogEdit => true,
     };
     let directory = if uses_picker {
         None
@@ -274,6 +282,12 @@ pub(super) fn run(context: Context<Wry>) {
         Phase::GitEdit(_) => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::EDIT_FLAG),
         #[cfg(feature = "git2-package-trial")]
         Phase::GitCatalog => format!("{SAVE_TRIAL_FLAG}\n{}", git_inspect::catalog::FLAG),
+        #[cfg(feature = "git2-package-trial")]
+        Phase::GitCatalogEdit => format!(
+            "{SAVE_TRIAL_FLAG}\n{}\n{}",
+            git_inspect::catalog::FLAG,
+            git_inspect::catalog::EDIT_FLAG
+        ),
     };
 
     let mut builder = tauri::Builder::default();
@@ -292,6 +306,8 @@ pub(super) fn run(context: Context<Wry>) {
             git_inspect::catalog::project_save_trial_git_catalog_chapter,
             git_inspect::catalog::project_save_trial_git_catalog_verify,
         ]),
+        #[cfg(feature = "git2-package-trial")]
+        Phase::GitCatalogEdit => builder.invoke_handler(git_inspect::catalog_edit_handler()),
         Phase::Save | Phase::Resume | Phase::Reopen | Phase::Manual => {
             builder.invoke_handler(tauri::generate_handler![
                 project_save_trial_write,
@@ -1394,6 +1410,11 @@ mod tests {
         assert_eq!(catalog.unwrap(), Phase::GitCatalog);
         #[cfg(not(feature = "git2-package-trial"))]
         assert!(catalog.is_err());
+        let catalog_edit = Phase::parse(Some(OsStr::new("git-catalog-edit-embedded")));
+        #[cfg(feature = "git2-package-trial")]
+        assert_eq!(catalog_edit.unwrap(), Phase::GitCatalogEdit);
+        #[cfg(not(feature = "git2-package-trial"))]
+        assert!(catalog_edit.is_err());
         for invalid in ["", "Save", "reopen ", "load", "git-edit "] {
             assert!(Phase::parse(Some(OsStr::new(invalid))).is_err());
         }

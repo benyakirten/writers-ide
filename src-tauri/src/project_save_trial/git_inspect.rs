@@ -94,6 +94,11 @@ impl Opened {
 fn access_git(state: &TrialMode) -> Result<(SessionGuard, Option<Backend>), String> {
     match state {
         TrialMode::GitEdit(session) => Ok((session.access()?, Some(session.backend))),
+        #[cfg(feature = "git2-package-trial")]
+        TrialMode::GitCatalog(catalog) => {
+            let session = catalog.editor()?;
+            Ok((session.access()?, Some(session.backend)))
+        }
         _ => Ok((state.git_inspect()?.access()?, None)),
     }
 }
@@ -346,6 +351,19 @@ pub(super) fn edit_handler(
     ]
 }
 
+#[cfg(feature = "git2-package-trial")]
+pub(super) fn catalog_edit_handler(
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        catalog::project_save_trial_git_catalog_open,
+        catalog::project_save_trial_git_catalog_chapter,
+        catalog::project_save_trial_git_catalog_verify,
+        catalog::project_save_trial_git_catalog_enable_editing,
+        project_save_trial_git_copy,
+        project_save_trial_git_save,
+    ]
+}
+
 #[tauri::command(rename_all = "camelCase")]
 async fn project_save_trial_git_save(
     state: State<'_, TrialMode>,
@@ -354,8 +372,11 @@ async fn project_save_trial_git_save(
     chapter_five: String,
     chapter_six: String,
 ) -> Result<edit::SaveReceipt, String> {
-    let TrialMode::GitEdit(session) = state.inner() else {
-        return Err("This project save trial command requires the Git edit phase.".into());
+    let session = match state.inner() {
+        TrialMode::GitEdit(session) => session,
+        #[cfg(feature = "git2-package-trial")]
+        TrialMode::GitCatalog(catalog) => catalog.editor()?,
+        _ => return Err("This project save trial command requires the Git edit phase.".into()),
     };
     let mut guard = session.access()?;
     tauri::async_runtime::spawn_blocking(move || {

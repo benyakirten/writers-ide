@@ -13,6 +13,7 @@ commands.allow = [
   "project_save_trial_git_catalog_open",
   "project_save_trial_git_catalog_chapter",
   "project_save_trial_git_catalog_verify",
+  "project_save_trial_git_catalog_enable_editing",
   "project_save_trial_git_copy",
   "project_save_trial_git_recover",
   "project_save_trial_git_copy_without_history",

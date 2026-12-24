@@ -2,16 +2,20 @@
 	import type { Node } from 'prosemirror-model';
 	import { onMount } from 'svelte';
 	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
+	import { isGitCatalogEditTrial } from './desktop-mode';
 	import {
 		readGitCatalogChapter,
 		verifyGitCatalog,
 		type GitCatalogTabData,
 		type GitCatalogVerification,
 	} from './git-catalog';
+	import { enableGitCatalogEditing, type GitInspectionTabData } from './git-inspection';
 	import ReadOnlySampleChapter from './ReadOnlySampleChapter.svelte';
+	import SampleProjectTab from './SampleProjectTab.svelte';
 	import type { ChapterId } from './sample';
 
-	const { id, tabs, data }: TabComponentProps = $props();
+	const { id, tabs, data, ...workspace }: TabComponentProps = $props();
+	const allowsEditing = isGitCatalogEditTrial();
 	const catalog = $derived((data as GitCatalogTabData | undefined)?.catalog);
 	const titles = { 'chapter-five': 'Chapter Five', 'chapter-six': 'Chapter Six' };
 	type LoadedChapter = { chapter: ChapterId; doc: Node; readMs: number; responseMs: number };
@@ -20,6 +24,10 @@
 	let failure = $state('');
 	let verification = $state.raw<GitCatalogVerification>();
 	let verificationFailure = $state('');
+	let editData = $state.raw<GitInspectionTabData>();
+	let enabling = $state(false);
+	let editFailure = $state('');
+	const canRequestEditing = $derived(allowsEditing && verification?.outcome.status === 'verified');
 	const fileDifferences = {
 		changed: 'Different contents',
 		missing: 'Missing',
@@ -50,6 +58,33 @@
 		return () => lifetime.abort();
 	});
 
+	async function enableEditing(): Promise<void> {
+		if (!catalog || !canRequestEditing || enabling) {
+			return;
+		}
+		const pinnedCommit = catalog.commit;
+		enabling = true;
+		editFailure = '';
+		try {
+			const gitInspection = await enableGitCatalogEditing();
+			if (
+				gitInspection.commit !== pinnedCommit ||
+				gitInspection.recovery ||
+				gitInspection.differences.length > 0
+			) {
+				throw new Error(
+					'The editable sample did not match the open saved revision. Restart the trial.',
+				);
+			}
+			editData = { gitInspection };
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			editFailure = `Could not enable editing: ${message}`;
+		} finally {
+			enabling = false;
+		}
+	}
+
 	async function selectChapter(chapter: ChapterId): Promise<void> {
 		if (loading) {
 			return;
@@ -71,10 +106,16 @@
 	}
 </script>
 
-{#if catalog}
+{#if editData}
+	<SampleProjectTab {...workspace} {id} {tabs} data={editData} />
+{:else if catalog}
 	<section class="catalog" aria-label="Read-only Git catalog">
 		<h2>Read-only Git catalog</h2>
-		<p>Saved commit <code>{catalog.commit}</code>. This view stays read-only.</p>
+		<p>
+			Saved commit <code>{catalog.commit}</code>. {allowsEditing
+				? 'This project is open read-only.'
+				: 'This view stays read-only.'}
+		</p>
 		<p>Catalog read: {catalog.readMs.toFixed(2)} ms in Rust.</p>
 		<ol aria-label="Chapter order">
 			{#each catalog.order as chapter (chapter)}
@@ -118,6 +159,16 @@
 				<p>Checking the visible files and staging index…</p>
 			{/if}
 		</section>
+		{#if canRequestEditing}
+			<section aria-label="Editing access">
+				<button type="button" onclick={enableEditing} disabled={enabling}>Enable Editing</button>
+				{#if enabling}
+					<p role="status">Rechecking the saved revision before editing…</p>
+				{:else if editFailure}
+					<p role="alert">{editFailure}</p>
+				{/if}
+			</section>
+		{/if}
 		{#if loading}
 			<p role="status">Loading {titles[loading]}…</p>
 		{:else if failure}

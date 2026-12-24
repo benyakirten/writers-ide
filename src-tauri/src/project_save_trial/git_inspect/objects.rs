@@ -37,7 +37,7 @@ const GIT_TIME_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const INDEX_LIMIT: usize = 64 * 1024;
 pub(super) const INDEX: &str = "index";
 const INDEX_ENTRIES_LIMIT: usize = 1024;
-const INDEX_DIRTY: &str =
+pub(super) const INDEX_DIRTY: &str =
     "The Git staging index differs from the saved revision. Nothing was replaced.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

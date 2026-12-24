@@ -5,6 +5,7 @@
 	import {
 		isDesktopManualTrial,
 		isDesktopSaveTrial,
+		isGitCatalogEditTrial,
 		isGitCatalogTrial,
 		isGitEditTrial,
 		isGitInspectTrial,
@@ -18,6 +19,7 @@
 	const desktop = isDesktopSaveTrial();
 	const manual = isDesktopManualTrial();
 	const gitCatalog = isGitCatalogTrial();
+	const gitCatalogEdit = isGitCatalogEditTrial();
 	const gitEdit = isGitEditTrial();
 	const gitSample = gitEdit || isGitInspectTrial();
 	const closeDescription = $props.id();
@@ -89,7 +91,11 @@
 		{:else if !active}
 			<button type="button" onclick={() => showTrial()}>Show Git Catalog</button>
 		{/if}
-		<span>Generated Git samples only. Read-only.</span>
+		<span
+			>{gitCatalogEdit
+				? 'Generated Git samples only. Opens read-only.'
+				: 'Generated Git samples only. Read-only.'}</span
+		>
 	</div>
 {:else if gitSample}
 	<div class="trial-controls">

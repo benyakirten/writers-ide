@@ -12,6 +12,10 @@ export function isGitCatalogTrial(): boolean {
 	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeGitCatalogTrial') === true;
 }
 
+export function isGitCatalogEditTrial(): boolean {
+	return isGitCatalogTrial() && Reflect.get(window, '__writersIdeGitCatalogEditTrial') === true;
+}
+
 export function isGitEditTrial(): boolean {
 	return isDesktopSaveTrial() && Reflect.get(window, '__writersIdeGitEditTrial') === true;
 }

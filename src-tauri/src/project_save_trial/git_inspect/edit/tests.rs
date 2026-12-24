@@ -9,6 +9,8 @@ use super::*;
 use crate::project_save_trial::WRITER_BUSY_MESSAGE;
 
 #[cfg(feature = "git2-package-trial")]
+mod catalog;
+#[cfg(feature = "git2-package-trial")]
 mod interruption;
 #[cfg(feature = "git2-package-trial")]
 mod recovery;

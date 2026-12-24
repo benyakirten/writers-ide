@@ -1,9 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { GitCatalogVerification } from '../src/lib/editor/project-workspace-trial/git-catalog';
+import type { GitSaveReceipt } from '../src/lib/editor/project-workspace-trial/git-inspection';
 
 const openCommand = 'project_save_trial_git_catalog_open';
 const chapterCommand = 'project_save_trial_git_catalog_chapter';
 const verifyCommand = 'project_save_trial_git_catalog_verify';
+const enableCommand = 'project_save_trial_git_catalog_enable_editing';
+const saveCommand = 'project_save_trial_git_save';
 const catalog = {
 	commit: '0123456789abcdef0123456789abcdef01234567',
 	outline: JSON.stringify(['chapter-six', 'chapter-five']),
@@ -11,34 +14,50 @@ const catalog = {
 };
 
 type Call = { command: string; args: unknown };
+type EditableReport = {
+	commit: string;
+	outline: string;
+	chapterFive: string;
+	chapterSix: string;
+	differences: [];
+};
 type Reply =
 	| {
-			result: typeof catalog | { document: string; readMs: number } | GitCatalogVerification | null;
+			result:
+				| typeof catalog
+				| { document: string; readMs: number }
+				| GitCatalogVerification
+				| EditableReport
+				| GitSaveReceipt
+				| null;
 	  }
 	| { error: string };
 interface MockInvoke {
 	(call: Call): Reply | Promise<Reply>;
 }
 
-function chapter(heading: string): Reply {
-	const document = JSON.stringify({
+function chapterDocument(heading: string): string {
+	return JSON.stringify({
 		type: 'doc',
 		content: [{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: heading }] }],
 	});
-	return { result: { document, readMs: 3 } };
+}
+
+function chapter(heading: string): Reply {
+	return { result: { document: chapterDocument(heading), readMs: 3 } };
 }
 
 function verification(outcome: GitCatalogVerification['outcome']): Reply {
 	return { result: { commit: catalog.commit, elapsedMs: 12.5, outcome } };
 }
 
-async function mockCatalog(page: Page, handle: MockInvoke): Promise<Call[]> {
+async function mockCatalog(page: Page, handle: MockInvoke, editable = false): Promise<Call[]> {
 	const calls: Call[] = [];
 	await page.exposeFunction('invokeGitCatalogTrial', (call: Call) => {
 		calls.push(call);
 		return handle(call);
 	});
-	await page.addInitScript(() => {
+	await page.addInitScript((editable) => {
 		async function invoke(command: string, args: unknown) {
 			const handle = Reflect.get(window, 'invokeGitCatalogTrial') as MockInvoke;
 			const reply = await handle({ command, args });
@@ -50,9 +69,10 @@ async function mockCatalog(page: Page, handle: MockInvoke): Promise<Call[]> {
 		Object.defineProperties(window, {
 			__writersIdeProjectSaveTrial: { value: true },
 			__writersIdeGitCatalogTrial: { value: true },
+			__writersIdeGitCatalogEditTrial: { value: editable },
 			__TAURI_INTERNALS__: { value: { invoke } },
 		});
-	});
+	}, editable);
 	return calls;
 }
 
@@ -198,4 +218,104 @@ test('shows a branch change as interrupted and keeps the pinned chapter availabl
 	await expect(view).toContainText(catalog.commit);
 	await five.click();
 	await expect(authored.getByRole('heading', { name: 'Harbor approach' })).toBeVisible();
+});
+
+test('requires an explicit successful handoff before exposing the existing editor and Save', async ({
+	page,
+}) => {
+	const admission = Promise.withResolvers<Reply>();
+	const saved = '123456789abcdef0123456789abcdef012345678';
+	const calls = await mockCatalog(
+		page,
+		({ command }) => {
+			if (command === openCommand) {
+				return { result: catalog };
+			}
+			if (command === verifyCommand) {
+				return verification({ status: 'verified' });
+			}
+			if (command === enableCommand) {
+				return admission.promise;
+			}
+			if (command === saveCommand) {
+				return { result: { commit: saved, visibleFilesCurrent: true, indexCurrent: true } };
+			}
+			return { error: `Unexpected Tauri command: ${command}` };
+		},
+		true,
+	);
+	const { open, view } = controls(page);
+	const enable = view.getByRole('button', { name: 'Enable Editing', exact: true });
+	const editor = page.getByRole('textbox', { name: 'Edit Chapter Five' });
+	const save = page.getByRole('button', { name: 'Save Git Sample', exact: true });
+	await page.goto('/');
+	await open.click();
+	await expect(enable).toBeEnabled();
+	await expect(editor).toHaveCount(0);
+	await expect(save).toHaveCount(0);
+	expect(calls.map(({ command }) => command)).toEqual([openCommand, verifyCommand]);
+	await enable.click();
+	try {
+		await expect(view.getByRole('status')).toHaveText(
+			'Rechecking the saved revision before editing…',
+		);
+		await expect(editor).toHaveCount(0);
+	} finally {
+		admission.resolve({
+			result: {
+				commit: catalog.commit,
+				outline: catalog.outline,
+				chapterFive: chapterDocument('Harbor approach'),
+				chapterSix: chapterDocument('At the quay'),
+				differences: [],
+			},
+		});
+	}
+	await expect(editor).toBeEditable();
+	await expect(view).toHaveCount(0);
+	await expect(save).toBeDisabled();
+	await page.getByRole('button', { name: 'Move Chapter Six after Chapter Five' }).click();
+	await save.click();
+	await expect(page.getByText(saved, { exact: true })).toBeVisible();
+	expect(calls.at(-1)).toMatchObject({
+		command: saveCommand,
+		args: { baseCommit: catalog.commit },
+	});
+});
+
+test('a refused handoff leaves the selected chapter and outline read-only', async ({ page }) => {
+	await mockCatalog(
+		page,
+		({ command }) => {
+			if (command === openCommand) {
+				return { result: catalog };
+			}
+			if (command === verifyCommand) {
+				return verification({ status: 'verified' });
+			}
+			if (command === chapterCommand) {
+				return chapter('Harbor approach');
+			}
+			if (command === enableCommand) {
+				return { error: 'The Git sample’s saved commit changed.' };
+			}
+			return { error: `Unexpected Tauri command: ${command}` };
+		},
+		true,
+	);
+	const { open, view, five, authored, order } = controls(page);
+	await page.goto('/');
+	await open.click();
+	await five.click();
+	await expect(authored.getByRole('heading', { name: 'Harbor approach' })).toBeVisible();
+	await view.getByRole('button', { name: 'Enable Editing', exact: true }).click();
+	await expect(view.getByRole('alert')).toHaveText(
+		'Could not enable editing: The Git sample’s saved commit changed.',
+	);
+	await expect(order.getByRole('listitem')).toHaveText(['Chapter Six', 'Chapter Five']);
+	await expect(authored.getByLabel('Saved Chapter Five')).toHaveAttribute(
+		'contenteditable',
+		'false',
+	);
+	await expect(page.getByRole('button', { name: 'Save Git Sample', exact: true })).toHaveCount(0);
 });

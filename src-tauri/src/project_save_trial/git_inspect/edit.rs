@@ -72,7 +72,20 @@ pub(super) struct SaveReceipt {
 
 impl Editable {
     pub(super) fn open_workspace(folder: &Path, backend: Backend) -> TrialResult<(Opened, Report)> {
-        Self::admit(folder, backend)
+        Self::admit(folder, backend, None)
+    }
+
+    #[cfg(feature = "git2-package-trial")]
+    pub(super) fn open_pinned(
+        folder: &Path,
+        commit: &str,
+        source_id: FileId,
+    ) -> TrialResult<(Self, Report)> {
+        let (opened, report) = Self::admit(folder, Backend::Embedded, Some((commit, source_id)))?;
+        let Opened::Editable(editable) = opened else {
+            return Err("The pinned Git sample did not pass editable admission.".into());
+        };
+        Ok((editable, report))
     }
 
     #[cfg(test)]
@@ -84,20 +97,33 @@ impl Editable {
         Ok((editable, report))
     }
 
-    fn admit(folder: &Path, backend: Backend) -> TrialResult<(Opened, Report)> {
+    fn admit(
+        folder: &Path,
+        backend: Backend,
+        pin: Option<(&str, FileId)>,
+    ) -> TrialResult<(Opened, Report)> {
         let source = checked_directory(folder)?;
         let root = Dir::open_ambient_dir(&source, ambient_authority())?;
         let root_id = directory_id(&root)?;
+        if pin.is_some_and(|(_, source_id)| source_id != root_id) {
+            return Err(REPLACED.into());
+        }
         let repo = Repo::open(&root)?;
         let layout = repo.ids()?;
         let (writer, writer_id) = acquire_writer(&repo.git)?;
+        if let Some((expected, _)) = pin {
+            require_base(&repo.heads, expected)?;
+        }
         let (snapshot, report) = inspect_with_backend(&source, backend)?;
         if snapshot.source_id != root_id || layout != Repo::open(&root)?.ids()? {
             return Err(REPLACED.into());
         }
         require_base(&repo.heads, &report.commit)?;
+        if pin.is_some_and(|(expected, _)| report.commit != expected) {
+            return Err(STALE.into());
+        }
         #[cfg(feature = "git2-package-trial")]
-        if backend == Backend::Embedded {
+        if backend == Backend::Embedded && pin.is_none() {
             let locks = repo.recovery_locks()?;
             if !locks.is_empty() || !report.differences.is_empty() {
                 let opened = Opened::Recovery {
@@ -112,6 +138,10 @@ impl Editable {
             return Err(DIRTY.into());
         }
         require_visible(&root, &snapshot)?;
+        #[cfg(feature = "git2-package-trial")]
+        if let Some((expected, _)) = pin {
+            recheck_pinned_index(&root, &repo, &snapshot, expected)?;
+        }
         let editable = Self {
             backend,
             snapshot,
@@ -126,6 +156,13 @@ impl Editable {
             interrupt_at: None,
         };
         editable.verify_writer(&repo.git)?;
+        #[cfg(feature = "git2-package-trial")]
+        if let Some((expected, _)) = pin {
+            let current_root = editable.open_root()?;
+            let current_repo = editable.verify_repo(&current_root)?;
+            require_base(&current_repo.heads, expected)?;
+            require_unlocked_for_editing(&current_repo)?;
+        }
         Ok((Opened::Editable(editable), report))
     }
 
@@ -266,6 +303,42 @@ impl Editable {
         }
         Ok(())
     }
+}
+
+#[cfg(feature = "git2-package-trial")]
+fn recheck_pinned_index(
+    root: &Dir,
+    repo: &Repo,
+    snapshot: &Inspected,
+    expected: &str,
+) -> TrialResult<()> {
+    require_unlocked_for_editing(repo)?;
+    let index = read_small_file(&repo.git, INDEX, INDEX_LIMIT).map_err(|_| INDEX_UNAVAILABLE)?;
+    let committed =
+        super::objects::SnapshotObjects::open(root, snapshot.source_id, Backend::Embedded)?;
+    if committed.commit != expected {
+        return Err(STALE.into());
+    }
+    committed.chapter_ids()?;
+    if !committed.index_matches(&index)? {
+        return Err(super::objects::INDEX_DIRTY.into());
+    }
+    require_index(&repo.git, &index)?;
+    require_base(&repo.heads, expected)?;
+    require_unlocked_for_editing(repo)?;
+    Ok(())
+}
+
+#[cfg(feature = "git2-package-trial")]
+fn require_unlocked_for_editing(repo: &Repo) -> TrialResult<()> {
+    let locks = repo.recovery_locks()?;
+    if locks.contains(&RecoveryLock::Index) {
+        return Err(INDEX_BUSY.into());
+    }
+    if locks.contains(&RecoveryLock::Branch) {
+        return Err("The saved Git branch is locked. Nothing was replaced.".into());
+    }
+    Ok(())
 }
 
 struct Repo {

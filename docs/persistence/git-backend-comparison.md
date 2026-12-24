@@ -86,7 +86,7 @@ The first test withholds every chapter body from the temporary Git repository be
 
 The second test selects one chapter, then saves a change to a different chapter and reorders the outline through a separate repository handle. The open reader returns the old contents when it first selects the changed chapter. Its catalog stays unchanged. A fresh Open sees the new catalog and committed body, even when the visible file has an unsaved edit.
 
-These tests run with the comparison crate's regular Rust tests. The separate [read-only desktop catalog trial](prototype-plan.md#open-a-git-catalog-in-the-desktop-workspace) exercises this read order with the real workspace and generated two-chapter samples. The desktop trial checks the visible files and staging index in the background. That check never enables writing or changes the editable trial's checks. The tests do not define reload behavior, how long an old commit stays available, or how to recover if its objects disappear.
+These tests run with the comparison crate's regular Rust tests. The separate [read-only desktop catalog trial](prototype-plan.md#open-a-git-catalog-in-the-desktop-workspace) exercises this read order with the real workspace and generated two-chapter samples. The desktop trial checks the visible files and staging index in the background. That check never enables writing. The [Enable Editing trial](prototype-plan.md#enable-editing-from-a-git-catalog) only hands off to the existing editor after a separate check under the writer lease. The editable trial's Save checks are unchanged. The tests do not define reload behavior, how long an old commit stays available, or how to recover if its objects disappear.
 
 ## Save from a pinned revision
 

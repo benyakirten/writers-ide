@@ -12,20 +12,35 @@ use super::super::{validate_document, validate_outline};
 use super::{
     ambient_authority, checked_directory, decode_outline, directory_id,
     objects::{loose_heads, read_main, SnapshotObjects, INDEX, INDEX_LIMIT},
-    open_dir, pick_folder, read_small_file, visible_differences, Backend, Difference, Dir,
-    TrialMode, TrialResult, MARKER, MARKER_CONTENTS,
+    open_dir, pick_folder, read_small_file, visible_differences, Backend, Difference, Dir, Opened,
+    Report, TrialMode, TrialResult, MARKER, MARKER_CONTENTS,
 };
 
 pub(in crate::project_save_trial) const FLAG: &str =
     "Object.defineProperty(window, '__writersIdeGitCatalogTrial', { value: true });";
+pub(in crate::project_save_trial) const EDIT_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeGitCatalogEditTrial', { value: true });";
 
 #[derive(Clone, Default)]
 pub(in crate::project_save_trial) struct Session {
     catalog: Arc<Mutex<Option<Catalog>>>,
     verification: Arc<Mutex<()>>,
+    editor: Option<super::Session>,
 }
 
 impl Session {
+    pub(in crate::project_save_trial) fn with_editing() -> Self {
+        Self {
+            editor: Some(super::Session::new(Backend::Embedded)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn editor(&self) -> Result<&super::Session, String> {
+        self.editor
+            .as_ref()
+            .ok_or_else(|| "This Git catalog does not allow editing.".into())
+    }
     fn access(&self) -> Result<OwnedMutexGuard<Option<Catalog>>, String> {
         Arc::clone(&self.catalog)
             .try_lock_owned()
@@ -198,6 +213,12 @@ impl SourceState {
 }
 
 impl VerificationTarget {
+    pub(super) fn enable_editing(&self) -> TrialResult<(Opened, Report)> {
+        let (editable, report) =
+            super::edit::Editable::open_pinned(&self.source, &self.commit, self.source_id)?;
+        Ok((Opened::Editable(editable), report))
+    }
+
     pub(super) fn run(self, before_recheck: impl FnOnce()) -> VerificationReport {
         let start = Instant::now();
         let outcome = self.compare(before_recheck).unwrap_or_else(|error| {
@@ -314,4 +335,29 @@ pub(in crate::project_save_trial) async fn project_save_trial_git_catalog_verify
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(in crate::project_save_trial) async fn project_save_trial_git_catalog_enable_editing(
+    state: State<'_, TrialMode>,
+) -> Result<Report, String> {
+    let TrialMode::GitCatalog(session) = state.inner() else {
+        return Err("This operation requires the Git catalog editing phase.".into());
+    };
+    let mut edit_guard = session.editor()?.access()?;
+    if edit_guard.is_some() {
+        return Err("An editable Git sample is already open.".into());
+    }
+    let target = {
+        let guard = session.catalog.lock().await;
+        let catalog = guard.as_ref().ok_or("No Git catalog is open.")?;
+        catalog.verification_target()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let (opened, report) = target.enable_editing().map_err(|error| error.to_string())?;
+        *edit_guard = Some(opened);
+        Ok(report)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }

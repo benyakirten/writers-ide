@@ -10,6 +10,7 @@
 		isDesktopReopenTrial,
 		isDesktopResumeTrial,
 		isDesktopSaveTrial,
+		isGitCatalogEditTrial,
 		isGitEditTrial,
 		isGitInspectTrial,
 	} from './desktop-mode';
@@ -31,7 +32,7 @@
 	const resume = isDesktopResumeTrial();
 	const manual = isDesktopManualTrial();
 	const gitInspect = isGitInspectTrial();
-	const gitEdit = isGitEditTrial();
+	const gitEdit = isGitEditTrial() || isGitCatalogEditTrial();
 	const gitSample = gitInspect || gitEdit;
 	const gitReport = $derived(
 		gitSample ? (data as GitInspectionTabData | undefined)?.gitInspection : undefined,

@@ -27,9 +27,15 @@ export type GitInspectionTabData = { gitInspection: GitInspection };
 
 export async function openGitSample(): Promise<GitInspection | null> {
 	const report = await invoke<StoredInspection | null>('project_save_trial_git_open');
-	if (report === null) {
-		return null;
-	}
+	return report === null ? null : decodeGitInspection(report);
+}
+
+export async function enableGitCatalogEditing(): Promise<GitInspection> {
+	const report = await invoke<StoredInspection>('project_save_trial_git_catalog_enable_editing');
+	return decodeGitInspection(report);
+}
+
+function decodeGitInspection(report: StoredInspection): GitInspection {
 	const order = decodeOrder(report.outline);
 	const doc = decodeAuthoredChapter(report.chapterFive);
 	const chapterSix = decodeAuthoredChapter(report.chapterSix);
