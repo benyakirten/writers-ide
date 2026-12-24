@@ -347,7 +347,8 @@ pub(super) fn edit_handler(
         project_save_trial_git_recover,
         #[cfg(feature = "git2-package-trial")]
         project_save_trial_git_copy_without_history,
-        project_save_trial_git_save
+        project_save_trial_git_save,
+        project_save_trial_git_check_save,
     ]
 }
 
@@ -361,30 +362,54 @@ pub(super) fn catalog_edit_handler(
         catalog::project_save_trial_git_catalog_enable_editing,
         project_save_trial_git_copy,
         project_save_trial_git_save,
+        project_save_trial_git_check_save,
     ]
+}
+
+fn edit_session(state: &TrialMode) -> Result<&Session, String> {
+    match state {
+        TrialMode::GitEdit(session) => Ok(session),
+        #[cfg(feature = "git2-package-trial")]
+        TrialMode::GitCatalog(catalog) => catalog.editor(),
+        _ => Err("This project save trial command requires the Git edit phase.".into()),
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
 async fn project_save_trial_git_save(
     state: State<'_, TrialMode>,
+    attempt: String,
     base_commit: String,
     outline: String,
     chapter_five: String,
     chapter_six: String,
 ) -> Result<edit::SaveReceipt, String> {
-    let session = match state.inner() {
-        TrialMode::GitEdit(session) => session,
-        #[cfg(feature = "git2-package-trial")]
-        TrialMode::GitCatalog(catalog) => catalog.editor()?,
-        _ => return Err("This project save trial command requires the Git edit phase.".into()),
-    };
-    let mut guard = session.access()?;
+    let mut guard = edit_session(&state)?.access()?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(Opened::Editable(sample)) = guard.as_mut() else {
             return Err("No editable Git sample is open.".into());
         };
         sample
-            .save(&base_commit, &outline, &chapter_five, &chapter_six)
+            .save_attempt(attempt, base_commit, &outline, &chapter_five, &chapter_six)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn project_save_trial_git_check_save(
+    state: State<'_, TrialMode>,
+    attempt: String,
+    base_commit: String,
+) -> Result<Option<edit::SaveReceipt>, String> {
+    let guard = edit_session(&state)?.access()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(Opened::Editable(sample)) = guard.as_ref() else {
+            return Err("No editable Git sample is open.".into());
+        };
+        sample
+            .check_save(&attempt, &base_commit)
             .map_err(|error| error.to_string())
     })
     .await

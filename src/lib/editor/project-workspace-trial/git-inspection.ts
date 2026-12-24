@@ -50,10 +50,18 @@ export type GitSaveReceipt = {
 };
 
 export function saveGitSample(
+	attempt: string,
 	baseCommit: string,
 	snapshot: DesktopProjectSnapshot,
 ): Promise<GitSaveReceipt> {
-	return invoke('project_save_trial_git_save', { baseCommit, ...encodeProject(snapshot) });
+	return invoke('project_save_trial_git_save', { attempt, baseCommit, ...encodeProject(snapshot) });
+}
+
+export function checkGitSampleSave(
+	attempt: string,
+	baseCommit: string,
+): Promise<GitSaveReceipt | null> {
+	return invoke('project_save_trial_git_check_save', { attempt, baseCommit });
 }
 
 export function copySavedRevision(): Promise<boolean> {

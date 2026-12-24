@@ -376,7 +376,21 @@ fn check_embedded_refresh_failure(sample: &Path, editable: &mut Editable, base: 
             git.remove_file("index.lock").unwrap();
         }
     });
-    let saved = editable.save(base, MOVED_ORDER, EDITED, OTHER).unwrap();
+    let saved = editable
+        .save_attempt(
+            "refresh-failure".into(),
+            base.into(),
+            MOVED_ORDER,
+            EDITED,
+            OTHER,
+        )
+        .unwrap();
+    let before_check = source_files(sample);
+    assert_eq!(
+        editable.check_save("refresh-failure", base).unwrap(),
+        Some(saved.clone())
+    );
+    assert_eq!(source_files(sample), before_check);
     assert_ne!(saved.commit, base);
     assert_eq!(saved.visible_files_current, !visible_failure);
     assert!(!saved.index_current);
@@ -490,6 +504,45 @@ fn refuses_missing_or_linked_writer_lock_and_linked_visible_file() {
     let external = parent.path().join("external-five");
     fs::hard_link(sample.join(FIVE_PATH), external).unwrap();
     assert!(Editable::open(&sample, Backend::Command).is_err());
+}
+
+#[test]
+fn check_save_confirms_only_the_session_attempt_at_the_current_tip() {
+    let parent = tempfile::tempdir().unwrap();
+    let (sample, base) = fixture(parent.path());
+    let (mut editable, _) = Editable::open(&sample, Backend::Command).unwrap();
+    let lock = sample.join(".git/index.lock");
+    fs::write(&lock, b"outside lock").unwrap();
+    assert!(editable
+        .save_attempt("refused".into(), base.clone(), MOVED_ORDER, EDITED, OTHER)
+        .is_err());
+    assert_eq!(editable.check_save("refused", &base).unwrap(), None);
+    assert_eq!(fs::read(&lock).unwrap(), b"outside lock");
+    fs::remove_file(lock).unwrap();
+
+    let saved = editable
+        .save_attempt("retry".into(), base.clone(), MOVED_ORDER, EDITED, OTHER)
+        .unwrap();
+    assert_eq!(
+        editable.check_save("retry", &base).unwrap(),
+        Some(saved.clone())
+    );
+    assert!(editable.check_save("refused", &base).is_err());
+
+    let outside = git(
+        &sample,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            &saved.commit,
+            "-m",
+            "Outside save",
+        ],
+    );
+    git(&sample, &["update-ref", "refs/heads/main", &outside]);
+    assert!(editable.check_save("retry", &base).is_err());
+    assert_eq!(git(&sample, &["rev-parse", "main"]), outside);
 }
 
 #[test]

@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 const createCommand = 'project_save_trial_create';
 const openCommand = 'project_save_trial_open';
 const saveCommand = 'project_save_trial_manual_save';
+const checkCommand = 'project_save_trial_manual_check_save';
 const createLabel = 'Create Sample Project';
 const openLabel = 'Open Sample Project';
 const saveLabel = 'Save Sample Project';
@@ -117,6 +118,7 @@ function expectProjectCall(
 		command,
 		args: {
 			...revisions,
+			...(command === saveCommand && { attempt: expect.any(String) }),
 			outline: expect.any(String),
 			chapterFive: expect.any(String),
 			chapterSix: expect.any(String),
@@ -128,11 +130,11 @@ function expectProjectCall(
 	expect(JSON.parse(args.chapterSix)).toEqual(JSON.parse(chapterSix));
 }
 
-test('creates a sample and saves a captured chapter edit and outline move while editing continues', async ({
+test('checks a lost SQLite save reply without acknowledging edits made during Save', async ({
 	page,
 }) => {
 	const seed = projectDto(0, seedOrder, seedHeading);
-	const firstWrite = Promise.withResolvers<number>();
+	const firstWrite = Promise.withResolvers<void>();
 	let saves = 0;
 	const calls = await mockNativeTrial(page, async ({ command }) => {
 		if (command === createCommand) {
@@ -140,7 +142,14 @@ test('creates a sample and saves a captured chapter edit and outline move while 
 		}
 		if (command === saveCommand) {
 			saves++;
-			return { result: saves === 1 ? await firstWrite.promise : 3 };
+			if (saves === 1) {
+				await firstWrite.promise;
+				return { error: 'Save reply was lost.' };
+			}
+			return { result: 3 };
+		}
+		if (command === checkCommand) {
+			return { result: 2 };
 		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
@@ -183,9 +192,16 @@ test('creates a sample and saves a captured chapter edit and outline move while 
 		await expect(page.getByText('Project revision 3 is pending.', { exact: true })).toBeVisible();
 		await expectPreview(preview, laterHeading);
 	} finally {
-		firstWrite.resolve(2);
+		firstWrite.resolve();
 	}
 
+	const check = page.getByRole('button', { name: 'Check Save', exact: true });
+	await expect(check).toBeEnabled();
+	await expect(save).toBeDisabled();
+	await check.click();
+	await expect(page.getByText('Saved project revision 2.', { exact: true })).toBeVisible();
+	const { attempt } = calls[1].args as { attempt: string };
+	expect(calls[2]).toEqual({ command: checkCommand, args: { attempt, baseRevision: 0 } });
 	await expect(save).toBeEnabled();
 	await expect(page.getByText('Project revision 3 is pending.', { exact: true })).toBeVisible();
 	await expect(draft.locator('h2')).toHaveText(laterHeading);
@@ -194,8 +210,8 @@ test('creates a sample and saves a captured chapter edit and outline move while 
 		page.getByText('Project revision 3 has no pending edits.', { exact: true }),
 	).toBeVisible();
 	await expect(draft).toBeEditable();
-	expect(calls).toHaveLength(3);
-	expectProjectCall(calls[2], saveCommand, projectDto(3, movedOrder, laterHeading), {
+	expect(calls).toHaveLength(4);
+	expectProjectCall(calls[3], saveCommand, projectDto(3, movedOrder, laterHeading), {
 		baseRevision: 2,
 		revision: 3,
 	});
@@ -238,6 +254,53 @@ test('opens the saved revision and restores both authored content and chapter or
 	const expected = projectDto(18, movedOrder, `Revised ${savedHeading}`, savedSixth);
 	expectProjectCall(calls[1], saveCommand, expected, { baseRevision: 17, revision: 18 });
 });
+
+for (const unrelated of [false, true]) {
+	test(`checks a refused SQLite save ${unrelated ? 'without adopting an unrelated revision' : 'before retrying'}`, async ({
+		page,
+	}) => {
+		const seed = projectDto(0, seedOrder, seedHeading);
+		let saves = 0;
+		const calls = await mockNativeTrial(page, ({ command }) => {
+			if (command === createCommand) {
+				return { result: seed };
+			}
+			if (command === saveCommand) {
+				saves++;
+				return saves === 1 ? { error: 'Save was refused.' } : { result: 2 };
+			}
+			if (command === checkCommand) {
+				return unrelated ? { error: 'The saved project changed.' } : { result: null };
+			}
+			return { error: `Unexpected Tauri command: ${command}` };
+		});
+		const { create, draft, save } = projectControls(page);
+		const check = page.getByRole('button', { name: 'Check Save', exact: true });
+		await page.goto('/');
+		await create.click();
+		await expect(draft).toBeEditable();
+		await prependText(page, draft, 'Captured ');
+		await save.click();
+		await expect(check).toBeEnabled();
+		await expect(save).toBeDisabled();
+		await prependText(page, draft, 'Later ');
+		await check.click();
+		if (unrelated) {
+			await expect(page.getByRole('alert')).toContainText('The saved project changed.');
+			await expect(save).toBeDisabled();
+			await expect(draft.locator('h2')).toHaveText(`Later Captured ${seedHeading}`);
+		} else {
+			await expect(save).toBeEnabled();
+		}
+		expect(calls.map(({ command }) => command)).toEqual([createCommand, saveCommand, checkCommand]);
+		if (!unrelated) {
+			await save.click();
+			await expect(page.getByText('Saved project revision 2.', { exact: true })).toBeVisible();
+			const expected = projectDto(2, seedOrder, `Later Captured ${seedHeading}`);
+			expectProjectCall(calls[3], saveCommand, expected, { baseRevision: 0, revision: 2 });
+		}
+	});
+}
 
 test('returns to the controls after picker cancellation and reports native writer refusal', async ({
 	page,

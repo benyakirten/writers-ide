@@ -56,13 +56,14 @@ pub(super) struct Editable {
     writer_id: FileId,
     _writer: WriterLock,
     saves_blocked: bool,
+    last_save: Option<(String, String, SaveReceipt)>,
     #[cfg(test)]
     before_refresh: Option<fn(&Dir)>,
     #[cfg(all(test, feature = "git2-package-trial"))]
     interrupt_at: Option<fn(SaveBoundary)>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SaveReceipt {
     pub(super) commit: String,
@@ -150,6 +151,7 @@ impl Editable {
             writer_id,
             _writer: writer,
             saves_blocked: false,
+            last_save: None,
             #[cfg(test)]
             before_refresh: None,
             #[cfg(all(test, feature = "git2-package-trial"))]
@@ -166,7 +168,39 @@ impl Editable {
         Ok((Opened::Editable(editable), report))
     }
 
-    pub(super) fn save(
+    pub(super) fn save_attempt(
+        &mut self,
+        attempt: String,
+        base_commit: String,
+        outline: &str,
+        chapter_five: &str,
+        chapter_six: &str,
+    ) -> TrialResult<SaveReceipt> {
+        let receipt = self.save(&base_commit, outline, chapter_five, chapter_six)?;
+        self.last_save = Some((attempt, base_commit, receipt.clone()));
+        Ok(receipt)
+    }
+
+    pub(super) fn check_save(
+        &self,
+        attempt: &str,
+        base_commit: &str,
+    ) -> TrialResult<Option<SaveReceipt>> {
+        let root = self.open_root()?;
+        let repo = self.verify_repo(&root)?;
+        require_base(&repo.heads, &self.commit)?;
+        if self.commit == base_commit {
+            return Ok(None);
+        }
+        if let Some((id, base, receipt)) = &self.last_save {
+            if id == attempt && base == base_commit {
+                return Ok(Some(receipt.clone()));
+            }
+        }
+        Err("The saved Git commit does not match this save attempt.".into())
+    }
+
+    fn save(
         &mut self,
         base_commit: &str,
         outline: &str,

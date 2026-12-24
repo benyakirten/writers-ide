@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { DesktopProjectSnapshot } from './desktop-project';
-	import { saveGitSample, type GitSaveReceipt } from './git-inspection';
+	import { checkGitSampleSave, saveGitSample, type GitSaveReceipt } from './git-inspection';
 	import SavedRevisionCopy from './SavedRevisionCopy.svelte';
 
 	type Props = { revision: number; openedCommit: string; capture: () => DesktopProjectSnapshot };
@@ -11,37 +11,74 @@
 	const visibleFilesStale = $derived(acknowledged?.visibleFilesCurrent === false);
 	const stale = $derived(visibleFilesStale || acknowledged?.indexCurrent === false);
 	let saving = $state(false);
+	let checking = $state(false);
+	let uncertain = $state<{ attempt: string; base: string; revision: number }>();
 	let failure = $state('');
+	let notice = $state('');
 
 	async function save(): Promise<void> {
-		if (saving || stale || !hasPendingEdits) {
+		if (saving || uncertain || stale || !hasPendingEdits) {
 			return;
 		}
 		const snapshot = capture();
 		const base = currentCommit;
+		const attempt = crypto.randomUUID();
 		saving = true;
+		notice = '';
 		failure = '';
 		try {
-			const receipt = await saveGitSample(base, snapshot);
+			const receipt = await saveGitSample(attempt, base, snapshot);
 			acknowledged = { ...receipt, revision: snapshot.revision };
 		} catch (error) {
+			uncertain = { attempt, base, revision: snapshot.revision };
 			failure = error instanceof Error ? error.message : String(error);
 		} finally {
 			saving = false;
+		}
+	}
+
+	async function checkSave(): Promise<void> {
+		if (!uncertain || checking) {
+			return;
+		}
+		const { attempt, base, revision: capturedRevision } = uncertain;
+		checking = true;
+		try {
+			const receipt = await checkGitSampleSave(attempt, base);
+			if (receipt === null) {
+				notice = 'The save did not commit. You can try Save again.';
+			} else {
+				acknowledged = { ...receipt, revision: capturedRevision };
+			}
+			uncertain = undefined;
+			failure = '';
+		} catch (error) {
+			failure = error instanceof Error ? error.message : String(error);
+		} finally {
+			checking = false;
 		}
 	}
 </script>
 
 <section aria-label="Git sample save">
 	<h3>Git sample save</h3>
-	<button type="button" onclick={save} disabled={saving || stale || !hasPendingEdits}>
+	<button
+		type="button"
+		onclick={save}
+		disabled={saving || !!uncertain || stale || !hasPendingEdits}
+	>
 		Save Git Sample
 	</button>
 	<div role="status">
 		{#if saving}
 			<p>Saving the captured chapter text and outline…</p>
+		{:else if checking}
+			<p>Checking which commit was saved…</p>
 		{:else}
-			<p>Saved commit <code>{currentCommit}</code></p>
+			<p>{uncertain ? 'Last confirmed commit' : 'Saved commit'} <code>{currentCommit}</code></p>
+		{/if}
+		{#if notice}
+			<p>{notice}</p>
 		{/if}
 		{#if hasPendingEdits}
 			<p>This project has pending edits.</p>
@@ -60,8 +97,9 @@
 			files.
 		</p>
 		<SavedRevisionCopy />
-	{:else if failure}
+	{:else if uncertain}
 		<p role="alert">Could not confirm Save: {failure} Your working draft is still open.</p>
+		<button type="button" onclick={checkSave} disabled={checking}>Check Save</button>
 	{/if}
 	<p>Quitting does not save pending edits.</p>
 </section>

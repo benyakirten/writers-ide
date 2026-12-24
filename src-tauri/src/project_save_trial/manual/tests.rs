@@ -43,6 +43,42 @@ fn creates_revision_zero_saves_a_later_snapshot_and_reopens_without_reseeding() 
 }
 
 #[test]
+fn check_save_confirms_only_the_session_attempt_still_on_disk() {
+    let parent = tempfile::tempdir().unwrap();
+    let original = seed();
+    let writer = create_sample(parent.path(), &original).unwrap();
+    let mut sample = ActiveSample {
+        writer,
+        saved: original.clone(),
+        last_save: None,
+    };
+    let mut captured = original;
+    captured.revision = 1;
+    captured.outline = SIX_FIRST.into();
+    let mut invalid = captured.clone();
+    invalid.outline = "not JSON".into();
+    assert!(sample.save("refused".into(), 0, invalid).is_err());
+    assert_eq!(sample.check_save("refused", 0).unwrap(), None);
+
+    sample.save("retry".into(), 0, captured.clone()).unwrap();
+    let directory = parent.path().join(SAMPLE_FOLDER);
+    let before = folder_snapshot(&directory);
+    assert_eq!(sample.check_save("retry", 0).unwrap(), Some(1));
+    assert_eq!(sample.check_save("retry", 0).unwrap(), Some(1));
+    assert!(sample.check_save("refused", 0).is_err());
+    assert_eq!(folder_snapshot(&directory), before);
+
+    // Even the same revision number cannot confirm a different saved capture.
+    let outside = Connection::open(directory.join(DATABASE)).unwrap();
+    outside
+        .execute("UPDATE project SET outline = ?1", [FIVE_FIRST])
+        .unwrap();
+    let changed = folder_snapshot(&directory);
+    assert!(sample.check_save("retry", 0).is_err());
+    assert_eq!(folder_snapshot(&directory), changed);
+}
+
+#[test]
 fn cancellation_allows_retry_but_only_one_selection_or_session_is_admitted() {
     let parent = tempfile::tempdir().unwrap();
     let ignored = parent.path().join("ignored");

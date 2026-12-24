@@ -23,10 +23,52 @@ const APPLICATION_ID: u32 = 0x5749_4445; // WIDE
 const USER_VERSION: u32 = 1;
 const NOT_MARKED: &str = "This folder is not a supported WIDE manual sample project.";
 
-type SessionGuard = OwnedMutexGuard<Option<Writer>>;
+type SessionGuard = OwnedMutexGuard<Option<ActiveSample>>;
 
 #[derive(Clone, Default)]
-pub(super) struct Session(Arc<Mutex<Option<Writer>>>);
+pub(super) struct Session(Arc<Mutex<Option<ActiveSample>>>);
+
+struct ActiveSample {
+    writer: Writer,
+    saved: SavedProject,
+    last_save: Option<(String, u32)>,
+}
+
+impl ActiveSample {
+    fn save(
+        &mut self,
+        attempt: String,
+        base_revision: u32,
+        project: SavedProject,
+    ) -> TrialResult<u32> {
+        if self.saved.revision != base_revision {
+            return Err("The requested base does not match the open sample session.".into());
+        }
+        let revision = save_sample(&mut self.writer, base_revision, &project)?;
+        self.saved = project;
+        self.last_save = Some((attempt, base_revision));
+        Ok(revision)
+    }
+
+    fn check_save(&mut self, attempt: &str, base_revision: u32) -> TrialResult<Option<u32>> {
+        let tx = self.writer.connection.transaction()?;
+        let disk = read_sample(&tx)?;
+        tx.commit()?;
+        if disk == self.saved {
+            if disk.revision == base_revision {
+                return Ok(None);
+            }
+            if self
+                .last_save
+                .as_ref()
+                .is_some_and(|(id, base)| id == attempt && *base == base_revision)
+            {
+                return Ok(Some(disk.revision));
+            }
+        }
+        Err("The saved project changed and does not match this save attempt.".into())
+    }
+}
 
 impl Session {
     fn try_access(&self) -> Result<SessionGuard, String> {
@@ -71,7 +113,11 @@ impl Selection {
             Self::Create(project) => (create_sample(&folder, &project)?, project),
             Self::Open => open_sample(&folder)?,
         };
-        *session = Some(writer);
+        *session = Some(ActiveSample {
+            writer,
+            saved: project.clone(),
+            last_save: None,
+        });
         Ok(Some(project))
     }
 }
@@ -141,6 +187,7 @@ pub(super) async fn project_save_trial_open(
 #[tauri::command(rename_all = "camelCase")]
 pub(super) async fn project_save_trial_manual_save(
     state: State<'_, TrialMode>,
+    attempt: String,
     base_revision: u32,
     revision: u32,
     outline: String,
@@ -155,8 +202,24 @@ pub(super) async fn project_save_trial_manual_save(
         chapter_six,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let writer = session.as_mut().ok_or("No sample project is open.")?;
-        save_sample(writer, base_revision, &project)
+        let sample = session.as_mut().ok_or("No sample project is open.")?;
+        sample.save(attempt, base_revision, project)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub(super) async fn project_save_trial_manual_check_save(
+    state: State<'_, TrialMode>,
+    attempt: String,
+    base_revision: u32,
+) -> Result<Option<u32>, String> {
+    let mut session = state.manual()?.try_access()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let sample = session.as_mut().ok_or("No sample project is open.")?;
+        sample.check_save(&attempt, base_revision)
     })
     .await
     .map_err(|error| error.to_string())?

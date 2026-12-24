@@ -316,7 +316,8 @@ pub(super) fn run(context: Context<Wry>) {
                 project_save_trial_checkpoint,
                 manual::project_save_trial_create,
                 manual::project_save_trial_open,
-                manual::project_save_trial_manual_save
+                manual::project_save_trial_manual_save,
+                manual::project_save_trial_manual_check_save
             ])
         }
     };

@@ -3,6 +3,7 @@ import type { GitInspection } from '../src/lib/editor/project-workspace-trial/gi
 
 const openCommand = 'project_save_trial_git_open';
 const saveCommand = 'project_save_trial_git_save';
+const checkCommand = 'project_save_trial_git_check_save';
 const copyCommand = 'project_save_trial_git_copy';
 const recoverCommand = 'project_save_trial_git_recover';
 const freshCopyCommand = 'project_save_trial_git_copy_without_history';
@@ -65,7 +66,7 @@ const savedRevision: OpenReport = {
 
 type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent: boolean };
 type InvokeCall = { command: string; args: unknown };
-type InvokeReply = { result: OpenReport | SaveReceipt | boolean } | { error: string };
+type InvokeReply = { result: OpenReport | SaveReceipt | boolean | null } | { error: string };
 
 interface HandleInvoke {
 	(call: InvokeCall): InvokeReply | Promise<InvokeReply>;
@@ -132,6 +133,7 @@ function expectSaveCall(call: InvokeCall, baseCommit: string, order: string[], h
 	expect(call).toStrictEqual({
 		command: saveCommand,
 		args: {
+			attempt: expect.any(String),
 			baseCommit,
 			outline: expect.any(String),
 			chapterFive: expect.any(String),
@@ -144,10 +146,10 @@ function expectSaveCall(call: InvokeCall, baseCommit: string, order: string[], h
 	expect(JSON.parse(args.chapterSix)).toEqual(chapterSix);
 }
 
-test('saves a captured Git chapter edit and outline move while later text stays pending', async ({
+test('checks a lost Git save reply without acknowledging edits made during Save', async ({
 	page,
 }) => {
-	const firstSave = Promise.withResolvers<SaveReceipt>();
+	const firstSave = Promise.withResolvers<void>();
 	let saves = 0;
 	const calls = await mockNativeTrial(page, async ({ command }) => {
 		if (command === openCommand) {
@@ -156,9 +158,13 @@ test('saves a captured Git chapter edit and outline move while later text stays 
 		if (command === saveCommand) {
 			saves++;
 			if (saves === 1) {
-				return { result: await firstSave.promise };
+				await firstSave.promise;
+				return { error: 'Save reply was lost.' };
 			}
 			return { result: { commit: secondCommit, visibleFilesCurrent: true, indexCurrent: true } };
+		}
+		if (command === checkCommand) {
+			return { result: { commit: firstCommit, visibleFilesCurrent: true, indexCurrent: true } };
 		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
@@ -195,9 +201,16 @@ test('saves a captured Git chapter edit and outline move while later text stays 
 		await prependText(page, draft, 'Later ');
 		await expect(heading).toHaveText(laterHeading);
 	} finally {
-		firstSave.resolve({ commit: firstCommit, visibleFilesCurrent: true, indexCurrent: true });
+		firstSave.resolve();
 	}
 
+	const check = page.getByRole('button', { name: 'Check Save', exact: true });
+	await expect(check).toBeEnabled();
+	await expect(save).toBeDisabled();
+	await check.click();
+	await expect(page.getByText(firstCommit, { exact: true })).toBeVisible();
+	const { attempt } = calls[1].args as { attempt: string };
+	expect(calls[2]).toEqual({ command: checkCommand, args: { attempt, baseCommit: initialCommit } });
 	await expect(save).toBeEnabled();
 	await expect(pending).toBeVisible();
 	await expect(clean).toHaveCount(0);
@@ -206,8 +219,8 @@ test('saves a captured Git chapter edit and outline move while later text stays 
 	await save.click();
 	await expect(clean).toBeVisible();
 	await expect(pending).toHaveCount(0);
-	expect(calls).toHaveLength(3);
-	expectSaveCall(calls[2], firstCommit, movedOrder, laterHeading);
+	expect(calls).toHaveLength(4);
+	expectSaveCall(calls[3], firstCommit, movedOrder, laterHeading);
 });
 
 for (const { failure, visibleFilesCurrent, warning } of [
@@ -222,6 +235,9 @@ for (const { failure, visibleFilesCurrent, warning } of [
 				return { result: savedRevision };
 			}
 			if (command === saveCommand) {
+				return { error: 'Save reply was lost.' };
+			}
+			if (command === checkCommand) {
 				return { result: { commit: firstCommit, visibleFilesCurrent, indexCurrent: false } };
 			}
 			if (command === copyCommand) {
@@ -235,11 +251,15 @@ for (const { failure, visibleFilesCurrent, warning } of [
 		await expect(draft).toBeEditable();
 		await moveBefore.click();
 		await save.click();
+		const check = page.getByRole('button', { name: 'Check Save', exact: true });
+		await expect(check).toBeEnabled();
+		await expect(copy).toHaveCount(0);
+		await check.click();
 		await expect(page.getByRole('alert')).toHaveText(warning);
 		await expect(page.getByText(firstCommit, { exact: true })).toBeVisible();
 		await expect(page.getByText(cleanMessage, { exact: true })).toBeVisible();
 		await expect(save).toBeDisabled();
-		expect(calls).toHaveLength(2);
+		expect(calls).toHaveLength(3);
 		expect(calls[0]).toEqual({ command: openCommand, args: {} });
 		expectSaveCall(calls[1], initialCommit, movedOrder, seedHeading);
 
@@ -251,7 +271,7 @@ for (const { failure, visibleFilesCurrent, warning } of [
 		await copy.click();
 		await expect(page.getByText('Saved revision copied.', { exact: true })).toBeVisible();
 		await expect(save).toBeDisabled();
-		expect(calls.slice(2)).toEqual([{ command: copyCommand, args: {} }]);
+		expect(calls.slice(3)).toEqual([{ command: copyCommand, args: {} }]);
 	});
 }
 
@@ -270,6 +290,9 @@ test('keeps the Git draft pending and lets the user retry after a staged index r
 			}
 			return { result: { commit: firstCommit, visibleFilesCurrent: true, indexCurrent: true } };
 		}
+		if (command === checkCommand) {
+			return { result: null };
+		}
 		return { error: `Unexpected Tauri command: ${command}` };
 	});
 	const { open, save, copy, draft } = gitControls(page);
@@ -287,15 +310,48 @@ test('keeps the Git draft pending and lets the user retry after a staged index r
 	await expect(page.getByText(pendingMessage, { exact: true })).toBeVisible();
 	await expect(draft.locator('h2')).toHaveText(heading);
 	await expect(copy).toHaveCount(0);
-	await expect(save).toBeEnabled();
+	await expect(save).toBeDisabled();
 	expectSaveCall(calls[1], initialCommit, originalOrder, heading);
+	await page.getByRole('button', { name: 'Check Save', exact: true }).click();
+	await expect(save).toBeEnabled();
+	expect(calls).toHaveLength(3);
 
 	await save.click();
 	await expect(page.getByText(cleanMessage, { exact: true })).toBeVisible();
 	await expect(page.getByText(firstCommit, { exact: true })).toBeVisible();
 	await expect(alert).toHaveCount(0);
-	expect(calls).toHaveLength(3);
-	expectSaveCall(calls[2], initialCommit, originalOrder, heading);
+	expect(calls).toHaveLength(4);
+	expectSaveCall(calls[3], initialCommit, originalOrder, heading);
+});
+
+test('leaves the Git draft pending when Check Save finds an unrelated tip', async ({ page }) => {
+	const calls = await mockNativeTrial(page, ({ command }) => {
+		if (command === openCommand) {
+			return { result: savedRevision };
+		}
+		if (command === saveCommand) {
+			return { error: 'Save reply was lost.' };
+		}
+		if (command === checkCommand) {
+			return { error: 'The saved commit changed.' };
+		}
+		return { error: `Unexpected Tauri command: ${command}` };
+	});
+	const { open, save, draft, copy } = gitControls(page);
+	const check = page.getByRole('button', { name: 'Check Save', exact: true });
+	await page.goto('/');
+	await open.click();
+	await expect(draft).toBeEditable();
+	await prependText(page, draft, 'New ');
+	await save.click();
+	await check.click();
+	await expect(page.getByRole('alert')).toContainText('The saved commit changed.');
+	await expect(draft.locator('h2')).toHaveText(`New ${seedHeading}`);
+	await expect(page.getByText(initialCommit, { exact: true })).toBeVisible();
+	await expect(page.getByText(pendingMessage, { exact: true })).toBeVisible();
+	await expect(save).toBeDisabled();
+	await expect(copy).toHaveCount(0);
+	expect(calls.map(({ command }) => command)).toEqual([openCommand, saveCommand, checkCommand]);
 });
 
 test('offers only the plain-file copy for ordinary read-only Git inspection', async ({ page }) => {

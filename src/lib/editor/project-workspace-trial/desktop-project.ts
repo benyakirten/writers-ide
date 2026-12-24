@@ -84,14 +84,23 @@ export function writeDesktopProject(snapshot: DesktopProjectSnapshot): Promise<n
 }
 
 export function writeManualProject(
+	attempt: string,
 	baseRevision: number,
 	snapshot: DesktopProjectSnapshot,
 ): Promise<number> {
 	return invoke<number>('project_save_trial_manual_save', {
 		...encodeProject(snapshot),
+		attempt,
 		baseRevision,
 		revision: snapshot.revision,
 	});
+}
+
+export function checkManualProjectSave(
+	attempt: string,
+	baseRevision: number,
+): Promise<number | null> {
+	return invoke('project_save_trial_manual_check_save', { attempt, baseRevision });
 }
 
 export function displaysOutlineOrder(sample: Element | null, order: ChapterOrder): boolean {
