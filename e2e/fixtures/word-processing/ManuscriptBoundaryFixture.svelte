@@ -9,7 +9,7 @@
 		inspectChapters,
 	} from './manuscript-boundary';
 	import { measureManuscriptPages } from './manuscript-page-layout';
-	import { measureStackedParagraph } from './manuscript-stacked-paragraph';
+	import { measureStackedParagraph } from '../../../src/lib/editor/local-project/manuscript-page-gap';
 
 	const {
 		paginated = false,

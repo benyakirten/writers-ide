@@ -48,7 +48,9 @@ Undo and Redo for edits in the open manuscript do not require durable Undo histo
 
 ### Packaged manuscript merge trial (macOS)
 
-The regular desktop app can show **Open Manuscript Merge Trial** in the Projects workspace when launched with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`. This mode is off by default. It opens a saved project with one or two chapters in a single continuous editor. It does not use the experimental paginator. It uses the same native Save, Check Save, and Close controls as the existing Projects workspace. Use a disposable project for the walkthrough.
+The regular desktop app can show **Open Manuscript Merge Trial** in the Projects workspace when launched with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`. This mode is off by default. It opens a saved project with one or two chapters in a single editor in the central workspace. It uses the same native Save, Check Save, and Close controls as the existing Projects workspace. Use a disposable project for the walkthrough.
+
+The trial can display one measured page gap in the opening paragraph if it wraps past five lines. Use **Use wide pages** or **Use narrow pages** to move the gap while editing. The gap is a view decoration, not part of the authored paragraph or the save request. Opening paragraphs over 8,192 text units are left in continuous flow. Other blocks are not automatically paginated. This trial does not replace the current paginator, move File actions into menus, or load chapters on demand.
 
 Launch the built macOS debug bundle from the repository root. Use the same command after quitting:
 
@@ -61,7 +63,9 @@ env PATH= WIDE_MANUSCRIPT_MERGE_TRIAL=1 './src-tauri/target/debug/bundle/macos/w
 3. Press **Cmd+Z** to restore the divider and both chapter entries. Press **Cmd+Shift+Z** to merge again. Select **Save**. Wait for **There are no unsaved edits**, then quit.
 4. Relaunch and open the same folder in **Projects**. Verify that one chapter contains both chapters' text and any formatting or explicit break you added. If you inspect `project.json` and `chapters/`, the current outline and chapter file should reflect the merge. The previous two-chapter revision remains in Git history.
 
-The [browser workspace tests](../../e2e/local-project.test.ts) check the exact Save payload with a mocked native bridge. They also verify that Undo during an in-flight Save keeps the restored chapter pending after Check Save. The [native storage tests](../../src-tauri/src/local_project/storage/tests.rs) cover disk reopen, the previous revision, and writing a restored chapter body under the same ID. See the [change log](change-log.md#first-desktop-project-workflow) for the packaged walkthrough result. It covers the real macOS picker and WebView together.
+To check the page gap and Save together, use a disposable project whose first paragraph wraps to at least eight lines at the narrow width. In the trial, drag from before the automatic gap into Chapter Two. Select **Use wide pages** without changing the selection. Replace the selected text, Undo, and Redo. Save, quit, and reopen. Check that the first chapter contains the surviving text and that the second chapter is no longer listed. Check that an explicit break outside the selection survived but the automatic gap did not become an authored break.
+
+The [browser workspace tests](../../e2e/local-project.test.ts) check the exact Save payload with a mocked native bridge. They also verify that Undo during an in-flight Save keeps the restored chapter pending after Check Save. The [native storage tests](../../src-tauri/src/local_project/storage/tests.rs) cover disk reopen, the previous revision, and writing a restored chapter body under the same ID. See the [change log](change-log.md#first-desktop-project-workflow) for the packaged walkthrough results. The browser workspace test covers moving the gap before a merge and checks the exact Save payload. The packaged selection check is separate from verifying native Save and reopen with the measured gap present.
 
 ## Current browser fixture
 

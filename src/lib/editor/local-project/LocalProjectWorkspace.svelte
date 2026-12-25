@@ -523,6 +523,7 @@
 			<section class="writing" aria-label="Manuscript merge trial">
 				<h2>Manuscript merge trial</h2>
 				<p>Delete the chapter boundary to merge chapters. Undo restores it.</p>
+				<p>The opening paragraph can show one automatic page gap. The gap is not saved.</p>
 				<ol aria-label="Manuscript chapter order">
 					{#each chapters as chapter (chapter.id)}
 						<li>{chapter.title}</li>

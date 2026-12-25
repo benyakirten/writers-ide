@@ -474,6 +474,89 @@ test('the opt-in manuscript merges, undoes, redoes and reopens the authored save
 	await expect(reopened.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
 });
 
+test('the main-area trial saves a cross-page merge without serializing its page gap', async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1100, height: 1100 });
+	const opening =
+		'The harbor was quiet at first light. A ferry passed the bridge in the early mist. '.repeat(6);
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					return args?.id === firstId ? bodyWithText(opening) : secondBody;
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const editor = await openManuscriptTrial(page);
+	await expect(
+		page.getByRole('main').getByRole('textbox', { name: 'Manuscript text' }),
+	).toBeVisible();
+	const gap = editor.locator('[data-stacked-page-gap]');
+	await expect(gap).toBeVisible();
+	async function gapOffset(): Promise<number> {
+		return gap.evaluate((element) => {
+			const paragraph = element.closest('p');
+			if (!paragraph) {
+				throw new Error('Expected a gap within the opening paragraph');
+			}
+			const range = document.createRange();
+			range.setStart(paragraph, 0);
+			range.setEndBefore(element);
+			return range.toString().length;
+		});
+	}
+	const split = await gapOffset();
+	const start = split - 5;
+	const selection = await editor.evaluate((element, start) => {
+		const left = element.querySelector('p')?.firstChild;
+		const right = element.querySelector('em')?.firstChild;
+		if (!(left instanceof Text) || !right) {
+			throw new Error('Expected text on both sides of the chapter marker');
+		}
+		element.focus();
+		const selection = window.getSelection();
+		selection?.setBaseAndExtent(left, start, right, 'Second '.length);
+		return selection?.toString();
+	}, start);
+	expect(selection).toContain('Second');
+	const { workspace, button } = ui(page);
+	await button('Use wide pages').click();
+	await expect.poll(gapOffset).toBeGreaterThan(split);
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(selection);
+	await page.keyboard.insertText('[joined]');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	await button('Save').click();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture.retiredChapterIds).toEqual([secondId]);
+	expect(capture.chapters).toEqual(original.chapters.slice(0, 1));
+	expect(capture.edits.map(({ id }) => id)).toEqual([firstId]);
+	const joined = {
+		type: 'paragraph',
+		content: [
+			{ type: 'text', text: opening.slice(0, start) + '[joined]' },
+			{ type: 'text', marks: [{ type: 'italic' }], text: 'chapter' },
+		],
+	};
+	expect(JSON.parse(capture.edits[0].document)).toEqual({
+		type: 'doc',
+		content: [joined, explicitBreak, tail],
+	});
+});
+
 test('undoing an in-flight merge keeps the restored chapter pending after Check Save', async ({
 	page,
 }) => {
