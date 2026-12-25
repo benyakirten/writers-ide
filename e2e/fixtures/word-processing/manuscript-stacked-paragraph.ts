@@ -36,11 +36,11 @@ function makeGap(): HTMLElement {
 	return gap;
 }
 
-// This fixture measures one plain, single-paragraph document. Its mirror never receives input.
+// This fixture only measures the opening paragraph. Its mirror never receives input.
 export function measureStackedParagraph(view: EditorView): DecorationSet {
 	const { doc, schema } = view.state;
 	const paragraph = doc.firstChild;
-	if (doc.childCount !== 1 || paragraph?.type !== schema.nodes.paragraph) {
+	if (paragraph?.type !== schema.nodes.paragraph) {
 		return DecorationSet.empty;
 	}
 	const measure = DOMSerializer.fromSchema(schema).serializeNode(paragraph);

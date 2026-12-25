@@ -70,6 +70,14 @@ The browser tests verify that the text after the gap is below the text before it
 
 The probe handles one gap in one left-to-right paragraph. It measures the sample's text positions directly. It does not establish a bounded layout strategy for long manuscripts. It does not test real text composition, selection while scrolling, or disk persistence. The normal app and its saved format are unchanged.
 
+### Page and chapter boundaries in the same manuscript
+
+The `/?case=editable-stacked-manuscript` mode places the measured gap inside Chapter One's opening paragraph, then displays Chapter Two and an explicit page break in the same editable view. The fixture lays out the opening paragraph only. The rest of the manuscript follows it in normal document order.
+
+The browser tests distinguish two edits. Deleting selected text across just the automatic gap leaves both chapter IDs intact. Dragging from before that gap into Chapter Two selects the chapter marker too. Deleting or replacing that range merges the chapters under the first chapter's ID. Widening the page before the edit preserves the selected range. The merged snapshot preserves the unselected text, its formatting, and the explicit break. Another test scrolls into Chapter Two, extends the selection backward to Chapter One with Shift+Left Arrow, and deletes the selected boundary. Undo restores the chapters and selection in each case. No automatic break appears in the authored snapshot.
+
+This probe still inserts at most one measured gap. It does not choose a production pagination design, validate native text composition, or write a merge to disk.
+
 ## Implementation order and acceptance
 
 1. **Prove the editing path first.** Use two chapters in one editable paginated surface. Scroll from the last page of one chapter into the next. Use mouse and keyboard selections across automatic page breaks and across the chapter boundary. Verify typing, cut, paste, deletion, Undo and Redo. Include a resize between actions. Check real text composition in a packaged WebView, not only synthetic browser events.

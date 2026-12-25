@@ -20,6 +20,8 @@ The [spanning-paragraph variant](manuscript-editor-plan.md#one-paragraph-across-
 
 The [stacked-page variant](manuscript-editor-plan.md#one-paragraph-across-stacked-pages) measures one paragraph at the current width and inserts a vertical gap as a view decoration. The eight new Chromium and WebKit cases verify forward and backward keyboard and mouse selections across that gap. They widen the page, edit the original range, and verify the single authored paragraph, surrounding marks, Undo, and Redo. All 152 word-processing cases passed. Type checking, scoped lint and formatting, and whitespace checks passed. This is a small browser probe, not the app's paginator. Manuscript-scale layout, packaged text composition, and guarded chapter removal on Save remain open.
 
+The [two-chapter stacked variant](manuscript-editor-plan.md#page-and-chapter-boundaries-in-the-same-manuscript) measures the opening paragraph in a manuscript that also has a chapter marker and an explicit page break. The tests verify that deleting across only the visual gap preserves both chapters. They scroll into the next chapter and use keyboard selection to merge across the marker. They also drag across both the gap and the marker, resize, and replace or delete the selection. Undo restores the chapters and the selection. The eight new Chromium and WebKit cases passed twice. The full suite reported 159 passes and one failure in the previously observed Chromium discard-fence formatting case. All 60 tests in the focused manuscript and discard-fence rerun passed. Type checking, scoped formatting and lint, and whitespace checks passed. No app or storage behavior changed.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

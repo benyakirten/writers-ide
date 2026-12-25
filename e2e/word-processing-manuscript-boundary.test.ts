@@ -441,6 +441,148 @@ for (const stacked of [false, true]) {
 	}
 }
 
+async function openStackedManuscript(page: Page): Promise<Locator> {
+	await page.goto('/?case=editable-stacked-manuscript');
+	const editor = page.getByRole('textbox', { name: 'Manuscript' });
+	await expect(editor).toBeEditable();
+	await expect(editor.locator('[data-stacked-page-gap]')).toBeVisible();
+	return editor;
+}
+
+for (const direction of ['forward', 'backward'] as const) {
+	test(`a ${direction} drag across both the stacked page gap and chapter marker merges one range`, async ({
+		page,
+	}) => {
+		const editor = await openStackedManuscript(page);
+		const first = editor.locator('p').first();
+		const second = editor.locator('p').nth(1);
+		const before = await measureParagraphBreak(first, true);
+		const rightOffset = 'cut here; '.length;
+		const right = await caretPoint(second.locator('em'), rightOffset);
+		expect(right.y).toBeGreaterThan(before.second.y);
+		const forward = direction === 'forward';
+		const [start, end] = forward ? [before.first, right] : [right, before.first];
+		const leftPosition = [0, before.first.offset];
+		const rightPosition = [2, rightOffset];
+		const [anchor, head] = forward ? [leftPosition, rightPosition] : [rightPosition, leftPosition];
+		const original = await report(page);
+
+		await page.mouse.move(start.x, start.y);
+		await page.mouse.down();
+		await page.mouse.move(end.x, end.y, { steps: 20 });
+		await page.mouse.up();
+		await expectSelection(page, anchor, head);
+		await page.getByRole('button', { name: 'Use wide pages' }).click();
+		await expect
+			.poll(async () => (await measureParagraphBreak(first, true)).offset)
+			.toBeGreaterThan(before.offset);
+		await expectSelection(page, anchor, head);
+		await expect.poll(() => report(page)).toEqual(original);
+
+		const replacement = forward ? '[joined]' : '';
+		if (forward) {
+			await page.keyboard.insertText(replacement);
+		} else {
+			await page.keyboard.press('Delete');
+		}
+		await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+		const [leftChapter, rightChapter] = original.chapters;
+		const [leftBlock] = leftChapter.blocks;
+		const [opening, prose] = leftBlock.content!;
+		const [rightBlock, ...keptBlocks] = rightChapter.blocks;
+		const [rightText] = rightBlock.content!;
+		const keptLeft = prose.text.slice(0, before.first.offset - opening.text.length);
+		const keptRight = rightText.text.slice(rightOffset);
+		const joined = [
+			opening,
+			{ ...prose, text: keptLeft + replacement },
+			{ ...rightText, text: keptRight },
+		];
+		const expected = {
+			chapters: [{ ...leftChapter, blocks: [{ ...leftBlock, content: joined }, ...keptBlocks] }],
+			undo: 1,
+			redo: 0,
+		};
+		await expect.poll(() => report(page)).toEqual(expected);
+		await page.getByRole('button', { name: 'Use narrow pages' }).click();
+		await expectUndoRedo(page, original, expected, { anchor, head });
+	});
+}
+
+test('an edit across only the stacked page gap does not merge chapters', async ({ page }) => {
+	const editor = await openStackedManuscript(page);
+	const first = editor.locator('p').first();
+	const original = await report(page);
+	const { first: start, second: end } = await measureParagraphBreak(first, true);
+	const anchor = [0, start.offset];
+	const head = [0, end.offset];
+	await page.mouse.click(start.x, start.y);
+	await expectSelection(page, anchor, anchor);
+	for (let offset = start.offset; offset < end.offset; offset++) {
+		await page.keyboard.press('Shift+ArrowRight');
+	}
+	await expectSelection(page, anchor, head);
+	await page.keyboard.press('Delete');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	const [leftChapter, rightChapter] = original.chapters;
+	const [block] = leftChapter.blocks;
+	const [opening, prose, ending] = block.content!;
+	const prefix = prose.text.slice(0, start.offset - opening.text.length);
+	const suffix = prose.text.slice(end.offset - opening.text.length);
+	const editedBlock = { ...block, content: [opening, { ...prose, text: prefix + suffix }, ending] };
+	const expected = {
+		chapters: [{ ...leftChapter, blocks: [editedBlock] }, rightChapter],
+		undo: 1,
+		redo: 0,
+	};
+	await expect.poll(() => report(page)).toEqual(expected);
+	await expectUndoRedo(page, original, expected, { anchor, head });
+});
+
+test('scrolling past the stacked page gap reaches the next chapter in the same editor', async ({
+	page,
+}) => {
+	const height = 240;
+	await page.setViewportSize({ width: 500, height });
+	const editor = await openStackedManuscript(page);
+	const first = editor.locator('p').first();
+	const second = editor.locator('p').nth(1);
+	const secondBounds = await second.boundingBox();
+	if (!secondBounds) {
+		throw new Error('Expected Chapter Two below the first page');
+	}
+	await expect(first).toBeInViewport();
+	await expect(second).not.toBeInViewport();
+	await page.mouse.move(100, 150);
+	await page.mouse.wheel(0, secondBounds.y - height / 2);
+	await expect(second).toBeInViewport();
+
+	const original = await report(page);
+	const [left, right] = original.chapters;
+	const leftLength = left.blocks[0].content!.reduce((length, part) => length + part.text.length, 0);
+	const anchor = [2, 0];
+	const head = [0, leftLength];
+	await placeCaret(second, 'start');
+	await expectSelection(page, anchor, anchor);
+	await page.keyboard.press('Shift+ArrowLeft');
+	await expectSelection(page, anchor, head);
+	await page.keyboard.press('Delete');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	const [leftBlock] = left.blocks;
+	const [opening, prose, ending] = leftBlock.content!;
+	const [rightBlock, ...keptBlocks] = right.blocks;
+	const [rightText] = rightBlock.content!;
+	const joinedText = { ...ending, text: ending.text + rightText.text };
+	const joined = { ...leftBlock, content: [opening, prose, joinedText] };
+	const expected = {
+		chapters: [{ ...left, blocks: [joined, ...keptBlocks] }],
+		undo: 1,
+		redo: 0,
+	};
+	await expect.poll(() => report(page)).toEqual(expected);
+	await expectUndoRedo(page, original, expected, { anchor, head });
+});
+
 test('deleting an explicit page break leaves the chapter boundary intact', async ({ page }) => {
 	const editor = await openFixture(page);
 	await placeCaret(editor.locator('p').nth(1), 'end');

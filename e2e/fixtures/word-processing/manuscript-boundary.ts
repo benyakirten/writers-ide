@@ -94,21 +94,25 @@ function removeAdjacentBoundary(direction: -1 | 1): Command {
 	};
 }
 
-export function createBoundaryFixture(): EditorState {
+function nextChapterBlocks(): Node[] {
 	const { paragraph, pageEnd, chapterBoundary } = schema.nodes;
-	const left = schema.text('Keep this left; cut here', [schema.marks.bold.create()]);
 	const right = schema.text('cut here; keep this right', [schema.marks.italic.create()]);
-	const doc = schema.topNodeType.create(null, [
-		paragraph.create(null, left),
+	return [
 		chapterBoundary.create({ nextId: 'chapter-two', nextTitle: 'Chapter Two' }),
 		paragraph.create(null, right),
 		pageEnd.create(),
 		paragraph.create(null, schema.text('After the explicit break.')),
-	]);
+	];
+}
+
+export function createBoundaryFixture(): EditorState {
+	const left = schema.text('Keep this left; cut here', [schema.marks.bold.create()]);
+	const paragraph = schema.nodes.paragraph.create(null, left);
+	const doc = schema.topNodeType.create(null, [paragraph, ...nextChapterBlocks()]);
 	return createFixtureState(doc);
 }
 
-export function createSpanningParagraphFixture(): EditorState {
+export function createSpanningParagraphFixture(includeNextChapter = false): EditorState {
 	const opening = schema.text('Before dawn. ', [schema.marks.bold.create()]);
 	const prose = schema.text(
 		'The ferry passed the bridge in the early mist. Lights glowed along the empty quay. ' +
@@ -117,7 +121,8 @@ export function createSpanningParagraphFixture(): EditorState {
 	);
 	const ending = schema.text('The watch ended.', [schema.marks.italic.create()]);
 	const paragraph = schema.nodes.paragraph.create(null, [opening, prose, ending]);
-	const doc = schema.topNodeType.create(null, paragraph);
+	const blocks = includeNextChapter ? [paragraph, ...nextChapterBlocks()] : [paragraph];
+	const doc = schema.topNodeType.create(null, blocks);
 	return createFixtureState(doc);
 }
 

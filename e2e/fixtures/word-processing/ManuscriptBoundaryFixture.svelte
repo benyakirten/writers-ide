@@ -15,7 +15,11 @@
 		paginated = false,
 		fragmented = false,
 		stacked = false,
-	}: { paginated?: boolean; fragmented?: boolean; stacked?: boolean } = $props();
+	}: {
+		paginated?: boolean;
+		fragmented?: boolean;
+		stacked?: false | 'paragraph' | 'manuscript';
+	} = $props();
 
 	let host: HTMLDivElement;
 	let report = $state('');
@@ -25,7 +29,10 @@
 	onMount(() => {
 		let frame = 0;
 		const view = new EditorView(host, {
-			state: fragmented || stacked ? createSpanningParagraphFixture() : createBoundaryFixture(),
+			state:
+				fragmented || stacked
+					? createSpanningParagraphFixture(stacked === 'manuscript')
+					: createBoundaryFixture(),
 			attributes: { 'aria-label': 'Manuscript', role: 'textbox', 'aria-multiline': 'true' },
 			dispatchTransaction(this: EditorView, transaction) {
 				this.updateState(this.state.apply(transaction));
@@ -96,7 +103,7 @@
 	class="manuscript"
 	class:paginated
 	class:fragmented
-	class:stacked
+	class:stacked={!!stacked}
 	class:narrow
 	bind:this={host}
 ></div>
