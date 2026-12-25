@@ -28,6 +28,7 @@
 	let startupError = $state('');
 	let showProjectTrial = $state(false);
 	let localProjectsAvailable = $state(false);
+	let manuscriptMergeTrial = $state(false);
 	let showLocalProjects = $state(false);
 
 	function revealLocalProjects(): void {
@@ -120,6 +121,9 @@
 					!nativeManaged &&
 					!isDesktopSaveTrial() &&
 					(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
+				manuscriptMergeTrial =
+					localProjectsAvailable &&
+					Reflect.get(window, '__writersIdeManuscriptMergeTrial') === true;
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
@@ -228,7 +232,7 @@
 
 {#snippet localProjects()}
 	{#await import('$lib/editor/local-project/LocalProjectWorkspace.svelte') then { default: LocalProjectWorkspace }}
-		<LocalProjectWorkspace reveal={revealLocalProjects} />
+		<LocalProjectWorkspace reveal={revealLocalProjects} {manuscriptMergeTrial} />
 	{:catch}
 		<p role="alert">Could not load the project workspace.</p>
 	{/await}

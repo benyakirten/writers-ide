@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
+	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
 	import {
 		bodyIsDirty,
@@ -24,9 +25,13 @@
 		type SaveReceipt,
 	} from './project';
 
-	type Operation = 'picker' | 'save' | 'check' | 'copy' | 'close';
+	type Operation = 'picker' | 'save' | 'check' | 'copy' | 'close' | 'manuscript-load';
 	type CloseAction = 'project' | 'exit';
-	const { reveal }: { reveal: () => void } = $props();
+	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
+	const {
+		reveal,
+		manuscriptMergeTrial = false,
+	}: { reveal: () => void; manuscriptMergeTrial?: boolean } = $props();
 
 	let base = $state.raw<ProjectOutline>();
 	let chapters = $state.raw<readonly Chapter[]>([]);
@@ -47,14 +52,16 @@
 	let renamingChapter = $state(false);
 	let chapterTitle = $state('');
 	let showPreview = $state(false);
+	let manuscript = $state.raw<ManuscriptEntry>();
 
 	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
 	const selectedChapter = $derived(chapters[selectedIndex]);
 	const selectedDraft = $derived(selectedId ? drafts.get(selectedId) : undefined);
+	const liveIds = $derived(new Set(chapters.map(({ id }) => id)));
 	const dirtyBodies = $derived.by(() => {
 		const changed = new Map<string, Node>();
 		for (const [id, draft] of drafts) {
-			if (bodyIsDirty(draft)) {
+			if (liveIds.has(id) && bodyIsDirty(draft)) {
 				changed.set(id, draft.doc);
 			}
 		}
@@ -63,7 +70,22 @@
 	const dirty = $derived(
 		Boolean(base && (!sameOutline(chapters, base.chapters) || dirtyBodies.size)),
 	);
-	const navigationLocked = $derived(composing || renamingChapter);
+	const navigationLocked = $derived(
+		composing || renamingChapter || operation === 'manuscript-load',
+	);
+	const canEnterManuscript = $derived(
+		manuscriptMergeTrial &&
+			!!base &&
+			chapters.length > 0 &&
+			chapters.length <= 2 &&
+			!!selectedDraft &&
+			!manuscript &&
+			!dirty &&
+			!operation &&
+			!navigationLocked &&
+			!uncertain &&
+			!blocked,
+	);
 
 	function errorText(error: unknown): string {
 		return error instanceof Error ? error.message : String(error);
@@ -179,6 +201,45 @@
 		}
 	}
 
+	async function openManuscript(): Promise<void> {
+		if (!canEnterManuscript) {
+			return;
+		}
+		const outline = chapters;
+		operation = 'manuscript-load';
+		clearFeedback();
+		try {
+			const loaded = new Map(drafts);
+			const bodies = new Map<string, Node>();
+			for (const { id } of outline) {
+				let draft = loaded.get(id);
+				if (!draft) {
+					const document = await readChapter(id);
+					const doc = decodeChapter(document);
+					draft = { doc, saved: doc };
+					loaded.set(id, draft);
+				}
+				bodies.set(id, draft.doc);
+			}
+			drafts = loaded;
+			manuscript = { chapters: outline, bodies };
+		} catch (error) {
+			problem = `Could not open the manuscript merge trial: ${errorText(error)}`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	function editManuscript(outline: readonly Chapter[], bodies: ReadonlyMap<string, Node>): void {
+		const updated = new Map(drafts);
+		for (const [id, doc] of bodies) {
+			const saved = updated.get(id)?.saved ?? null;
+			updated.set(id, { doc, saved });
+		}
+		drafts = updated;
+		chapters = outline;
+	}
+
 	function recordReceipt(capture: SaveCapture, receipt: SaveReceipt): void {
 		if (!base) {
 			return;
@@ -189,6 +250,13 @@
 			const live = updated.get(id);
 			if (live) {
 				updated.set(id, { doc: live.doc, saved });
+			}
+		}
+		for (const id of capture.retiredChapterIds) {
+			const live = updated.get(id);
+			if (live) {
+				// Undo can restore a retired chapter while this save is running or after it commits.
+				updated.set(id, { doc: live.doc, saved: null });
 			}
 		}
 		drafts = updated;
@@ -212,11 +280,13 @@
 		if (!base || !dirty || navigationLocked || operation || uncertain || blocked || closePrompt) {
 			return;
 		}
+		const retired = manuscript ? base.chapters.filter(({ id }) => !liveIds.has(id)) : [];
 		const capture: SaveCapture = {
 			attempt: crypto.randomUUID(),
 			baseCommit: base.commit,
 			chapters,
 			bodies: dirtyBodies,
+			retiredChapterIds: retired.map(({ id }) => id),
 		};
 		operation = 'save';
 		clearFeedback();
@@ -322,6 +392,7 @@
 			composing = false;
 			renamingChapter = false;
 			showPreview = false;
+			manuscript = undefined;
 			if (action === 'exit') {
 				await finishExit();
 			}
@@ -421,6 +492,11 @@
 					{#if uncertain}
 						<button type="button" onclick={checkSave} disabled={!!operation}>Check Save</button>
 					{/if}
+					{#if manuscriptMergeTrial && !manuscript}
+						<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
+							>Open Manuscript Merge Trial</button
+						>
+					{/if}
 					<button type="button" onclick={copySaved} disabled={!!operation || !!uncertain}
 						>Copy Saved Revision</button
 					>
@@ -443,7 +519,28 @@
 		{#if notice}<p role="status">{notice}</p>{/if}
 		{#if problem}<p role="alert">{problem}</p>{/if}
 
-		{#if base}
+		{#if manuscript}
+			<section class="writing" aria-label="Manuscript merge trial">
+				<h2>Manuscript merge trial</h2>
+				<p>Delete the chapter boundary to merge chapters. Undo restores it.</p>
+				<ol aria-label="Manuscript chapter order">
+					{#each chapters as chapter (chapter.id)}
+						<li>{chapter.title}</li>
+					{/each}
+				</ol>
+				<ManuscriptMergeEditor
+					initialChapters={manuscript.chapters}
+					initialBodies={manuscript.bodies}
+					onEdit={editManuscript}
+					onComposition={(active) => (composing = active)}
+				/>
+			</section>
+		{:else if operation === 'manuscript-load'}
+			<p role="status">Loading the manuscript…</p>
+		{:else if base}
+			{#if manuscriptMergeTrial && chapters.length > 2}
+				<p>The manuscript merge trial supports projects with one or two saved chapters.</p>
+			{/if}
 			<div class="panes">
 				<nav aria-label="Project outline">
 					<h2>Chapters</h2>

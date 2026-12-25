@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const firstId = '11111111111111111111111111111111';
 const secondId = '22222222222222222222222222222222';
@@ -19,12 +19,17 @@ type SaveArgs = {
 	baseCommit: string;
 	chapters: { id: string; title: string }[];
 	edits: { id: string; document: string }[];
+	retiredChapterIds?: string[];
 };
 interface Handle {
 	(call: Call): unknown;
 }
 
-async function mockDesktop(page: Page, handle: Handle): Promise<Call[]> {
+async function mockDesktop(
+	page: Page,
+	handle: Handle,
+	manuscriptMergeTrial = false,
+): Promise<Call[]> {
 	const calls: Call[] = [];
 	await page.exposeFunction('invokeLocalProject', async (call: Call) => {
 		calls.push(call);
@@ -34,7 +39,7 @@ async function mockDesktop(page: Page, handle: Handle): Promise<Call[]> {
 			return { error: String(error) };
 		}
 	});
-	await page.addInitScript(() => {
+	await page.addInitScript((manuscriptMergeTrial) => {
 		const callbacks = new Map<number, (event: unknown) => void>();
 		let listener: number | undefined;
 		function transformCallback(callback: (event: unknown) => void): number {
@@ -65,11 +70,12 @@ async function mockDesktop(page: Page, handle: Handle): Promise<Call[]> {
 		}
 		Object.defineProperties(window, {
 			__writersIdeLocalProjects: { value: true },
+			__writersIdeManuscriptMergeTrial: { value: manuscriptMergeTrial },
 			__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
 			__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
 			emitLocalProjectExit: { value: emitExit },
 		});
-	});
+	}, manuscriptMergeTrial);
 	return calls;
 }
 
@@ -128,6 +134,7 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await showProjects(page);
 	const { workspace, outline, editor, button } = ui(page);
 	await expect(workspace.getByRole('heading', { name: 'Projects' })).toBeVisible();
+	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
 	await button('New Project').click();
 	await workspace.getByLabel('Project title').fill(' Draft Novel ');
 	await button('Choose Parent Folder').click();
@@ -173,6 +180,7 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await button('First').click();
 	await expect(editor.locator('h2 strong em')).toHaveText('The Key');
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
+	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
 });
 
 test('checks exactly the lost attempt, retains later edits and blocks writes after a refresh failure', async ({
@@ -352,4 +360,169 @@ test('ignores a late chapter read and keeps a refused draft open for an explicit
 	expect(second.edits).toEqual([{ id: secondId, document: bodyWithText('Keep this text') }]);
 	await button('First').click();
 	await expect(editor).toHaveText('Fresh response');
+});
+
+const beforeMerge = {
+	type: 'paragraph',
+	content: [{ type: 'text', marks: [{ type: 'bold' }], text: 'First chapter' }],
+};
+const afterBoundary = {
+	type: 'paragraph',
+	content: [{ type: 'text', marks: [{ type: 'italic' }], text: 'Second chapter' }],
+};
+const explicitBreak = { type: 'pageEnd' };
+const tail = { type: 'paragraph', content: [{ type: 'text', text: 'After the break' }] };
+const firstBody = JSON.stringify({ type: 'doc', content: [beforeMerge] });
+const secondBody = JSON.stringify({ type: 'doc', content: [afterBoundary, explicitBreak, tail] });
+const mergedBody = { type: 'doc', content: [beforeMerge, afterBoundary, explicitBreak, tail] };
+
+async function openManuscriptTrial(page: Page): Promise<Locator> {
+	await showProjects(page);
+	const { workspace, button } = ui(page);
+	await button('Open Project').click();
+	await button('Open Manuscript Merge Trial').click();
+	const editor = workspace.getByRole('textbox', { name: 'Manuscript text' });
+	await expect(editor).toBeEditable();
+	return editor;
+}
+
+async function deleteManuscriptBoundary(page: Page, editor: Locator): Promise<void> {
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	await editor.locator('em').evaluate((element) => {
+		const text = element.firstChild;
+		if (!text) {
+			throw new Error('Expected the start of Chapter Two');
+		}
+		element.closest<HTMLElement>('[contenteditable]')?.focus();
+		window.getSelection()?.collapse(text, 0);
+	});
+	await page.keyboard.press('Backspace');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+}
+
+function savedCaptures(calls: Call[]): SaveArgs[] {
+	return calls
+		.filter(({ command }) => command === 'local_project_save')
+		.map(({ args }) => args as SaveArgs);
+}
+
+test('the opt-in manuscript merges, undoes, redoes and reopens the authored save', async ({
+	page,
+}) => {
+	let project = original;
+	const bodies = new Map([
+		[firstId, firstBody],
+		[secondId, secondBody],
+	]);
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					return bodies.get(String(args?.id));
+				case 'local_project_save': {
+					const { chapters, edits, retiredChapterIds } = args as SaveArgs;
+					for (const id of retiredChapterIds ?? []) {
+						bodies.delete(id);
+					}
+					for (const { id, document } of edits) {
+						bodies.set(id, document);
+					}
+					project = { ...project, chapters, commit: receipt.commit };
+					return receipt;
+				}
+				case 'local_project_close':
+				case 'local_project_finish_exit':
+					return;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const editor = await openManuscriptTrial(page);
+	const { workspace, button } = ui(page);
+	const order = workspace.getByRole('list', { name: 'Manuscript chapter order' });
+	await expect(order.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await deleteManuscriptBoundary(page, editor);
+	await expect(order.getByRole('listitem')).toHaveText(['First']);
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(order.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await expect(button('Save')).toBeDisabled();
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	await expect(order.getByRole('listitem')).toHaveText(['First']);
+	await button('Save').click();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture).toMatchObject({
+		baseCommit: original.commit,
+		chapters: original.chapters.slice(0, 1),
+		retiredChapterIds: [secondId],
+	});
+	expect(capture.edits.map(({ id }) => id)).toEqual([firstId]);
+	expect(JSON.parse(capture.edits[0].document)).toEqual(mergedBody);
+
+	await emitExit(page);
+	await expect.poll(() => calls.at(-1)?.command).toBe('local_project_finish_exit');
+	const reopened = await openManuscriptTrial(page);
+	await expect(order.getByRole('listitem')).toHaveText(['First']);
+	await expect(reopened.locator('strong')).toHaveText('First chapter');
+	await expect(reopened.locator('em')).toHaveText('Second chapter');
+	await expect(reopened.locator('[data-authored-page-break]')).toHaveCount(1);
+	await expect(reopened.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+});
+
+test('undoing an in-flight merge keeps the restored chapter pending after Check Save', async ({
+	page,
+}) => {
+	const pending = Promise.withResolvers<void>();
+	let saves = 0;
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					return args?.id === firstId ? firstBody : secondBody;
+				case 'local_project_save':
+					saves++;
+					if (saves === 1) {
+						await pending.promise;
+						throw new Error('Merge reply lost');
+					}
+					return { ...receipt, commit: 'restored-commit' };
+				case 'local_project_check_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const editor = await openManuscriptTrial(page);
+	const { workspace, button } = ui(page);
+	await deleteManuscriptBoundary(page, editor);
+	await button('Save').click();
+	await expect.poll(() => saves).toBe(1);
+	await editor.focus();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	pending.resolve();
+	await expect(workspace.getByRole('alert')).toContainText('Merge reply lost');
+	await button('Check Save').click();
+	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
+	await button('Save').click();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [merged, restored] = savedCaptures(calls);
+	expect(merged.retiredChapterIds).toEqual([secondId]);
+	expect(restored.baseCommit).toBe(receipt.commit);
+	expect(restored.chapters).toEqual(original.chapters);
+	expect(restored.retiredChapterIds).toBeUndefined();
+	expect(restored.edits).toEqual([
+		{ id: firstId, document: firstBody },
+		{ id: secondId, document: secondBody },
+	]);
 });

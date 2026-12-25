@@ -8,7 +8,7 @@ import { marks } from '../prosemirror/view/marks';
 import { nodes } from '../prosemirror/view/nodes';
 import { schema as pageSchema } from '../prosemirror/view/schema';
 
-const authoredSchema = new Schema({
+export const authoredSchema = new Schema({
 	nodes: {
 		doc: { content: 'block+' },
 		paragraph: {

@@ -272,10 +272,30 @@ fn saves_and_reopens_a_merge_with_the_original_revision_intact() {
     assert_eq!(reopened.summary().chapters, previous.chapters[..1]);
     assert_merge_body(&reopened, first);
     assert_old_chapters(&reopened, &previous);
-    assert!(
-        save_first(&mut reopened, "edit again")
-            .unwrap()
-            .index_current
+    let restored_bodies = vec![
+        ChapterEdit {
+            id: first.clone(),
+            document: FIRST_BODY.into(),
+        },
+        ChapterEdit {
+            id: SECOND.into(),
+            document: DOCUMENT.into(),
+        },
+    ];
+    let restored = reopened
+        .save(
+            "save after undo".into(),
+            receipt.commit,
+            previous.chapters.clone(),
+            restored_bodies,
+            &[],
+        )
+        .unwrap();
+    assert!(restored.visible_files_current && restored.index_current);
+    assert_eq!(reopened.summary().chapters, previous.chapters);
+    assert_eq!(
+        fs::read(chapter_dir.join(format::filename(SECOND))).unwrap(),
+        format::encode_document(DOCUMENT.as_bytes()).unwrap()
     );
 }
 

@@ -9,6 +9,9 @@ use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 use self::storage::{Chapter, ChapterEdit, Project, Receipt, Summary};
 
 const EXIT_REQUESTED: &str = "local-project-exit-requested";
+const MERGE_TRIAL_ENV: &str = "WIDE_MANUSCRIPT_MERGE_TRIAL";
+const MERGE_TRIAL_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeManuscriptMergeTrial', { value: true });";
 const MAIN_WINDOW: &str = "main";
 
 #[derive(Default)]
@@ -235,6 +238,13 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Session::default())
+        .append_invoke_initialization_script(
+            if std::env::var(MERGE_TRIAL_ENV).as_deref() == Ok("1") {
+                MERGE_TRIAL_FLAG
+            } else {
+                ""
+            },
+        )
         .invoke_handler(tauri::generate_handler![
             super::greet,
             local_project_create,

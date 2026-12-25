@@ -40,11 +40,28 @@ Separate chapter files and stable IDs remain storage details. Save captures the 
 
 ### Native merge-save support
 
-The [native writer](../../src-tauri/src/local_project/storage.rs) accepts explicit retirements. It still refuses a save that drops a chapter without declaring it. The private desktop Save command accepts `retiredChapterIds` with the captured outline and chapter edits. The caller supplies the stable IDs from the saved revision that are absent from that capture. The writer checks that the list matches those omissions exactly. The current desktop editor does not send this list or offer merging. The browser editing fixture does not call the native command.
+The [native writer](../../src-tauri/src/local_project/storage.rs) accepts explicit retirements. It still refuses a save that drops a chapter without declaring it. The private desktop Save command accepts `retiredChapterIds` with the captured outline and chapter edits. The caller supplies the stable IDs from the saved revision that are absent from that capture. The writer checks that the list matches those omissions exactly. The regular chapter editor does not send this list. The opt-in desktop trial below sends it through the same Save command. The browser editing fixtures do not call the native command.
 
 The writer publishes the new commit before removing any retired visible file. It checks each retired file against the previous commit and the identity it recorded before publishing. If it observes an outside edit or a replacement file, it leaves the file alone and reports an incomplete refresh. This is a cooperating-writer guard, not an atomic comparison with outside programs that change files while WIDE saves.
 
 Undo and Redo for edits in the open manuscript do not require durable Undo history after restarting the app. Autosave, Save and Close, and export implementation are outside this scope.
+
+### Packaged manuscript merge trial (macOS)
+
+The regular desktop app can show **Open Manuscript Merge Trial** in the Projects workspace when launched with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`. This mode is off by default. It opens a saved project with one or two chapters in a single continuous editor. It does not use the experimental paginator. It uses the same native Save, Check Save, and Close controls as the existing Projects workspace. Use a disposable project for the walkthrough.
+
+Launch the built macOS debug bundle from the repository root. Use the same command after quitting:
+
+```sh
+env PATH= WIDE_MANUSCRIPT_MERGE_TRIAL=1 './src-tauri/target/debug/bundle/macos/writers-ide.app/Contents/MacOS/writers-ide'
+```
+
+1. Create or open a disposable project in **Projects**. Give it two chapters with different text and save them. For an extra check, add bold or italic text and an explicit page break before saving.
+2. Select **Open Manuscript Merge Trial**. Put the caret at the start of the second chapter, immediately after the chapter divider. Press **Backspace**. Both chapters' text should remain in the editor. The outline above the editor should show only the first chapter.
+3. Press **Cmd+Z** to restore the divider and both chapter entries. Press **Cmd+Shift+Z** to merge again. Select **Save**. Wait for **There are no unsaved edits**, then quit.
+4. Relaunch and open the same folder in **Projects**. Verify that one chapter contains both chapters' text and any formatting or explicit break you added. If you inspect `project.json` and `chapters/`, the current outline and chapter file should reflect the merge. The previous two-chapter revision remains in Git history.
+
+The [browser workspace tests](../../e2e/local-project.test.ts) check the exact Save payload with a mocked native bridge. They also verify that Undo during an in-flight Save keeps the restored chapter pending after Check Save. The [native storage tests](../../src-tauri/src/local_project/storage/tests.rs) cover disk reopen, the previous revision, and writing a restored chapter body under the same ID. See the [change log](change-log.md#first-desktop-project-workflow) for the packaged walkthrough result. It covers the real macOS picker and WebView together.
 
 ## Current browser fixture
 

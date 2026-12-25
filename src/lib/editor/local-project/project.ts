@@ -13,6 +13,7 @@ export type SaveCapture = Readonly<{
 	baseCommit: string;
 	chapters: readonly Chapter[];
 	bodies: ReadonlyMap<string, Node>;
+	retiredChapterIds: readonly string[];
 }>;
 export type SaveReceipt = Readonly<{
 	commit: string;
@@ -52,9 +53,10 @@ export function readChapter(id: string): Promise<string> {
 }
 
 export function saveProject(capture: SaveCapture): Promise<SaveReceipt> {
-	const { attempt, baseCommit, chapters, bodies } = capture;
+	const { attempt, baseCommit, chapters, bodies, retiredChapterIds } = capture;
 	const edits = Array.from(bodies, ([id, doc]) => ({ id, document: JSON.stringify(doc.toJSON()) }));
-	return invoke('local_project_save', { attempt, baseCommit, chapters, edits });
+	const retirements = retiredChapterIds.length ? { retiredChapterIds } : {};
+	return invoke('local_project_save', { attempt, baseCommit, chapters, edits, ...retirements });
 }
 
 export function checkProjectSave({
