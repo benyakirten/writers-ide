@@ -163,11 +163,13 @@ async fn local_project_save(
     base_commit: String,
     chapters: Vec<Chapter>,
     edits: Vec<ChapterEdit>,
+    retired_chapter_ids: Option<Vec<String>>,
 ) -> Result<Receipt, String> {
     let mut guard = session.access(&window)?;
     work(move || {
         let project = guard.project.as_mut().ok_or("No project is open.")?;
-        project.save(attempt, base_commit, chapters, edits)
+        let retired_chapter_ids = retired_chapter_ids.as_deref().unwrap_or_default();
+        project.save(attempt, base_commit, chapters, edits, retired_chapter_ids)
     })
     .await
 }

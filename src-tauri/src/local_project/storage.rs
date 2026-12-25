@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -77,6 +77,8 @@ pub(super) struct Project {
     blocked: bool,
     #[cfg(test)]
     fault: Option<tests::Boundary>,
+    #[cfg(test)]
+    before_retirement: Option<fn(&Dir, &str)>,
 }
 
 impl Project {
@@ -154,6 +156,8 @@ impl Project {
             blocked: false,
             #[cfg(test)]
             fault: None,
+            #[cfg(test)]
+            before_retirement: None,
         })
     }
 
@@ -191,6 +195,7 @@ impl Project {
         base_commit: String,
         chapters: Vec<Chapter>,
         edits: Vec<ChapterEdit>,
+        retired_chapter_ids: &[String],
     ) -> Result<Receipt> {
         if self.blocked {
             return Err("The last save committed but did not refresh the folder. Make a saved copy instead.".into());
@@ -205,7 +210,8 @@ impl Project {
             chapters,
         };
         let manifest_bytes = manifest.encode()?;
-        let (files, changed) = self.prepare_files(&manifest, &manifest_bytes, edits)?;
+        let (files, changed) =
+            self.prepare_files(&manifest, &manifest_bytes, edits, retired_chapter_ids)?;
         let scratch = Scratch::new()?;
         let (root, layout) = self.write_layout()?;
         let (disk_main, main_bytes, main_id) = layout.main()?;
@@ -297,6 +303,7 @@ impl Project {
         manifest: &Manifest,
         bytes: &[u8],
         edits: Vec<ChapterEdit>,
+        retired_chapter_ids: &[String],
     ) -> Result<(Files, BTreeMap<String, Vec<u8>>)> {
         let mut chapters = BTreeMap::new();
         for chapter in &manifest.chapters {
@@ -305,14 +312,16 @@ impl Project {
                 self.saved.files.chapters.get(&chapter.id).copied(),
             );
         }
-        if self
+        let declared: BTreeSet<_> = retired_chapter_ids.iter().collect();
+        let omitted: BTreeSet<_> = self
             .saved
             .files
             .chapters
             .keys()
-            .any(|id| !chapters.contains_key(id))
-        {
-            return Err("Removing chapters is not supported by this project format.".into());
+            .filter(|id| !chapters.contains_key(*id))
+            .collect();
+        if declared.len() != retired_chapter_ids.len() || declared != omitted {
+            return Err("Retired chapter IDs must exactly match the chapters removed from the saved outline.".into());
         }
         let mut changed = BTreeMap::new();
         for edit in edits {
@@ -404,6 +413,19 @@ impl Project {
             manifest,
             MANIFEST_LIMIT,
         )?;
+        for (id, &oid) in &previous.chapters {
+            if self.saved.files.chapters.contains_key(id) {
+                continue;
+            }
+            let name = format::filename(id);
+            #[cfg(test)]
+            if let Some(change) = self.before_retirement.take() {
+                change(&layout.chapters, &name);
+            }
+            self.write_layout()?;
+            self.require_main(layout, self.saved.commit)?;
+            retire_chapter(&layout.chapters, &name, oid, before.chapters[id])?;
+        }
         visible(root, layout, &self.saved.files)?;
         Ok(())
     }
@@ -596,6 +618,15 @@ fn matching_blob(
         return Err(format!("Visible project file {name} changed outside the app.").into());
     }
     Ok((bytes, id))
+}
+
+fn retire_chapter(dir: &Dir, name: &str, expected: Oid, id: Identity) -> Result<()> {
+    let (_, actual_id) = matching_blob(dir, name, expected, DOCUMENT_LIMIT)?;
+    if actual_id != id {
+        return Err(format!("Retired chapter file {name} was replaced outside the app.").into());
+    }
+    // The verified bytes are still reachable from the parent commit.
+    disk::remove_identified(dir, name, id)
 }
 
 fn replace_blob(

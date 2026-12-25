@@ -138,6 +138,16 @@ pub(super) fn read_identified(dir: &Dir, name: &str, limit: usize) -> Result<(Ve
     Ok((bytes, id))
 }
 
+pub(super) fn remove_identified(dir: &Dir, name: &str, expected: Identity) -> Result<()> {
+    let metadata = dir.symlink_metadata(name)?;
+    if regular(&metadata)? != expected {
+        return Err(format!("Project file {name} was replaced outside the app.").into());
+    }
+    // As with rename, the identity check and unlink are not atomic against outside writers.
+    dir.remove_file(name)?;
+    Ok(())
+}
+
 pub(super) fn absent(dir: &Dir, name: &str) -> Result<bool> {
     match dir.symlink_metadata(name) {
         Ok(_) => Ok(false),
