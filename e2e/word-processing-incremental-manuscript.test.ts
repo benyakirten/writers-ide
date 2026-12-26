@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 type Capture = { outline: string[]; edits: { id: string; document: unknown }[]; retired: string[] };
 type Report = {
@@ -10,8 +10,8 @@ type Report = {
 	capture: Capture;
 };
 
-function chapterText(number: number): string {
-	return `Text of chapter ${number}. `.repeat(12).trimEnd();
+function chapterText(number: number, repetitions = 12): string {
+	return `Text of chapter ${number}. `.repeat(repetitions).trimEnd();
 }
 
 async function report(page: Page): Promise<Report> {
@@ -20,12 +20,13 @@ async function report(page: Page): Promise<Report> {
 	return JSON.parse(await output.innerText());
 }
 
-async function open(page: Page) {
-	await page.goto('/?case=incremental-manuscript');
+async function open(page: Page, paginated = false) {
+	const name = paginated ? 'paginated-incremental-manuscript' : 'incremental-manuscript';
+	await page.goto(`/?case=${name}`);
 	const editor = page.getByRole('textbox', { name: 'Incremental manuscript' });
 	await expect(editor).toBeEditable();
 	await expect(page.getByTestId('reads')).toHaveText('[2]');
-	await expect(editor.locator('p')).toHaveText([chapterText(2)]);
+	await expect(editor.locator('p')).toHaveText([chapterText(2, paginated ? 22 : 12)]);
 	return editor;
 }
 
@@ -41,6 +42,93 @@ const selectedChapters = Array.from({ length: 13 }, (_, index) => chapterText(in
 // The report uses ProseMirror's block separator, including the one before Chapter 15.
 const selectedSpan = `${selectedChapters.join('\n')}\n`;
 const outline = Array.from({ length: 18 }, (_, index) => String(index + 1));
+
+type LayoutReport = { epoch: number; measured: number[]; largestBatch: number; discarded: number };
+
+async function layoutReport(page: Page): Promise<LayoutReport> {
+	const output = page.getByTestId('layout-report');
+	await expect(output).not.toBeEmpty();
+	return JSON.parse(await output.innerText());
+}
+
+async function topInViewport(paragraph: Locator): Promise<number> {
+	return paragraph.evaluate((element) => {
+		const viewport = element.closest('.viewport')!;
+		return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+	});
+}
+
+function paginatedSelection(): string {
+	return Array.from({ length: 13 }, (_, index) => `${chapterText(index + 2, 22)}\n`).join('');
+}
+
+test('wide selection lays out nearby paragraphs without measuring the entire range', async ({
+	page,
+}) => {
+	const editor = await open(page, true);
+	await expect(editor.locator('[data-stacked-page-gap]')).toHaveCount(1);
+	await page.getByRole('button', { name: 'Hold next layout' }).click();
+	await destination(page, 15).click({ modifiers: ['Shift'] });
+	const release = page.getByRole('button', { name: 'Release layout' });
+	await expect(release).toBeVisible();
+	const selected = await report(page);
+	expect(selected.selected).toBe(paginatedSelection());
+	await expect(editor.locator('p')).toHaveCount(14);
+	const paragraph = editor.locator('p').nth(5);
+	await paragraph.evaluate((element) => {
+		const viewport = element.closest<HTMLElement>('.viewport')!;
+		viewport.scrollTop +=
+			element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+	});
+	const before = await topInViewport(paragraph);
+	await release.click();
+	await expect(paragraph.locator('[data-stacked-page-gap]')).toHaveCount(1);
+	expect(Math.abs((await topInViewport(paragraph)) - before)).toBeLessThan(2);
+	const layout = await layoutReport(page);
+	expect(layout.largestBatch).toBeLessThanOrEqual(2);
+	expect(layout.measured.length).toBeLessThan(14);
+	await expect.poll(() => report(page)).toEqual(selected);
+});
+
+test('resizing discards a held page measurement and keeps the range editable', async ({ page }) => {
+	const editor = await open(page, true);
+	await expect(editor.locator('[data-stacked-page-gap]')).toHaveCount(1);
+	await page.getByRole('button', { name: 'Hold next layout' }).click();
+	await destination(page, 15).click({ modifiers: ['Shift'] });
+	const release = page.getByRole('button', { name: 'Release layout' });
+	await expect(release).toBeVisible();
+	const selected = await report(page);
+	expect(selected.selected).toBe(paginatedSelection());
+	const before = await layoutReport(page);
+	await page.getByRole('button', { name: 'Use wide pages' }).click();
+	await expect.poll(async () => (await layoutReport(page)).epoch).toBeGreaterThan(before.epoch);
+	await release.click();
+	await expect.poll(async () => (await layoutReport(page)).discarded).toBe(before.discarded + 1);
+	await expect.poll(() => report(page)).toEqual(selected);
+	await page.keyboard.insertText('Replaced. ');
+	await expect(editor.locator('p')).toHaveText([`Replaced. ${chapterText(15, 22)}`]);
+	expect((await report(page)).capture.retired).toEqual(outline.slice(2, 15));
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect.poll(() => report(page)).toEqual(selected);
+});
+
+test('typing can continue while a measured page gap is held', async ({ page }) => {
+	const editor = await open(page, true);
+	await expect(editor.locator('[data-stacked-page-gap]')).toHaveCount(1);
+	await page.getByRole('button', { name: 'Hold next layout' }).click();
+	await destination(page, 8).click();
+	const release = page.getByRole('button', { name: 'Release layout' });
+	await expect(release).toBeVisible();
+	const before = await layoutReport(page);
+	await editor.focus();
+	await page.keyboard.insertText('New text. ');
+	await expect(editor.locator('p')).toHaveText(`New text. ${chapterText(8, 22)}`);
+	await expect.poll(async () => (await layoutReport(page)).epoch).toBeGreaterThan(before.epoch);
+	await release.click();
+	await expect.poll(async () => (await layoutReport(page)).discarded).toBe(before.discarded + 1);
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.locator('p')).toHaveText(chapterText(8, 22));
+});
 
 test('a forward outline Shift-click loads one range and can replace it as one edit', async ({
 	page,
@@ -193,7 +281,13 @@ test('scrolling loads the neighbor in place without adding an Undo step', async 
 	await page.mouse.wheel(0, 170);
 	await expectReads(page, [2, 3]);
 	const scrollTop = () => editor.evaluate((element) => element.parentElement!.scrollTop);
-	await expect.poll(scrollTop).toBeGreaterThan(0);
+	const bottom = await editor.evaluate((element) => {
+		const viewport = element.parentElement!;
+		return viewport.scrollHeight - viewport.clientHeight;
+	});
+	expect(bottom).toBeGreaterThan(0);
+	// Let the wheel reach the end of the original content before extending the scroll range.
+	await expect.poll(scrollTop).toBe(bottom);
 	const scrollBefore = await scrollTop();
 	await page.getByRole('button', { name: 'Release read' }).click();
 	await expect(editor.locator('p')).toHaveText([chapterText(2), chapterText(3)]);

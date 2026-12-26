@@ -12,6 +12,9 @@
 		createManuscriptEditor,
 		readManuscriptSnapshot,
 	} from '../../../src/lib/editor/local-project/manuscript-merge';
+	import { nearbyManuscriptLayout, type LayoutReport } from './nearby-manuscript-layout';
+
+	const { paginated = false }: { paginated?: boolean } = $props();
 
 	type Intent =
 		| { kind: 'jump' | 'neighbor'; index: number }
@@ -36,6 +39,9 @@
 	let message = $state('');
 	let report = $state('');
 	let saved = $state('');
+	let layout: ReturnType<typeof nearbyManuscriptLayout> | undefined;
+	let layoutReport = $state.raw<LayoutReport>();
+	let wide = $state(false);
 
 	async function read(index: number): Promise<Node> {
 		const existing = cache.get(index);
@@ -55,7 +61,10 @@
 		}
 		const text = `Text of chapter ${index + 1}. `;
 		const content = [
-			{ type: 'paragraph', content: [{ type: 'text', text: text.repeat(12).trimEnd() }] },
+			{
+				type: 'paragraph',
+				content: [{ type: 'text', text: text.repeat(paginated ? 22 : 12).trimEnd() }],
+			},
 		];
 		const body = decodeChapter(JSON.stringify({ type: 'doc', content }));
 		return body;
@@ -143,6 +152,7 @@
 		start = first;
 		end = last;
 		editor.updateState(editor.state.apply(tr));
+		layout?.sync();
 		if (intent.kind === 'range') {
 			const head = chapterStart(intent.index);
 			if (head !== undefined) {
@@ -188,11 +198,21 @@
 						cancel();
 					}
 					this.updateState(applyManuscriptTransaction(this.state, transaction));
+					if (transaction.docChanged) {
+						layout?.sync();
+					}
 					publish();
 				},
 			});
 		}
 		host.scrollTop = 0;
+		if (paginated) {
+			if (layout) {
+				layout.sync();
+			} else {
+				layout = nearbyManuscriptLayout(view, host, (report) => (layoutReport = report));
+			}
+		}
 		publish();
 	}
 
@@ -332,6 +352,7 @@
 			alive = false;
 			cancel();
 			releaseRead?.(false);
+			layout?.destroy();
 			view?.destroy();
 		};
 	});
@@ -359,7 +380,27 @@
 	>
 {/if}
 {#if message}<p role="alert">{message}</p>{/if}
-<div class="viewport" bind:this={host} onwheel={loadNearEnd}></div>
+{#if paginated}
+	<button
+		type="button"
+		onmousedown={(event) => event.preventDefault()}
+		onclick={() => (wide = !wide)}>{wide ? 'Use narrow pages' : 'Use wide pages'}</button
+	>
+	<button
+		type="button"
+		onmousedown={(event) => event.preventDefault()}
+		onclick={() => layout?.hold()}>Hold next layout</button
+	>
+	{#if layoutReport?.held}
+		<button
+			type="button"
+			onmousedown={(event) => event.preventDefault()}
+			onclick={() => layout?.release()}>Release layout</button
+		>
+	{/if}
+	<output data-testid="layout-report">{JSON.stringify(layoutReport)}</output>
+{/if}
+<div class="viewport" class:wide bind:this={host} onwheel={loadNearEnd}></div>
 <button type="button" onclick={() => (saved = JSON.stringify(snapshot()))}>Capture Save</button>
 <output data-testid="reads">{JSON.stringify(reads)}</output>
 <output data-testid="report">{report}</output>
@@ -371,6 +412,16 @@
 		width: 27rem;
 		overflow: auto;
 		overflow-anchor: none;
+	}
+	.viewport.wide {
+		width: 38rem;
+	}
+	.viewport :global([data-stacked-page-gap]) {
+		display: block;
+		height: 40px;
+		border-block: 1px solid #aaa;
+		pointer-events: none;
+		user-select: none;
 	}
 	.viewport :global(.ProseMirror) {
 		padding: 0.5rem;

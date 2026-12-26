@@ -59,7 +59,7 @@ The `/?case=manuscript-boundary` route opens two chapters in one unpaginated edi
 
 ## Incremental manuscript
 
-The `/?case=incremental-manuscript` route opens Chapter 2 of a generated 18-chapter outline. Click a chapter to jump or Shift-click to select the intervening text. **Hold next read** lets a test delay or fail a chapter request. The fixture is unpaginated and does not write to disk. See the [incremental trial](../../../docs/persistence/manuscript-editor-plan.md#current-incremental-browser-fixture) for its coverage and limits.
+The `/?case=incremental-manuscript` route opens Chapter 2 of a generated 18-chapter outline. Click a chapter to jump or Shift-click to select the intervening text. **Hold next read** lets a test delay or fail a chapter request. The base route is unpaginated. The `/?case=paginated-incremental-manuscript` route measures nearby paragraphs and adds visual page gaps. **Hold next layout** and **Release layout** let tests resize or edit between measurement and display. Neither route writes to disk. See the [incremental trial](../../../docs/persistence/manuscript-editor-plan.md#current-incremental-browser-fixture) for its coverage and limits.
 
 ## Authored save-source comparison
 

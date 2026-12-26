@@ -107,7 +107,7 @@ This probe still inserts at most one measured gap. It does not choose a producti
 
 ## Incremental manuscript trial
 
-**Approved in stages.** The packaged merge trial loads at most two chapters up front and measures only the opening paragraph. The [incremental browser fixture](#current-incremental-browser-fixture) implements the next loading and selection slice. Bounded page layout and native Save integration remain planned. The regular editor and project format are unchanged.
+**Approved in stages.** The packaged merge trial loads at most two chapters up front and measures only the opening paragraph. The [incremental browser fixture](#current-incremental-browser-fixture) implements loading and selection. Its [nearby page layout mode](#nearby-page-layout-in-the-browser-fixture) adds bounded measurement. Native Save integration remains planned. The regular editor and project format are unchanged.
 
 | Approach                                             | Benefit                                                                                               | Cost                                                                                  |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -155,7 +155,15 @@ The [incremental fixture](../../e2e/fixtures/word-processing/IncrementalManuscri
 
 The [browser tests](../../e2e/word-processing-incremental-manuscript.test.ts) check the exact requests, preservation of live drafts and Undo, and a stable scroll offset when the next chapter arrives. They verify that keyboard editing is blocked during a held range and does not run later. A newer jump supersedes a held request. A failed read leaves the original selection. Once a wide range is ready, its replacement is one Undo action. The fixture's **Capture Save** control reports the outline, changed bodies, and explicitly retired chapters without writing to disk. The tests check that unread chapters remain in the captured outline.
 
-This fixture does not paginate its text, replace the desktop reader, or export a plugin API. It tests a forward wheel gesture and a horizontal keyboard gesture at an unread edge, not drag selection through unloaded text. It does not unload bodies or switch between distant dirty ranges. Native text composition and large manuscript performance are not qualified here.
+The base mode is unpaginated. The fixture does not replace the desktop reader or export a plugin API. It tests a forward wheel gesture and a horizontal keyboard gesture at an unread edge, not drag selection through unloaded text. It does not unload bodies or switch between distant dirty ranges. Native text composition and large manuscript performance are not qualified here.
+
+### Nearby page layout in the browser fixture
+
+The `/?case=paginated-incremental-manuscript` mode uses the same editor and generated outline. It measures paragraphs in the viewport and within 64 pixels above or below it. The [layout controller](../../e2e/fixtures/word-processing/nearby-manuscript-layout.ts) processes at most two candidates per animation frame. It measures at most 512 UTF-16 code units in a paragraph and leaves larger paragraphs in continuous flow. The measured gap uses the same single-break decoration as the desktop merge trial. Applying gaps preserves the screen position of visible text by adjusting the scroll offset. It does not edit the document.
+
+The [browser tests](../../e2e/word-processing-incremental-manuscript.test.ts) select across chapters 2 through 15 without measuring every paragraph. They scroll to a previously unmeasured paragraph and check that it gains a gap without a visible jump. They hold a measured batch, resize or type, then release it and check that the old result is discarded. The selected range stays editable. Undo restores the edited text and selection, and the Save capture still omits layout data.
+
+This mode can draw at most one gap per measured paragraph. It does not calculate continuous page numbers or paginate a whole book. It observes the loaded paragraphs and keeps their DOM in the single editor, even where it does not measure a gap. The tests limit calls made by the measurement code, not the browser's own work or memory use. This is not a production pagination strategy or a packaged desktop test.
 
 ## Implementation order and acceptance
 

@@ -33,6 +33,9 @@ switch (fixtureCase) {
 	case 'authored-project-history':
 		mount(AuthoredProjectHistoryFixture, { target });
 		break;
+	case 'paginated-incremental-manuscript':
+		mount(IncrementalManuscriptFixture, { target, props: { paginated: true } });
+		break;
 	case 'incremental-manuscript':
 		mount(IncrementalManuscriptFixture, { target });
 		break;

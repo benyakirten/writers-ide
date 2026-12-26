@@ -37,27 +37,33 @@ function makeGap(): HTMLElement {
 	return gap;
 }
 
-// The trial only measures the opening paragraph. Its mirror never receives input.
 export function measureStackedParagraph(view: EditorView): DecorationSet {
+	const gap = measureParagraphGap(view, 0, maxMeasuredCharacters);
+	return gap ? DecorationSet.create(view.state.doc, [gap]) : DecorationSet.empty;
+}
+
+// The measurement copy never receives input or includes existing page gaps.
+export function measureParagraphGap(
+	view: EditorView,
+	from: number,
+	limit: number,
+): Decoration | null {
 	const { doc, schema } = view.state;
-	const paragraph = doc.firstChild;
-	if (
-		paragraph?.type !== schema.nodes.paragraph ||
-		paragraph.content.size > maxMeasuredCharacters
-	) {
-		return DecorationSet.empty;
+	const paragraph = doc.nodeAt(from);
+	if (paragraph?.type !== schema.nodes.paragraph || paragraph.content.size > limit) {
+		return null;
 	}
 	const measure = DOMSerializer.fromSchema(schema).serializeNode(paragraph);
 	if (!(measure instanceof HTMLElement)) {
-		return DecorationSet.empty;
+		return null;
 	}
-	const rendered = view.nodeDOM(0);
+	const rendered = view.nodeDOM(from);
 	if (!(rendered instanceof HTMLElement)) {
-		return DecorationSet.empty;
+		return null;
 	}
 	const width = rendered.getBoundingClientRect().width;
 	if (width === 0) {
-		return DecorationSet.empty;
+		return null;
 	}
 	const style = getComputedStyle(rendered);
 	measure.style.position = 'absolute';
@@ -74,10 +80,9 @@ export function measureStackedParagraph(view: EditorView): DecorationSet {
 	try {
 		const offset = firstLineAfterPage(measure);
 		if (offset === undefined) {
-			return DecorationSet.empty;
+			return null;
 		}
-		const gap = Decoration.widget(offset + 1, makeGap, { key: 'manuscript-stacked-page-gap' });
-		return DecorationSet.create(doc, [gap]);
+		return Decoration.widget(from + offset + 1, makeGap, { key: 'manuscript-stacked-page-gap' });
 	} finally {
 		measure.remove();
 	}
