@@ -1,10 +1,14 @@
 import type { ManifestRuntimeComponent, ManifestRuntimeIdentity } from './manifest-runtime-catalog';
 import { freezePlanningData, type PlanningCatalog } from './enablement-planner-model';
+import {
+	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
+	BUNDLED_BASIC_MENU_IDENTITY as consumer,
+	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
+} from './bundled-identities';
 
 const catalogs = new WeakSet<object>();
 const encoder = new TextEncoder();
-const provider = { packageId: '@writers-ide/word-processing', componentId: 'editor' } as const;
-const consumer = { packageId: '@writers-ide/basic-menu', componentId: 'toolbar' } as const;
 const api = { id: 'writers-ide.word-processing', major: 1 } as const;
 
 export function isBundledPlanningCatalog(value: unknown): value is PlanningCatalog {
@@ -208,6 +212,54 @@ export function captureBundledPlanningCatalog(input: unknown): PlanningCatalog {
 		packages,
 		components,
 		resolution: { components: resolutions, requiredOrder, requiredCycles: [] },
+	});
+	catalogs.add(result);
+	return result;
+}
+
+/** Append the fixed application-only registration to a captured V1 static catalog. */
+export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
+	if (
+		!isBundledPlanningCatalog(base) ||
+		base.components.length !== 2 ||
+		base.supportedProfiles[0] !== 'bundled'
+	) {
+		fail();
+	}
+	const providerEntry = base.components.find((row) => row.packageId === provider.packageId)?.entry;
+	const consumerEntry = base.components.find((row) => row.packageId === consumer.packageId)?.entry;
+	if (providerEntry !== 'bundled-word-processing' || consumerEntry !== 'bundled-basic-menu') {
+		fail();
+	}
+
+	const metadata = {
+		packageId: outline.packageId,
+		displayName: 'Project Outline',
+		description: 'Navigate and organize chapters in the open project.',
+	};
+	const component: ManifestRuntimeComponent = {
+		...metadata,
+		componentId: outline.componentId,
+		scope: 'application',
+		entry: outlineEntry,
+		styles: [],
+		runtimeProfile: 'bundled',
+		defaultEnabled: true,
+		capabilities: [],
+		permissions: [],
+		provides: [],
+		commands: [],
+		dependencies: [],
+	};
+	const result: PlanningCatalog = freezePlanningData({
+		...base,
+		packages: [...base.packages, { ...metadata, version: '0.1.0' }],
+		components: [...base.components, component],
+		resolution: {
+			components: [...base.resolution.components, { ...outline, blockers: [], dependencies: [] }],
+			requiredOrder: [...base.resolution.requiredOrder, outline],
+			requiredCycles: base.resolution.requiredCycles,
+		},
 	});
 	catalogs.add(result);
 	return result;

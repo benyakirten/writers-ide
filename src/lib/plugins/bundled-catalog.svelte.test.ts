@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { flushSync } from 'svelte';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { wordProcessingApi, type WordProcessingApi } from '@writers-ide/word-processing';
+import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
 import { BarItemRegistry } from '../editor/state/bar-item-registry.svelte';
 import { TabStateRegistry } from '../editor/state/tab-state-registry.svelte';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
@@ -17,6 +18,7 @@ import { EnablementCoreCoordinator } from './enablement-core';
 import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
+	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
 	BUNDLED_BASIC_MENU_PLACEMENT_ID as placement,
 } from './bundled-identities';
 
@@ -30,7 +32,7 @@ async function settle(): Promise<void> {
 describe('static bundled catalog and frontend entries', () => {
 	it('uses the shared descriptor without putting display metadata or callbacks in it', () => {
 		const original = structuredClone(descriptor);
-		const { catalog } = createBundledCatalog();
+		const catalog = captureBundledCatalogStructure(descriptor);
 		const packages = catalog.packages.map(
 			({ displayName: _name, description: _description, ...row }) => row,
 		);
@@ -41,6 +43,10 @@ describe('static bundled catalog and frontend entries', () => {
 		expect(components).toEqual(descriptor.components);
 		expect(catalog.supportedProfiles).toEqual(descriptor.supportedProfiles);
 		expect(descriptor.catalogId).toBe('writers-ide.bundled/1');
+		const session = createBundledCatalog().catalog;
+		expect(session.packages.slice(0, 2)).toEqual(catalog.packages);
+		expect(session.components.slice(0, 2)).toEqual(catalog.components);
+		expect(session.resolution.components.slice(0, 2)).toEqual(catalog.resolution.components);
 		expect(descriptor).toEqual(original);
 	});
 
@@ -265,11 +271,12 @@ describe('static bundled catalog and frontend entries', () => {
 	});
 	it('captures a frozen fixed graph once per owner with static entry labels and matching callbacks', () => {
 		const { catalog, entries } = createBundledCatalog();
-		expect(catalog.packages.map((row) => row.version)).toEqual(['0.1.0', '0.1.0']);
-		expect(catalog.resolution.requiredOrder).toEqual([provider, consumer]);
+		expect(catalog.packages.map((row) => row.version)).toEqual(['0.1.0', '0.1.0', '0.1.0']);
+		expect(catalog.resolution.requiredOrder).toEqual([provider, consumer, outline]);
 		expect(catalog.components.map((row) => row.displayName)).toEqual([
 			'Editor integration',
 			'Basic Menu',
+			'Project Outline',
 		]);
 		expect(
 			catalog.components.every((row) => row.scope === 'application' && row.defaultEnabled),
@@ -291,6 +298,22 @@ describe('static bundled catalog and frontend entries', () => {
 				commands: [],
 			},
 		]);
+		expect(catalog.components[2]).toMatchObject({
+			packageId: '@writers-ide/project-outline',
+			componentId: 'outline',
+			entry: 'bundled-project-outline',
+			runtimeProfile: 'bundled',
+			capabilities: [],
+			provides: [],
+			commands: [],
+			dependencies: [],
+		});
+		expect(catalog.resolution.components[2]).toEqual({
+			...outline,
+			blockers: [],
+			dependencies: [],
+		});
+		expect(entries).toHaveLength(catalog.components.length);
 		for (const component of catalog.components) {
 			expect(component.permissions).toEqual([]);
 			expect(component.styles).toEqual([]);
@@ -307,7 +330,7 @@ describe('static bundled catalog and frontend entries', () => {
 	});
 
 	it('runs the actual bundled entries through reviewed execution and the real host adapters', async () => {
-		const { catalog, entries } = createBundledCatalog();
+		const { catalog, entries } = createBundledCatalog(undefined, new ProjectOutlineSlot());
 		const source = new BundledSessionSource(catalog);
 		let assembly!: ReturnType<typeof createApplicationComponentHost>;
 		const coordinator = new EnablementCoreCoordinator<SveltePresentation>({
@@ -325,7 +348,13 @@ describe('static bundled catalog and frontend entries', () => {
 		try {
 			coordinator.openWindow('workspace', 'Workspace');
 			await settle();
-			expect(assembly.host.list().map((row) => row.status)).toEqual(['active', 'active']);
+			expect(assembly.host.list().map((row) => row.status)).toEqual(['active', 'active', 'active']);
+			function observeOutline() {
+				const { instances } = coordinator.status().planning;
+				return instances.find((row) => row.packageId === outline.packageId);
+			}
+			const initialOutline = observeOutline();
+			expect(initialOutline?.status).toBe('active');
 			const records = assembly.host.presentations();
 			expect(records).toHaveLength(1);
 			expect(applicationComponentPlacementId(records[0].placementId)).toBe(placement);
@@ -346,6 +375,7 @@ describe('static bundled catalog and frontend entries', () => {
 			});
 			expect(disable.stops.map((row) => row.componentId)).toEqual(['toolbar', 'editor']);
 			expect((await coordinator.confirm(disable, { consent: true })).write).toBe('saved-to-memory');
+			expect(observeOutline()).toEqual(initialOutline);
 			expect(assembly.bars.items[placement]).toBeUndefined();
 			expect(assembly.bars.size(placement, false)).toBe(2);
 			expect(assembly.bars.size(placement, true)).toBe(1);
@@ -366,6 +396,28 @@ describe('static bundled catalog and frontend entries', () => {
 			expect(Object.keys(assembly.bars.items)).toEqual([placement]);
 			expect(assembly.bars.items[placement].horizontal.plugin!.props).not.toBe(oldProps);
 			expect(source.read().source.revision).toBe(2);
+
+			const disableOutline = coordinator.review({
+				kind: 'application-choice',
+				component: outline,
+				choice: 'disabled',
+			});
+			expect(disableOutline.stops.map((row) => row.componentId)).toEqual(['outline']);
+			expect((await coordinator.confirm(disableOutline, { consent: false })).write).toBe(
+				'saved-to-memory',
+			);
+			expect(observeOutline()?.status).toBe('inactive');
+			expect(assembly.bars.items[placement]).toBeDefined();
+			const enableOutline = coordinator.review({
+				kind: 'application-choice',
+				component: outline,
+				choice: 'enabled',
+			});
+			expect(enableOutline.starts.map((row) => row.componentId)).toEqual(['outline']);
+			expect((await coordinator.confirm(enableOutline, { consent: false })).write).toBe(
+				'saved-to-memory',
+			);
+			expect(assembly.host.list().every((row) => row.status === 'active')).toBe(true);
 		} finally {
 			source.close();
 			await coordinator.shutdown();

@@ -85,7 +85,7 @@ test('opens with the keyboard, discards an unconfirmed review on close, and rest
 	]) {
 		await expect(manager).toContainText(text);
 	}
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active']);
 	await expect(manager.getByRole('button', { name: /install/i })).toHaveCount(0);
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
@@ -214,7 +214,7 @@ for (const name of ['Basic Menu', 'Editor integration']) {
 			await launcher.click();
 			await manager.getByRole('button', { name: `Enable ${name}`, exact: true }).click();
 			await confirm(manager);
-			await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+			await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active']);
 			await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
 			await page.evaluate(
 				() =>
@@ -263,7 +263,7 @@ test('reviews provider cascade, preserves menu intent, and discloses dependency 
 	);
 	await manager.getByRole('button', { name: 'Enable Editor integration', exact: true }).click();
 	await confirm(manager);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active']);
 	// Explicitly disable the menu too, so enabling it must propose both choices.
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 	await confirm(manager);
@@ -277,7 +277,7 @@ test('reviews provider cascade, preserves menu intent, and discloses dependency 
 	await expect(review).toContainText('Basic Menu: disabled → enabled');
 	await expect(review).toContainText('Editor integration: disabled → enabled (required provider)');
 	await confirm(manager, true);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active']);
 	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
 	expect(await editorNode!.evaluate((node) => node.isConnected)).toBe(true);
 	await expect.poll(() => app.editor.textContent()).toBe(originalText);
@@ -320,7 +320,7 @@ test('session auto-confirm skips routine reviews but retains dependency consent 
 	await manager.getByRole('button', { name: 'Enable Basic Menu', exact: true }).click();
 	await expect(review).toContainText('Editor integration: disabled → enabled (required provider)');
 	await confirm(manager, true);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active']);
 
 	await preference.uncheck();
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
@@ -350,7 +350,7 @@ test('reload restores the default Enabled choices rather than persisting session
 	await expect(app.editor).toBeVisible();
 	await launcher.click();
 	await expect(manager).toContainText(notice);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active']);
 	for (const name of ['Editor integration', 'Basic Menu']) {
 		await expect(feature(manager, name)).toContainText('Enabled');
 	}

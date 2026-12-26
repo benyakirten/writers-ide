@@ -127,6 +127,25 @@ async function expectFileEnabled(page: Page, action: FileAction, enabled: boolea
 	await page.keyboard.press('Escape');
 }
 
+async function setOutlineEnabled(page: Page, enabled: boolean): Promise<void> {
+	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	await launcher.click();
+	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const action = enabled ? 'Enable Project Outline' : 'Disable Project Outline';
+	await manager.getByRole('button', { name: action, exact: true }).click();
+	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
+	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
+	const article = manager.getByRole('article', { name: 'Project Outline', exact: true });
+	await expect(article.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
+	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+	// The app restores focus and unmounts the dialog controls in the close event.
+	const renderedControls = page
+		.locator('dialog[aria-label="Plugin manager"]')
+		.getByText('Close plugin manager', { exact: true });
+	await expect(renderedControls).toHaveCount(0);
+	await expect(launcher).toBeFocused();
+}
+
 function emitExit(page: Page): Promise<void> {
 	return page.evaluate(() => Reflect.get(window, 'emitLocalProjectExit')());
 }
@@ -234,6 +253,52 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await expect(editor.locator('h2 strong em')).toHaveText('The Key');
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+});
+
+test('disabling Project Outline leaves the same chapter editor, Undo, and Save available', async ({
+	page,
+}) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_save':
+				return receipt;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await showProjects(page);
+	const { workspace, outline, editor, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await expect(button('First')).toHaveAttribute('aria-current', 'true');
+	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
+	await editor.focus();
+	await page.keyboard.insertText('Draft survives');
+	await button('Rename Chapter').click();
+	await workspace.getByLabel('Chapter title').fill('Unapplied name');
+	await setOutlineEnabled(page, false);
+	await expect(outline).toHaveCount(0);
+	await expect(editor).toHaveText('Draft survives');
+	expect(await editor.evaluate((element) => Reflect.get(element, 'outlineTestMount'))).toBe(true);
+	await editor.press('ControlOrMeta+z');
+	await expect(editor).toBeEmpty();
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(editor).toHaveText('Draft survives');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture.chapters).toEqual(original.chapters);
+	expect(capture.edits).toEqual([{ id: firstId, document: bodyWithText('Draft survives') }]);
+	await setOutlineEnabled(page, true);
+	await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await expect(button('First')).toHaveAttribute('aria-current', 'true');
+	await expect(workspace.getByLabel('Chapter title')).toHaveCount(0);
+	expect(chapterReads(calls)).toEqual([firstId]);
+	await button('Second').click();
+	await expect(button('Second')).toHaveAttribute('aria-current', 'true');
 });
 
 test('macOS File actions share project guards and the native menu owns the save shortcut', async ({
@@ -783,7 +848,7 @@ async function openIncrementalTrial(page: Page) {
 	await button('Open Incremental Manuscript Trial').click();
 	const editor = page.getByRole('main').getByRole('textbox', { name: 'Incremental manuscript' });
 	await expect(editor).toBeEditable();
-	const destinations = workspace.getByRole('navigation', { name: 'Chapter destinations' });
+	const destinations = workspace.getByRole('navigation', { name: 'Project outline' });
 	return {
 		editor,
 		chapter: (number: number) =>
@@ -817,8 +882,10 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
 	await expect(editor.locator('p')).toHaveText(['Text 1.']);
 	expect(chapterReads(calls)).toEqual([first.id]);
+	await expect(chapter(1)).toHaveAttribute('aria-current', 'true');
 	await chapter(5).click();
 	await expect(editor.locator('p')).toHaveText(['Text 5.']);
+	await expect(chapter(5)).toHaveAttribute('aria-current', 'true');
 	expect(chapterReads(calls)).toEqual([first.id, fifth.id]);
 	await chapter(3).click({ modifiers: ['Shift'] });
 	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
@@ -827,10 +894,22 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 		.toMatch(/Text 3\.[\s\S]*Text 4\./);
 	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
+	await expect(ui(page).button('Add Chapter')).toHaveCount(0);
+	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
+	await setOutlineEnabled(page, false);
+	await expect(ui(page).outline).toHaveCount(0);
+	await editor.focus();
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/Text 3\.[\s\S]*Text 4\./);
+	expect(await editor.evaluate((element) => Reflect.get(element, 'outlineTestMount'))).toBe(true);
 
 	await page.keyboard.insertText('Joined. ');
 	await expect(editor.locator('p')).toHaveText(['Joined. Text 5.']);
+	await setOutlineEnabled(page, true);
 	await expect(chapter(4)).toHaveCount(0);
+	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
 	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
 	await expect(chapter(6)).toBeDisabled();

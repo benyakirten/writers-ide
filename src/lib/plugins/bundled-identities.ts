@@ -8,6 +8,13 @@ export const BUNDLED_BASIC_MENU_IDENTITY = Object.freeze({
 	componentId: 'toolbar',
 });
 
+export const BUNDLED_PROJECT_OUTLINE_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/project-outline',
+	componentId: 'outline',
+});
+
+export const BUNDLED_PROJECT_OUTLINE_ENTRY = 'bundled-project-outline';
+
 export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
 	'component:' +
 	JSON.stringify([

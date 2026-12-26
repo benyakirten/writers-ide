@@ -8,12 +8,14 @@ import {
 	BundledEnablementPlanner,
 	EnablementCoreCoordinator,
 	type BundledPlanningSnapshot,
+	type EnablementCoreOptions,
 	type PlanningCatalog,
 	type EnablementSource,
 	type LiveSourceEvent,
 	type LiveWriteAdmission,
 	type LiveWriteResult,
 } from './enablement-core';
+import { extendBundledSessionCatalog } from './enablement-core-catalog';
 import type { EnablementChoiceChange, EnablementInstanceTarget } from './enablement-planner-model';
 
 const provider = { packageId: '@writers-ide/word-processing', componentId: 'editor' } as const;
@@ -73,7 +75,20 @@ function catalogInput(): PlanningCatalog {
 		},
 	};
 }
+function staticCatalogInput(): PlanningCatalog {
+	const input = catalogInput();
+	const components = input.components.map((component) => ({
+		...component,
+		entry:
+			component.packageId === provider.packageId ? 'bundled-word-processing' : 'bundled-basic-menu',
+	}));
+	return { ...input, components };
+}
 function initial(catalog = captureBundledPlanningCatalog(catalogInput())): BundledPlanningSnapshot {
+	const identities = catalog.components.map(({ packageId, componentId }) => ({
+		packageId,
+		componentId,
+	}));
 	return captureBundledPlanningSnapshot({
 		complete: true,
 		source: { association: 'session', revision: 0 },
@@ -83,8 +98,8 @@ function initial(catalog = captureBundledPlanningCatalog(catalogInput())): Bundl
 		windows: [],
 		overrides: [],
 		instances: [],
-		applications: [provider, consumer].map((identity) => ({ ...identity, choice: 'enabled' })),
-		prerequisites: [provider, consumer].map((identity) => ({
+		applications: identities.map((identity) => ({ ...identity, choice: 'enabled' })),
+		prerequisites: identities.map((identity) => ({
 			...identity,
 			projectId: null,
 			blockers: [],
@@ -238,6 +253,19 @@ function target(
 }
 
 describe('bundled source-neutral boundaries', () => {
+	it('extends only the captured static V1 graph and never accepts caller-supplied additions', () => {
+		const staticInput = staticCatalogInput();
+		const base = captureBundledPlanningCatalog(staticInput);
+		const extended = extendBundledSessionCatalog(base);
+		expect(base.components).toHaveLength(2);
+		expect(extended.components).toHaveLength(3);
+		expect(() => extendBundledSessionCatalog(staticInput)).toThrow();
+		expect(() =>
+			extendBundledSessionCatalog(captureBundledPlanningCatalog(catalogInput())),
+		).toThrow();
+		expect(() => extendBundledSessionCatalog(extended)).toThrow();
+		expect(() => captureBundledPlanningCatalog(extended)).toThrow();
+	});
 	it('captures only approved metadata with immutable catalog-lifetime provenance', () => {
 		const input = catalogInput();
 		const catalog = captureBundledPlanningCatalog(input);
@@ -808,6 +836,44 @@ describe('bundled close preparation owner health', () => {
 });
 
 describe('shared bundled execution', () => {
+	it('reserves exactly the validated session catalog slots and requires every static entry', async () => {
+		const base = captureBundledPlanningCatalog(staticCatalogInput());
+		const catalog = extendBundledSessionCatalog(base);
+		const source = new TestSource();
+		source.value = initial(catalog);
+		const entries = catalog.components.map(({ packageId, componentId, entry }) => ({
+			packageId,
+			componentId,
+			entry,
+			implementation: {
+				activate(context: FrontendContext<unknown>) {
+					if (packageId === provider.packageId) {
+						context.apis.provide(api, () => ({}));
+					}
+				},
+			},
+		}));
+		const options: EnablementCoreOptions<unknown> = {
+			source,
+			entries,
+			createAssembly({ recordSetup }) {
+				const host = createHost({ recordSetup });
+				return { host, dispose: () => host.dispose() };
+			},
+		};
+		expect(
+			() => new EnablementCoreCoordinator({ ...options, entries: entries.slice(0, 2) }),
+		).toThrow('static entries must match the catalog');
+		const coordinator = new EnablementCoreCoordinator(options);
+		try {
+			coordinator.openWindow('workspace', 'Workspace');
+			await tick();
+			const { instances } = coordinator.status().planning;
+			expect(instances.map((row) => row.status)).toEqual(['active', 'active', 'active']);
+		} finally {
+			await coordinator.shutdown();
+		}
+	});
 	it('starts provider first, preserves dependent intent on cascade and restores it on provider enable', async () => {
 		const f = fixture();
 		f.coordinator.openWindow('workspace', 'Workspace');

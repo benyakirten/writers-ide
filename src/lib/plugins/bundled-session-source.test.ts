@@ -6,6 +6,7 @@ import type { EnablementChoiceChange } from './enablement-planner-model';
 import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
+	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
 } from './bundled-identities';
 
 function setup() {
@@ -41,7 +42,9 @@ describe('bundled session source', () => {
 		expect(snapshot.source.association).not.toBe(
 			new BundledSessionSource(catalog).read().source.association,
 		);
-		expect(snapshot.applications.map((row) => row.choice)).toEqual(['enabled', 'enabled']);
+		expect(snapshot.applications).toHaveLength(3);
+		expect(snapshot.applications).toContainEqual({ ...outline, choice: 'enabled' });
+		expect(snapshot.applications.every((row) => row.choice === 'enabled')).toBe(true);
 		for (const key of ['windows', 'instances', 'projects', 'overrides'] as const) {
 			expect(snapshot[key]).toEqual([]);
 		}
@@ -56,14 +59,20 @@ describe('bundled session source', () => {
 		const source = setup();
 		const owner = {};
 		const before = source.read();
+		const snapshots: (typeof before)[] = [];
 		const listener = vi.fn(() => {
-			expect(source.read().source.revision).toBe(1);
-			expect(source.read().applications.every((row) => row.choice === 'disabled')).toBe(true);
+			snapshots.push(source.read());
 		});
 		source.subscribe(listener);
-		await saved(source.admit(before.source, owner, [edit(provider), edit(consumer)]));
+		await saved(
+			source.admit(before.source, owner, [edit(provider), edit(consumer), edit(outline)]),
+		);
 		expect(listener).toHaveBeenCalledExactlyOnceWith({ owner, replaced: false });
-		expect(source.read().catalog).toBe(before.catalog);
+		const [delivered] = snapshots;
+		expect(delivered).toBe(source.read());
+		expect(delivered.source.revision).toBe(1);
+		expect(delivered.applications.every((row) => row.choice === 'disabled')).toBe(true);
+		expect(delivered.catalog).toBe(before.catalog);
 		expect(before.applications.every((row) => row.choice === 'enabled')).toBe(true);
 	});
 
@@ -80,7 +89,7 @@ describe('bundled session source', () => {
 	it.each([
 		['wrong old choice', [edit(provider), edit(consumer, 'disabled')]],
 		['duplicate', [edit(provider), edit(provider)]],
-		['excess batch', [edit(provider), edit(consumer), edit(provider)]],
+		['excess batch', [edit(provider), edit(consumer), edit(outline), edit(provider)]],
 		[
 			'unknown identity',
 			[edit(provider), { ...edit(consumer), component: { ...consumer, componentId: 'unknown' } }],

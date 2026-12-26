@@ -22,6 +22,7 @@
 		onEdit,
 		onReading,
 		onComposition,
+		onCurrentChapter,
 		paginated = true,
 		diagnostics = false,
 		navigationDisabled = false,
@@ -33,6 +34,7 @@
 		onEdit?: (outline: readonly Chapter[], bodies: ReadonlyMap<string, Node>) => void;
 		onReading?: (active: boolean) => void;
 		onComposition?: (active: boolean) => void;
+		onCurrentChapter?: (id: string) => void;
 		paginated?: boolean;
 		diagnostics?: boolean;
 		navigationDisabled?: boolean;
@@ -48,6 +50,7 @@
 	let end = 0;
 	let composing = $state(false);
 	let retiredIds = $state.raw<ReadonlySet<string>>(new Set());
+	let reportedChapterId: string | undefined;
 	let compositionFrame = 0;
 	let pending = $state.raw<Intent>();
 	let pumping = false;
@@ -88,11 +91,33 @@
 		};
 	}
 
+	function chapterAtSelectionHead(doc: Node, head: number): string {
+		const index = doc.resolve(head).index(0);
+		const last = Math.min(index, doc.childCount - 1);
+		for (let i = last; i >= 0; i--) {
+			const block = doc.child(i);
+			if (block.type.name === 'chapterBoundary') {
+				return block.attrs.nextId;
+			}
+		}
+		return catalog[start].id;
+	}
+
 	function publish(): void {
-		if (!diagnostics || !view) {
+		if (!view) {
 			return;
 		}
 		const { doc, selection } = view.state;
+		if (onCurrentChapter && !composing) {
+			const id = chapterAtSelectionHead(doc, selection.head);
+			if (reportedChapterId !== id) {
+				reportedChapterId = id;
+				onCurrentChapter(id);
+			}
+		}
+		if (!diagnostics) {
+			return;
+		}
 		report = JSON.stringify({
 			window: [start + 1, end + 1],
 			anchor: selection.anchor,
@@ -252,6 +277,7 @@
 		publishDraft();
 		onComposition?.(false);
 		layout?.resume();
+		publish();
 	}
 
 	function publishDraft(): void {
@@ -367,16 +393,20 @@
 		cancel();
 	}
 
-	function choose(index: number, event: MouseEvent): void {
+	export function navigateChapter(id: string, extend: boolean): void {
 		const editor = view;
-		if (navigationDisabled || composing || editor?.composing) {
+		if (!alive || navigationDisabled || composing || editor?.composing || retiredIds.has(id)) {
+			return;
+		}
+		const index = catalog.findIndex((chapter) => chapter.id === id);
+		if (index < 0) {
 			return;
 		}
 		if (!editor) {
 			request({ kind: 'jump', index });
 			return;
 		}
-		if (event.shiftKey) {
+		if (extend) {
 			if (
 				!(editor.state.selection instanceof TextSelection) ||
 				(index >= start && index <= end && chapterStart(index) === undefined)
@@ -442,18 +472,20 @@
 	});
 </script>
 
-<nav aria-label="Chapter destinations">
-	{#each catalog as chapter, index (chapter.id)}
-		{#if !retiredIds.has(chapter.id)}
-			<button
-				type="button"
-				onmousedown={(event) => event.preventDefault()}
-				disabled={navigationDisabled || composing}
-				onclick={(event) => choose(index, event)}>{chapter.title}</button
-			>
-		{/if}
-	{/each}
-</nav>
+{#if diagnostics}
+	<nav aria-label="Chapter destinations">
+		{#each catalog as chapter (chapter.id)}
+			{#if !retiredIds.has(chapter.id)}
+				<button
+					type="button"
+					onmousedown={(event) => event.preventDefault()}
+					disabled={navigationDisabled || composing}
+					onclick={(event) => navigateChapter(chapter.id, event.shiftKey)}>{chapter.title}</button
+				>
+			{/if}
+		{/each}
+	</nav>
+{/if}
 
 {#if pending}
 	<p role="status">{pending.kind === 'range' ? 'Loading selection…' : 'Loading chapter…'}</p>

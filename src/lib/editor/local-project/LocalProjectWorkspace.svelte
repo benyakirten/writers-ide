@@ -10,6 +10,7 @@
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
 	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
+	import type { OutlineAction, OutlinePanel, ProjectOutlineSlot } from './project-outline.svelte';
 	import {
 		bodyIsDirty,
 		checkProjectSave,
@@ -35,8 +36,14 @@
 	const {
 		visible,
 		reveal,
+		outlineSlot,
 		manuscriptMergeTrial = false,
-	}: { visible: boolean; reveal: () => void; manuscriptMergeTrial?: boolean } = $props();
+	}: {
+		visible: boolean;
+		reveal: () => void;
+		outlineSlot: ProjectOutlineSlot;
+		manuscriptMergeTrial?: boolean;
+	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
 	let chapters = $state.raw<readonly Chapter[]>([]);
@@ -60,10 +67,15 @@
 	let nativeFileMenu = $state.raw<NativeFileMenu>();
 
 	let renamingChapter = $state(false);
-	let chapterTitle = $state('');
 	let showPreview = $state(false);
 	let manuscript = $state.raw<ManuscriptEntry>();
 	let incremental = $state.raw<{ catalog: readonly Chapter[]; initialId: string }>();
+	let incrementalEditor: { navigateChapter(id: string, extend: boolean): void } | undefined =
+		$state();
+	let manuscriptCurrentId = $state<string>();
+
+	const outlinePanel = $derived(outlineSlot.panel);
+	const onOutlineAction = $derived(outlineActions(outlinePanel, base));
 
 	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
 	const selectedChapter = $derived(chapters[selectedIndex]);
@@ -81,8 +93,14 @@
 	const dirty = $derived(
 		Boolean(base && (!sameOutline(chapters, base.chapters) || dirtyBodies.size)),
 	);
+	const outlineLocked = $derived(
+		composing || !!closePrompt || operation === 'close' || operation === 'manuscript-load',
+	);
+	const incrementalNavigationLocked = $derived(
+		composing || !!operation || !!uncertain || !!closePrompt,
+	);
 	const navigationLocked = $derived(
-		composing || renamingChapter || operation === 'manuscript-load',
+		composing || (!!outlinePanel && renamingChapter) || operation === 'manuscript-load',
 	);
 	const canEnterIncremental = $derived(
 		manuscriptMergeTrial &&
@@ -232,21 +250,66 @@
 		void selectChapter(id);
 	}
 
-	function beginRename(): void {
-		if (!selectedChapter || navigationLocked) {
-			return;
-		}
-		chapterTitle = selectedChapter.title;
-		renamingChapter = true;
+	function outlineActions(panel: OutlinePanel | undefined, project: ProjectOutline | undefined) {
+		return (action: OutlineAction) => {
+			if (
+				!panel ||
+				panel !== outlineSlot.panel ||
+				!project ||
+				project !== base ||
+				!visible ||
+				manuscript
+			) {
+				return;
+			}
+			if (incremental) {
+				if (!incrementalNavigationLocked && action.kind === 'navigate' && liveIds.has(action.id)) {
+					incrementalEditor?.navigateChapter(action.id, action.extend);
+				}
+				return;
+			}
+			if (action.kind === 'cancel-rename') {
+				renamingChapter = false;
+				return;
+			}
+			if (outlineLocked) {
+				return;
+			}
+			if (action.kind === 'rename') {
+				applyChapterName(action.id, action.title);
+				return;
+			}
+			if (renamingChapter) {
+				return;
+			}
+			switch (action.kind) {
+				case 'navigate':
+					if (liveIds.has(action.id)) {
+						void selectChapter(action.id);
+					}
+					break;
+				case 'add':
+					addChapter();
+					break;
+				case 'begin-rename':
+					if (action.id === selectedId && liveIds.has(action.id)) {
+						renamingChapter = true;
+					}
+					break;
+				case 'move':
+					if (action.id === selectedId) {
+						moveChapter(action.direction);
+					}
+					break;
+			}
+		};
 	}
 
-	function renameChapter(event: SubmitEvent): void {
-		event.preventDefault();
-		const title = chapterTitle.trim();
-		if (!title || !selectedChapter) {
+	function applyChapterName(id: string, name: string): void {
+		const title = name.trim();
+		if (!title || !renamingChapter || selectedChapter?.id !== id) {
 			return;
 		}
-		const id = selectedChapter.id;
 		chapters = chapters.map((chapter) => (chapter.id === id ? { id, title } : chapter));
 		renamingChapter = false;
 	}
@@ -303,6 +366,7 @@
 			return;
 		}
 		clearFeedback();
+		manuscriptCurrentId = selectedId;
 		incremental = { catalog: chapters, initialId: selectedId };
 	}
 
@@ -544,6 +608,7 @@
 			showPreview = false;
 			manuscript = undefined;
 			incremental = undefined;
+			manuscriptCurrentId = undefined;
 			if (action === 'exit') {
 				await finishExit();
 			}
@@ -557,6 +622,12 @@
 	$effect(() => {
 		if (closePrompt && closeDialog && !closeDialog.open) {
 			closeDialog.showModal();
+		}
+	});
+
+	$effect(() => {
+		if (!outlinePanel) {
+			renamingChapter = false;
 		}
 	});
 
@@ -695,74 +766,55 @@
 				/>
 			</section>
 		{:else if incremental}
-			<section class="writing" aria-label="Incremental manuscript trial">
-				<h2>Incremental manuscript trial</h2>
-				<p>Scroll down to load the next chapter. Shift-click a chapter to extend the selection.</p>
-				<IncrementalManuscriptEditor
-					catalog={incremental.catalog}
-					initialId={incremental.initialId}
-					loadBody={loadManuscriptBody}
-					onLoaded={admitManuscriptBody}
-					onEdit={editManuscript}
-					onReading={(active) => (manuscriptReading = active)}
-					onComposition={(active) => (composing = active)}
-					navigationDisabled={!!operation || !!uncertain || !!closePrompt}
-				/>
-			</section>
+			<div class="panes" class:has-outline={!!outlinePanel}>
+				{#if outlinePanel}
+					{@const Panel = outlinePanel.component}
+					<Panel
+						{chapters}
+						currentId={manuscriptCurrentId}
+						locked={incrementalNavigationLocked}
+						organize={false}
+						onAction={onOutlineAction}
+					/>
+				{/if}
+				<section class="writing" aria-label="Incremental manuscript trial">
+					<h2>Incremental manuscript trial</h2>
+					<p>Scroll down to load the next chapter.</p>
+					{#if outlinePanel}<p>
+							Shift-click a chapter in Project Outline to extend the selection.
+						</p>{/if}
+					<IncrementalManuscriptEditor
+						bind:this={incrementalEditor}
+						catalog={incremental.catalog}
+						initialId={incremental.initialId}
+						loadBody={loadManuscriptBody}
+						onLoaded={admitManuscriptBody}
+						onEdit={editManuscript}
+						onReading={(active) => (manuscriptReading = active)}
+						onComposition={(active) => (composing = active)}
+						onCurrentChapter={(id) => (manuscriptCurrentId = id)}
+						navigationDisabled={incrementalNavigationLocked}
+					/>
+				</section>
+			</div>
 		{:else if operation === 'manuscript-load'}
 			<p role="status">Loading the manuscript…</p>
 		{:else if base}
 			{#if manuscriptMergeTrial && chapters.length > 2}
 				<p>The manuscript merge trial supports projects with one or two saved chapters.</p>
 			{/if}
-			<div class="panes">
-				<nav aria-label="Project outline">
-					<h2>Chapters</h2>
-					<ol>
-						{#each chapters as chapter (chapter.id)}
-							<li>
-								<button
-									type="button"
-									aria-current={selectedId === chapter.id ? 'true' : undefined}
-									disabled={navigationLocked}
-									onclick={() => selectChapter(chapter.id)}>{chapter.title}</button
-								>
-							</li>
-						{/each}
-					</ol>
-					<div class="actions">
-						<button type="button" onclick={addChapter} disabled={navigationLocked}
-							>Add Chapter</button
-						>
-						{#if selectedChapter}
-							<button type="button" onclick={beginRename} disabled={navigationLocked}
-								>Rename Chapter</button
-							>
-							<button
-								type="button"
-								onclick={() => moveChapter(-1)}
-								disabled={navigationLocked || selectedIndex === 0}>Move Up</button
-							>
-							<button
-								type="button"
-								onclick={() => moveChapter(1)}
-								disabled={navigationLocked || selectedIndex === chapters.length - 1}
-								>Move Down</button
-							>
-						{/if}
-					</div>
-					{#if renamingChapter}
-						<form onsubmit={renameChapter}>
-							<label>Chapter title <input bind:value={chapterTitle} required /></label>
-							<div class="actions">
-								<button type="submit" disabled={!chapterTitle.trim()}>Apply Name</button>
-								<button type="button" onclick={() => (renamingChapter = false)}
-									>Cancel Rename</button
-								>
-							</div>
-						</form>
-					{/if}
-				</nav>
+			<div class="panes" class:has-outline={!!outlinePanel}>
+				{#if outlinePanel}
+					{@const Panel = outlinePanel.component}
+					<Panel
+						{chapters}
+						currentId={selectedId}
+						locked={outlineLocked}
+						organize={true}
+						renaming={renamingChapter}
+						onAction={onOutlineAction}
+					/>
+				{/if}
 
 				<section class="writing" aria-label="Chapter editor">
 					{#if selectedChapter}
@@ -862,35 +914,19 @@
 
 	.panes {
 		display: grid;
-		grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1fr);
 		gap: 1rem;
 		margin-block-start: 1rem;
 	}
 
-	nav {
-		border-inline-end: 1px solid hsl(var(--border));
-		padding-inline-end: 0.75rem;
+	@media (min-width: 621px) {
+		.panes.has-outline {
+			grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
+		}
 	}
 
-	ol {
-		list-style: decimal;
-		padding-inline-start: 1.5rem;
-	}
-
-	li {
-		margin-block: 0.25rem;
-	}
-
-	li button {
-		max-width: 100%;
-		text-align: start;
-		overflow-wrap: anywhere;
-	}
-
-	[aria-current='true'] {
-		font-weight: bold;
-		background: hsl(var(--accent));
-		color: hsl(var(--accent-foreground));
+	.writing {
+		min-width: 0;
 	}
 
 	button,
@@ -921,16 +957,5 @@
 
 	dialog::backdrop {
 		background: rgb(0 0 0 / 45%);
-	}
-
-	@media (max-width: 620px) {
-		.panes {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
-		nav {
-			border-inline-end: 0;
-			border-block-end: 1px solid hsl(var(--border));
-		}
 	}
 </style>
