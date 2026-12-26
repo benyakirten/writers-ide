@@ -28,6 +28,8 @@ The [two-chapter stacked variant](manuscript-editor-plan.md#page-and-chapter-bou
 
 The opt-in editor now shares the [measured opening-paragraph gap](manuscript-editor-plan.md#packaged-manuscript-merge-trial-macos) with the browser fixture. It keeps the automatic gap out of the authored document and defers measurement during composition. A browser workspace case checks a cross-chapter selection across the gap, moves the gap by widening the page, and verifies the merge, Undo, Redo, and exact Save request. All 14 workspace cases and 160 word-processing cases passed across Chromium and WebKit. Type checking and the macOS debug bundle build passed. The owner confirmed the packaged macOS selection and Save walkthroughs with the measured gap present. After merging, saving, quitting, and reopening, the regular chapter editor showed one chapter with both bodies. The automatic gap did not appear as a saved break. The regular editor, native writer, and stored format are unchanged.
 
+**Incremental manuscript design for review.** The [proposed trial](manuscript-editor-plan.md#proposed-incremental-manuscript-trial) loads nearby chapters into one editable surface and limits layout to visible text and a short look-ahead. It separates loading from authored edits. It proposes rules for selection reaching unread text, including one command to select an entire span across distant chapters. The planned checks cover held and canceled reads, stale jumps, and Save with unread chapters. This is a design update. No runtime behavior changed.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

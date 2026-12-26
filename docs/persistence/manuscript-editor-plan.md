@@ -105,6 +105,50 @@ The browser tests distinguish two edits. Deleting selected text across just the 
 
 This probe still inserts at most one measured gap. It does not choose a production pagination design, validate native text composition, or write a merge to disk.
 
+## Proposed incremental manuscript trial
+
+**For review.** The packaged trial proves that a visual gap can move without entering the saved document. It loads at most two chapters up front and measures only the opening paragraph. The next trial would test loading and layout as the writer moves through a longer manuscript. It would not replace the regular editor or change the project format.
+
+| Approach                                             | Benefit                                                                                               | Cost                                                                                  |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Load the whole manuscript into one editor at Open    | The browser can select across the entire document immediately.                                        | Startup, DOM size, and reflow grow with the whole manuscript.                         |
+| Use a separate editor for each chapter               | Each chapter can load and render separately.                                                          | A single selection, edit, or Undo across chapters needs coordination between editors. |
+| Keep one editor and load an adjacent run of chapters | Nearby chapters share one editing surface and one selection. Distant bodies stay unread until needed. | The app must handle jumps, slow reads, and ranges that reach unloaded content.        |
+
+Start with the third option in an isolated trial. Do not unload text from an active editing surface in this slice. This tests incremental admission, not bounded memory over a full reading session. A later design must preserve dirty drafts and any text needed by the active selection, composition, or Undo before it can safely unload content.
+
+### Open, scroll, and jump
+
+- Open the saved outline first. Read only the starting chapter before showing editable pages. Reuse the existing chapter reader. Start with one body read in flight. Scrolling toward the end of the loaded text requests the next chapter. Do not load or lay out the rest of the manuscript as a side effect of Open.
+- Append the completed neighbor to the same editor. Keep the visible text at the same scroll position. Do not move focus, change the caret, or create an Undo item. Loading is not an authored edit.
+- Jumping to an unloaded chapter requests that chapter directly. Do not read the intervening chapters just to scroll to it. Keep the current editor and its draft until the requested chapter is ready. Ignore a result if a later jump or project close has made it obsolete. Do not join text on either side of an unread span as if the two sections were adjacent. For the first trial, test a distant jump from a clean editor. Switching between distant dirty ranges without losing their Undo state needs a separate design.
+
+### Selection and Save
+
+Within loaded text, selecting through a chapter boundary stays one range. If gradual selection with the mouse or arrow keys reaches unread text, request the missing chapter and keep the last valid range while it loads. Show that more text is loading. The next gesture can extend the range once the chapter is ready.
+
+A command with an explicit destination can extend the range in one action. For example, Shift-clicking Chapter 15 in the outline with the caret in Chapter 2 would select from the caret to the start of Chapter 15. A bundled plugin can ask the editor to make the same selection. The app records the fixed end and the destination in the authored document, not as page numbers or screen coordinates. It loads the missing chapter bodies between those ends in order and shows **Loading selection…**. It uses the live text for chapters that already have drafts. Only visible and nearby pages need layout during this work.
+
+Once the entire range is available, the editor applies the selection once. It does not apply a partial range as if it were complete. A newer selection, a draft or outline change, or closing the project cancels the pending request. A failed read leaves the previous selection in place and reports the error. The editor declines commands that would act on the pending range, such as copying, typing, Delete, cut, or paste. It never queues those commands to run when loading finishes. This is a trial rule for pending ranges, not a restriction on edits across loaded chapters.
+
+Test the command through an internal app control first. No public plugin API is needed for the trial. The loaded range counts toward memory use, so whole-book selections still need their own memory and rendering evidence.
+
+Save uses the captured outline and changed authored bodies. It does not read unloaded bodies into the WebView, include loading indicators in the document, or retire chapters just because they are not loaded. A chapter is retired only when an authored structural edit removes it. The existing native checks and recovery actions still apply. The native writer currently verifies the existing project files before it commits. Selective chapter loading does not make native Save incremental.
+
+### Layout and evidence
+
+Measure the visible text and a short look-ahead. Break measurement into small batches that return control to the browser between frames. Width changes or edits can invalidate a batch. Ignore its result if it no longer matches the current text and width. Keep page gaps in the view, not in the authored document. Do not promise exact page numbers for distant chapters before earlier pages have been laid out.
+
+Test a generated manuscript with several chapters, including a long chapter and a paragraph that crosses pages. Record which bodies are requested, how many layout batches run, and whether editing stays responsive while a read or layout batch is held. Verify these cases:
+
+1. Open shows the starting chapter without reading the remaining bodies. Scroll into the next chapter and keep typing in the same editor.
+2. Hold a neighbor read. Attempt to extend a selection into the unread chapter. Check that no edit or retirement occurs. Release the read, extend the selection again, and verify that merge and Undo still work across the now-loaded boundary.
+3. Start a distant jump, then request another while the first is pending. The old reply does not take focus, replace the newer destination, or mark the draft dirty. Neither jump reads the intervening bodies.
+4. Request an extended selection from Chapter 2 to Chapter 15, then repeat in reverse. Check that only missing bodies in the range are read and the selection includes the intervening text in outline order. Hold a read and verify that a cut does not act on a partial range or run after loading. Also cancel one request and verify its late reply does not change the selection.
+5. Resize with an active selection, then edit and save. The same range is edited. Save does not treat an unread chapter as removed. Reopen and check the changed body and unchanged outline entries.
+
+The trial would compare startup work, scroll stability, and responsiveness. It would not establish the long-term editor model, cache and eviction rules, or performance on the 8 GB baseline.
+
 ## Implementation order and acceptance
 
 1. **Prove the editing path first.** Use two chapters in one editable paginated surface. Scroll from the last page of one chapter into the next. Use mouse and keyboard selections across automatic page breaks and across the chapter boundary. Verify typing, cut, paste, deletion, Undo and Redo. Include a resize between actions. Check real text composition in a packaged WebView, not only synthetic browser events.
