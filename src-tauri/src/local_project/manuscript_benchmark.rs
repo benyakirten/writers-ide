@@ -188,19 +188,20 @@ fn manuscript_benchmark_finish(
     Ok(())
 }
 
-fn strategy(value: Option<&OsStr>) -> storage::Result<&'static str> {
+fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
     match value.and_then(OsStr::to_str) {
-        Some("contiguous") => Ok("contiguous"),
-        Some("windowed") => Ok("windowed"),
-        _ => Err(format!("Set {STRATEGY_ENV} to contiguous or windowed.").into()),
+        Some("contiguous") => Ok("index.html?case=sparse-manuscript&native=1&strategy=contiguous"),
+        Some("windowed") => Ok("index.html?case=sparse-manuscript&native=1&strategy=windowed"),
+        Some("bulk-edit-32") => Ok("index.html?case=native-bulk-manuscript&chapters=32"),
+        Some("bulk-edit-64") => Ok("index.html?case=native-bulk-manuscript&chapters=64"),
+        _ => Err(format!(
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, or bulk-edit-64."
+        )
+        .into()),
     }
 }
 
-fn window_path(strategy: &str) -> String {
-    format!("index.html?case=sparse-manuscript&native=1&strategy={strategy}")
-}
-
-fn create_window(app: &mut App<Wry>, path: String) -> tauri::Result<WebviewWindow> {
+fn create_window(app: &mut App<Wry>, path: &str) -> tauri::Result<WebviewWindow> {
     // WebviewUrl::App joins this with the built-in asset origin as a URL, not a filesystem path.
     let allowed_url = format!("tauri://localhost/{path}");
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(path.into()))
@@ -245,7 +246,7 @@ pub(crate) fn run(context: Context<Wry>) {
 fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     check_config(&context)?;
     let input = std::env::var_os(STRATEGY_ENV);
-    let path = window_path(strategy(input.as_deref())?);
+    let path = window_path(input.as_deref())?;
     let fixture = Fixture::create()?;
     let session = Session(Arc::new(Mutex::new(Some(fixture))));
     let app = tauri::Builder::default()
@@ -301,25 +302,49 @@ mod tests {
         assert!(check_label("main").is_err());
         assert!(chapter_index(0).is_err());
         assert!(chapter_index(65).is_err());
-        assert!(strategy(None).is_err());
-        assert!(strategy(Some(OsStr::new("windowed&case=other"))).is_err());
-        for value in ["contiguous", "windowed"] {
-            let selected = strategy(Some(OsStr::new(value))).unwrap();
-            let base = tauri::Url::parse("tauri://localhost").unwrap();
-            let url = base.join(&window_path(selected)).unwrap();
-            assert_eq!(
-                url.as_str(),
-                format!(
-                    "tauri://localhost/index.html?case=sparse-manuscript&native=1&strategy={value}"
-                )
-            );
-        }
+
         assert_eq!(format_report(&json!({})).unwrap().1, 0);
         let (json, status) = format_report(&json!({ "error": "first\nsecond" })).unwrap();
         assert_eq!(status, 1);
         assert_eq!(json.lines().count(), 1);
         assert!(format_report(&json!(null)).is_err());
         assert!(format_report(&json!({ "data": "x".repeat(REPORT_LIMIT) })).is_err());
+    }
+
+    #[test]
+    fn maps_only_supported_strategies_to_exact_fixture_urls() {
+        assert!(window_path(None).is_err());
+        for value in [
+            "windowed&case=other",
+            "bulk-edit-16",
+            "bulk-edit-32&chapters=64",
+        ] {
+            assert!(window_path(Some(OsStr::new(value))).is_err());
+        }
+
+        let base = tauri::Url::parse("tauri://localhost").unwrap();
+        for (value, expected) in [
+            (
+                "contiguous",
+                "tauri://localhost/index.html?case=sparse-manuscript&native=1&strategy=contiguous",
+            ),
+            (
+                "windowed",
+                "tauri://localhost/index.html?case=sparse-manuscript&native=1&strategy=windowed",
+            ),
+            (
+                "bulk-edit-32",
+                "tauri://localhost/index.html?case=native-bulk-manuscript&chapters=32",
+            ),
+            (
+                "bulk-edit-64",
+                "tauri://localhost/index.html?case=native-bulk-manuscript&chapters=64",
+            ),
+        ] {
+            let path = window_path(Some(OsStr::new(value))).unwrap();
+            let url = base.join(path).unwrap();
+            assert_eq!(url.as_str(), expected);
+        }
     }
 
     #[test]

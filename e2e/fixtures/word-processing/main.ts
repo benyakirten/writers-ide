@@ -53,6 +53,13 @@ switch (fixtureCase) {
 		});
 		break;
 	}
+	case 'native-bulk-manuscript': {
+		const count = params.get('chapters') === '32' ? 32 : 64;
+		void import('./NativeBulkManuscriptFixture.svelte').then(({ default: fixture }) => {
+			mount(fixture, { target, props: { count } });
+		});
+		break;
+	}
 	case 'editable-stacked-manuscript':
 		mount(ManuscriptBoundaryFixture, { target, props: { stacked: 'manuscript' } });
 		break;

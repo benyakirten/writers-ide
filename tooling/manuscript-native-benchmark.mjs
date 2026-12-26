@@ -6,9 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const strategies = ['contiguous', 'windowed'];
+const jumpStrategies = ['contiguous', 'windowed'];
+const bulkEditStrategies = ['bulk-edit-32', 'bulk-edit-64'];
 const prefix = 'manuscript-benchmark:';
-const expectedCounts = { contiguous: [31, 0, 0], windowed: [4, 3, 25] };
+const expectedCounts = {
+	contiguous: [31, 0, 0],
+	windowed: [4, 3, 25],
+	'bulk-edit-32': [31, 0, 0, 0],
+	'bulk-edit-64': [63, 0, 0, 0],
+};
 
 function run(executable, strategy, index, directory) {
 	const result = spawnSync(executable, [], {
@@ -44,7 +50,7 @@ function range(values) {
 	return low === high ? low : `${low}–${high}`;
 }
 
-function summarize(samples) {
+function summarize(samples, strategies) {
 	const summary = [];
 	for (const strategy of strategies) {
 		const matching = samples.filter((sample) => sample.strategy === strategy);
@@ -55,6 +61,11 @@ function summarize(samples) {
 				phase: phase.label,
 				reads: phase.reads,
 				elapsedMs: range(phases.map((sample) => sample.elapsedMs)),
+				...(phase.secondFrameMs === undefined
+					? {}
+					: {
+							secondFrameMs: range(phases.map((sample) => sample.secondFrameMs)),
+						}),
 				invokeMs: range(phases.map((sample) => sample.invokeMs)),
 				nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)),
 			});
@@ -68,12 +79,17 @@ function main() {
 		throw new Error('The packaged manuscript benchmark requires macOS.');
 	}
 	const { values } = parseArgs({
-		options: { debug: { type: 'boolean' }, rounds: { type: 'string', default: '3' } },
+		options: {
+			'bulk-edit': { type: 'boolean' },
+			debug: { type: 'boolean' },
+			rounds: { type: 'string', default: '3' },
+		},
 	});
 	const rounds = Number(values.rounds);
 	if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) {
 		throw new Error('--rounds must be between 1 and 12.');
 	}
+	const strategies = values['bulk-edit'] ? bulkEditStrategies : jumpStrategies;
 	const profile = values.debug ? 'debug' : 'release';
 	const executable = join(
 		root,
@@ -98,7 +114,7 @@ function main() {
 			samples.push(run(executable, strategy, round + 1, directory));
 		}
 	}
-	const summary = summarize(samples);
+	const summary = summarize(samples, strategies);
 	const environment = {
 		profile,
 		arch: arch(),

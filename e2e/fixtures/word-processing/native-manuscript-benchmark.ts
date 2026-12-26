@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { check, nativeManuscriptReader, until } from './native-manuscript-reader';
 
 type Strategy = 'contiguous' | 'windowed';
 type Report = { loaded: number[]; current: number; selected: string; undo: number; redo: number };
@@ -6,20 +7,13 @@ type FixtureControls = {
 	editBenchmarkParagraph(number: number, prefix: string): void;
 	replayBenchmarkEdit(direction: 'undo' | 'redo'): boolean;
 };
-type ChapterRead = { document: string; nativeReadMs: number };
-type ReadSample = { number: number; bytes: number; nativeReadMs: number; invokeMs: number };
+
 type Body = { content: { type: string; content?: { text: string }[] }[] };
 
 const sourceEdit = 'Source draft. ';
 const destinationEdit = 'Destination draft. ';
 const numbers = (first: number, last: number) =>
 	Array.from({ length: last - first + 1 }, (_, index) => first + index);
-
-function check(condition: unknown, error: string): asserts condition {
-	if (!condition) {
-		throw new Error(error);
-	}
-}
 
 function report(): Report | undefined {
 	const json = document.querySelector('[data-testid="sparse-manuscript-report"]')?.textContent;
@@ -33,38 +27,6 @@ function chapter(number: number): HTMLButtonElement {
 	const button = buttons[number - 1];
 	check(button?.textContent?.trim() === `Chapter ${number}`, `Missing chapter button ${number}.`);
 	return button;
-}
-
-function until(predicate: () => boolean, description: string): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const observer = new MutationObserver(evaluate);
-		const timeout = window.setTimeout(() => {
-			observer.disconnect();
-			reject(new Error(`Timed out waiting for ${description}.`));
-		}, 5000);
-		function evaluate(): void {
-			try {
-				const failure = document.querySelector('[role="alert"]')?.textContent?.trim();
-				check(!failure, failure ?? 'Could not load the benchmark chapter.');
-				if (predicate()) {
-					observer.disconnect();
-					clearTimeout(timeout);
-					resolve();
-				}
-			} catch (error) {
-				observer.disconnect();
-				clearTimeout(timeout);
-				reject(error);
-			}
-		}
-		observer.observe(document.body, {
-			subtree: true,
-			childList: true,
-			characterData: true,
-			attributes: true,
-		});
-		evaluate();
-	});
 }
 
 function active(number: number): boolean {
@@ -99,19 +61,7 @@ function expectedSelection(bodies: Map<number, string>): string {
 }
 
 export function createNativeManuscriptBenchmark(strategy: Strategy) {
-	const reads: ReadSample[] = [];
-	const bodies = new Map<number, string>();
-	const encoder = new TextEncoder();
-	async function read(number: number): Promise<string> {
-		const start = performance.now();
-		const { document, nativeReadMs } = await invoke<ChapterRead>('manuscript_benchmark_chapter', {
-			number,
-		});
-		const invokeMs = performance.now() - start;
-		reads.push({ number, bytes: encoder.encode(document).length, nativeReadMs, invokeMs });
-		bodies.set(number, document);
-		return document;
-	}
+	const { read, reads, bodies, summarize } = nativeManuscriptReader();
 
 	async function navigate(label: string, number: number, expectedReads: number[], extend = false) {
 		const button = chapter(number);
@@ -121,19 +71,7 @@ export function createNativeManuscriptBenchmark(strategy: Strategy) {
 		button.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: extend }));
 		await until(() => active(number), label);
 		const elapsedMs = performance.now() - started;
-		const samples = reads.slice(offset);
-		check(
-			samples.map((sample) => sample.number).join() === expectedReads.join(),
-			`${label} read unexpected bodies.`,
-		);
-		return {
-			label,
-			elapsedMs,
-			reads: samples.length,
-			bodyBytes: samples.reduce((sum, sample) => sum + sample.bytes, 0),
-			nativeReadMs: samples.reduce((sum, sample) => sum + sample.nativeReadMs, 0),
-			invokeMs: samples.reduce((sum, sample) => sum + sample.invokeMs, 0),
-		};
+		return summarize(label, elapsedMs, offset, expectedReads);
 	}
 
 	function verifyEdit(

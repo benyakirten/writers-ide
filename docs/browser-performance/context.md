@@ -104,6 +104,18 @@ The benchmark runs the two-window fixture, not the default Projects workspace. I
 
 The runner prints an elapsed-time table and a path under `test-results/manuscript-native-*`. That directory contains logs and a `report.json` with all samples. It verifies the read counts and the fixture verifies Undo, Redo, and the selected text. The native comparison does not measure heap, process memory, or performance on 8 GB hardware. The normal app does not register these benchmark commands.
 
+### Measure a wide selection and bulk delete in the packaged editor
+
+With the same release bundle, run:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --bulk-edit --rounds 3
+```
+
+This workload uses the app's incremental editor component and nearby page layout, without the Projects workspace. It starts with Chapter 1 and extends the selection through Chapter 32 or 64 using the same action as Shift-click in Project Outline. It then deletes the selection, undoes the deletion, and redoes it. The benchmark uses synthetic key events for those edits. It verifies the entire selection before Delete and compares restored chapter bodies, formatting, explicit breaks, order, and selection after Undo. It also verifies that Delete, Undo, and Redo make no chapter reads.
+
+Elapsed time ends when the editor publishes the expected selection or draft. A separate sample ends at the second animation-frame callback after that update. It helps show the cost of rebuilding the view but does not measure when pixels appear. The initial selection includes native chapter reads; the edit phases do not. This does not measure Command-A on unread chapters, Pages import, moving selected text, or native Save. The generated manuscript is discarded at the end.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:
