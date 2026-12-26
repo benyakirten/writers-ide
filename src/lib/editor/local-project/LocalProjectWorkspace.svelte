@@ -2,7 +2,7 @@
 	import { listen } from '@tauri-apps/api/event';
 	import type { Node } from 'prosemirror-model';
 	import { onMount, tick } from 'svelte';
-	import { DropdownMenu, type DropdownMenuGroup } from '@writers-ide/components';
+	import type { DropdownMenuGroup } from '@writers-ide/components';
 	import { isMac } from '$lib/utils/misc';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
@@ -10,6 +10,7 @@
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
 	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
+	import { mountProjectFileToolbar } from './project-file-toolbar';
 	import type { InsertElementsSlot } from './insert-elements.svelte';
 	import type { OutlineAction, OutlinePanel, ProjectOutlineSlot } from './project-outline.svelte';
 	import {
@@ -35,15 +36,11 @@
 	type CloseAction = 'project' | 'exit';
 	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
 	const {
-		visible,
-		reveal,
 		outlineSlot,
 		elementsSlot,
 		projectChapterEditor = false,
 		manuscriptMergeTrial = false,
 	}: {
-		visible: boolean;
-		reveal: () => void;
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
 		projectChapterEditor?: boolean;
@@ -70,6 +67,7 @@
 	let projectTitle = $state('');
 	let titleInput: HTMLInputElement | undefined = $state();
 	let nativeFileMenu = $state.raw<NativeFileMenu>();
+	let fileToolbar = $state.raw<ReturnType<typeof mountProjectFileToolbar>>();
 
 	let renamingChapter = $state(false);
 	let showPreview = $state(false);
@@ -162,14 +160,14 @@
 					label: 'New Project…',
 					shortcut: shortcutLabel('new'),
 					disabled: !canPick,
-					onselect: beginNewProject,
+					onselect: () => handleFileAction('new'),
 				},
 				{
 					id: 'open',
 					label: 'Open Project…',
 					shortcut: shortcutLabel('open'),
 					disabled: !canPick,
-					onselect: () => void pickProject('open'),
+					onselect: () => handleFileAction('open'),
 				},
 			],
 		},
@@ -180,14 +178,14 @@
 					label: 'Save Project',
 					shortcut: shortcutLabel('save'),
 					disabled: !canSave,
-					onselect: () => void save(),
+					onselect: () => handleFileAction('save'),
 				},
 				{
 					id: 'close',
 					label: 'Close Project',
 					shortcut: shortcutLabel('close'),
 					disabled: !canClose,
-					onselect: closeFromFile,
+					onselect: () => handleFileAction('close'),
 				},
 			],
 		},
@@ -239,7 +237,6 @@
 		if (!canPick) {
 			return;
 		}
-		reveal();
 		clearFeedback();
 		namingProject = true;
 		await tick();
@@ -252,7 +249,6 @@
 			return;
 		}
 		operation = 'picker';
-		reveal();
 		clearFeedback();
 		try {
 			const result =
@@ -290,14 +286,7 @@
 
 	function outlineActions(panel: OutlinePanel | undefined, project: ProjectOutline | undefined) {
 		return (action: OutlineAction) => {
-			if (
-				!panel ||
-				panel !== outlineSlot.panel ||
-				!project ||
-				project !== base ||
-				!visible ||
-				manuscript
-			) {
+			if (!panel || panel !== outlineSlot.panel || !project || project !== base || manuscript) {
 				return;
 			}
 			if (action.kind === 'cancel-rename') {
@@ -529,7 +518,6 @@
 			retiredChapterIds: retired.map(({ id }) => id),
 		};
 		operation = 'save';
-		reveal();
 		clearFeedback();
 		try {
 			const receipt = await saveProject(capture);
@@ -633,7 +621,6 @@
 
 	function closeFromFile(): void {
 		if (canClose) {
-			reveal();
 			requestClose('project');
 		}
 	}
@@ -723,16 +710,27 @@
 		nativeFileMenu?.update({ pick: canPick, save: canSave, close: canClose });
 	});
 
+	function showFileToolbar(): void {
+		fileToolbar = mountProjectFileToolbar(() => fileGroups);
+	}
+
+	function finishNativeMenuStartup(ready: boolean): void {
+		if (!ready) {
+			nativeFileMenu?.dispose();
+			nativeFileMenu = undefined;
+			showFileToolbar();
+		}
+	}
+
 	onMount(() => {
 		if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') === true) {
-			nativeFileMenu = attachNativeFileMenu(handleFileAction);
+			nativeFileMenu = attachNativeFileMenu(handleFileAction, finishNativeMenuStartup);
+		} else {
+			showFileToolbar();
 		}
 		let stopped = false;
 		let unlisten: (() => void) | undefined;
 		void listen('local-project-exit-requested', () => {
-			if (base || operation) {
-				reveal();
-			}
 			requestClose('exit');
 		})
 			.then((stop) => {
@@ -751,21 +749,38 @@
 			stopped = true;
 			unlisten?.();
 			nativeFileMenu?.dispose();
+			fileToolbar?.dispose();
 		};
 	});
 </script>
 
 <svelte:window onkeydown={fileShortcut} />
 
-<div class="file-bar">
-	<DropdownMenu label="File" groups={fileGroups} />
-</div>
+{#snippet restoreFile()}
+	{#if fileToolbar && !fileToolbar.visible}
+		<button type="button" onclick={fileToolbar.restore}>Restore File Toolbar</button>
+	{/if}
+{/snippet}
 
-<section class="workspace" aria-label="Local project workspace" hidden={!visible}>
-	<div inert={operation === 'close'}>
+<section class="workspace" aria-label="Local project workspace" inert={operation === 'close'}>
+	{#if base}
+		<header aria-label="Open project">
+			<h1>{base.title}</h1>
+			<p role="status">
+				{#if operation === 'save'}Saving…
+				{:else if operation === 'check'}Checking Save…
+				{:else if uncertain}The last save is unconfirmed.
+				{:else if dirty}There are unsaved edits.
+				{:else}There are no unsaved edits.
+				{/if}
+			</p>
+			{@render restoreFile()}
+		</header>
+	{/if}
+	<div class="workspace-content">
 		{#if !base}
-			<h1>Projects</h1>
-			<p>Use the File menu to create or open a project from this computer.</p>
+			<h1>No project open</h1>
+			<p>Create a project or open an existing project from this computer.</p>
 			{#if namingProject}
 				<form
 					onsubmit={(event) => {
@@ -791,43 +806,38 @@
 						>
 					</div>
 				</form>
+			{:else}
+				<div class="actions">
+					<button type="button" disabled={!canPick} onclick={beginNewProject}>New Project</button>
+					<button type="button" disabled={!canPick} onclick={() => handleFileAction('open')}>
+						Open Project
+					</button>
+					{@render restoreFile()}
+				</div>
 			{/if}
 		{:else}
-			<header>
-				<h1>{base.title}</h1>
-				<div class="actions">
-					{#if uncertain}
-						<button
-							type="button"
-							onclick={checkSave}
-							disabled={!!operation || manuscriptReading || (!!incremental && composing)}
-							>Check Save</button
-						>
-					{/if}
-					{#if manuscriptMergeTrial && !manuscript && !incremental}
-						<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
-							>Open Manuscript Merge Trial</button
-						>
-					{/if}
+			<div class="actions">
+				{#if uncertain}
 					<button
 						type="button"
-						onclick={copySaved}
-						disabled={!!operation ||
-							!!uncertain ||
-							manuscriptReading ||
-							(!!incremental && composing)}>Copy Saved Revision</button
+						onclick={checkSave}
+						disabled={!!operation || manuscriptReading || (!!incremental && composing)}
+						>Check Save</button
 					>
-				</div>
-				<p role="status">
-					{#if operation === 'save'}Saving…
-					{:else if operation === 'check'}Checking Save…
-					{:else if uncertain}The last save is unconfirmed.
-					{:else if dirty}There are unsaved edits.
-					{:else}There are no unsaved edits.
-					{/if}
-				</p>
-				{#if blocked}<p role="alert">{blocked}</p>{/if}
-			</header>
+				{/if}
+				{#if manuscriptMergeTrial && !manuscript && !incremental}
+					<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
+						>Open Manuscript Merge Trial</button
+					>
+				{/if}
+				<button
+					type="button"
+					onclick={copySaved}
+					disabled={!!operation || !!uncertain || manuscriptReading || (!!incremental && composing)}
+					>Copy Saved Revision</button
+				>
+			</div>
+			{#if blocked}<p role="alert">{blocked}</p>{/if}
 		{/if}
 
 		{#if notice}<p role="status">{notice}</p>{/if}
@@ -965,17 +975,27 @@
 </section>
 
 <style>
-	.file-bar {
+	.workspace {
+		display: flex;
+		flex-direction: column;
+		flex: 1;
+		min-height: 0;
+		min-width: 0;
+	}
+
+	header {
 		flex: none;
-		padding: 0.25rem 0.5rem;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0 1rem;
+		padding: 0.5rem 1rem;
 		border-block-end: 1px solid hsl(var(--border));
 	}
 
-	.workspace {
-		box-sizing: border-box;
+	.workspace-content {
 		flex: 1;
 		min-height: 0;
-		width: 100%;
 		overflow: auto;
 		padding: 1rem;
 	}

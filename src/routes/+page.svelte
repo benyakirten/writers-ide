@@ -30,11 +30,6 @@
 	let localProjectsAvailable = $state(false);
 	let manuscriptMergeTrial = $state(false);
 	let projectChapterEditor = $state(false);
-	let showLocalProjects = $state(false);
-
-	function revealLocalProjects(): void {
-		showLocalProjects = true;
-	}
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -108,10 +103,7 @@
 					return;
 				}
 				Shortcuts.add(builtInShortcuts);
-				TabRegistry.register({ component: ProseMirrorView }, 'prosemirror');
-				if (!tabState.active) {
-					tabState.create('prosemirror');
-				}
+
 				showProjectTrial =
 					!managedStartup &&
 					!nativeManaged &&
@@ -122,6 +114,12 @@
 					!nativeManaged &&
 					!isDesktopSaveTrial() &&
 					(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
+				if (!localProjectsAvailable) {
+					TabRegistry.register({ component: ProseMirrorView }, 'prosemirror');
+					if (!tabState.active) {
+						tabState.create('prosemirror');
+					}
+				}
 				manuscriptMergeTrial =
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptMergeTrial') === true;
@@ -203,23 +201,8 @@
 		<Editor
 			onplugins={openPluginManager}
 			projectWorkspace={localProjectsAvailable ? localProjects : undefined}
-			showProjectWorkspace={showLocalProjects}
 		>
 			{#snippet workspaceControls()}
-				{#if localProjectsAvailable}
-					<div class="workspace-switch">
-						<button type="button" aria-pressed={showLocalProjects} onclick={revealLocalProjects}>
-							Projects
-						</button>
-						<button
-							type="button"
-							aria-pressed={!showLocalProjects}
-							onclick={() => (showLocalProjects = false)}
-						>
-							Editor
-						</button>
-					</div>
-				{/if}
 				{#if showProjectTrial}
 					{#await import('$lib/editor/project-workspace-trial/ProjectWorkspaceTrial.svelte') then { default: ProjectWorkspaceTrial }}
 						<ProjectWorkspaceTrial />
@@ -238,8 +221,6 @@
 	{#await import('$lib/editor/local-project/LocalProjectWorkspace.svelte') then { default: LocalProjectWorkspace }}
 		{#if lease}
 			<LocalProjectWorkspace
-				visible={showLocalProjects}
-				reveal={revealLocalProjects}
 				outlineSlot={lease.session.outlineSlot}
 				elementsSlot={lease.session.elementsSlot}
 				{manuscriptMergeTrial}
@@ -289,17 +270,6 @@
 		margin-bottom: 1rem;
 	}
 
-	.workspace-switch {
-		display: flex;
-		gap: 0.5rem;
-		padding: 0.25rem 1rem;
-	}
-
-	.workspace-switch button[aria-pressed='true'] {
-		font-weight: bold;
-	}
-
-	.workspace-switch button,
 	form button {
 		border: 1px solid currentColor;
 		border-radius: 0.25rem;

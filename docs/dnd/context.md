@@ -26,6 +26,8 @@ The bar position button uses the shared [dropdown menu](../../packages-js/compon
 
 Whole bars and individual items have separate drag handles. Using a feature control, editing a title or resizing a bar must not start a drag.
 
+The [desktop File toolbar](../persistence/manuscript-editor-plan.md#file-menu-and-bundled-tools) starts at the top left on Windows and Linux, including Ubuntu. macOS uses it when the system File menu is unavailable. Move File with its grip, not the menu button. The project workspace owns the draft and commands, so moving File does not reset them. If the toolbar is removed or minimized, **Restore File Toolbar** returns it to the top dock. Placement is not saved across launches.
+
 ## Transfer contracts and rationale
 
 The transfer handler owns committed layout changes. Drag-and-drop supplies a typed source and proposed destination. `canDrop()` checks validity without changing state. `drop()` checks again before committing. Sources identify bars by stable IDs, not collection indexes that may change during a move.
@@ -127,4 +129,4 @@ Use [CONTRIBUTING.md](../../CONTRIBUTING.md) for validation commands. Start with
 - There is no general plugin lifecycle contract for transferring component-local state.
 - Logical capacity does not guarantee visual fit after resizing, translation or larger text.
 - Native out-of-window event loss, packaged Tauri WebViews, real touch hardware and comprehensive screen-reader behavior need separate validation. Playwright engine tests are not substitutes.
-- Development/base controls are fixed scaffolding, not draggable feature bars. `HorizontalBaseBar.svelte` creates bars and the initial menu. It forwards `onplugins` to open the route-owned manager dialog. `VerticalBaseBar.svelte` contains test controls.
+- Development controls are fixed scaffolding, not draggable feature bars. They appear only on paths that use the sample editor. `HorizontalBaseBar.svelte` also forwards `onplugins` to open the route-owned manager dialog in both the sample and project workflows.

@@ -24,7 +24,7 @@ Planning and execution share source-neutral internal boundaries. The application
 
 - Use the real application route and workspace, not another isolated fixture.
 - Use static imports for the four trusted bundled features. Do not add installation or external loading.
-- Keep the components application-scoped. Project Outline and Insert Elements show their controls only in the applicable Projects editor. They do not register a project with the plugin host.
+- Keep the components application-scoped. Project Outline and Insert Elements show their controls only in the applicable manuscript editor. They do not register a project with the plugin host.
 - Keep the ProseMirror view, content, history, schema and pagination app-owned. Do not remount the editor on feature toggles.
 - Preserve existing initial feature availability. Disclose that enablement choices reset on reload.
 - Manage through reviewed actions, not raw host activation buttons. Show intent, blockers and runtime outcomes separately.
@@ -138,7 +138,7 @@ Keep only current setup/blockage facts per slot and current adapter-error status
 
 Acceptance requires tests of the actual route and default singleton workspace:
 
-- Startup activates all four features through the session host and keeps the editor app-owned. Project Outline and Insert Elements appear only in the applicable Projects editor.
+- Startup activates all four features through the session host and keeps the editor app-owned. Project Outline and Insert Elements appear only in the applicable manuscript editor.
 - Reviewed menu/provider disable and enable preserve dependent intent and disclose cascade/provider changes.
 - Choice updates remain distinct from setup/publication failures. Exact Retry does not restart healthy unrelated instances or retry failed providers implicitly.
 - Stale, foreign and changes-away-and-back reviews are refused. Closing the manager does not cancel an admitted action.

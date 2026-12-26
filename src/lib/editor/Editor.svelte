@@ -43,12 +43,10 @@
 		onplugins,
 		workspaceControls,
 		projectWorkspace,
-		showProjectWorkspace = false,
 	}: {
 		onplugins?: (launcher: HTMLButtonElement) => void;
 		workspaceControls?: Snippet;
 		projectWorkspace?: Snippet;
-		showProjectWorkspace?: boolean;
 	} = $props();
 
 	let active = $state<DockDragSource | null>(null);
@@ -342,18 +340,19 @@
 			style:--editor-y-padding={`${PageLayout.pageYMargin}${PageLayout.units}`}
 		>
 			{@render horizontalDock(HorizontalBarPosition.WindowBlockStart)}
-			<HorizontalBaseBar {onplugins} />
+			<HorizontalBaseBar {onplugins} sampleControls={!projectWorkspace} />
 			{@render workspaceControls?.()}
 			{#each FloaterBarState.visibleBars as bar, index (bar.id)}
 				<FloaterBar {bar} {index} items={bar.data.items} />
 			{/each}
 			<div class="main-container">
 				{@render verticalDock(VerticalBarPosition.InlineStart)}
-				<VerticalBaseBar />
+				{#if !projectWorkspace}
+					<VerticalBaseBar />
+				{/if}
 				<main class="main">
 					{#if projectWorkspace}
 						{@render projectWorkspace()}
-						<div class="workspace-pane" hidden={showProjectWorkspace}><MainView /></div>
 					{:else}
 						<MainView />
 					{/if}
@@ -406,12 +405,7 @@
 		display: flex;
 		flex-direction: column;
 	}
-	.workspace-pane:not([hidden]) {
-		min-height: 0;
-		min-width: 0;
-		flex: 1;
-		display: flex;
-	}
+
 	.vertical-dock {
 		display: flex;
 		min-height: 0;

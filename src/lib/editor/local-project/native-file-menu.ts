@@ -8,9 +8,13 @@ export interface NativeFileMenu {
 	dispose(): void;
 }
 
-export function attachNativeFileMenu(select: (action: unknown) => void): NativeFileMenu {
+export function attachNativeFileMenu(
+	select: (action: unknown) => void,
+	startupResult: (ready: boolean) => void,
+): NativeFileMenu {
 	let unlisten: UnlistenFn | undefined;
 	let disposed = false;
+	let ready = false;
 	let publishing = false;
 	let pending: Availability | undefined;
 
@@ -27,7 +31,18 @@ export function attachNativeFileMenu(select: (action: unknown) => void): NativeF
 				try {
 					await invoke('local_project_file_menu_state', { availability });
 				} catch (error) {
-					console.warn('Could not update the macOS File menu', error);
+					if (!disposed) {
+						console.warn('Could not update the macOS File menu', error);
+						if (!ready) {
+							startupResult(false);
+							return;
+						}
+					}
+					continue;
+				}
+				if (!disposed && !ready) {
+					ready = true;
+					startupResult(true);
 				}
 			}
 		} finally {
@@ -56,6 +71,7 @@ export function attachNativeFileMenu(select: (action: unknown) => void): NativeF
 		.catch((error: unknown) => {
 			if (!disposed) {
 				console.warn('Could not listen for macOS File menu actions', error);
+				startupResult(false);
 			}
 		});
 

@@ -3,7 +3,6 @@ import {
 	chooseFile,
 	mockDesktop,
 	openFile,
-	showProjects,
 	type Call,
 	type FileAction,
 } from './fixtures/local-project';
@@ -129,7 +128,7 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	const { workspace, outline, editor, button } = ui(page);
 	const file = page.getByRole('button', { name: 'File', exact: true });
 	await expect(file).toBeVisible();
-	await expect(workspace).toBeHidden();
+	await expect(workspace.getByRole('heading', { name: 'No project open' })).toBeVisible();
 	await file.click();
 	const menu = page.getByRole('menu', { name: 'File' });
 	const newProject = menu.getByRole('menuitem', { name: 'New Project…' });
@@ -193,8 +192,8 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	]);
 
 	await chooseFile(page, 'Close Project');
-	await page.getByRole('button', { name: 'Editor', exact: true }).click();
-	await chooseFile(page, 'Open Project…');
+	await expect(workspace.getByRole('heading', { name: 'No project open' })).toBeVisible();
+	await button('Open Project').click();
 	await expectManuscript(page);
 	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
 	await expect(editor.locator('p')).toHaveText('Before the story');
@@ -203,6 +202,88 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	await expect(editor.getByText('After the break', { exact: true })).toBeVisible();
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+});
+
+test('moves File without remounting the editor and restores it if removed', async ({ page }) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_save':
+				return receipt;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await page.goto('/');
+	const { workspace, editor, button } = ui(page);
+	await expect(page.getByRole('button', { name: 'Projects', exact: true })).toHaveCount(0);
+	await expect(page.locator('.editor-host')).toHaveCount(0);
+	await button('Open Project').click();
+	const projectName = workspace.getByRole('heading', { name: original.title, exact: true });
+	await expect(projectName).toBeVisible();
+	await editor.click();
+	await page.keyboard.insertText('Draft survives the move');
+	await setPluginEnabled(page, 'Project Outline', false);
+	await expect(projectName).toBeVisible();
+	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
+	const editorNode = await editor.elementHandle();
+
+	const top = page.locator('[data-dock="WINDOW_BLOCK_START"]');
+	const right = page.locator('[data-dock="INLINE_END"]');
+	const grip = top.getByRole('button', { name: 'Drag File', exact: true });
+	const source = await grip.boundingBox();
+	const target = await right.locator('.dock-gap').boundingBox();
+	if (!source || !target) {
+		throw new Error('Expected the File grip and empty side dock');
+	}
+	const x = source.x + source.width / 2;
+	const y = source.y + source.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + 8, y + 8, { steps: 4 });
+	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
+	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
+	await page.mouse.up();
+	await expect(right.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+	await expect(projectName).toBeVisible();
+	await expect(editorNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
+	await editor.press('ControlOrMeta+z');
+	await expect(editor).toHaveText('');
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(editor).toHaveText('Draft survives the move');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	expect(savedCaptures(calls)).toHaveLength(1);
+
+	await right.getByRole('button', { name: 'Remove item', exact: true }).click();
+	await button('Restore File Toolbar').click();
+	await expect(top.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+	await expect(projectName).toBeVisible();
+});
+
+test('uses the in-window File toolbar and shortcuts if native setup fails', async ({ page }) => {
+	const calls = await mockDesktop(
+		page,
+		({ command }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					return blank;
+				default:
+					throw new Error(`Unavailable: ${command}`);
+			}
+		},
+		{ nativeFileMenu: true },
+	);
+	await page.goto('/');
+	await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+	await page.keyboard.press('ControlOrMeta+o');
+	await expectManuscript(page);
+	expect(calls.filter(({ command }) => command === 'local_project_open')).toHaveLength(1);
 });
 
 test('the legacy chapter editor flag keeps the read-only page preview', async ({ page }) => {
@@ -220,7 +301,7 @@ test('the legacy chapter editor flag keeps the read-only page preview', async ({
 		},
 		{ chapterEditor: true },
 	);
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, editor, chapterEditor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await expect(chapterEditor.locator('em')).toHaveText('Second chapter');
@@ -295,7 +376,7 @@ test('disabling Insert Elements only removes its toolbar and preserves Undo and 
 				throw new Error(`Unexpected command: ${command}`);
 		}
 	});
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, editor, outline, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await editor.locator('p').click();
@@ -333,7 +414,7 @@ test('disabling Project Outline leaves the same manuscript editor, Undo, and Sav
 				throw new Error(`Unexpected command: ${command}`);
 		}
 	});
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, outline, editor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await expect(button('First')).toHaveAttribute('aria-current', 'true');
@@ -400,6 +481,8 @@ test('macOS File actions share project guards and the native menu owns the save 
 	await expect
 		.poll(() => fileAvailability(calls))
 		.toEqual({ pick: true, save: false, close: false });
+	await expect(page.getByRole('button', { name: 'File', exact: true })).toHaveCount(0);
+	await expect(button('Open Project')).toBeVisible();
 	await page.keyboard.press('ControlOrMeta+n');
 	await page.keyboard.press('ControlOrMeta+o');
 	await expect(workspace.getByLabel('Project title')).toHaveCount(0);
@@ -484,7 +567,7 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 		},
 		{ chapterEditor: true },
 	);
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, outline, chapterEditor: editor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await editor.fill('Captured text');
@@ -531,8 +614,6 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 	expect(savedCaptures(calls)).toHaveLength(1);
 	await expect(workspace.getByText('Saved revision copied.', { exact: false })).toBeVisible();
 
-	await page.getByRole('button', { name: 'Editor', exact: true }).click();
-	await expect(workspace).toBeHidden();
 	await emitExit(page);
 	await button('Stay Open').click();
 	await expect(editor).toHaveText('Later first chapter text');
@@ -569,7 +650,7 @@ test('saves only the bodies still dirty after acknowledging an earlier snapshot'
 				throw new Error(`Unexpected command: ${command}`);
 		}
 	});
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, editor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	const paragraphs = editor.locator('p');
@@ -631,7 +712,7 @@ test('the legacy chapter editor ignores a late chapter read and keeps a refused 
 		},
 		{ chapterEditor: true },
 	);
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, chapterEditor: editor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await expect(workspace.getByText('Loading chapter…')).toBeVisible();
@@ -672,7 +753,7 @@ const secondBody = JSON.stringify({ type: 'doc', content: [afterBoundary, explic
 const mergedBody = { type: 'doc', content: [beforeMerge, afterBoundary, explicitBreak, tail] };
 
 async function openManuscriptTrial(page: Page): Promise<Locator> {
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, editor: defaultEditor, chapterEditor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await expect(chapterEditor).toBeEditable();
@@ -932,7 +1013,7 @@ function chapterReads(calls: Call[]) {
 }
 
 async function openIncrementalProject(page: Page) {
-	await showProjects(page);
+	await page.goto('/');
 	await chooseFile(page, 'Open Project…');
 	await expectManuscript(page);
 	const { editor, outline } = ui(page);
@@ -963,7 +1044,7 @@ for (const outcome of ['failed', 'canceled'] as const) {
 					throw new Error(`Unexpected command: ${command}`);
 			}
 		});
-		await showProjects(page);
+		await page.goto('/');
 		await setPluginEnabled(page, 'Project Outline', false);
 		const { workspace, outline, editor, chapterEditor, button } = ui(page);
 		await chooseFile(page, 'Open Project…');

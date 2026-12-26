@@ -4,7 +4,11 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ## In progress
 
-None recorded.
+### File toolbar in the main editor
+
+**In progress / unmerged.** Branch: `bh/continue-persistance-work`.
+
+The desktop File toolbar starts in the top dock on Windows and Linux. It is also the macOS fallback if the system File menu is unavailable. Use the existing grip to move it. If it is removed or minimized, the main editor offers **Restore File Toolbar**. Menu instances can remount without resetting the draft or commands. No layout transfer rules or public layout APIs changed. Chromium and WebKit verified moving File to a side dock, saving from the moved menu, and restoring it after removal. Packaged platform checks remain open. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for the editor integration.
 
 ## Merged PRs
 

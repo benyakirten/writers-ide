@@ -73,11 +73,6 @@ export async function mockDesktop(
 	return calls;
 }
 
-export async function showProjects(page: Page): Promise<void> {
-	await page.goto('/');
-	await page.getByRole('button', { name: 'Projects', exact: true }).click();
-}
-
 export type FileAction = 'New Project…' | 'Open Project…' | 'Save Project' | 'Close Project';
 
 export async function openFile(page: Page, action: FileAction): Promise<Locator> {
