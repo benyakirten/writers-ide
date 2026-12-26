@@ -13,7 +13,8 @@ const target = document.getElementById('fixture');
 if (!target) {
 	throw new Error('Missing word-processing fixture mount point');
 }
-const fixtureCase = new URLSearchParams(window.location.search).get('case');
+const params = new URLSearchParams(window.location.search);
+const fixtureCase = params.get('case');
 switch (fixtureCase) {
 	case 'discard-fence':
 		mount(DiscardFence, { target });
@@ -39,6 +40,19 @@ switch (fixtureCase) {
 	case 'incremental-manuscript':
 		mount(IncrementalManuscriptFixture, { target });
 		break;
+	case 'sparse-manuscript': {
+		const strategy = params.get('strategy') === 'windowed' ? 'windowed' : 'contiguous';
+		void import('./SparseManuscriptFixture.svelte').then(async ({ default: fixture }) => {
+			if (params.get('native') === '1') {
+				const { createNativeManuscriptBenchmark } = await import('./native-manuscript-benchmark');
+				const run = createNativeManuscriptBenchmark(strategy);
+				await run(mount(fixture, { target, props: { strategy } }));
+			} else {
+				mount(fixture, { target, props: { strategy } });
+			}
+		});
+		break;
+	}
 	case 'editable-stacked-manuscript':
 		mount(ManuscriptBoundaryFixture, { target, props: { stacked: 'manuscript' } });
 		break;

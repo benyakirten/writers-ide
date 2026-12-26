@@ -19,6 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 project-save-trial = ["tauri/custom-protocol", "rusqlite/limits", "dep:tempfile"]
 git2-package-trial = ["project-save-trial", "dep:git-backend-trial"]
 session-close-safety = ["dep:gtk", "dep:webkit2gtk", "tauri/custom-protocol"]
+manuscript-window-benchmark = ["tauri/custom-protocol", "dep:tempfile"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }

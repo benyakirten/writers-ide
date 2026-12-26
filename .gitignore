@@ -17,6 +17,8 @@ test-results
 /performance-results
 /manuscript-performance-report
 /manuscript-performance-results
+/manuscript-window-report
+/manuscript-window-results
 node_modules
 Thumbs.db
 .vscode/

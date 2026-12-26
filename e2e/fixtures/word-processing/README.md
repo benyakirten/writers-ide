@@ -61,6 +61,10 @@ The `/?case=manuscript-boundary` route opens two chapters in one unpaginated edi
 
 The `/?case=incremental-manuscript` route opens Chapter 2 of a generated 18-chapter outline. Click a chapter to jump or Shift-click to select the intervening text. Scroll up or down near the edge of the loaded text to request the previous or next chapter. **Hold next read** lets a test delay or fail a chapter request. The base route is unpaginated. The `/?case=paginated-incremental-manuscript` route measures nearby paragraphs and adds visual page gaps. **Hold next layout** and **Release layout** let tests resize or edit between measurement and display. Neither route writes to disk. See the [incremental browser fixture](../../../docs/persistence/manuscript-editor-plan.md#current-incremental-browser-fixture) for its coverage and limits.
 
+## Two-window manuscript benchmark
+
+The `/?case=sparse-manuscript` route compares a contiguous chapter span and two separated windows in a standalone editor. The route needs the benchmark's generated chapter reader. Use [the benchmark command](../../../docs/browser-performance/context.md#prototype-load-two-chapter-windows) rather than opening the route alone. It does not write to disk or change the default editor.
+
 ## Authored save-source comparison
 
 Open `/?case=authored-save-source`. Select **Mark layout at 520** to edit the paginated model, or **Keep authored at 520** to edit the authored model through the page view. The buttons for 360 use a narrower starting width. Each button prepares a selection across two paragraphs. Press `x`, then choose **Use narrower pages**, **Undo**, **Redo**, and **Reopen chapter**. Expand **Inspect save-source comparison** to see the authored snapshots, expected output and any refusal to save. The fixture uses no storage commands.

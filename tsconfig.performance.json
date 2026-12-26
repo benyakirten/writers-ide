@@ -6,6 +6,7 @@
 		"performance/**/*.ts",
 		"playwright.performance.config.ts",
 		"playwright.manuscript-performance.config.ts",
+		"playwright.manuscript-window.config.ts",
 		".storybook/*.ts",
 		".storybook/performance/*.ts"
 	]

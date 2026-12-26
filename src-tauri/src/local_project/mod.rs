@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod file_menu;
+#[cfg(feature = "manuscript-window-benchmark")]
+pub(crate) mod manuscript_benchmark;
 mod storage;
 
 use std::{path::PathBuf, sync::Arc};

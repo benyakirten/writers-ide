@@ -1,0 +1,332 @@
+use std::{
+    ffi::OsStr,
+    io::{self, Write},
+    sync::Arc,
+    time::Instant,
+};
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{
+    utils::config::AppConfig, webview::NewWindowResponse, App, Context, Manager, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Wry,
+};
+use tempfile::TempDir;
+use tokio::sync::Mutex;
+
+use super::{storage, work, Chapter, ChapterEdit, Project};
+use crate::startup_mode::MANUSCRIPT_PRODUCT;
+
+const OPT_IN: &str = include_str!("../../tauri.manuscript-benchmark.conf.json");
+const LABEL: &str = "manuscript-benchmark";
+const STRATEGY_ENV: &str = "WIDE_MANUSCRIPT_BENCHMARK_STRATEGY";
+const PROJECT_TITLE: &str = "Manuscript Benchmark";
+const CHAPTERS: usize = 64;
+const PARAGRAPHS: usize = 24;
+const REPORT_LIMIT: usize = 64 * 1024;
+// Match performance/manuscript-benchmark-helpers.ts.
+const PASSAGE: &str = "The lantern swung above the empty road as the last carriage carried a sealed letter across the valley before sunrise.";
+
+struct Fixture {
+    // Release the project and its writer lease before removing the directory.
+    project: Project,
+    _directory: TempDir,
+    chapters: Vec<Chapter>,
+}
+
+impl Fixture {
+    fn create() -> storage::Result<Self> {
+        let directory = tempfile::Builder::new()
+            .prefix("wide-manuscript-benchmark-")
+            .tempdir_in("/private/tmp")?;
+        let mut project = Project::create(directory.path(), PROJECT_TITLE)?;
+        let initial = project.summary();
+        let mut chapters = initial.chapters;
+        chapters.extend((2..=CHAPTERS).map(|number| Chapter {
+            id: format!("{number:032}"),
+            title: format!("Chapter {number}"),
+        }));
+        let edits = chapters
+            .iter()
+            .map(|chapter| ChapterEdit {
+                id: chapter.id.clone(),
+                document: generate_body(&chapter.title).to_string(),
+            })
+            .collect();
+        let receipt = project.save(
+            "manuscript benchmark seed".into(),
+            initial.commit,
+            chapters.clone(),
+            edits,
+            &[],
+        )?;
+        if !receipt.visible_files_current || !receipt.index_current {
+            return Err("The benchmark project did not finish saving.".into());
+        }
+        drop(project);
+        let project = Project::open(&directory.path().join(PROJECT_TITLE))?;
+        let reopened = project.summary();
+        if reopened.commit != receipt.commit || reopened.chapters != chapters {
+            return Err("The benchmark project did not reopen at the seeded revision.".into());
+        }
+        Ok(Self {
+            project,
+            _directory: directory,
+            chapters: reopened.chapters,
+        })
+    }
+
+    fn chapter(&self, index: usize) -> storage::Result<ChapterRead> {
+        let id = &self.chapters[index].id;
+        let started = Instant::now();
+        let document = self.project.chapter(id)?;
+        let native_read_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        Ok(ChapterRead {
+            document,
+            native_read_ms,
+        })
+    }
+}
+
+fn generate_body(title: &str) -> Value {
+    let mut content = Vec::with_capacity(PARAGRAPHS + 2);
+    content.push(json!({
+        "type": "heading",
+        "attrs": { "level": 2 },
+        "content": [{ "type": "text", "text": title }],
+    }));
+    for paragraph in 1..=PARAGRAPHS {
+        content.push(json!({
+            "type": "paragraph",
+            "content": [
+                { "type": "text", "text": format!("{title} paragraph {paragraph}: {PASSAGE} ") },
+                { "type": "text", "text": PASSAGE, "marks": [{ "type": "italic" }] },
+                { "type": "text", "text": format!(" {PASSAGE}") },
+            ],
+        }));
+        if paragraph == 12 {
+            content.push(json!({ "type": "pageEnd" }));
+        }
+    }
+    json!({ "type": "doc", "content": content })
+}
+
+#[derive(Clone)]
+struct Session(Arc<Mutex<Option<Fixture>>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChapterRead {
+    document: String,
+    native_read_ms: f64,
+}
+
+fn check_label(label: &str) -> Result<(), String> {
+    if label != LABEL {
+        return Err("Only the benchmark window can use the benchmark commands.".into());
+    }
+    Ok(())
+}
+
+fn chapter_index(number: usize) -> Result<usize, String> {
+    if !(1..=CHAPTERS).contains(&number) {
+        return Err("Chapter number must be between 1 and 64.".into());
+    }
+    Ok(number - 1)
+}
+
+#[tauri::command]
+async fn manuscript_benchmark_chapter(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    number: usize,
+) -> Result<ChapterRead, String> {
+    check_label(window.label())?;
+    let index = chapter_index(number)?;
+    let guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark chapter read is already in progress.")?;
+    work(move || {
+        let fixture = guard.as_ref().ok_or("The benchmark has finished.")?;
+        fixture.chapter(index)
+    })
+    .await
+}
+
+fn format_report(report: &Value) -> Result<(String, i32), String> {
+    let fields = report.as_object().ok_or("The report must be an object.")?;
+    let json = serde_json::to_string(report).map_err(|error| error.to_string())?;
+    if json.len() > REPORT_LIMIT {
+        return Err("The report exceeds 64 KiB.".into());
+    }
+    let exit_code = i32::from(fields.contains_key("error"));
+    Ok((json, exit_code))
+}
+
+#[tauri::command]
+fn manuscript_benchmark_finish(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    report: Value,
+) -> Result<(), String> {
+    check_label(window.label())?;
+    let (json, exit_code) = format_report(&report)?;
+    let mut guard = session
+        .0
+        .try_lock()
+        .map_err(|_| "A benchmark chapter read is still in progress.")?;
+    if guard.is_none() {
+        return Err("The benchmark has already reported a result.".into());
+    }
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "manuscript-benchmark:{json}").map_err(|error| error.to_string())?;
+    stdout.flush().map_err(|error| error.to_string())?;
+    drop(stdout);
+    drop(guard.take());
+    drop(guard);
+    window.app_handle().exit(exit_code);
+    Ok(())
+}
+
+fn strategy(value: Option<&OsStr>) -> storage::Result<&'static str> {
+    match value.and_then(OsStr::to_str) {
+        Some("contiguous") => Ok("contiguous"),
+        Some("windowed") => Ok("windowed"),
+        _ => Err(format!("Set {STRATEGY_ENV} to contiguous or windowed.").into()),
+    }
+}
+
+fn window_path(strategy: &str) -> String {
+    format!("index.html?case=sparse-manuscript&native=1&strategy={strategy}")
+}
+
+fn create_window(app: &mut App<Wry>, path: String) -> tauri::Result<WebviewWindow> {
+    // WebviewUrl::App joins this with the built-in asset origin as a URL, not a filesystem path.
+    let allowed_url = format!("tauri://localhost/{path}");
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(path.into()))
+        .title(MANUSCRIPT_PRODUCT)
+        .inner_size(1280.0, 900.0)
+        .disable_drag_drop_handler()
+        .devtools(false)
+        .on_navigation(move |url| url.as_str() == allowed_url)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()
+}
+
+fn check_config(context: &Context<Wry>) -> storage::Result<()> {
+    crate::startup_mode::check(context)?;
+    let config = context.config();
+    let expected: Value = serde_json::from_str(OPT_IN)?;
+    let approved: AppConfig = serde_json::from_value(expected["app"].clone())?;
+    if tauri::is_dev()
+        || config.build.dev_url.is_some()
+        || config.build.before_dev_command.is_some()
+        || serde_json::to_value(&config.app)? != serde_json::to_value(approved)?
+        || context.assets().get(&"index.html".into()).is_none()
+    {
+        return Err(
+            "The benchmark requires its embedded fixture and exact window and security config."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn run(context: Context<Wry>) {
+    match run_benchmark(context) {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("Manuscript benchmark: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
+    check_config(&context)?;
+    let input = std::env::var_os(STRATEGY_ENV);
+    let path = window_path(strategy(input.as_deref())?);
+    let fixture = Fixture::create()?;
+    let session = Session(Arc::new(Mutex::new(Some(fixture))));
+    let app = tauri::Builder::default()
+        .enable_macos_default_menu(false)
+        .manage(session.clone())
+        .invoke_handler(tauri::generate_handler![
+            manuscript_benchmark_chapter,
+            manuscript_benchmark_finish,
+        ])
+        .setup(move |app| {
+            create_window(app, path)?;
+            Ok(())
+        })
+        .build(context)?;
+    let exit_code = app.run_return(|_, _| {});
+    // A manual close is not a successful benchmark. Wait for any admitted read before cleanup.
+    let unfinished = session.0.blocking_lock().take();
+    if unfinished.is_some() {
+        return Err("The window closed without a benchmark report.".into());
+    }
+    Ok(exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeds_and_reopens_all_chapters_then_removes_the_owned_directory() {
+        let fixture = Fixture::create().unwrap();
+        let directory = fixture._directory.path().to_owned();
+        assert_eq!(fixture.chapters.len(), CHAPTERS);
+        for number in 1..=CHAPTERS {
+            let index = chapter_index(number).unwrap();
+            let title = format!("Chapter {number}");
+            let read = fixture.chapter(index).unwrap();
+            let document: Value = serde_json::from_str(&read.document).unwrap();
+            assert_eq!(document, generate_body(&title));
+            let blocks = document["content"].as_array().unwrap();
+            assert_eq!(blocks.len(), 26);
+            assert_eq!(blocks[0]["attrs"]["level"], 2);
+            assert_eq!(blocks[13]["type"], "pageEnd");
+            assert_eq!(blocks[25]["content"][1]["marks"][0]["type"], "italic");
+            assert!(read.native_read_ms.is_finite() && read.native_read_ms >= 0.0);
+        }
+        drop(fixture);
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn validates_request_inputs_and_formats_bounded_reports() {
+        assert!(check_label(LABEL).is_ok());
+        assert!(check_label("main").is_err());
+        assert!(chapter_index(0).is_err());
+        assert!(chapter_index(65).is_err());
+        assert!(strategy(None).is_err());
+        assert!(strategy(Some(OsStr::new("windowed&case=other"))).is_err());
+        for value in ["contiguous", "windowed"] {
+            let selected = strategy(Some(OsStr::new(value))).unwrap();
+            let base = tauri::Url::parse("tauri://localhost").unwrap();
+            let url = base.join(&window_path(selected)).unwrap();
+            assert_eq!(
+                url.as_str(),
+                format!(
+                    "tauri://localhost/index.html?case=sparse-manuscript&native=1&strategy={value}"
+                )
+            );
+        }
+        assert_eq!(format_report(&json!({})).unwrap().1, 0);
+        let (json, status) = format_report(&json!({ "error": "first\nsecond" })).unwrap();
+        assert_eq!(status, 1);
+        assert_eq!(json.lines().count(), 1);
+        assert!(format_report(&json!(null)).is_err());
+        assert!(format_report(&json!({ "data": "x".repeat(REPORT_LIMIT) })).is_err());
+    }
+
+    #[test]
+    fn requires_the_dedicated_config_without_starting_a_window() {
+        let mut context = crate::startup_context();
+        check_config(&context).unwrap();
+        context.config_mut().app.security.csp = None;
+        assert!(check_config(&context).is_err());
+    }
+}

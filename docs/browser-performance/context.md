@@ -58,7 +58,51 @@ pnpm exec playwright show-report manuscript-performance-report
 - **Typing:** A real browser keyboard gesture inserts one short phrase with a one-chapter editor and again with 48 chapters loaded. The reported time starts at `beforeinput` and ends at the second animation frame. It is a proxy for how soon the browser can present the edit, not an input-to-display measurement.
 - **Memory:** Chromium reports used JavaScript heap, embedder heap when available, and renderer DOM node counts after requested garbage collection. The benchmark also counts top-level editor blocks. These figures are not process resident memory or whole-app memory. They do not qualify operation on an 8 GB machine.
 
+### Compare two distant-jump paths
+
+The same command runs a matched Chapter 1 → 32 comparison. Each case starts in a fresh page. It begins with either no edit history, an unsaved edit in Chapter 1, or an edit that was undone and can still be redone. The app reads only the destination in the first case. In the other two cases, it loads the span so Undo and Redo still work. A return trip verifies the edit or history before the project closes.
+
+Each case runs without an added delay and again with an artificial 5 ms delay per body response. The delay is a test input, not a measured disk or Tauri cost. The report counts new body reads, serialized body bytes excluding bridge overhead, and chapters mounted after the jump. It also records heap and DOM counts before the jump, after the jump, immediately after Close, and after a short idle wait. The post-Close samples do not establish whether retained browser memory will be reclaimed later.
+
+```sh
+pnpm test:performance:manuscript --grep 'jump comparison' --repeat-each=3
+```
+
+This comparison measures the two paths that the app already uses. It does not implement noncontiguous chapter ranges, unload offscreen chapters, or establish how either approach would preserve a cross-chapter selection or history.
+
 The JSON report includes raw samples and the browser, Node, and host environment. Each test writes `manuscript-benchmark.json` under `manuscript-performance-results/` and attaches it to the HTML report. For several runs in one report, use `pnpm test:performance:manuscript --repeat-each=3`. Compare runs on the same machine and avoid treating one timing as a regression. This benchmark is opt-in and does not run in the Storybook performance CI job.
+
+### Prototype: load two chapter windows
+
+```sh
+pnpm test:performance:manuscript-window --repeat-each=3
+pnpm exec playwright show-report manuscript-window-report
+```
+
+Leave port 4186 free. Run this separately from the word-processing suite because both build the same fixture. The runner writes `manuscript-benchmark.json` files under `manuscript-window-results/` and attaches them to the HTML report.
+
+This comparison uses the same generated 64-chapter manuscript as the app benchmark. It runs both variants in a separate fixture with a real ProseMirror editor and the app's chapter markers and Undo/Redo. It does not mount the Projects workspace or run pagination. Compare the two variants within this fixture, not their absolute timings with the app-route timings.
+
+Both variants open Chapter 1 and edit its text. A jump then lands in Chapter 32. The contiguous variant reads Chapters 2–32. The windowed variant keeps Chapter 1 and reads Chapters 2 and 31–33. The other chapters in between appear as an unread marker, not as authored text. After an edit in Chapter 32, the test visits Chapter 16, verifies Undo and Redo for both edits, and Shift-clicks to select from the start of Chapter 1 through the end of Chapter 32. The windowed variant reads any missing chapters before applying that selection. A failed batch leaves the old selection and mounted chapters intact.
+
+Each variant runs with no added read delay and with an artificial 5 ms delay per response. The report shows wall-clock time including the Playwright gesture, the longest sampled frame gap, the body reads and serialized bytes, and heap and DOM counts after collection. It samples memory before the jump, after the jump, and after the wide selection.
+
+This is not a proposed editor contract. The fixture does not unload chapters. It only delays loading them. It supports outline Shift-click across a gap, but mouse and arrow selection do not fetch text. It limits editing to one chapter at a time and does not test saving, merging, or memory reclamation after eviction.
+
+### Run the same comparison in packaged macOS WebKit
+
+From the repository root and a logged-in macOS desktop session, build and run the separate release bundle:
+
+```sh
+pnpm tauri build --config src-tauri/tauri.manuscript-benchmark.conf.json --bundles app
+node tooling/manuscript-native-benchmark.mjs --rounds 3
+```
+
+The runner launches a fresh **WIDE Manuscript Benchmark** app for each sample and alternates the strategy order. Each launch creates and saves a generated project in an owned temporary directory, then reopens the pinned revision before the window starts. No existing project path can be supplied. The fixture reads real saved chapter bodies through the project reader on Tauri's blocking-work route. It removes the temporary project when the run completes or the window closes normally. The bundle exits when it finishes. Use `--debug` with the runner only if you built the bundle with `--debug`. Do not compare debug and release timings as measurements of the loading strategies.
+
+The benchmark runs the two-window fixture, not the default Projects workspace. It uses scripted outline clicks and fixture commands for edits and history. Wall time starts at the click and ends when the fixture reports the new chapter or selection. The report also includes each chapter's invoke round trip and the Rust time inside the project reader. Native read time includes reading and validating the saved body. It is part of invoke time, not an additional cost. Seeding, project reopen, window startup, and any time to paint the result are outside the measured navigation. There is no artificial delay. This run can reuse the operating system's file cache, so it is not a cold-disk test.
+
+The runner prints an elapsed-time table and a path under `test-results/manuscript-native-*`. That directory contains logs and a `report.json` with all samples. It verifies the read counts and the fixture verifies Undo, Redo, and the selected text. The native comparison does not measure heap, process memory, or performance on 8 GB hardware. The normal app does not register these benchmark commands.
 
 ## Benchmark lifecycle
 

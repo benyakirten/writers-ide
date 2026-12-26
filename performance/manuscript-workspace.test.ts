@@ -1,36 +1,19 @@
-import { writeFile } from 'node:fs/promises';
 import { arch, platform, release, totalmem } from 'node:os';
-import { expect, test, type CDPSession, type Locator, type Page } from '@playwright/test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
 import { chooseFile, mockDesktop, openFile, type Call } from '../e2e/fixtures/local-project';
 
-const chapterCount = 64;
-const paragraphsPerChapter = 24;
-const passage =
-	'The lantern swung above the empty road as the last carriage carried a sealed letter across the valley before sunrise.';
-const chapters = Array.from({ length: chapterCount }, (_, index) => ({
-	id: String(index + 1).padStart(32, '0'),
-	title: `Chapter ${index + 1}`,
-}));
-
-function generateBody(title: string) {
-	const paragraphs = Array.from({ length: paragraphsPerChapter }, (_, index) => ({
-		type: 'paragraph',
-		content: [
-			{ type: 'text', text: `${title} paragraph ${index + 1}: ${passage} ` },
-			{ type: 'text', text: passage, marks: [{ type: 'italic' }] },
-			{ type: 'text', text: ` ${passage}` },
-		],
-	}));
-	return {
-		type: 'doc',
-		content: [
-			{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: title }] },
-			...paragraphs.slice(0, 12),
-			{ type: 'pageEnd' },
-			...paragraphs.slice(12),
-		],
-	};
-}
+import {
+	chapterCount,
+	paragraphsPerChapter,
+	passage,
+	chapters,
+	generateBody,
+	measure,
+	memoryAt,
+	focusParagraphStart,
+	attachReport,
+} from './manuscript-benchmark-helpers';
 
 function readIds(calls: Call[]): unknown[] {
 	return calls
@@ -38,57 +21,14 @@ function readIds(calls: Call[]): unknown[] {
 		.map(({ args }) => args?.id);
 }
 
-async function measure(page: Page, label: string, action: () => Promise<void>) {
-	await page.evaluate(() => {
-		let maxFrameGap = 0;
-		let previous = performance.now();
-		let frame = 0;
-		function sample(now: number) {
-			maxFrameGap = Math.max(maxFrameGap, now - previous);
-			previous = now;
-			frame = requestAnimationFrame(sample);
-		}
-		frame = requestAnimationFrame(sample);
-		Reflect.set(window, 'stopManuscriptFrameProbe', () => {
-			cancelAnimationFrame(frame);
-			return maxFrameGap;
-		});
-	});
-	const start = performance.now();
-	await action();
-	const elapsedMs = performance.now() - start;
-	const maxFrameGapMs = await page.evaluate(async () => {
-		await new Promise(requestAnimationFrame);
-		await new Promise(requestAnimationFrame);
-		return Reflect.get(window, 'stopManuscriptFrameProbe')() as number;
-	});
-	return { label, elapsedMs, maxFrameGapMs };
-}
-
-async function memoryAt(cdp: CDPSession, editor: Locator, label: string) {
-	await cdp.send('HeapProfiler.collectGarbage');
-	const heap = await cdp.send('Runtime.getHeapUsage');
-	const dom = await cdp.send('Memory.getDOMCounters');
-	const editorBlocks = await editor.locator(':scope > *').count();
-	return {
-		label,
-		jsHeapUsedBytes: heap.usedSize,
-		embedderHeapUsedBytes: heap.embedderHeapUsedSize,
-		domNodes: dom.nodes,
-		editorBlocks,
-	};
-}
-
 async function measureTyping(page: Page, paragraph: Locator, label: string) {
 	const typed = 'Sample text. ';
+	await focusParagraphStart(paragraph);
 	await paragraph.evaluate((element) => {
 		const editor = element.closest<HTMLElement>('[contenteditable=true]');
-		const text = element.firstChild;
-		if (!editor || !(text instanceof Text)) {
-			throw new Error('Expected an editable paragraph with opening text.');
+		if (!editor) {
+			throw new Error('Expected the manuscript editor.');
 		}
-		editor.focus();
-		window.getSelection()?.collapse(text, 0);
 		const timings: number[] = [];
 		Reflect.set(window, 'manuscriptTypingTimings', timings);
 		const signal = new AbortController();
@@ -144,22 +84,25 @@ async function prepareChapterDrag(page: Page, outline: Locator, from: number, af
 	};
 }
 
-test('reports default manuscript open, retained jumps, typing, memory, and a chapter drag', async ({
-	page,
-	browser,
-}, testInfo) => {
+async function prepareManuscript(page: Page, readDelayMs = 0) {
 	const bodies = new Map(
 		chapters.map(({ id, title }) => [id, JSON.stringify(generateBody(title))]),
 	);
-	const calls = await mockDesktop(page, ({ command, args }) => {
+	const calls = await mockDesktop(page, async ({ command, args }) => {
 		if (command === 'local_project_open') {
 			return { title: 'Generated manuscript', commit: 'baseline', chapters };
 		}
 		if (command === 'local_project_chapter' && typeof args?.id === 'string') {
 			const body = bodies.get(args.id);
 			if (body) {
+				if (readDelayMs > 0) {
+					await delay(readDelayMs);
+				}
 				return body;
 			}
+		}
+		if (command === 'local_project_close') {
+			return;
 		}
 		if (command === 'local_project_save') {
 			return { commit: 'benchmark-save', visibleFilesCurrent: true, indexCurrent: true };
@@ -178,7 +121,40 @@ test('reports default manuscript open, retained jumps, typing, memory, and a cha
 		outline.getByRole('button', { name: title(number), exact: true });
 	const opening = (number: number) =>
 		editor.locator('p').filter({ hasText: `${title(number)} paragraph 1:` });
-	const expectedReads = (count: number) => chapters.slice(0, count).map(({ id }) => id);
+	return { bodies, calls, errors, open, workspace, outline, editor, button, opening };
+}
+
+function expectedReads(count: number) {
+	return chapters.slice(0, count).map(({ id }) => id);
+}
+
+function reportContext(page: Page, browser: Browser, readDelayMs = 0) {
+	return {
+		environment: {
+			browser: browser.version(),
+			platform: platform(),
+			release: release(),
+			arch: arch(),
+			node: process.version,
+			systemMemoryBytes: totalmem(),
+			viewport: page.viewportSize(),
+		},
+		fixture: {
+			chapterCount,
+			paragraphsPerChapter,
+			proseWordsPerParagraph: passage.split(' ').length * 3,
+			transport: 'mock desktop bridge',
+			readDelayMs,
+		},
+	};
+}
+
+test('reports default manuscript open, retained jumps, typing, memory, and a chapter drag', async ({
+	page,
+	browser,
+}, testInfo) => {
+	const { calls, errors, open, workspace, outline, editor, button, opening } =
+		await prepareManuscript(page);
 	const operations = [];
 	const memory = [];
 	const typing = [];
@@ -256,34 +232,122 @@ test('reports default manuscript open, retained jumps, typing, memory, and a cha
 	);
 	expect(errors).toEqual([]);
 
-	const report = {
-		environment: {
-			browser: browser.version(),
-			platform: platform(),
-			release: release(),
-			arch: arch(),
-			node: process.version,
-			systemMemoryBytes: totalmem(),
-			viewport: page.viewportSize(),
-		},
-		fixture: {
-			chapterCount,
-			paragraphsPerChapter,
-			proseWordsPerParagraph: passage.split(' ').length * 3,
-			transport: 'mock desktop bridge',
-		},
+	await attachReport(testInfo, {
+		...reportContext(page, browser),
 		operations,
 		memory,
 		typing,
 		readChapterIds: readIds(calls),
-	};
-	const reportPath = testInfo.outputPath('manuscript-benchmark.json');
-	await writeFile(reportPath, JSON.stringify(report, null, 2));
-	await testInfo.attach('manuscript-benchmark', {
-		path: reportPath,
-		contentType: 'application/json',
 	});
 	console.table(operations);
 	console.table(memory);
 	console.table(typing.map(({ label, medianMs, maxMs }) => ({ label, medianMs, maxMs })));
 });
+
+const jumpDestination = 32;
+const draftStates = ['clean', 'edited', 'redo-only'] as const;
+type DraftState = (typeof draftStates)[number];
+const jumpEdit = 'Unpublished opening. ';
+
+async function setDraftState(page: Page, paragraph: Locator, draft: DraftState) {
+	if (draft !== 'clean') {
+		await focusParagraphStart(paragraph);
+		await page.keyboard.insertText(jumpEdit);
+		await expect(paragraph).toContainText(jumpEdit.trimEnd());
+	}
+	if (draft === 'redo-only') {
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect(paragraph).not.toContainText(jumpEdit.trimEnd());
+	}
+}
+
+async function verifyHistoryAfterJump(
+	page: Page,
+	editor: Locator,
+	paragraph: Locator,
+	draft: DraftState,
+) {
+	if (draft === 'redo-only') {
+		await expect(paragraph).not.toContainText(jumpEdit.trimEnd());
+		await editor.press('ControlOrMeta+Shift+z');
+	}
+	if (draft !== 'clean') {
+		await expect(paragraph).toContainText(jumpEdit.trimEnd());
+		await editor.press('ControlOrMeta+z');
+	}
+	await expect(paragraph).not.toContainText(jumpEdit.trimEnd());
+}
+
+for (const readDelayMs of [0, 5]) {
+	for (const draft of draftStates) {
+		test(`jump comparison: ${draft}, ${readDelayMs} ms mock delay`, async ({
+			page,
+			browser,
+		}, testInfo) => {
+			const fixture = await prepareManuscript(page, readDelayMs);
+			const { bodies, calls, errors, open, workspace, editor, button, opening } = fixture;
+			await open.click();
+			await expect(editor).toBeEditable();
+			const first = opening(1);
+			await expect(first).toBeVisible();
+			expect(readIds(calls)).toEqual(expectedReads(1));
+			await setDraftState(page, first, draft);
+			const cleanStatus = workspace.getByText('There are no unsaved edits.');
+			if (draft === 'edited') {
+				await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
+			} else {
+				await expect(cleanStatus).toBeVisible();
+			}
+
+			await page.evaluate(() => document.fonts.ready.then(() => undefined));
+			const cdp = await page.context().newCDPSession(page);
+			const beforeJump = await memoryAt(cdp, editor, 'before jump');
+			const target = button(jumpDestination);
+			await target.scrollIntoViewIfNeeded();
+			const jump = await measure(page, `Chapter 1 → ${jumpDestination}`, async () => {
+				await target.click();
+				await expect(target).toHaveAttribute('aria-current', 'true');
+				await expect(opening(jumpDestination)).toBeVisible();
+			});
+			const chapterIds =
+				draft === 'clean'
+					? [chapters[0].id, chapters[jumpDestination - 1].id]
+					: expectedReads(jumpDestination);
+			expect(readIds(calls)).toEqual(chapterIds);
+			const mountedChapters = draft === 'clean' ? 1 : jumpDestination;
+			await expect(editor.locator('p')).toHaveCount(mountedChapters * paragraphsPerChapter);
+			const afterJump = await memoryAt(cdp, editor, 'after jump');
+			const newBodyIds = chapterIds.slice(1);
+			const bodyBytes = newBodyIds.reduce((sum, id) => sum + Buffer.byteLength(bodies.get(id)!), 0);
+
+			await button(1).click();
+			await expect(button(1)).toHaveAttribute('aria-current', 'true');
+			await verifyHistoryAfterJump(page, editor, first, draft);
+			expect(readIds(calls)).toEqual(chapterIds);
+			await expect(cleanStatus).toBeVisible();
+			await chooseFile(page, 'Close Project');
+			await expect(editor).toHaveCount(0);
+			expect(calls.map(({ command }) => command)).toContain('local_project_close');
+			const afterClose = await memoryAt(cdp, editor, 'after close');
+			// This is a second observation, not a deadline for memory reclamation.
+			await delay(250);
+			const afterCloseIdle = await memoryAt(cdp, editor, '250 ms after close sample');
+			const memory = [beforeJump, afterJump, afterClose, afterCloseIdle];
+			expect(errors).toEqual([]);
+
+			await attachReport(testInfo, {
+				...reportContext(page, browser, readDelayMs),
+				draft,
+				jump,
+				mountedChapters,
+				jumpReadChapterIds: newBodyIds,
+				jumpReadBodyBytes: bodyBytes,
+				memory,
+			});
+			console.table([
+				{ draft, readDelayMs, reads: newBodyIds.length, bodyBytes, mountedChapters, ...jump },
+			]);
+			console.table(memory);
+		});
+	}
+}

@@ -1,0 +1,121 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { arch, cpus, release, totalmem } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const strategies = ['contiguous', 'windowed'];
+const prefix = 'manuscript-benchmark:';
+const expectedCounts = { contiguous: [31, 0, 0], windowed: [4, 3, 25] };
+
+function run(executable, strategy, index, directory) {
+	const result = spawnSync(executable, [], {
+		cwd: root,
+		env: { ...process.env, WIDE_MANUSCRIPT_BENCHMARK_STRATEGY: strategy },
+		encoding: 'utf8',
+		timeout: 45_000,
+		maxBuffer: 1024 * 1024,
+	});
+	const log = join(directory, `${index}-${strategy}.log`);
+	writeFileSync(
+		log,
+		[result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n'),
+	);
+	if (result.error || result.status !== 0) {
+		throw new Error(`${strategy} failed to complete. See ${log}`);
+	}
+	const lines = result.stdout.split('\n').filter((line) => line.startsWith(prefix));
+	if (lines.length !== 1) {
+		throw new Error(`${strategy} did not produce exactly one report. See ${log}`);
+	}
+	const report = JSON.parse(lines[0].slice(prefix.length));
+	const counts = report.phases?.map(({ reads }) => reads);
+	if (report.strategy !== strategy || counts?.join() !== expectedCounts[strategy].join()) {
+		throw new Error(`${strategy} returned an unexpected report. See ${log}`);
+	}
+	return report;
+}
+
+function range(values) {
+	const low = Math.min(...values).toFixed(2);
+	const high = Math.max(...values).toFixed(2);
+	return low === high ? low : `${low}–${high}`;
+}
+
+function summarize(samples) {
+	const summary = [];
+	for (const strategy of strategies) {
+		const matching = samples.filter((sample) => sample.strategy === strategy);
+		for (const [index, phase] of matching[0].phases.entries()) {
+			const phases = matching.map((sample) => sample.phases[index]);
+			summary.push({
+				strategy,
+				phase: phase.label,
+				reads: phase.reads,
+				elapsedMs: range(phases.map((sample) => sample.elapsedMs)),
+				invokeMs: range(phases.map((sample) => sample.invokeMs)),
+				nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)),
+			});
+		}
+	}
+	return summary;
+}
+
+function main() {
+	if (process.platform !== 'darwin') {
+		throw new Error('The packaged manuscript benchmark requires macOS.');
+	}
+	const { values } = parseArgs({
+		options: { debug: { type: 'boolean' }, rounds: { type: 'string', default: '3' } },
+	});
+	const rounds = Number(values.rounds);
+	if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) {
+		throw new Error('--rounds must be between 1 and 12.');
+	}
+	const profile = values.debug ? 'debug' : 'release';
+	const executable = join(
+		root,
+		'src-tauri',
+		'target',
+		profile,
+		'bundle',
+		'macos',
+		'WIDE Manuscript Benchmark.app',
+		'Contents',
+		'MacOS',
+		'writers-ide',
+	);
+	const output = join(root, 'test-results');
+	mkdirSync(output, { recursive: true });
+	const directory = mkdtempSync(join(output, 'manuscript-native-'));
+	console.log(`Benchmark output: ${directory}`);
+	const samples = [];
+	for (let round = 0; round < rounds; round++) {
+		const order = round % 2 === 0 ? strategies : [...strategies].reverse();
+		for (const strategy of order) {
+			samples.push(run(executable, strategy, round + 1, directory));
+		}
+	}
+	const summary = summarize(samples);
+	const environment = {
+		profile,
+		arch: arch(),
+		osRelease: release(),
+		cpu: cpus()[0]?.model,
+		ramBytes: totalmem(),
+	};
+	writeFileSync(
+		join(directory, 'report.json'),
+		JSON.stringify({ environment, samples, summary }, null, 2),
+	);
+	console.table(summary);
+}
+
+try {
+	main();
+} catch (error) {
+	console.error(error.message);
+	process.exitCode = 1;
+}

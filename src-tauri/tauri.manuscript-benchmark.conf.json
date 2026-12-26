@@ -1,0 +1,25 @@
+{
+  "productName": "WIDE Manuscript Benchmark",
+  "identifier": "com.writers-ide.manuscript-benchmark",
+  "build": {
+    "beforeDevCommand": null,
+    "devUrl": null,
+    "beforeBuildCommand": "pnpm exec vite build --config e2e/fixtures/word-processing/vite.config.ts",
+    "frontendDist": "../node_modules/.cache/word-processing-fixture",
+    "features": ["manuscript-window-benchmark"]
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        {
+          "identifier": "manuscript-benchmark",
+          "webviews": ["manuscript-benchmark"],
+          "permissions": []
+        }
+      ]
+    }
+  },
+  "bundle": { "targets": ["app"] }
+}
