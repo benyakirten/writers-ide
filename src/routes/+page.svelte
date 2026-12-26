@@ -29,6 +29,7 @@
 	let showProjectTrial = $state(false);
 	let localProjectsAvailable = $state(false);
 	let manuscriptMergeTrial = $state(false);
+	let projectChapterEditor = $state(false);
 	let showLocalProjects = $state(false);
 
 	function revealLocalProjects(): void {
@@ -124,6 +125,9 @@
 				manuscriptMergeTrial =
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptMergeTrial') === true;
+				projectChapterEditor =
+					localProjectsAvailable &&
+					Reflect.get(window, '__writersIdeProjectChapterEditor') === true;
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
@@ -239,6 +243,7 @@
 				outlineSlot={lease.session.outlineSlot}
 				elementsSlot={lease.session.elementsSlot}
 				{manuscriptMergeTrial}
+				{projectChapterEditor}
 			/>
 		{/if}
 	{:catch}

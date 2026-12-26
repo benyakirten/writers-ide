@@ -64,7 +64,8 @@
 	};
 	const cache = new Map<number, Node>();
 	let host: HTMLDivElement;
-	let view: EditorView | undefined;
+	let view = $state.raw<EditorView>();
+	let openingIndex = $state(-1);
 	let start = 0;
 	let end = 0;
 	let composing = $state(false);
@@ -72,7 +73,7 @@
 	let reportedChapterId: string | undefined;
 	let compositionFrame = 0;
 	let pending = $state.raw<Intent>();
-	let pumping = false;
+	let pumping = $state(false);
 	let alive = true;
 
 	let message = $state('');
@@ -235,7 +236,7 @@
 				state,
 				attributes: {
 					role: 'textbox',
-					'aria-label': 'Incremental manuscript',
+					'aria-label': diagnostics ? 'Incremental manuscript' : 'Manuscript',
 					'aria-multiline': 'true',
 				},
 				transformCopied: copyAuthoredSlice,
@@ -354,8 +355,11 @@
 	}
 
 	function request(intent: Intent): void {
-		if (navigationDisabled || composing || view?.composing) {
+		if (!alive || navigationDisabled || composing || view?.composing) {
 			return;
+		}
+		if (!view && intent.kind === 'jump') {
+			openingIndex = intent.index;
 		}
 		message = '';
 		pending = intent;
@@ -375,7 +379,8 @@
 					await loadIntent(intent);
 				} catch (error) {
 					if (pending === intent) {
-						message = error instanceof Error ? error.message : String(error);
+						const detail = error instanceof Error ? error.message : String(error);
+						message = view ? detail : `Could not load the chapter: ${detail}`;
 						cancel();
 					}
 				}
@@ -431,9 +436,7 @@
 			(intent.index < start || intent.index > end) &&
 			!loadedBody(intent.index).children.some((block) => block.isTextblock)
 		) {
-			throw new Error(
-				'The trial needs a text block in the destination chapter to extend the selection.',
-			);
+			throw new Error('The destination chapter needs a text block to extend the selection.');
 		}
 		if (intent.kind === 'jump') {
 			open(intent.index);
@@ -462,7 +465,7 @@
 				(loaded && chapterTextEdge(editor.state.doc, id, 'end') === undefined)
 			) {
 				cancel();
-				message = 'The trial needs a text position at each end of the selection.';
+				message = 'The editor needs a text position at each end of the selection.';
 				return;
 			}
 			const anchor = editor.state.selection.anchor;
@@ -654,7 +657,14 @@
 	>
 {/if}
 {#if message}<p role="alert">{message}</p>{/if}
-{#if paginated}
+{#if !view && !pending && openingIndex >= 0}
+	<button
+		type="button"
+		disabled={pumping || navigationDisabled}
+		onclick={() => request({ kind: 'jump', index: openingIndex })}>Retry chapter load</button
+	>
+{/if}
+{#if paginated && view}
 	<button
 		type="button"
 		onmousedown={(event) => event.preventDefault()}
@@ -679,7 +689,7 @@
 {/if}
 <InsertElementsMount
 	slot={elementsSlot}
-	locked={composing || pending?.kind === 'range'}
+	locked={!view || composing || pending?.kind === 'range'}
 	run={runElement}
 />
 <div

@@ -39,12 +39,14 @@
 		reveal,
 		outlineSlot,
 		elementsSlot,
+		projectChapterEditor = false,
 		manuscriptMergeTrial = false,
 	}: {
 		visible: boolean;
 		reveal: () => void;
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
+		projectChapterEditor?: boolean;
 		manuscriptMergeTrial?: boolean;
 	} = $props();
 
@@ -112,12 +114,12 @@
 	const navigationLocked = $derived(
 		composing || (!!outlinePanel && renamingChapter) || operation === 'manuscript-load',
 	);
-	const canEnterIncremental = $derived(
+	const canEnterManuscript = $derived(
 		manuscriptMergeTrial &&
 			!!base &&
 			!!selectedDraft &&
 			!manuscript &&
-			!incremental &&
+			chapters.length <= 2 &&
 			!dirty &&
 			!operation &&
 			!navigationLocked &&
@@ -126,7 +128,7 @@
 			!uncertain &&
 			!blocked,
 	);
-	const canEnterManuscript = $derived(canEnterIncremental && chapters.length <= 2);
+
 	const canPick = $derived(!base && !operation && !namingProject);
 	const canSave = $derived(
 		!!base &&
@@ -263,8 +265,10 @@
 			namingProject = false;
 			projectTitle = '';
 			const first = chapters[0];
-			if (first) {
+			if (first && (projectChapterEditor || manuscriptMergeTrial)) {
 				void selectChapter(first.id);
+			} else if (first) {
+				incremental = { catalog: result.chapters, initialId: first.id };
 			}
 		} catch (error) {
 			const verb = action === 'create' ? 'create' : 'open';
@@ -450,15 +454,6 @@
 		} finally {
 			operation = undefined;
 		}
-	}
-
-	function openIncremental(): void {
-		if (!canEnterIncremental || !selectedId) {
-			return;
-		}
-		clearFeedback();
-		manuscriptCurrentId = selectedId;
-		incremental = { catalog: chapters, initialId: selectedId };
 	}
 
 	async function loadManuscriptBody({ id }: Chapter): Promise<Node> {
@@ -813,9 +808,6 @@
 						<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
 							>Open Manuscript Merge Trial</button
 						>
-						<button type="button" onclick={openIncremental} disabled={!canEnterIncremental}
-							>Open Incremental Manuscript Trial</button
-						>
 					{/if}
 					<button
 						type="button"
@@ -874,8 +866,8 @@
 						onAction={onOutlineAction}
 					/>
 				{/if}
-				<section class="writing" aria-label="Incremental manuscript trial">
-					<h2>Incremental manuscript trial</h2>
+				<section class="writing" aria-label="Manuscript editor">
+					<h2>Manuscript editor</h2>
 					<p>Scroll down to load the next chapter.</p>
 					{#if outlinePanel}<p>
 							Shift-click a chapter in Project Outline to select through the end of its text.

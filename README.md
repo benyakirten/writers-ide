@@ -2,7 +2,7 @@
 
 A local-first, extensible word processor with an IDE-like workspace for writers, built with Tauri, Svelte 5, ProseMirror, and Rust. Fiction writing is the initial focus; the broader goal is a flexible environment for organizing, editing, and publishing many kinds of writing.
 
-The project is under development. In the desktop app, choose **Projects** to create, open, and save a local writing project. This first workflow uses a continuous editor and a separate paginated preview. See [how to use it and what it supports](docs/persistence/context.md#first-desktop-project-workflow). Import/export, collaboration, and an isolated third-party plugin platform are still planned.
+The project is under development. In the desktop app, use **File** to create, open, and save a local writing project. New and Open take you directly to a continuous manuscript editor. The editor loads the first chapter initially and loads more as needed. See [how to use it and what it supports](docs/persistence/context.md#first-desktop-project-workflow). Import/export, collaboration, and an isolated third-party plugin platform are still planned.
 
 ## Cooperation and creativity
 

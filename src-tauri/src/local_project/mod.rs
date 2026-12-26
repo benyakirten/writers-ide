@@ -14,6 +14,9 @@ const EXIT_REQUESTED: &str = "local-project-exit-requested";
 const MERGE_TRIAL_ENV: &str = "WIDE_MANUSCRIPT_MERGE_TRIAL";
 const MERGE_TRIAL_FLAG: &str =
     "Object.defineProperty(window, '__writersIdeManuscriptMergeTrial', { value: true });";
+const CHAPTER_EDITOR_ENV: &str = "WIDE_PROJECT_CHAPTER_EDITOR";
+const CHAPTER_EDITOR_FLAG: &str =
+    "Object.defineProperty(window, '__writersIdeProjectChapterEditor', { value: true });";
 const MAIN_WINDOW: &str = "main";
 
 #[derive(Default)]
@@ -246,6 +249,13 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
         .append_invoke_initialization_script(
             if std::env::var(MERGE_TRIAL_ENV).as_deref() == Ok("1") {
                 MERGE_TRIAL_FLAG
+            } else {
+                ""
+            },
+        )
+        .append_invoke_initialization_script(
+            if std::env::var(CHAPTER_EDITOR_ENV).as_deref() == Ok("1") {
+                CHAPTER_EDITOR_FLAG
             } else {
                 ""
             },
