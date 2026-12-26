@@ -78,6 +78,7 @@
 				navigateChapter(id: string, extend: boolean): void;
 				addChapterAfter(id: string, chapter: Chapter): void;
 				renameChapter(id: string, title: string): void;
+				moveChapter(sourceId: string, destinationId: string, placement: 'before' | 'after'): void;
 		  }
 		| undefined = $state();
 	let manuscriptCurrentId = $state<string>();
@@ -370,6 +371,21 @@
 			editor.addChapterAfter(currentId, chapter);
 		} else if (action.kind === 'begin-rename' && action.id === currentId) {
 			renamingChapter = true;
+		} else if (action.kind === 'move' && action.id === currentId) {
+			const index = chapters.findIndex(({ id }) => id === currentId);
+			const destination = chapters[index + action.direction];
+			if (destination) {
+				editor.moveChapter(currentId, destination.id, action.direction < 0 ? 'before' : 'after');
+			}
+		} else if (action.kind === 'move-chapter') {
+			const { sourceId, destinationId, placement } = action;
+			const source = chapters.findIndex(({ id }) => id === sourceId);
+			const destination = chapters.findIndex(({ id }) => id === destinationId);
+			const alreadyPlaced =
+				placement === 'before' ? source + 1 === destination : source - 1 === destination;
+			if (source >= 0 && destination >= 0 && !alreadyPlaced) {
+				editor.moveChapter(sourceId, destinationId, placement);
+			}
 		}
 	}
 
@@ -851,7 +867,7 @@
 						currentId={manuscriptCurrentId}
 						locked={incrementalNavigationLocked}
 						organize={true}
-						canReorder={false}
+						canDrag={true}
 						canExtendSelection={true}
 						organizationLocked={incrementalOrganizationLocked}
 						renaming={renamingChapter}

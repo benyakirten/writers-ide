@@ -136,7 +136,7 @@ test('a forward outline Shift-click loads one range and can replace it as one ed
 	await editor.focus();
 	await page.keyboard.press('ArrowRight');
 	await page.keyboard.press('ArrowRight');
-	await expect.poll(async () => (await report(page)).anchor).toBe(3);
+	await expect.poll(async () => (await report(page)).anchor).toBe(4);
 	await destination(page, 15).click({ modifiers: ['Shift'] });
 	await expect.poll(async () => (await report(page)).window).toEqual([2, 15]);
 	await expectReads(
@@ -145,7 +145,7 @@ test('a forward outline Shift-click loads one range and can replace it as one ed
 	);
 	const range = await report(page);
 	expect(range.selected).toBe(selectedSpan.slice(2));
-	expect(range.anchor).toBe(3);
+	expect(range.anchor).toBe(4);
 	expect(range.anchor).toBeLessThan(range.head);
 	expect(range.undo).toBe(0);
 	expect(range.capture).toEqual({ outline, edits: [], retired: [] });
@@ -173,7 +173,7 @@ test('a distant jump reads only its destination and backward selection fills the
 	await expectReads(page, [2, 15, ...Array.from({ length: 12 }, (_, index) => index + 3)]);
 	const range = await report(page);
 	expect(range.selected).toBe(`\n${selectedChapters.slice(1, -1).join('\n')}\n`);
-	expect(range.head).toBe(chapterText(2).length + 1);
+	expect(range.head).toBe(chapterText(2).length + 2);
 	expect(range.anchor).toBeGreaterThan(range.head);
 	expect(range.capture).toEqual({ outline, edits: [], retired: [] });
 });
@@ -334,7 +334,7 @@ test('Shift+Arrow waits at an unread boundary and can extend after the read', as
 		element.focus();
 		window.getSelection()?.collapse(text, text.length);
 	});
-	await expect.poll(async () => (await report(page)).head).toBe(chapterText(2).length + 1);
+	await expect.poll(async () => (await report(page)).head).toBe(chapterText(2).length + 2);
 	const before = await report(page);
 	await page.keyboard.press('Shift+ArrowRight');
 	await expectReads(page, [2, 3]);

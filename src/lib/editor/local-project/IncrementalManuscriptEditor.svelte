@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { closeHistory, redoDepth, undoDepth } from 'prosemirror-history';
 	import { Fragment, type Node } from 'prosemirror-model';
-	import { Selection, TextSelection } from 'prosemirror-state';
+	import { NodeSelection, Selection, TextSelection, type Transaction } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
 	import type { Chapter } from './project';
@@ -16,6 +16,7 @@
 		applyManuscriptTransaction,
 		copyAuthoredSlice,
 		createManuscriptEditor,
+		moveManuscriptChapter,
 		readManuscriptSnapshot,
 		renameManuscriptChapter,
 	} from './manuscript-merge';
@@ -51,7 +52,16 @@
 
 	type Intent =
 		| { kind: 'jump' | 'retained-jump' | 'neighbor'; index: number }
-		| { kind: 'range'; index: number; anchor: number };
+		| { kind: 'range'; index: number; anchor: number }
+		| MoveIntent;
+	type MoveIntent = {
+		kind: 'move';
+		sourceId: string;
+		destinationId: string;
+		placement: 'before' | 'after';
+		first: number;
+		last: number;
+	};
 	const cache = new Map<number, Node>();
 	let host: HTMLDivElement;
 	let view: EditorView | undefined;
@@ -76,7 +86,7 @@
 		if (!view) {
 			return;
 		}
-		const { chapters, bodies } = readManuscriptSnapshot(view.state.doc, catalog[start]);
+		const { chapters, bodies } = readManuscriptSnapshot(view.state.doc);
 		const outline = [...catalog.slice(0, start), ...chapters, ...catalog.slice(end + 1)];
 		return { chapters, bodies, outline };
 	}
@@ -110,7 +120,7 @@
 				return block.attrs.nextId;
 			}
 		}
-		return catalog[start].id;
+		throw new Error('The manuscript is missing its chapter identity.');
 	}
 
 	function publish(): void {
@@ -119,7 +129,8 @@
 		}
 		const { doc, selection } = view.state;
 		if (onCurrentChapter && !composing) {
-			const id = chapterAtSelectionHead(doc, selection.head);
+			const position = selection instanceof NodeSelection ? selection.from : selection.head;
+			const id = chapterAtSelectionHead(doc, position);
 			if (reportedChapterId !== id) {
 				reportedChapterId = id;
 				onCurrentChapter(id);
@@ -138,13 +149,8 @@
 		});
 	}
 
-	function chapterTextEdge(
-		doc: Node,
-		first: number,
-		id: string,
-		edge: 'start' | 'end',
-	): number | undefined {
-		let chapterId = catalog[first].id;
+	function chapterTextEdge(doc: Node, id: string, edge: 'start' | 'end'): number | undefined {
+		let chapterId: string | undefined;
 		let target: number | undefined;
 		doc.forEach((node, offset) => {
 			if (node.type.name === 'chapterBoundary') {
@@ -164,34 +170,35 @@
 		return body;
 	}
 
-	function blocks(first: number, last: number, startsWithMarker: boolean) {
+	function blocks(first: number, last: number, readBody: (index: number) => Node) {
 		const schema = view!.state.schema;
 		const nodes: Node[] = [];
 		for (let index = first; index <= last; index++) {
-			if (index > first || startsWithMarker) {
-				const { id, title } = catalog[index];
-				nodes.push(schema.nodes.chapterBoundary.create({ nextId: id, title }));
-			}
-			loadedBody(index).forEach((node) => nodes.push(schema.nodeFromJSON(node.toJSON())));
+			const { id, title } = catalog[index];
+			nodes.push(schema.nodes.chapterBoundary.create({ nextId: id, title }));
+			readBody(index).forEach((node) => nodes.push(schema.nodeFromJSON(node.toJSON())));
 		}
 		return Fragment.fromArray(nodes);
 	}
 
-	function extendWindow(intent: Intent): void {
+	function windowTransaction(first: number, last: number, readBody = loadedBody): Transaction {
+		const tr = view!.state.tr.setMeta('addToHistory', false);
+		if (last > end) {
+			tr.insert(tr.doc.content.size, blocks(end + 1, last, readBody));
+		}
+		if (first < start) {
+			tr.insert(0, blocks(first, start - 1, readBody));
+		}
+		return tr;
+	}
+
+	function extendWindow(intent: Exclude<Intent, MoveIntent>): void {
 		const editor = view!;
 		const first = Math.min(start, intent.index);
 		const last = Math.max(end, intent.index);
-		const tr = editor.state.tr.setMeta('addToHistory', false);
-		if (last > end) {
-			tr.insert(tr.doc.content.size, blocks(end + 1, last, true));
-		}
-		if (first < start) {
-			const { id, title } = catalog[start];
-			const marker = editor.state.schema.nodes.chapterBoundary.create({ nextId: id, title });
-			tr.insert(0, blocks(first, start - 1, false).append(Fragment.from(marker)));
-		}
+		const tr = windowTransaction(first, last);
 		if (intent.kind === 'retained-jump') {
-			const head = chapterTextEdge(tr.doc, first, catalog[intent.index].id, 'start');
+			const head = chapterTextEdge(tr.doc, catalog[intent.index].id, 'start');
 			if (head === undefined) {
 				throw new Error('The destination chapter has no text position.');
 			}
@@ -204,7 +211,7 @@
 		if (intent.kind === 'retained-jump') {
 			editor.focus();
 		} else if (intent.kind === 'range') {
-			const head = chapterTextEdge(editor.state.doc, start, catalog[intent.index].id, 'end');
+			const head = chapterTextEdge(editor.state.doc, catalog[intent.index].id, 'end');
 			if (head !== undefined) {
 				const anchor = tr.mapping.map(intent.anchor, 1);
 				const selection = TextSelection.create(editor.state.doc, anchor, head);
@@ -218,7 +225,7 @@
 	function open(index: number): void {
 		const chapter = catalog[index];
 		const bodies = new Map([[chapter.id, loadedBody(index)]]);
-		const { state } = createManuscriptEditor([chapter], bodies);
+		const { state } = createManuscriptEditor([chapter], bodies, true);
 		start = index;
 		end = index;
 		if (view) {
@@ -381,20 +388,43 @@
 		}
 	}
 
+	function admitBody(index: number, body: Node): void {
+		cache.set(index, body);
+		onLoaded?.(catalog[index].id, body);
+	}
+
+	function readSpan(intent: Intent): { first: number; last: number } {
+		if (intent.kind === 'move') {
+			return intent;
+		}
+		const { index } = intent;
+		if (intent.kind === 'range' || intent.kind === 'retained-jump') {
+			return { first: Math.min(start, index), last: Math.max(end, index) };
+		}
+		return { first: index, last: index };
+	}
+
 	async function loadIntent(intent: Intent): Promise<void> {
-		const contiguous = intent.kind === 'range' || intent.kind === 'retained-jump';
-		const first = contiguous ? Math.min(start, intent.index) : intent.index;
-		const last = contiguous ? Math.max(end, intent.index) : intent.index;
+		const { first, last } = readSpan(intent);
+		const staged = new Map<number, Node>();
 		for (let index = first; index <= last; index++) {
-			if (!cache.has(index)) {
-				const { id } = catalog[index];
-				const body = await loadBody(catalog[index]);
-				if (!alive || pending !== intent) {
-					return;
-				}
-				cache.set(index, body);
-				onLoaded?.(id, body);
+			if (cache.has(index)) {
+				continue;
 			}
+			const body = await loadBody(catalog[index]);
+			if (!alive || pending !== intent) {
+				return;
+			}
+			if (intent.kind === 'move') {
+				staged.set(index, body);
+			} else {
+				admitBody(index, body);
+			}
+		}
+		if (intent.kind === 'move') {
+			commitMove(intent, staged);
+			cancel();
+			return;
 		}
 		if (
 			intent.kind === 'range' &&
@@ -429,7 +459,7 @@
 		if (extend) {
 			if (
 				!(editor.state.selection instanceof TextSelection) ||
-				(loaded && chapterTextEdge(editor.state.doc, start, id, 'end') === undefined)
+				(loaded && chapterTextEdge(editor.state.doc, id, 'end') === undefined)
 			) {
 				cancel();
 				message = 'The trial needs a text position at each end of the selection.';
@@ -437,7 +467,7 @@
 			}
 			const anchor = editor.state.selection.anchor;
 			if (index < 0) {
-				const head = chapterTextEdge(editor.state.doc, start, id, 'end')!;
+				const head = chapterTextEdge(editor.state.doc, id, 'end')!;
 				cancel();
 				editor.dispatch(
 					editor.state.tr.setSelection(TextSelection.create(editor.state.doc, anchor, head)),
@@ -451,7 +481,7 @@
 		}
 		cancel();
 		if (loaded) {
-			const head = chapterTextEdge(editor.state.doc, start, id, 'start');
+			const head = chapterTextEdge(editor.state.doc, id, 'start');
 			if (head !== undefined) {
 				editor.dispatch(
 					editor.state.tr
@@ -475,12 +505,59 @@
 		request({ kind, index });
 	}
 
+	export function moveChapter(
+		sourceId: string,
+		destinationId: string,
+		placement: MoveIntent['placement'],
+	): void {
+		if (!alive || !view || pumping || sourceId === destinationId) {
+			return;
+		}
+		let first = start;
+		let last = end;
+		for (const id of [sourceId, destinationId]) {
+			if (retiredIds.has(id)) {
+				return;
+			}
+			const index = catalog.findIndex((chapter) => chapter.id === id);
+			if (index >= 0) {
+				first = Math.min(first, index);
+				last = Math.max(last, index);
+			}
+		}
+		request({ kind: 'move', sourceId, destinationId, placement, first, last });
+	}
+
+	function commitMove(intent: MoveIntent, staged: ReadonlyMap<number, Node>): void {
+		const editor = view!;
+		const { first, last, sourceId, destinationId, placement } = intent;
+		const load = windowTransaction(first, last, (index) => staged.get(index) ?? loadedBody(index));
+		// Stage the history mapping too. An invalid move must not mount any of the new chapters.
+		const loaded = load.docChanged ? editor.state.apply(load) : editor.state;
+		const move = moveManuscriptChapter(loaded, sourceId, destinationId, placement);
+		if (!move) {
+			return;
+		}
+		const next = applyManuscriptTransaction(loaded, move);
+		for (const [index, body] of staged) {
+			admitBody(index, body);
+		}
+		start = first;
+		end = last;
+		editor.updateState(next);
+		layout?.sync();
+		publishDraft();
+		publish();
+		editor.focus();
+	}
+
 	function chapterActionTarget(id: string): EditorView | undefined {
 		if (!alive || !view || pumping || navigationDisabled || composing || view.composing) {
 			return;
 		}
 		const { doc, selection } = view.state;
-		return chapterAtSelectionHead(doc, selection.head) === id ? view : undefined;
+		const position = selection instanceof NodeSelection ? selection.from : selection.head;
+		return chapterAtSelectionHead(doc, position) === id ? view : undefined;
 	}
 
 	export function addChapterAfter(id: string, chapter: Chapter): void {
@@ -490,9 +567,10 @@
 		}
 		const { state } = editor;
 		const { doc, selection } = state;
+		const position = selection instanceof NodeSelection ? selection.from : selection.head;
 		let boundary = doc.content.size;
 		doc.forEach((node, offset) => {
-			if (offset > selection.head && offset < boundary && node.type.name === 'chapterBoundary') {
+			if (offset > position && offset < boundary && node.type.name === 'chapterBoundary') {
 				boundary = offset;
 			}
 		});
@@ -564,7 +642,13 @@
 {/if}
 
 {#if pending}
-	<p role="status">{pending.kind === 'range' ? 'Loading selection…' : 'Loading chapter…'}</p>
+	<p role="status">
+		{pending.kind === 'range'
+			? 'Loading selection…'
+			: pending.kind === 'move'
+				? 'Loading chapters for move…'
+				: 'Loading chapter…'}
+	</p>
 	<button type="button" onmousedown={(event) => event.preventDefault()} onclick={cancel}
 		>Cancel loading</button
 	>

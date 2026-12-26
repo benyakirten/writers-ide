@@ -1,14 +1,17 @@
 import { baseKeymap, toggleMark } from 'prosemirror-commands';
-import { closeHistory, history, redo, undo } from 'prosemirror-history';
+import { closeHistory, history, isHistoryTransaction, redo, undo } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { Fragment, Schema, Slice, type Node, type ResolvedPos } from 'prosemirror-model';
 import {
 	EditorState,
+	NodeSelection,
+	Plugin,
 	Selection,
 	TextSelection,
 	type Command,
 	type Transaction,
 } from 'prosemirror-state';
+import { Decoration, DecorationSet } from 'prosemirror-view';
 import { authoredSchema, blankChapter } from './document';
 import type { Chapter } from './project';
 
@@ -17,7 +20,10 @@ const schema = new Schema({
 	nodes: authoredSchema.spec.nodes
 		.update('doc', {
 			...authoredSchema.nodes.doc.spec,
-			attrs: { chapterTitles: { default: Object.freeze({}) } },
+			attrs: {
+				chapterTitles: { default: Object.freeze({}) },
+				explicitChapterHead: { default: false },
+			},
 		})
 		.addToEnd('chapterBoundary', {
 			group: 'block',
@@ -55,7 +61,8 @@ function adjacentBoundary(position: ResolvedPos, direction: Direction) {
 		return null;
 	}
 	const from = direction < 0 ? edge - neighbor.nodeSize : edge;
-	return { from, to: from + neighbor.nodeSize };
+	const isHead = from === 0 && position.doc.attrs.explicitChapterHead;
+	return { from, to: from + neighbor.nodeSize, isHead };
 }
 
 function removeAdjacentBoundary(direction: Direction): Command {
@@ -68,7 +75,10 @@ function removeAdjacentBoundary(direction: Direction): Command {
 		if (!boundary) {
 			return false;
 		}
-		dispatch?.(state.tr.delete(boundary.from, boundary.to).scrollIntoView());
+		// Don't let the base keymap join backward into the hidden identity marker.
+		if (!boundary.isHead) {
+			dispatch?.(state.tr.delete(boundary.from, boundary.to).scrollIntoView());
+		}
 		return true;
 	};
 }
@@ -80,7 +90,7 @@ function extendAcrossBoundary(direction: Direction): Command {
 			return false;
 		}
 		const boundary = adjacentBoundary(selection.$head, direction);
-		if (!boundary) {
+		if (!boundary || boundary.isHead) {
 			return false;
 		}
 		const farEdge = direction < 0 ? boundary.from : boundary.to;
@@ -109,20 +119,119 @@ export function copyAuthoredSlice(slice: Slice): Slice {
 	return new Slice(Fragment.fromArray(blocks), slice.openStart, slice.openEnd);
 }
 
-function hasBoundary(doc: Node): boolean {
-	for (let index = 0; index < doc.childCount; index++) {
-		if (doc.child(index).type === boundaryType) {
-			return true;
+function boundaryCount(doc: Node): number {
+	let count = 0;
+	doc.forEach((block) => {
+		if (block.type === boundaryType) {
+			count++;
 		}
+	});
+	return count;
+}
+
+const chapterMove = 'manuscript-chapter-move';
+
+type ChapterSpan = { id: string; from: number; to: number };
+
+function chapterSpans(doc: Node): ChapterSpan[] {
+	const spans: ChapterSpan[] = [];
+	let current: ChapterSpan | undefined;
+	doc.forEach((node, offset) => {
+		if (node.type === boundaryType) {
+			if (current) {
+				current.to = offset;
+			}
+			current = { id: node.attrs.nextId, from: offset, to: doc.content.size };
+			spans.push(current);
+		}
+	});
+	return spans;
+}
+
+export function moveManuscriptChapter(
+	state: EditorState,
+	sourceId: string,
+	destinationId: string,
+	placement: 'before' | 'after',
+): Transaction | undefined {
+	const { doc, selection } = state;
+	const spans = chapterSpans(doc);
+	const sourceIndex = spans.findIndex(({ id }) => id === sourceId);
+	const destinationIndex = spans.findIndex(({ id }) => id === destinationId);
+	if (sourceIndex < 0 || destinationIndex < 0 || sourceIndex === destinationIndex) {
+		return;
 	}
-	return false;
+	const insertIndex = destinationIndex + (placement === 'after' ? 1 : 0);
+	const movedIndex = insertIndex - (sourceIndex < insertIndex ? 1 : 0);
+	if (movedIndex === sourceIndex) {
+		return;
+	}
+	const source = spans[sourceIndex];
+	const slot = spans[movedIndex];
+	const forward = sourceIndex < movedIndex;
+	const from = forward ? source.from : slot.from;
+	const to = forward ? slot.to : source.to;
+	const moved = doc.content.cut(source.from, source.to);
+	const between = forward ? doc.content.cut(source.to, to) : doc.content.cut(from, source.from);
+	const replacement = forward ? between.append(moved) : moved.append(between);
+	const movedFrom = forward ? from + between.size : from;
+	const tr = state.tr.replaceWith(from, to, replacement).setMeta(chapterMove, true);
+	const insideSource = selection.from > source.from && selection.to <= source.to;
+	if (insideSource && selection instanceof TextSelection) {
+		const shift = movedFrom - source.from;
+		tr.setSelection(TextSelection.create(tr.doc, selection.anchor + shift, selection.head + shift));
+	} else if (insideSource && selection instanceof NodeSelection) {
+		tr.setSelection(NodeSelection.create(tr.doc, movedFrom + selection.from - source.from));
+	} else {
+		const bodyStart = movedFrom + moved.firstChild!.nodeSize;
+		const movedTo = movedFrom + moved.size;
+		const target = Selection.findFrom(tr.doc.resolve(bodyStart), 1, true);
+		// A chapter containing only explicit breaks has no text position.
+		const fallback = bodyStart < movedTo ? bodyStart : movedFrom;
+		const movedSelection =
+			target && target.head < movedTo ? target : NodeSelection.create(tr.doc, fallback);
+		tr.setSelection(movedSelection);
+	}
+	return tr.scrollIntoView();
+}
+
+function retainChapterHead(state: EditorState, tr: Transaction): void {
+	const head = state.doc.firstChild;
+	if (
+		!head ||
+		!state.doc.attrs.explicitChapterHead ||
+		tr.doc.firstChild?.eq(head) ||
+		isHistoryTransaction(tr) ||
+		tr.getMeta(chapterMove)
+	) {
+		return;
+	}
+	// The first marker identifies the first chapter, rather than a deletable divider.
+	// An ordinary replacement can consume it, but must not change that chapter's ID.
+	let remaining: number | undefined;
+	tr.doc.forEach((block, offset) => {
+		if (block.eq(head)) {
+			remaining = offset;
+		}
+	});
+	if (remaining !== undefined) {
+		tr.delete(remaining, remaining + head.nodeSize);
+	}
+	tr.insert(0, head);
 }
 
 export function applyManuscriptTransaction(
 	state: EditorState,
 	transaction: Transaction,
 ): EditorState {
-	if (!transaction.docChanged || hasBoundary(state.doc) === hasBoundary(transaction.doc)) {
+	if (!transaction.docChanged) {
+		return state.apply(transaction);
+	}
+	retainChapterHead(state, transaction);
+	if (
+		!transaction.getMeta(chapterMove) &&
+		boundaryCount(state.doc) === boundaryCount(transaction.doc)
+	) {
 		return state.apply(transaction);
 	}
 	// Keep a merge or its reversal separate from adjacent typing without changing the edit itself.
@@ -144,13 +253,16 @@ export function renameManuscriptChapter(
 	return closeHistory(state.tr.setDocAttribute('chapterTitles', titles));
 }
 
-export function readManuscriptSnapshot(doc: Node, firstChapter: Chapter) {
+export function readManuscriptSnapshot(doc: Node, firstChapter?: Chapter) {
 	const chapters: Chapter[] = [];
 	const bodies = new Map<string, Node>();
 	let chapter = firstChapter;
 	let blocks: Node[] = [];
 
 	function finishChapter(): void {
+		if (!chapter) {
+			throw new Error('The manuscript is missing its chapter identity.');
+		}
 		const body = blocks.length
 			? authoredSchema.topNodeType.createChecked(null, blocks)
 			: blankChapter();
@@ -158,9 +270,11 @@ export function readManuscriptSnapshot(doc: Node, firstChapter: Chapter) {
 		bodies.set(chapter.id, body);
 	}
 
-	doc.forEach((block) => {
+	doc.forEach((block, offset) => {
 		if (block.type === boundaryType) {
-			finishChapter();
+			if (offset !== 0 || !doc.attrs.explicitChapterHead) {
+				finishChapter();
+			}
 			chapter = { id: block.attrs.nextId, title: block.attrs.title };
 			blocks = [];
 		} else {
@@ -171,9 +285,25 @@ export function readManuscriptSnapshot(doc: Node, firstChapter: Chapter) {
 	return { chapters, bodies };
 }
 
+const hideChapterHead = new Plugin({
+	props: {
+		decorations({ doc }) {
+			if (doc.firstChild?.type !== boundaryType) {
+				return null;
+			}
+			const head = Decoration.node(0, doc.firstChild.nodeSize, {
+				hidden: '',
+				'aria-hidden': 'true',
+			});
+			return DecorationSet.create(doc, [head]);
+		},
+	},
+});
+
 export function createManuscriptEditor(
 	initialChapters: readonly Chapter[],
 	initialBodies: ReadonlyMap<string, Node>,
+	explicitChapterHead = false,
 ) {
 	const [firstChapter] = initialChapters;
 	if (!firstChapter) {
@@ -185,15 +315,16 @@ export function createManuscriptEditor(
 		if (!body) {
 			throw new Error('The manuscript needs all initial chapter bodies.');
 		}
-		if (index > 0) {
+		if (index > 0 || explicitChapterHead) {
 			blocks.push(boundaryType.create({ nextId: chapter.id, title: chapter.title }));
 		}
 		body.forEach((block) => blocks.push(schema.nodeFromJSON(block.toJSON())));
 	}
-	const doc = schema.topNodeType.createChecked(null, blocks);
+	const doc = schema.topNodeType.createChecked({ explicitChapterHead }, blocks);
 	const state = EditorState.create({
 		doc,
 		plugins: [
+			...(explicitChapterHead ? [hideChapterHead] : []),
 			history(),
 			keymap({
 				Backspace: removeAdjacentBoundary(-1),

@@ -1001,6 +1001,13 @@ test('Add Chapter inserts after the current chapter without reading its neighbor
 	await chapter(1).click();
 	await chapter(7).click();
 	await expect(chapter(7)).toHaveAttribute('aria-current', 'true');
+	await button('Move Up').click();
+	await expectChapterOrder(outline, [7, 1, 2, 3, 4, 5, 6]);
+	await expect(editor.locator('p')).toHaveText(['New chapter body', 'Text 1.']);
+	await expect(chapter(7)).toHaveAttribute('aria-current', 'true');
+	await editor.press('ControlOrMeta+z');
+	await expectChapterOrder(outline, [1, 7, 2, 3, 4, 5, 6]);
+	expect(chapterReads(calls)).toEqual([firstId]);
 	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const [saved] = savedCaptures(calls);
@@ -1090,6 +1097,388 @@ test('Rename Chapter preserves the caret and its Undo remains tied to the chapte
 	);
 	expect(saved.edits).toEqual([]);
 	expect(saved.retiredChapterIds).toBeUndefined();
+});
+
+function mockIncrementalReorder(page: Page, read: (id: unknown) => string | Promise<string>) {
+	return mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return read(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+}
+
+function expectChapterOrder(outline: Locator, numbers: number[]) {
+	const buttons = outline.getByRole('listitem').getByRole('button', { name: /^Chapter \d+$/ });
+	return expect(buttons).toHaveText(numbers.map((number) => `Chapter ${number}`));
+}
+
+async function dragChapter(
+	page: Page,
+	outline: Locator,
+	from: number,
+	to: number,
+	placement: 'before' | 'after',
+	whileDragging?: () => Promise<void>,
+): Promise<void> {
+	const rows = outline.getByRole('listitem');
+	const source = page.getByRole('button', { name: `Chapter ${from}`, exact: true });
+	const sourceRow = rows.filter({ has: source });
+	const handle = sourceRow.locator('[draggable="true"]');
+	const target = page.getByRole('button', { name: `Chapter ${to}`, exact: true });
+	const row = rows.filter({ has: target });
+	await row.scrollIntoViewIfNeeded();
+	await handle.hover();
+	const bounds = await row.boundingBox();
+	const targetBounds = await target.boundingBox();
+	if (!bounds || !targetBounds) {
+		throw new Error('The destination chapter row is not visible');
+	}
+	const x = targetBounds.x + targetBounds.width / 2;
+	const y = bounds.y + bounds.height * (placement === 'before' ? 0.25 : 0.75);
+	await page.mouse.down();
+	await page.mouse.move(x, y, { steps: 8 });
+	// A second move over the row lets every engine deliver dragover before drop.
+	await page.mouse.move(x + 1, y);
+	try {
+		await whileDragging?.();
+	} finally {
+		await page.mouse.up();
+	}
+}
+
+async function expectOutlineDropFeedback(outline: Locator): Promise<void> {
+	const slots = outline.locator('[data-drop-slot]');
+	await expect(slots).toHaveCount(5);
+	await expect(outline.locator('[data-drop-slot="3"], [data-drop-slot="4"]')).toHaveCount(0);
+	const hovered = outline.locator('[data-drop-slot="1"]');
+	await expect(hovered).toHaveCSS('background-color', 'rgb(37, 99, 235)');
+	const idle = outline.locator('[data-drop-slot="0"]');
+	await expect(idle).toHaveCSS('border-top-color', 'rgb(37, 99, 235)');
+	const idleHeight = await idle.evaluate((slot) => slot.getBoundingClientRect().height);
+	expect(idleHeight).toBeGreaterThanOrEqual(8);
+	await expect
+		.poll(() => hovered.evaluate((slot) => slot.getBoundingClientRect().height))
+		.toBeGreaterThan(idleHeight * 2);
+}
+
+function manuscriptSelection(editor: Locator) {
+	return editor.evaluate((element) => {
+		const selection = window.getSelection();
+		return {
+			anchorText: selection?.anchorNode?.textContent,
+			anchorOffset: selection?.anchorOffset,
+			focusText: selection?.focusNode?.textContent,
+			focusOffset: selection?.focusOffset,
+			inEditor: element.contains(selection?.focusNode ?? null),
+		};
+	});
+}
+
+function expectSaveCapture(
+	capture: SaveArgs,
+	chapters: SaveArgs['chapters'],
+	edits: SaveArgs['edits'],
+) {
+	expect(capture).toEqual({
+		attempt: expect.any(String),
+		baseCommit: incrementalProject.commit,
+		chapters,
+		edits,
+	});
+}
+
+test('Move Down preserves a caret and is one Undo action even after prepending chapters', async ({
+	page,
+}) => {
+	const calls = await mockIncrementalReorder(page, incrementalBody);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, outline, button } = ui(page);
+	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
+	const paragraphs = editor.locator('p');
+	await chapter(4).click();
+	await expect(paragraphs).toHaveText(['Text 4.']);
+	await editor.focus();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
+	const caret = {
+		anchorText: 'Text 4.',
+		anchorOffset: 2,
+		focusText: 'Text 4.',
+		focusOffset: 2,
+		inEditor: true,
+	};
+	await expect.poll(() => manuscriptSelection(editor)).toEqual(caret);
+
+	await button('Move Down').click();
+	await expectChapterOrder(outline, [1, 2, 3, 5, 4, 6]);
+	await expect(paragraphs).toHaveText(['Text 5.', 'Text 4.']);
+	await expect(chapter(4)).toHaveAttribute('aria-current', 'true');
+	await expect(editor).toBeFocused();
+	await expect.poll(() => manuscriptSelection(editor)).toEqual(caret);
+	await chapter(2).click();
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 3.', 'Text 5.', 'Text 4.']);
+	await editor.press('ControlOrMeta+z');
+	await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 3.', 'Text 4.', 'Text 5.']);
+	await expect(chapter(4)).toHaveAttribute('aria-current', 'true');
+	await expect.poll(() => manuscriptSelection(editor)).toEqual(caret);
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	await editor.press('ControlOrMeta+Shift+z');
+	await expectChapterOrder(outline, [1, 2, 3, 5, 4, 6]);
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 3.', 'Text 5.', 'Text 4.']);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [saved] = savedCaptures(calls);
+	expectSaveCapture(saved, [first, second, third, fifth, fourth, sixth], []);
+	expect(chapterReads(calls)).toEqual([first.id, fourth.id, fifth.id, second.id, third.id]);
+});
+
+test('native outline drag stages reads, drops after and before rows, and saves only the edited body', async ({
+	page,
+}) => {
+	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
+	const secondRead = Promise.withResolvers<string>();
+	const fourthRead = Promise.withResolvers<string>();
+	const calls = await mockIncrementalReorder(page, (id) => {
+		if (id === second.id) {
+			return secondRead.promise;
+		}
+		if (id === fourth.id) {
+			return fourthRead.promise;
+		}
+		return incrementalBody(id);
+	});
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, outline, button } = ui(page);
+	const paragraphs = editor.locator('p');
+	await expect(paragraphs).toHaveText(['Text 1.']);
+	await expect(outline.locator('[data-drop-slot]')).toHaveCount(0);
+	await dragChapter(page, outline, 4, 1, 'after', () => expectOutlineDropFeedback(outline));
+	await expect(outline.locator('[data-drop-slot]')).toHaveCount(0);
+	await expect(button('Cancel loading')).toBeVisible();
+	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id]);
+	await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
+	await expect(paragraphs).toHaveText(['Text 1.']);
+	await expect(chapter(1)).toHaveAttribute('aria-current', 'true');
+	secondRead.resolve(incrementalBody(second.id));
+	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id, third.id, fourth.id]);
+	await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
+	await expect(paragraphs).toHaveText(['Text 1.']);
+	fourthRead.resolve(secondBody);
+
+	await expectChapterOrder(outline, [1, 4, 2, 3, 5, 6]);
+	await expect(paragraphs).toHaveText([
+		'Text 1.',
+		'Second chapter',
+		'After the break',
+		'Text 2.',
+		'Text 3.',
+	]);
+	await expect(chapter(4)).toHaveAttribute('aria-current', 'true');
+	await expect(editor).toBeFocused();
+	await expect
+		.poll(() => manuscriptSelection(editor))
+		.toMatchObject({
+			focusText: 'Second chapter',
+			inEditor: true,
+		});
+	await chapter(4).click();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('Shift+ArrowRight');
+	const selected = await manuscriptSelection(editor);
+	expect(selected).toEqual({
+		anchorText: 'Second chapter',
+		anchorOffset: 2,
+		focusText: 'Second chapter',
+		focusOffset: 3,
+		inEditor: true,
+	});
+	await page.keyboard.insertText('X');
+	const edited = {
+		...afterBoundary,
+		content: [{ ...afterBoundary.content[0], text: 'SeXond chapter' }],
+	};
+	await expect(editor.locator('em')).toHaveText('SeXond chapter');
+	await page.keyboard.press('Shift+ArrowLeft');
+	const editedSelection = {
+		anchorText: 'SeXond chapter',
+		anchorOffset: 3,
+		focusText: 'SeXond chapter',
+		focusOffset: 2,
+		inEditor: true,
+	};
+	await expect.poll(() => manuscriptSelection(editor)).toEqual(editedSelection);
+	await dragChapter(page, outline, 4, 6, 'before');
+	await expectChapterOrder(outline, [1, 2, 3, 5, 4, 6]);
+	await expect(paragraphs).toHaveText([
+		'Text 1.',
+		'Text 2.',
+		'Text 3.',
+		'Text 5.',
+		'SeXond chapter',
+		'After the break',
+		'Text 6.',
+	]);
+	await expect(editor).toBeFocused();
+	await expect.poll(() => manuscriptSelection(editor)).toEqual(editedSelection);
+	await editor.press('ControlOrMeta+z');
+	await expectChapterOrder(outline, [1, 4, 2, 3, 5, 6]);
+	await expect(editor.locator('em')).toHaveText('SeXond chapter');
+	await editor.press('ControlOrMeta+z');
+	await expect(editor.locator('em')).toHaveText('Second chapter');
+	await expectChapterOrder(outline, [1, 4, 2, 3, 5, 6]);
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(editor.locator('em')).toHaveText('SeXond chapter');
+	await editor.press('ControlOrMeta+Shift+z');
+	await expectChapterOrder(outline, [1, 2, 3, 5, 4, 6]);
+	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [saved] = savedCaptures(calls);
+	const document = JSON.stringify({ type: 'doc', content: [edited, explicitBreak, tail] });
+	expectSaveCapture(
+		saved,
+		[first, second, third, fifth, fourth, sixth],
+		[{ id: fourth.id, document }],
+	);
+	expect(chapterReads(calls)).toEqual([
+		first.id,
+		second.id,
+		third.id,
+		fourth.id,
+		fifth.id,
+		sixth.id,
+	]);
+});
+
+for (const outcome of ['canceled', 'failed'] as const) {
+	test(`a ${outcome} outline move leaves the mounted manuscript and outline unchanged`, async ({
+		page,
+	}) => {
+		const [first, second, third] = incrementalProject.chapters;
+		const heldRead = Promise.withResolvers<string>();
+		const calls = await mockIncrementalReorder(page, (id) =>
+			id === third.id ? heldRead.promise : incrementalBody(id),
+		);
+		const { editor, chapter } = await openIncrementalTrial(page);
+		const { workspace, outline, button } = ui(page);
+		const paragraphs = editor.locator('p');
+		await expect(paragraphs).toHaveText(['Text 1.']);
+		await paragraphs.evaluate((element) => Reflect.set(element, 'originalMoveTestParagraph', true));
+		await dragChapter(page, outline, 4, 1, 'before');
+		const cancel = button('Cancel loading');
+		await expect(cancel).toBeVisible();
+		await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id, third.id]);
+		await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
+		await expect(paragraphs).toHaveText(['Text 1.']);
+		if (outcome === 'canceled') {
+			await cancel.click();
+			await expect(cancel).toBeHidden();
+			await expect(button('Move Down')).toBeDisabled();
+			heldRead.resolve(bodyWithText('This late response must not mount.'));
+		} else {
+			heldRead.reject(new Error('Reorder chapter read refused.'));
+			await expect(workspace.getByRole('alert')).toContainText('Reorder chapter read refused.');
+		}
+		await expect(cancel).toBeHidden();
+		await expect(button('Move Down')).toBeEnabled();
+		await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
+		await expect(chapter(1)).toHaveAttribute('aria-current', 'true');
+		await expect(paragraphs).toHaveText(['Text 1.']);
+		expect(
+			await paragraphs.evaluate((element) => Reflect.get(element, 'originalMoveTestParagraph')),
+		).toBe(true);
+		await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+		expect(chapterReads(calls)).toEqual([first.id, second.id, third.id]);
+	});
+}
+
+test('Move Up keeps the new first chapter identity through copy and a full body replacement', async ({
+	page,
+}) => {
+	const calls = await mockIncrementalReorder(page, incrementalBody);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, outline, button } = ui(page);
+	const [first, second, ...rest] = incrementalProject.chapters;
+	const paragraphs = editor.locator('p');
+	await chapter(2).click();
+	await expect(paragraphs).toHaveText(['Text 2.']);
+	await button('Move Up').click();
+	await expectChapterOrder(outline, [2, 1, 3, 4, 5, 6]);
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 1.']);
+	await expect(button('Move Up')).toBeDisabled();
+	await expect(chapter(2)).toHaveAttribute('aria-current', 'true');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	await editor.press('Backspace');
+	await page.keyboard.insertText('Start ');
+	await expect(paragraphs).toHaveText(['Start Text 2.', 'Text 1.']);
+	await editor.press('ControlOrMeta+z');
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 1.']);
+
+	await editor.press('ControlOrMeta+a');
+	const copied = await editor.evaluate((element) => {
+		const data = new DataTransfer();
+		const event = new ClipboardEvent('copy', {
+			clipboardData: data,
+			bubbles: true,
+			cancelable: true,
+		});
+		element.dispatchEvent(event);
+		return { text: data.getData('text/plain'), html: data.getData('text/html') };
+	});
+	expect(copied.text).toMatch(/^Text 2\.\s+Text 1\.$/);
+	expect(copied.html).toContain('Text 2.');
+	expect(copied.html).not.toContain('data-chapter-boundary');
+
+	await editor.press('Backspace');
+	await expect(paragraphs).toHaveText(['']);
+	await expectChapterOrder(outline, [2, 3, 4, 5, 6]);
+	await expect(chapter(2)).toHaveAttribute('aria-current', 'true');
+	await editor.press('ControlOrMeta+z');
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 1.']);
+	await editor.press('ControlOrMeta+a');
+	await page.keyboard.insertText('Whole manuscript replacement.');
+	await expect(paragraphs).toHaveText(['Whole manuscript replacement.']);
+	await expectChapterOrder(outline, [2, 3, 4, 5, 6]);
+	await editor.press('ControlOrMeta+z');
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 1.']);
+
+	await editor.evaluate((element) => {
+		const text = element.querySelector('p')?.firstChild;
+		if (!(text instanceof Text)) {
+			throw new Error('The leading chapter must contain a text paragraph');
+		}
+		window.getSelection()?.setBaseAndExtent(element, 0, text, text.length);
+	});
+	await page.keyboard.insertText('Replacement for Chapter 2.');
+	await expect(paragraphs).toHaveText(['Replacement for Chapter 2.', 'Text 1.']);
+	await expectChapterOrder(outline, [2, 1, 3, 4, 5, 6]);
+	await expect(chapter(2)).toHaveAttribute('aria-current', 'true');
+	await editor.press('ControlOrMeta+z');
+	await expect(paragraphs).toHaveText(['Text 2.', 'Text 1.']);
+	await expectChapterOrder(outline, [2, 1, 3, 4, 5, 6]);
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(paragraphs).toHaveText(['Replacement for Chapter 2.', 'Text 1.']);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [saved] = savedCaptures(calls);
+	expectSaveCapture(
+		saved,
+		[second, first, ...rest],
+		[{ id: second.id, document: bodyWithText('Replacement for Chapter 2.') }],
+	);
 });
 
 test('replacing a divider and an explicit break with a page break merges chapters in one Undo step', async ({
@@ -1256,7 +1645,7 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
-	await expect(ui(page).button('Move Up')).toHaveCount(0);
+	await expect(ui(page).button('Move Up')).toBeEnabled();
 	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
 	await setPluginEnabled(page, 'Project Outline', false);
 	await expect(ui(page).outline).toHaveCount(0);
