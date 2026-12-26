@@ -1,13 +1,20 @@
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { wordProcessingApi } from '@writers-ide/word-processing';
+import {
+	createProjectOutlineFrontendEntry,
+	ProjectOutlineSlot,
+} from '../editor/local-project/project-outline.svelte';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
 import { createFormattingFrontendEntry } from '../editor/prosemirror/menu/basic/menu';
 import { captureBundledPlanningCatalog, type PlanningCatalog } from './enablement-core';
+import { extendBundledSessionCatalog } from './enablement-core-catalog';
 import type { TrustedManifestEntry } from './manifest-component-assembly';
 import descriptor from './bundled-catalog.json';
 import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
+	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
 } from './bundled-identities';
 
 export type BundledCatalog = {
@@ -199,8 +206,18 @@ function createStaticEntry(
 /** Each owner retains this one capture for its entire session. */
 export function createBundledCatalog(
 	ownCleanup?: (cleanup: Promise<void>) => void,
+	outlineSlot = new ProjectOutlineSlot(),
 ): BundledCatalog {
-	const catalog = captureBundledCatalogStructure(descriptor);
-	const entries = catalog.components.map((component) => createStaticEntry(component, ownCleanup));
+	const base = captureBundledCatalogStructure(descriptor);
+	const catalog = extendBundledSessionCatalog(base);
+	const entries = base.components.map((component) => createStaticEntry(component, ownCleanup));
+	const implementation = createProjectOutlineFrontendEntry(outlineSlot);
+	entries.push(
+		Object.freeze({
+			...outline,
+			entry: outlineEntry,
+			implementation: Object.freeze(implementation),
+		}),
+	);
 	return Object.freeze({ catalog, entries: Object.freeze(entries) });
 }

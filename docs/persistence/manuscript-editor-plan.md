@@ -1,0 +1,183 @@
+# Editable manuscript in the main workspace
+
+**Approved manuscript workflow.** This plan describes how a writer will create, edit, navigate, and save one paginated manuscript in the regular desktop app. The [first desktop project workflow](context.md#first-desktop-project-workflow) already supports the File commands below. It uses the chapter editor in Projects by default. Editing across chapters is still opt-in.
+
+## Write and navigate in one document
+
+Open a project and write directly on the pages in the main editor. Scroll past the last page of Chapter 1 and continue into Chapter 2 without opening another editor or changing modes. The project follows outline order. Clicking a chapter in the outline scrolls to its start in the same manuscript. It does not replace the current editor with an isolated chapter view.
+
+A writer can move the caret, select with the mouse or keyboard, type, cut, paste, and delete across both page and chapter boundaries. Undo and Redo work across those boundaries. A single cross-chapter edit is one Undo action, even when it changes more than one saved chapter. The writer does not need to know which files contain the selected text.
+
+The app loads the outline first. It loads chapter bodies and lays out pages as the writer moves through the manuscript. Opening a project must not load and lay out every chapter. Navigation, reflow, and loading more pages must not change the authored text or create Undo entries.
+
+## Merge chapters by deleting the boundary
+
+A **chapter boundary** is the editable division between two adjacent chapters. It is distinct from the chapter title and from a page break. The editor shows a subtle marker at the division. A tooltip can explain it: **Chapter boundary · Delete to merge chapters**. The marker is an editing aid. It is not text and does not appear in print or exported content.
+
+- Press **Backspace** immediately after the boundary or **Delete** immediately before it to remove the boundary. No separate command or confirmation is required.
+- Deleting or replacing a selection that includes the boundary also removes it. Text within the selection is deleted or replaced as usual. Surviving text from the following chapter becomes part of the preceding chapter. Its formatting and any explicit page breaks outside the selection remain intact.
+- The merged chapter retains the preceding chapter's identity. The following chapter no longer appears as a separate outline entry. **Undo** restores both chapters, their outline entries, and any text removed by that edit. **Redo** reapplies the edit.
+- Editing a visible chapter title without removing the boundary does not merge chapters. Deleting an explicit page break does not merge chapters either. An automatic page break is a layout result, never a chapter boundary.
+
+For example, place the caret at the end of Chapter 1 just before the boundary with Chapter 2. Press **Delete**. Chapter 2's surviving text now follows Chapter 1's text, and the outline shows one chapter in place of the two. Undo once to restore the two chapters. The same rule applies whether the boundary appears at a page edge or within the visible page layout.
+
+## File menu and bundled tools
+
+**Implemented:** the regular desktop app owns an in-window **File** menu. On macOS, the same four project commands also appear under **File** in the system menu bar. **New Project…** and **Open Project…** use the native folder picker and show the Projects workspace. Close any open project before creating or opening another. **Save Project** and **Cmd/Ctrl+S** save the whole project, not just the chapter at the caret. Neither can start a second save or retry an unconfirmed save. On macOS, the system menu handles **Cmd+S**. **Close Project** keeps the existing **Stay Open** and **Discard Unsaved Edits** choices for unsaved changes. **Check Save** and **Copy Saved Revision** remain in Projects. The workflow does not require a terminal, a Git installation, or a CI run.
+
+**Implemented: Project Outline.** The bundled plugin shows a sidebar in Projects. It lists chapters in order and highlights the current chapter. In the regular chapter editor, select a chapter to open it, or add, rename, and reorder chapters. In the incremental manuscript trial, select a chapter to jump or Shift-click to extend the selection. The trial does not offer chapter organization controls. The small merge trial keeps its separate test controls.
+
+Project Outline starts enabled. Use **Plugins → Disable Project Outline** to remove the sidebar. The open editor, draft, selection, Undo history, and File actions remain in place. Re-enable it in the same manager to see the current outline again. The choice resets on reload. The plugin receives chapter IDs and titles and requests actions. The workspace validates and applies those actions. The plugin does not own drafts, filesystem access, or Save. Once third-party installation and approved public project controls are available, a third-party outline should be able to replace it through the same supported API.
+
+**Planned: Insert Elements.** A small toolbar will insert or set a paragraph, heading, or explicit page break at the editor selection. Each is an ordinary undoable edit. Text formatting stays with the existing formatting tools. Disabling the toolbar will not affect the draft or File actions. This plan does not introduce a public project or element-insertion API.
+
+## Save authored content, not page layout
+
+The authored manuscript records what the writer created: text, formatting, chapter structure, and explicit page breaks. The page layout shows that content and maps editing actions back to it. Resizing the editor can move automatic page breaks without changing what Save stores. The [prior save-source experiments](authored-content.md#next-decision-where-saved-chapters-come-from) explain why reading the displayed page structure alone is not enough. This plan does not select the internal editor representation, selection mapping, or layout strategy. Keep the existing paginated editor working while those details are designed and tested.
+
+Separate chapter files and stable IDs remain storage details. Save captures the outline and changed chapter bodies together. For a merge, the new commit contains the combined chapter and omits the retired chapter. The previous saved revision remains readable. If refreshing the visible files or index fails after publication, report the committed revision, block further writes, and preserve **Copy Saved Revision**. Keep **Check Save** for uncertain replies. Edits made during a save stay pending.
+
+### Native merge-save support
+
+The [native writer](../../src-tauri/src/local_project/storage.rs) accepts explicit retirements. It still refuses a save that drops a chapter without declaring it. The private desktop Save command accepts `retiredChapterIds` with the captured outline and chapter edits. The caller supplies the stable IDs from the saved revision that are absent from that capture. The writer checks that the list matches those omissions exactly. The regular chapter editor does not send this list. The opt-in desktop trial below sends it through the same Save command. The browser editing fixtures do not call the native command.
+
+The writer publishes the new commit before removing any retired visible file. It checks each retired file against the previous commit and the identity it recorded before publishing. If it observes an outside edit or a replacement file, it leaves the file alone and reports an incomplete refresh. This is a cooperating-writer guard, not an atomic comparison with outside programs that change files while WIDE saves.
+
+Undo and Redo for edits in the open manuscript do not require durable Undo history after restarting the app. Autosave, Save and Close, and export implementation are outside this scope.
+
+### Packaged manuscript merge trial (macOS)
+
+The regular desktop app can show **Open Manuscript Merge Trial** in the Projects workspace when launched with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`. This mode is off by default. It opens a saved project with one or two chapters in a single editor in the central workspace. It uses the same File commands and Check Save control as the regular Projects workspace. Use a disposable project for the walkthrough.
+
+The trial can display one measured page gap in the opening paragraph if it wraps past five lines. Use **Use wide pages** or **Use narrow pages** to move the gap while editing. The gap is a view decoration, not part of the authored paragraph or the save request. Opening paragraphs over 8,192 text units are left in continuous flow. Other blocks are not automatically paginated. This trial does not replace the current paginator or load chapters on demand.
+
+Launch the built macOS debug bundle from the repository root. Use the same command after quitting:
+
+```sh
+env PATH= WIDE_MANUSCRIPT_MERGE_TRIAL=1 './src-tauri/target/debug/bundle/macos/writers-ide.app/Contents/MacOS/writers-ide'
+```
+
+1. Create or open a disposable project in **Projects**. Give it two chapters with different text and save them. For an extra check, add bold or italic text and an explicit page break before saving.
+2. Select **Open Manuscript Merge Trial**. Put the caret at the start of the second chapter, immediately after the chapter divider. Press **Backspace**. Both chapters' text should remain in the editor. The outline above the editor should show only the first chapter.
+3. Press **Cmd+Z** to restore the divider and both chapter entries. Press **Cmd+Shift+Z** to merge again. Select **File → Save Project**. Wait for **There are no unsaved edits**, then quit.
+4. Relaunch and open the same folder in **Projects**. Verify that one chapter contains both chapters' text and any formatting or explicit break you added. If you inspect `project.json` and `chapters/`, the current outline and chapter file should reflect the merge. The previous two-chapter revision remains in Git history.
+
+To check the page gap and Save together, use a disposable project whose first paragraph wraps to at least eight lines at the narrow width. In the trial, drag from before the automatic gap into Chapter Two. Select **Use wide pages** without changing the selection. Replace the selected text, Undo, and Redo. Save, quit, and reopen. Check that the first chapter contains the surviving text and that the second chapter is no longer listed. Check that an explicit break outside the selection survived but the automatic gap did not become an authored break.
+
+The [browser workspace tests](../../e2e/local-project.test.ts) check the exact Save payload with a mocked native bridge. They also verify that Undo during an in-flight Save keeps the restored chapter pending after Check Save. The [native storage tests](../../src-tauri/src/local_project/storage/tests.rs) cover disk reopen, the previous revision, and writing a restored chapter body under the same ID. See the [change log](change-log.md#first-desktop-project-workflow) for the packaged walkthrough results. The browser workspace test covers moving the gap before a merge and checks the exact Save payload. The packaged walkthrough also checks native Save and reopen with the measured gap present before Save. Reopen in the regular chapter editor to distinguish an authored break from the trial's calculated gap.
+
+## Current browser fixture
+
+The [two-chapter boundary fixture](../../e2e/fixtures/word-processing/ManuscriptBoundaryFixture.svelte) uses one continuous ProseMirror view. It has an unpaginated mode and a mode with measured page gaps. A fixture-only marker identifies the following chapter. The browser checks derive chapter IDs and bodies from the edited document. They verify Backspace and Delete at the boundary, deletion and replacement of a range that includes it, and Undo and Redo. They also verify that an explicit page break is independent of the chapter boundary.
+
+The fixture handles **Shift+Left Arrow** and **Shift+Right Arrow** when the moving end of a selection is next to a chapter marker. It moves that end to the nearest text position across the marker and keeps the fixed end in place. It leaves movement within text to the browser. This avoids Chromium collapsing the selection while crossing the marker. Reversing direction retracts the selection across the same boundary. Moving a selection does not edit the document or create an Undo entry.
+
+The [browser cases](../../e2e/word-processing-manuscript-boundary.test.ts) use real horizontal key presses and mouse drags in both directions. They check the editor's selection before deleting and verify that Undo restores the selection as well as the chapters. Separate replacement and paste cases set the selection directly. The paste case uses a synthetic clipboard event. The fixture uses left-to-right sample text. It does not test bidirectional text, selection while scrolling, composition, or disk persistence.
+
+### Measured page gaps in the editable view
+
+The [page layout probe](../../e2e/fixtures/word-processing/manuscript-page-layout.ts) measures rendered blocks. It places an automatic gap when the next block will not fit and respects an explicit page break. It adds spacing to the editable view. It does not add page nodes to the document or split a paragraph across pages. Resizing the page or editing the text recalculates the gaps without adding Undo entries.
+
+The browser tests scroll from Chapter One into Chapter Two and keep typing in the same editor. They drag a selection across a visible page gap, then delete it to merge the chapters. Another test creates a cross-chapter selection with the keyboard and widens the pages until the gap disappears. The selection stays in place. Typing replaces the intended text. Undo at the narrower width restores the selection and both chapters. These cases test whole-block breaks in a small document. The normal app and its saved format are unchanged.
+
+### One paragraph across page columns
+
+The `/?case=editable-spanning-paragraph` browser fixture lets CSS flow one editable paragraph across fixed-height columns. The columns sit side by side. They model a break inside a paragraph, not the vertically stacked pages intended for the app. The paragraph stays one ProseMirror node. Resizing changes where the browser wraps it without adding a break to the document or changing Undo history.
+
+The browser cases measure where the text continues into the next column. They use real Shift+Arrow presses and mouse drags to select across that break in both directions. Then they widen the columns so the break moves beyond the selection. The tests check that the same text remains selected. They type a replacement or press Delete, then verify one authored paragraph with the surrounding bold and italic text unchanged. Undo restores the exact text and selection. Redo reapplies the edit.
+
+This mode is a horizontal comparison. It does not choose the app's layout approach.
+
+### One paragraph across stacked pages
+
+The `/?case=editable-stacked-paragraph` mode measures a hidden copy of the authored paragraph at the editor's current width. It adds a visual gap before the sixth rendered line in the editable view. ProseMirror renders the gap as a decoration, so it does not add a page break to the document. The paragraph remains one authored node. The editor recalculates the gap after a resize or an edit.
+
+The browser tests verify that the text after the gap is below the text before it. They select across the gap with the keyboard and mouse in both directions, then widen the page. The gap moves past the selection, but the selected text stays the same. Typing or deleting changes exactly that range. The snapshot still contains one paragraph with the surrounding bold and italic text. Undo at the original width restores the text and selection. Redo reapplies the edit.
+
+The probe handles one gap in one left-to-right paragraph. It measures the sample's text positions directly. It does not establish a bounded layout strategy for long manuscripts. It does not test real text composition, selection while scrolling, or disk persistence. The normal app and its saved format are unchanged.
+
+### Page and chapter boundaries in the same manuscript
+
+The `/?case=editable-stacked-manuscript` mode places the measured gap inside Chapter One's opening paragraph, then displays Chapter Two and an explicit page break in the same editable view. The fixture lays out the opening paragraph only. The rest of the manuscript follows it in normal document order.
+
+The browser tests distinguish two edits. Deleting selected text across just the automatic gap leaves both chapter IDs intact. Dragging from before that gap into Chapter Two selects the chapter marker too. Deleting or replacing that range merges the chapters under the first chapter's ID. Widening the page before the edit preserves the selected range. The merged snapshot preserves the unselected text, its formatting, and the explicit break. Another test scrolls into Chapter Two, extends the selection backward to Chapter One with Shift+Left Arrow, and deletes the selected boundary. Undo restores the chapters and selection in each case. No automatic break appears in the authored snapshot.
+
+This probe still inserts at most one measured gap. It does not choose a production pagination design, validate native text composition, or write a merge to disk.
+
+## Incremental manuscript trial
+
+**Implemented as an opt-in desktop trial.** The [incremental editor](#incremental-projects-workspace) connects on-demand loading, wide selection and nearby page gaps to the native Projects workspace. The [browser fixture](#current-incremental-browser-fixture) shares this editor and can hold or fail a chapter read for tests. The separate packaged merge trial still loads at most two chapters up front. The regular chapter editor and project format are unchanged.
+
+| Approach                                             | Benefit                                                                                               | Cost                                                                                  |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Load the whole manuscript into one editor at Open    | The browser can select across the entire document immediately.                                        | Startup, DOM size, and reflow grow with the whole manuscript.                         |
+| Use a separate editor for each chapter               | Each chapter can load and render separately.                                                          | A single selection, edit, or Undo across chapters needs coordination between editors. |
+| Keep one editor and load an adjacent run of chapters | Nearby chapters share one editing surface and one selection. Distant bodies stay unread until needed. | The app must handle jumps, slow reads, and ranges that reach unloaded content.        |
+
+Start with the third option in an isolated trial. Do not unload text from an active editing surface in this slice. This tests incremental admission, not bounded memory over a full reading session. A later design must preserve dirty drafts and any text needed by the active selection, composition, or Undo before it can safely unload content.
+
+### Open, scroll, and jump
+
+- Open the saved outline first. Read only the starting chapter before showing editable pages. Reuse the existing chapter reader. Start with one body read in flight. Scrolling toward the end of the loaded text requests the next chapter. Do not load or lay out the rest of the manuscript as a side effect of Open.
+- Append the completed neighbor to the same editor. Keep the visible text at the same scroll position. Do not move focus, change the caret, or create an Undo item. Loading is not an authored edit.
+- Jumping to an unloaded chapter requests that chapter directly. Do not read the intervening chapters just to scroll to it. Keep the current editor and its draft until the requested chapter is ready. Ignore a result if a later jump or project close has made it obsolete. Do not join text on either side of an unread span as if the two sections were adjacent. For the first trial, test a distant jump from a clean editor. Switching between distant dirty ranges without losing their Undo state needs a separate design.
+
+### Selection and Save
+
+Within loaded text, selecting through a chapter boundary stays one range. If gradual selection with the mouse or arrow keys reaches unread text, request the missing chapter and keep the last valid range while it loads. Show that more text is loading. The next gesture can extend the range once the chapter is ready.
+
+A command with an explicit destination can extend the range in one action. For example, Shift-clicking Chapter 15 in the outline with the caret in Chapter 2 would select from the caret to the start of Chapter 15. A bundled plugin can ask the editor to make the same selection. The app records the fixed end and the destination in the authored document, not as page numbers or screen coordinates. It loads the missing chapter bodies between those ends in order and shows **Loading selection…**. It uses the live text for chapters that already have drafts. Only visible and nearby pages need layout during this work.
+
+Once the entire range is available, the editor applies the selection once. It does not apply a partial range as if it were complete. A newer selection or an explicit cancellation can invalidate the pending request. The desktop trial waits for the native read to finish before closing the project. A failed read leaves the previous selection in place and reports the error. The editor declines commands that would act on the pending range, such as copying, typing, Delete, cut, or paste. It never queues those commands to run when loading finishes. This is a trial rule for pending ranges, not a restriction on edits across loaded chapters.
+
+Test the command through an internal app control first. No public plugin API is needed for the trial. The loaded range counts toward memory use, so whole-book selections still need their own memory and rendering evidence.
+
+Save uses the captured outline and changed authored bodies. It does not read unloaded bodies into the WebView, include loading indicators in the document, or retire chapters just because they are not loaded. A chapter is retired only when an authored structural edit removes it. The existing native checks and recovery actions still apply. The native writer currently verifies the existing project files before it commits. Selective chapter loading does not make native Save incremental.
+
+### Layout and evidence
+
+Measure the visible text and a short look-ahead. Break measurement into small batches that return control to the browser between frames. Width changes or edits can invalidate a batch. Ignore its result if it no longer matches the current text and width. Keep page gaps in the view, not in the authored document. Do not promise exact page numbers for distant chapters before earlier pages have been laid out.
+
+Test a generated manuscript with several chapters, including a long chapter and a paragraph that crosses pages. Record which bodies are requested, how many layout batches run, and whether editing stays responsive while a read or layout batch is held. Verify these cases:
+
+1. Open shows the starting chapter without reading the remaining bodies. Scroll into the next chapter and keep typing in the same editor.
+2. Hold a neighbor read. Attempt to extend a selection into the unread chapter. Check that no edit or retirement occurs. Release the read, extend the selection again, and verify that merge and Undo still work across the now-loaded boundary.
+3. Start a distant jump, then request another while the first is pending. The old reply does not take focus, replace the newer destination, or mark the draft dirty. Neither jump reads the intervening bodies.
+4. Request an extended selection from Chapter 2 to Chapter 15, then repeat in reverse. Check that only missing bodies in the range are read and the selection includes the intervening text in outline order. Hold a read and verify that a cut does not act on a partial range or run after loading. Also cancel one request and verify its late reply does not change the selection.
+5. Resize with an active selection, then edit and save. The same range is edited. Save does not treat an unread chapter as removed. Reopen and check the changed body and unchanged outline entries.
+
+The trial checks selective reads, scroll stability, and bounded measurement. It does not establish the long-term editor model, cache and eviction rules, or performance on the 8 GB baseline.
+
+### Current incremental browser fixture
+
+The [incremental fixture](../../e2e/fixtures/word-processing/IncrementalManuscriptFixture.svelte) starts at Chapter 2 of an 18-chapter outline. It uses generated bodies and can hold or fail a read. A plain outline click reads the destination only. Shift-click loads the missing range, in either direction, with one read in flight. It adds the adjacent text to the same editor and installs the selection only after all required reads complete. Scroll near the end of the editor to request the next chapter. At the last text position, Shift+Right Arrow requests that chapter without extending through unloaded text.
+
+The [browser tests](../../e2e/word-processing-incremental-manuscript.test.ts) check the exact requests, preservation of live drafts and Undo, and a stable scroll offset when the next chapter arrives. They verify that keyboard editing is blocked during a held range and does not run later. A newer jump supersedes a held request. A failed read leaves the original selection. Once a wide range is ready, its replacement is one Undo action. The fixture's **Capture Save** control reports the outline, changed bodies, and explicitly retired chapters without writing to disk. The tests check that unread chapters remain in the captured outline.
+
+The base mode is unpaginated. The fixture supplies generated chapter bodies in place of the native reader. It does not export a plugin API. It tests a forward wheel gesture and a horizontal keyboard gesture at an unread edge, not drag selection through unloaded text. It does not unload bodies or switch between distant dirty ranges. Native text composition and large manuscript performance are not qualified here.
+
+### Nearby page layout in the browser fixture
+
+The `/?case=paginated-incremental-manuscript` mode uses the same editor and generated outline. It measures paragraphs in the viewport and within 64 pixels above or below it. The [layout controller](../../src/lib/editor/local-project/nearby-manuscript-layout.ts) processes at most two candidates per animation frame. It measures at most 512 UTF-16 code units in a paragraph and leaves larger paragraphs in continuous flow. The measured gap uses the same single-break decoration as the desktop merge trial. Applying gaps preserves the screen position of visible text by adjusting the scroll offset. It does not edit the document.
+
+The [browser tests](../../e2e/word-processing-incremental-manuscript.test.ts) select across chapters 2 through 15 without measuring every paragraph. They scroll to a previously unmeasured paragraph and check that it gains a gap without a visible jump. They hold a measured batch, resize or type, then release it and check that the old result is discarded. The selected range stays editable. Undo restores the edited text and selection, and the Save capture still omits layout data.
+
+This mode can draw at most one gap per measured paragraph. It does not calculate continuous page numbers or paginate a whole book. It observes the loaded paragraphs and keeps their DOM in the single editor, even where it does not measure a gap. The tests limit calls made by the measurement code, not the browser's own work or memory use. The same code runs in the opt-in Projects route. These browser tests do not qualify the strategy for production or verify it in a packaged app.
+
+### Incremental Projects workspace
+
+Launch with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`, as in the [macOS launch command](#packaged-manuscript-merge-trial-macos). Open **Projects** and select a saved chapter in a disposable project. Choose **Open Incremental Manuscript Trial**. The trial opens in the main workspace, in place of the regular chapter editor. It uses the selected chapter's clean draft without reading its body again. Chapters not already read load through the existing native chapter reader. Only one read runs at a time.
+
+The Project Outline sidebar lets you jump or Shift-click to extend a text selection. It highlights the chapter at the moving end of the selection. A distant jump is available only before the editor has edits or Undo/Redo history to keep. Shift-click requires a text position at the destination's start. If it starts with an explicit page break, the trial refuses the selection instead of skipping the break. Scroll to that chapter to edit the boundary directly. Scroll down near the end of the loaded text to request the next chapter. The editor keeps loaded text and does not calculate page numbers for the entire manuscript.
+
+**Cancel loading** discards the request's effect on the editor. It does not interrupt a native read that has already started. Save, Check Save, Copy Saved Revision, and Close wait until the read returns. Native actions and an unconfirmed save block new navigation, but do not freeze editing of loaded text. During composition, the editor defers navigation, draft publication, and measurement. Text composition still needs verification in a packaged app.
+
+Save sends the full outline and only changed authored bodies. It compares retirements to the last acknowledged outline, not to the visible chapters. Undo can restore a chapter while its retirement is being saved. The restored chapter then stays pending for the next Save. Automatic gaps never appear in the capture. The [workspace tests](../../e2e/local-project.test.ts) check the exact requests with a mocked native bridge. The [native storage tests](../../src-tauri/src/local_project/storage/tests.rs) verify the existing writer separately. Neither test replaces the packaged walkthrough.
+
+For a packaged check, create five disposable chapters with distinct text and save. Select Chapter 2, then open the incremental trial. Shift-click Chapter 4 and replace the selection. The outline should now show Chapters 1, 2, and 5. Choose **File → Save Project**, wait for **There are no unsaved edits**, quit, and relaunch with the same flag. Reopen the project through **File → Open Project…**. Check that Chapters 1 and 5 still have their original text and Chapter 2 has the replacement followed by the surviving text of Chapter 4.
+
+## Implementation order and acceptance
+
+1. **Prove the editing path first.** Use two chapters in one editable paginated surface. Scroll from the last page of one chapter into the next. Use mouse and keyboard selections across automatic page breaks and across the chapter boundary. Verify typing, cut, paste, deletion, Undo and Redo. Include a resize between actions. Check real text composition in a packaged WebView, not only synthetic browser events.
+2. **Prove the merge on disk.** Test Backspace and Delete at the boundary, plus deletion and replacement of a range that includes it. Check that editing a title and deleting a page break do not merge chapters. Delete a boundary, Undo, Redo, Save, and reopen. Check the merged text, surviving formatting and explicit breaks, outline, visible files, index, and previous saved revision. Cover outside changes, interruption before and after publication, and edits arriving during Save.
+3. **Verify the regular app workflow.** In a packaged desktop build, use **File → New Project**, write on the pages, add and jump to another chapter with **Project Outline**, and insert an explicit break with **Insert Elements**. Save with **Cmd/Ctrl+S**, quit, and reopen through **File → Open Project**. Verify the order, text, and break. Disable each plugin and confirm the draft and File actions still work. Keep the existing automated trials. The packaged app must pass this workflow without using them.

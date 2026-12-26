@@ -1,0 +1,1031 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+const firstId = '11111111111111111111111111111111';
+const secondId = '22222222222222222222222222222222';
+const original = {
+	commit: 'first-commit',
+	title: 'Draft Novel',
+	chapters: [
+		{ id: firstId, title: 'First' },
+		{ id: secondId, title: 'Second' },
+	],
+};
+const blank = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] });
+const receipt = { commit: 'next-commit', visibleFilesCurrent: true, indexCurrent: true };
+
+type Call = { command: string; args?: Record<string, unknown> };
+type SaveArgs = {
+	attempt: string;
+	baseCommit: string;
+	chapters: { id: string; title: string }[];
+	edits: { id: string; document: string }[];
+	retiredChapterIds?: string[];
+};
+interface Handle {
+	(call: Call): unknown;
+}
+
+async function mockDesktop(
+	page: Page,
+	handle: Handle,
+	manuscriptMergeTrial = false,
+	nativeFileMenu = false,
+): Promise<Call[]> {
+	const calls: Call[] = [];
+	await page.exposeFunction('invokeLocalProject', async (call: Call) => {
+		calls.push(call);
+		try {
+			return { value: await handle(call) };
+		} catch (error) {
+			return { error: String(error) };
+		}
+	});
+	await page.addInitScript(
+		({ manuscriptMergeTrial, nativeFileMenu }) => {
+			const callbacks = new Map<number, (event: unknown) => void>();
+			const listeners = new Map<string, number>();
+			function transformCallback(callback: (event: unknown) => void): number {
+				const id = callbacks.size + 1;
+				callbacks.set(id, callback);
+				return id;
+			}
+			async function invoke(command: string, args?: Record<string, unknown>) {
+				if (command === 'plugin:event|listen' && typeof args?.event === 'string') {
+					const listener = args.handler as number;
+					listeners.set(args.event, listener);
+					return listener;
+				}
+				if (command === 'plugin:event|unlisten') {
+					return;
+				}
+				const bridge = Reflect.get(window, 'invokeLocalProject') as Handle;
+				const reply = (await bridge({ command, args })) as { value: unknown } | { error: string };
+				if ('error' in reply) {
+					throw reply.error;
+				}
+				return reply.value;
+			}
+			function emit(event: string, payload?: unknown): void {
+				const listener = listeners.get(event);
+				if (listener === undefined) {
+					throw new Error(`No listener for ${event}`);
+				}
+				callbacks.get(listener)?.({ event, id: listener, payload });
+			}
+			Object.defineProperties(window, {
+				__writersIdeLocalProjects: { value: true },
+				__writersIdeManuscriptMergeTrial: { value: manuscriptMergeTrial },
+				__writersIdeNativeProjectFileMenu: { value: nativeFileMenu },
+				__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
+				__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
+				emitLocalProjectExit: { value: () => emit('local-project-exit-requested') },
+				emitNativeFileAction: {
+					value: (action: unknown) => emit('local-project-file-action', action),
+				},
+			});
+		},
+		{ manuscriptMergeTrial, nativeFileMenu },
+	);
+	return calls;
+}
+
+async function showProjects(page: Page): Promise<void> {
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Projects', exact: true }).click();
+}
+
+function ui(page: Page) {
+	const workspace = page.getByRole('region', { name: 'Local project workspace' });
+	return {
+		workspace,
+		outline: workspace.getByRole('navigation', { name: 'Project outline' }),
+		editor: workspace.getByRole('textbox', { name: 'Chapter text' }),
+		button: (name: string) => workspace.getByRole('button', { name, exact: true }),
+	};
+}
+
+type FileAction = 'New Project…' | 'Open Project…' | 'Save Project' | 'Close Project';
+
+async function openFile(page: Page, action: FileAction): Promise<Locator> {
+	await page.getByRole('button', { name: 'File', exact: true }).click();
+	const menu = page.getByRole('menu', { name: 'File' });
+	return menu.getByRole('menuitem', { name: action, exact: true });
+}
+
+async function chooseFile(page: Page, action: FileAction): Promise<void> {
+	const item = await openFile(page, action);
+	await item.click();
+}
+
+async function expectFileEnabled(page: Page, action: FileAction, enabled: boolean): Promise<void> {
+	const item = await openFile(page, action);
+	if (enabled) {
+		await expect(item).toBeEnabled();
+	} else {
+		await expect(item).toBeDisabled();
+	}
+	await page.keyboard.press('Escape');
+}
+
+async function setOutlineEnabled(page: Page, enabled: boolean): Promise<void> {
+	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	await launcher.click();
+	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const action = enabled ? 'Enable Project Outline' : 'Disable Project Outline';
+	await manager.getByRole('button', { name: action, exact: true }).click();
+	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
+	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
+	const article = manager.getByRole('article', { name: 'Project Outline', exact: true });
+	await expect(article.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
+	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+	// The app restores focus and unmounts the dialog controls in the close event.
+	const renderedControls = page
+		.locator('dialog[aria-label="Plugin manager"]')
+		.getByText('Close plugin manager', { exact: true });
+	await expect(renderedControls).toHaveCount(0);
+	await expect(launcher).toBeFocused();
+}
+
+function emitExit(page: Page): Promise<void> {
+	return page.evaluate(() => Reflect.get(window, 'emitLocalProjectExit')());
+}
+
+function emitFileAction(page: Page, action: string): Promise<void> {
+	return page.evaluate((payload) => Reflect.get(window, 'emitNativeFileAction')(payload), action);
+}
+
+function fileAvailability(calls: Call[]) {
+	const update = calls.findLast(({ command }) => command === 'local_project_file_menu_state');
+	return update?.args?.availability;
+}
+
+function bodyWithText(text: string): string {
+	return JSON.stringify({
+		type: 'doc',
+		content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+	});
+}
+
+test('creates by title, authors on a continuous surface and reopens the saved outline and bodies', async ({
+	page,
+}) => {
+	let project = { ...original, chapters: original.chapters.slice(0, 1) };
+	const bodies = new Map([[firstId, blank]]);
+	const calls = await mockDesktop(page, ({ command, args }) => {
+		switch (command) {
+			case 'local_project_create':
+			case 'local_project_open':
+				return project;
+			case 'local_project_chapter':
+				return bodies.get(String(args?.id));
+			case 'local_project_save': {
+				const { chapters, edits } = args as SaveArgs;
+				for (const { id, document } of edits) {
+					bodies.set(id, document);
+				}
+				project = { ...project, chapters, commit: receipt.commit };
+				return receipt;
+			}
+			case 'local_project_close':
+				return;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await page.goto('/');
+	const { workspace, outline, editor, button } = ui(page);
+	const file = page.getByRole('button', { name: 'File', exact: true });
+	await expect(file).toBeVisible();
+	await expect(workspace).toBeHidden();
+	await expectFileEnabled(page, 'Save Project', false);
+	await file.press('ArrowDown');
+	await expect(page.getByRole('menuitem', { name: 'New Project…' })).toBeFocused();
+	await page.keyboard.press('Enter');
+	const title = workspace.getByLabel('Project title');
+	await expect(title).toBeFocused();
+	await title.fill(' Draft Novel ');
+	await button('Choose Parent Folder').click();
+	await editor.click();
+	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+	await expect(button('Open Incremental Manuscript Trial')).toHaveCount(0);
+	await expectFileEnabled(page, 'New Project…', false);
+	await expectFileEnabled(page, 'Open Project…', false);
+	await button('Heading').click();
+	await button('Bold').click();
+	await button('Italic').click();
+	await page.keyboard.insertText('The Key');
+	await expect(editor.locator('h2 strong em')).toHaveText('The Key');
+	await button('Insert Page Break').click();
+	await page.keyboard.insertText('After the break');
+	await expect(editor.locator('p')).toHaveText('After the break');
+	await button('Show Page Preview').click();
+	const preview = workspace.getByRole('region', { name: 'Page preview', exact: true });
+	await expect(preview.locator('.prosemirror-page')).toHaveCount(2);
+	await expect(preview.locator('.prosemirror-page').nth(1)).toHaveText('After the break');
+	await expect(preview.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'false');
+
+	await button('Add Chapter').click();
+	await button('Rename Chapter').click();
+	await workspace.getByLabel('Chapter title').fill('Prologue');
+	await button('Apply Name').click();
+	await button('Move Up').click();
+	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const create = calls.find(({ command }) => command === 'local_project_create');
+	expect(create?.args).toEqual({ title: 'Draft Novel' });
+	const saved = calls.find(({ command }) => command === 'local_project_save')?.args as SaveArgs;
+	const newChapter = saved.chapters[0];
+	expect(newChapter).toEqual({ id: expect.stringMatching(/^[a-f0-9]{32}$/), title: 'Prologue' });
+	expect(saved.edits.map(({ id }) => id)).toEqual([firstId, newChapter.id]);
+	const authored = JSON.parse(saved.edits[0].document);
+	expect(authored.content.map(({ type }: { type: string }) => type)).toEqual([
+		'heading',
+		'pageEnd',
+		'paragraph',
+	]);
+
+	await chooseFile(page, 'Close Project');
+	await page.getByRole('button', { name: 'Editor', exact: true }).click();
+	await chooseFile(page, 'Open Project…');
+	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
+	await button('First').click();
+	await expect(editor.locator('h2 strong em')).toHaveText('The Key');
+	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
+	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+});
+
+test('disabling Project Outline leaves the same chapter editor, Undo, and Save available', async ({
+	page,
+}) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_save':
+				return receipt;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await showProjects(page);
+	const { workspace, outline, editor, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await expect(button('First')).toHaveAttribute('aria-current', 'true');
+	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
+	await editor.focus();
+	await page.keyboard.insertText('Draft survives');
+	await button('Rename Chapter').click();
+	await workspace.getByLabel('Chapter title').fill('Unapplied name');
+	await setOutlineEnabled(page, false);
+	await expect(outline).toHaveCount(0);
+	await expect(editor).toHaveText('Draft survives');
+	expect(await editor.evaluate((element) => Reflect.get(element, 'outlineTestMount'))).toBe(true);
+	await editor.press('ControlOrMeta+z');
+	await expect(editor).toBeEmpty();
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(editor).toHaveText('Draft survives');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture.chapters).toEqual(original.chapters);
+	expect(capture.edits).toEqual([{ id: firstId, document: bodyWithText('Draft survives') }]);
+	await setOutlineEnabled(page, true);
+	await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await expect(button('First')).toHaveAttribute('aria-current', 'true');
+	await expect(workspace.getByLabel('Chapter title')).toHaveCount(0);
+	expect(chapterReads(calls)).toEqual([firstId]);
+	await button('Second').click();
+	await expect(button('Second')).toHaveAttribute('aria-current', 'true');
+});
+
+test('macOS File actions share project guards and the native menu owns the save shortcut', async ({
+	page,
+}) => {
+	const pendingSave = Promise.withResolvers<void>();
+	let body = blank;
+	let project = original;
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_file_menu_state':
+				case 'local_project_close':
+					return;
+				case 'local_project_create':
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					return body;
+				case 'local_project_save': {
+					const capture = args as SaveArgs;
+					await pendingSave.promise;
+					body = capture.edits[0].document;
+					project = { ...project, commit: receipt.commit };
+					return receipt;
+				}
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		false,
+		true,
+	);
+	await page.goto('/');
+	const { workspace, editor, button } = ui(page);
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: true, save: false, close: false });
+	await emitFileAction(page, 'not-a-project-action');
+	await emitFileAction(page, 'save');
+	await emitFileAction(page, 'new');
+	const title = workspace.getByLabel('Project title');
+	await expect(title).toBeFocused();
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: false, save: false, close: false });
+	await title.fill(project.title);
+	await button('Choose Parent Folder').click();
+	await editor.fill('Saved by the native menu');
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: false, save: true, close: true });
+
+	await emitFileAction(page, 'open');
+	await editor.press('ControlOrMeta+s');
+	expect(calls.map(({ command }) => command)).not.toContain('local_project_open');
+	expect(savedCaptures(calls)).toHaveLength(0);
+	// The real menu accelerator delivers the same event as choosing Save Project.
+	await emitFileAction(page, 'save');
+	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: false, save: false, close: false });
+	await emitFileAction(page, 'save');
+	await emitFileAction(page, 'close');
+	await expect(workspace.getByRole('dialog')).toHaveCount(0);
+	expect(savedCaptures(calls)).toHaveLength(1);
+	pendingSave.resolve();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+
+	await editor.fill('Later draft');
+	await emitFileAction(page, 'close');
+	await expect(workspace.getByRole('dialog')).toBeVisible();
+	await button('Stay Open').click();
+	await expect(editor).toHaveText('Later draft');
+	await emitFileAction(page, 'close');
+	await button('Discard Unsaved Edits').click();
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: true, save: false, close: false });
+	await emitFileAction(page, 'open');
+	await expect(editor).toHaveText('Saved by the native menu');
+});
+
+test('checks exactly the lost attempt, retains later edits and blocks writes after a refresh failure', async ({
+	page,
+}) => {
+	const pendingSave = Promise.withResolvers<void>();
+	const pendingCheck = Promise.withResolvers<void>();
+	const calls = await mockDesktop(page, async ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_save':
+				await pendingSave.promise;
+				throw new Error('Save reply lost');
+			case 'local_project_check_save':
+				await pendingCheck.promise;
+				return { ...receipt, indexCurrent: false };
+			case 'local_project_copy_saved':
+				return true;
+			case 'local_project_close':
+			case 'local_project_finish_exit':
+				return;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await showProjects(page);
+	const { workspace, outline, editor, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await editor.fill('Captured text');
+	await editor.press('ControlOrMeta+s');
+	await expect(editor).toBeFocused();
+	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+	await editor.press('ControlOrMeta+s');
+	await expectFileEnabled(page, 'Close Project', false);
+	await emitExit(page);
+	await expect(workspace.getByRole('dialog')).toHaveCount(0);
+	await editor.fill('Later first chapter text');
+	await button('Second').click();
+	await editor.fill('Later second chapter text');
+	await button('Move Up').click();
+	pendingSave.resolve();
+	await expect(workspace.getByRole('alert')).toContainText('Save reply lost');
+	await editor.press('ControlOrMeta+s');
+	await expectFileEnabled(page, 'Save Project', false);
+	await button('Check Save').click();
+	await expectFileEnabled(page, 'Close Project', false);
+	await emitExit(page);
+	await expect(workspace.getByRole('dialog')).toHaveCount(0);
+	pendingCheck.resolve();
+	await expect(workspace.getByRole('alert')).toContainText('Git staging index is out of date');
+	const captured = calls.find(({ command }) => command === 'local_project_save')?.args as SaveArgs;
+	expect(captured).toEqual({
+		attempt: expect.any(String),
+		baseCommit: original.commit,
+		chapters: original.chapters,
+		edits: [{ id: firstId, document: bodyWithText('Captured text') }],
+	});
+	expect(calls.find(({ command }) => command === 'local_project_check_save')?.args).toEqual({
+		attempt: captured.attempt,
+		baseCommit: captured.baseCommit,
+	});
+	await expect(outline.getByRole('listitem')).toHaveText(['Second', 'First']);
+	await expect(editor).toHaveText('Later second chapter text');
+	await button('First').click();
+	await expect(editor).toHaveText('Later first chapter text');
+	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
+	await expectFileEnabled(page, 'Save Project', false);
+	await editor.press('ControlOrMeta+s');
+	await button('Copy Saved Revision').click();
+	expect(savedCaptures(calls)).toHaveLength(1);
+	await expect(workspace.getByText('Saved revision copied.', { exact: false })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Editor', exact: true }).click();
+	await expect(workspace).toBeHidden();
+	await emitExit(page);
+	await button('Stay Open').click();
+	await expect(editor).toHaveText('Later first chapter text');
+	expect(
+		calls.some(
+			({ command }) => command === 'local_project_close' || command === 'local_project_finish_exit',
+		),
+	).toBe(false);
+	await emitExit(page);
+	await button('Discard Unsaved Edits').click();
+	await expect
+		.poll(() => calls.slice(-2).map(({ command }) => command))
+		.toEqual(['local_project_close', 'local_project_finish_exit']);
+});
+
+test('saves only the bodies still dirty after acknowledging an earlier snapshot', async ({
+	page,
+}) => {
+	const pending = Promise.withResolvers<void>();
+	const captured: SaveArgs[] = [];
+	await mockDesktop(page, async ({ command, args }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_save':
+				captured.push(args as SaveArgs);
+				if (captured.length === 1) {
+					await pending.promise;
+				}
+				return receipt;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await showProjects(page);
+	const { workspace, editor, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await editor.fill('First revision');
+	await button('Second').click();
+	await editor.fill('Second chapter');
+	await chooseFile(page, 'Save Project');
+	await button('First').click();
+	await editor.fill('Next revision');
+	pending.resolve();
+	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	expect(captured[0].edits).toEqual([
+		{ id: firstId, document: bodyWithText('First revision') },
+		{ id: secondId, document: bodyWithText('Second chapter') },
+	]);
+	expect(captured[1].baseCommit).toBe(receipt.commit);
+	expect(captured[1].edits).toEqual([{ id: firstId, document: bodyWithText('Next revision') }]);
+});
+
+test('ignores a late chapter read and keeps a refused draft open for an explicit retry', async ({
+	page,
+}) => {
+	const pendingChapter = Promise.withResolvers<string>();
+	let firstChapterReads = 0;
+	let saves = 0;
+	const calls = await mockDesktop(page, ({ command, args }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				if (args?.id === firstId) {
+					firstChapterReads++;
+					return firstChapterReads === 1 ? pendingChapter.promise : bodyWithText('Fresh response');
+				}
+				return blank;
+			case 'local_project_save':
+				saves++;
+				if (saves === 1) {
+					throw new Error('The visible chapter files changed outside the app.');
+				}
+				return receipt;
+			case 'local_project_check_save':
+				return null;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await showProjects(page);
+	const { workspace, editor, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await expect(workspace.getByText('Loading chapter…')).toBeVisible();
+	await button('Second').click();
+	await editor.fill('Keep this text');
+	pendingChapter.resolve(bodyWithText('Old response'));
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByRole('alert')).toContainText('changed outside the app');
+	await chooseFile(page, 'Close Project');
+	await button('Stay Open').click();
+	await expect(editor).toHaveText('Keep this text');
+	await button('Check Save').click();
+	await expect(workspace.getByText('The save did not commit.')).toBeVisible();
+	expect(saves).toBe(1);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [first, second] = calls
+		.filter(({ command }) => command === 'local_project_save')
+		.map(({ args }) => args as SaveArgs);
+	expect(first.attempt).not.toBe(second.attempt);
+	expect(second.edits).toEqual([{ id: secondId, document: bodyWithText('Keep this text') }]);
+	await button('First').click();
+	await expect(editor).toHaveText('Fresh response');
+});
+
+const beforeMerge = {
+	type: 'paragraph',
+	content: [{ type: 'text', marks: [{ type: 'bold' }], text: 'First chapter' }],
+};
+const afterBoundary = {
+	type: 'paragraph',
+	content: [{ type: 'text', marks: [{ type: 'italic' }], text: 'Second chapter' }],
+};
+const explicitBreak = { type: 'pageEnd' };
+const tail = { type: 'paragraph', content: [{ type: 'text', text: 'After the break' }] };
+const firstBody = JSON.stringify({ type: 'doc', content: [beforeMerge] });
+const secondBody = JSON.stringify({ type: 'doc', content: [afterBoundary, explicitBreak, tail] });
+const mergedBody = { type: 'doc', content: [beforeMerge, afterBoundary, explicitBreak, tail] };
+
+async function openManuscriptTrial(page: Page): Promise<Locator> {
+	await showProjects(page);
+	const { workspace, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await button('Open Manuscript Merge Trial').click();
+	const editor = workspace.getByRole('textbox', { name: 'Manuscript text' });
+	await expect(editor).toBeEditable();
+	return editor;
+}
+
+async function deleteManuscriptBoundary(page: Page, editor: Locator): Promise<void> {
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	await editor.locator('em').evaluate((element) => {
+		const text = element.firstChild;
+		if (!text) {
+			throw new Error('Expected the start of Chapter Two');
+		}
+		element.closest<HTMLElement>('[contenteditable]')?.focus();
+		window.getSelection()?.collapse(text, 0);
+	});
+	await page.keyboard.press('Backspace');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+}
+
+function savedCaptures(calls: Call[]): SaveArgs[] {
+	return calls
+		.filter(({ command }) => command === 'local_project_save')
+		.map(({ args }) => args as SaveArgs);
+}
+
+test('the opt-in manuscript merges, undoes, redoes and reopens the authored save', async ({
+	page,
+}) => {
+	let project = original;
+	const bodies = new Map([
+		[firstId, firstBody],
+		[secondId, secondBody],
+	]);
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					return bodies.get(String(args?.id));
+				case 'local_project_save': {
+					const { chapters, edits, retiredChapterIds } = args as SaveArgs;
+					for (const id of retiredChapterIds ?? []) {
+						bodies.delete(id);
+					}
+					for (const { id, document } of edits) {
+						bodies.set(id, document);
+					}
+					project = { ...project, chapters, commit: receipt.commit };
+					return receipt;
+				}
+				case 'local_project_close':
+				case 'local_project_finish_exit':
+					return;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const editor = await openManuscriptTrial(page);
+	const { workspace } = ui(page);
+	const order = workspace.getByRole('list', { name: 'Manuscript chapter order' });
+	await expect(order.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await deleteManuscriptBoundary(page, editor);
+	await expect(order.getByRole('listitem')).toHaveText(['First']);
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(order.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await expectFileEnabled(page, 'Save Project', false);
+	await editor.focus();
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	await expect(order.getByRole('listitem')).toHaveText(['First']);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture).toMatchObject({
+		baseCommit: original.commit,
+		chapters: original.chapters.slice(0, 1),
+		retiredChapterIds: [secondId],
+	});
+	expect(capture.edits.map(({ id }) => id)).toEqual([firstId]);
+	expect(JSON.parse(capture.edits[0].document)).toEqual(mergedBody);
+
+	await emitExit(page);
+	await expect.poll(() => calls.at(-1)?.command).toBe('local_project_finish_exit');
+	const reopened = await openManuscriptTrial(page);
+	await expect(order.getByRole('listitem')).toHaveText(['First']);
+	await expect(reopened.locator('strong')).toHaveText('First chapter');
+	await expect(reopened.locator('em')).toHaveText('Second chapter');
+	await expect(reopened.locator('[data-authored-page-break]')).toHaveCount(1);
+	await expect(reopened.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+});
+
+test('the main-area trial saves a cross-page merge without serializing its page gap', async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1100, height: 1100 });
+	const opening =
+		'The harbor was quiet at first light. A ferry passed the bridge in the early mist. '.repeat(6);
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					return args?.id === firstId ? bodyWithText(opening) : secondBody;
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const editor = await openManuscriptTrial(page);
+	await expect(
+		page.getByRole('main').getByRole('textbox', { name: 'Manuscript text' }),
+	).toBeVisible();
+	const gap = editor.locator('[data-stacked-page-gap]');
+	await expect(gap).toBeVisible();
+	async function gapOffset(): Promise<number> {
+		return gap.evaluate((element) => {
+			const paragraph = element.closest('p');
+			if (!paragraph) {
+				throw new Error('Expected a gap within the opening paragraph');
+			}
+			const range = document.createRange();
+			range.setStart(paragraph, 0);
+			range.setEndBefore(element);
+			return range.toString().length;
+		});
+	}
+	const split = await gapOffset();
+	const start = split - 5;
+	const selection = await editor.evaluate((element, start) => {
+		const left = element.querySelector('p')?.firstChild;
+		const right = element.querySelector('em')?.firstChild;
+		if (!(left instanceof Text) || !right) {
+			throw new Error('Expected text on both sides of the chapter marker');
+		}
+		element.focus();
+		const selection = window.getSelection();
+		selection?.setBaseAndExtent(left, start, right, 'Second '.length);
+		return selection?.toString();
+	}, start);
+	expect(selection).toContain('Second');
+	const { workspace, button } = ui(page);
+	await button('Use wide pages').click();
+	await expect.poll(gapOffset).toBeGreaterThan(split);
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(selection);
+	await page.keyboard.insertText('[joined]');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture.retiredChapterIds).toEqual([secondId]);
+	expect(capture.chapters).toEqual(original.chapters.slice(0, 1));
+	expect(capture.edits.map(({ id }) => id)).toEqual([firstId]);
+	const joined = {
+		type: 'paragraph',
+		content: [
+			{ type: 'text', text: opening.slice(0, start) + '[joined]' },
+			{ type: 'text', marks: [{ type: 'italic' }], text: 'chapter' },
+		],
+	};
+	expect(JSON.parse(capture.edits[0].document)).toEqual({
+		type: 'doc',
+		content: [joined, explicitBreak, tail],
+	});
+});
+
+test('undoing an in-flight merge keeps the restored chapter pending after Check Save', async ({
+	page,
+}) => {
+	const pending = Promise.withResolvers<void>();
+	let saves = 0;
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					return args?.id === firstId ? firstBody : secondBody;
+				case 'local_project_save':
+					saves++;
+					if (saves === 1) {
+						await pending.promise;
+						throw new Error('Merge reply lost');
+					}
+					return { ...receipt, commit: 'restored-commit' };
+				case 'local_project_check_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const editor = await openManuscriptTrial(page);
+	const { workspace, button } = ui(page);
+	await deleteManuscriptBoundary(page, editor);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => saves).toBe(1);
+	await editor.focus();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
+	pending.resolve();
+	await expect(workspace.getByRole('alert')).toContainText('Merge reply lost');
+	await button('Check Save').click();
+	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [merged, restored] = savedCaptures(calls);
+	expect(merged.retiredChapterIds).toEqual([secondId]);
+	expect(restored.baseCommit).toBe(receipt.commit);
+	expect(restored.chapters).toEqual(original.chapters);
+	expect(restored.retiredChapterIds).toBeUndefined();
+	expect(restored.edits).toEqual([
+		{ id: firstId, document: firstBody },
+		{ id: secondId, document: secondBody },
+	]);
+});
+
+const incrementalProject = {
+	...original,
+	chapters: Array.from({ length: 6 }, (_, index) => ({
+		id: String(index + 1).repeat(32),
+		title: `Chapter ${index + 1}`,
+	})),
+};
+
+function incrementalBody(id: unknown): string {
+	const index = incrementalProject.chapters.findIndex((chapter) => chapter.id === id);
+	if (index < 0) {
+		throw new Error('Unexpected chapter ID');
+	}
+	return bodyWithText(`Text ${index + 1}.`);
+}
+
+function chapterReads(calls: Call[]) {
+	return calls
+		.filter(({ command }) => command === 'local_project_chapter')
+		.map(({ args }) => args?.id);
+}
+
+async function openIncrementalTrial(page: Page) {
+	await showProjects(page);
+	const { workspace, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await button('Open Incremental Manuscript Trial').click();
+	const editor = page.getByRole('main').getByRole('textbox', { name: 'Incremental manuscript' });
+	await expect(editor).toBeEditable();
+	const destinations = workspace.getByRole('navigation', { name: 'Project outline' });
+	return {
+		editor,
+		chapter: (number: number) =>
+			destinations.getByRole('button', { name: `Chapter ${number}`, exact: true }),
+	};
+}
+
+test('incremental manuscript saves a wide merge without reading or retiring chapters outside it', async ({
+	page,
+}) => {
+	const pendingSave = Promise.withResolvers<void>();
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return incrementalBody(args?.id);
+				case 'local_project_save':
+					await pendingSave.promise;
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace } = ui(page);
+	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
+	await expect(editor.locator('p')).toHaveText(['Text 1.']);
+	expect(chapterReads(calls)).toEqual([first.id]);
+	await expect(chapter(1)).toHaveAttribute('aria-current', 'true');
+	await chapter(5).click();
+	await expect(editor.locator('p')).toHaveText(['Text 5.']);
+	await expect(chapter(5)).toHaveAttribute('aria-current', 'true');
+	expect(chapterReads(calls)).toEqual([first.id, fifth.id]);
+	await chapter(3).click({ modifiers: ['Shift'] });
+	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/Text 3\.[\s\S]*Text 4\./);
+	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
+	await expect(ui(page).button('Add Chapter')).toHaveCount(0);
+	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
+	await setOutlineEnabled(page, false);
+	await expect(ui(page).outline).toHaveCount(0);
+	await editor.focus();
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/Text 3\.[\s\S]*Text 4\./);
+	expect(await editor.evaluate((element) => Reflect.get(element, 'outlineTestMount'))).toBe(true);
+
+	await page.keyboard.insertText('Joined. ');
+	await expect(editor.locator('p')).toHaveText(['Joined. Text 5.']);
+	await setOutlineEnabled(page, true);
+	await expect(chapter(4)).toHaveCount(0);
+	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+	await expect(chapter(6)).toBeDisabled();
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [merge] = savedCaptures(calls);
+	expect(merge).toMatchObject({
+		baseCommit: incrementalProject.commit,
+		chapters: [first, second, third, sixth],
+		retiredChapterIds: [fourth.id, fifth.id],
+		edits: [{ id: third.id, document: bodyWithText('Joined. Text 5.') }],
+	});
+
+	await editor.focus();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
+	pendingSave.resolve();
+	await expect(chapter(6)).toBeEnabled();
+	await expectFileEnabled(page, 'Save Project', true);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [, restored] = savedCaptures(calls);
+	expect(restored).toMatchObject({
+		baseCommit: receipt.commit,
+		chapters: incrementalProject.chapters,
+	});
+	expect(restored.retiredChapterIds).toBeUndefined();
+	const restoredEdits = restored.edits.toSorted((left, right) => left.id.localeCompare(right.id));
+	expect(restoredEdits).toEqual(
+		[third, fourth, fifth].map(({ id }) => ({ id, document: incrementalBody(id) })),
+	);
+	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
+});
+
+test('canceling a pending selection does not release the native read guard or admit a late body', async ({
+	page,
+}) => {
+	const heldRead = Promise.withResolvers<string>();
+	const [first, second, third, fourth] = incrementalProject.chapters;
+	let secondReads = 0;
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					if (args?.id === second.id) {
+						secondReads++;
+						if (secondReads === 1) {
+							return heldRead.promise;
+						}
+					}
+					return incrementalBody(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, button } = ui(page);
+	await editor.fill('Keep my draft.');
+	await chapter(4).click({ modifiers: ['Shift'] });
+	await expect(workspace.getByText('Loading selection…')).toBeVisible();
+	await expect.poll(() => secondReads).toBe(1);
+	await page.keyboard.press('Delete');
+	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
+	await button('Cancel loading').click();
+	await expect(workspace.getByText('Loading selection…')).toBeHidden();
+	await expectFileEnabled(page, 'Save Project', false);
+	await expect(button('Copy Saved Revision')).toBeDisabled();
+	await expectFileEnabled(page, 'Close Project', false);
+	await emitExit(page);
+	await expect(
+		workspace.getByText('Wait for the chapter read to finish before closing.'),
+	).toBeVisible();
+	heldRead.resolve(bodyWithText('Obsolete response.'));
+	await expectFileEnabled(page, 'Save Project', true);
+	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
+	expect(chapterReads(calls)).toEqual([first.id, second.id]);
+	expect(calls.some(({ command }) => command === 'local_project_close')).toBe(false);
+	await chapter(4).click({ modifiers: ['Shift'] });
+	await expect(editor.locator('p')).toHaveText(['Keep my draft.', 'Text 2.', 'Text 3.', 'Text 4.']);
+	expect(chapterReads(calls)).toEqual([first.id, second.id, second.id, third.id, fourth.id]);
+});
+
+test('incremental range refuses a destination that opens with an explicit break', async ({
+	page,
+}) => {
+	const [, second] = incrementalProject.chapters;
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return args?.id === second.id
+						? JSON.stringify({ type: 'doc', content: [explicitBreak, tail] })
+						: incrementalBody(args?.id);
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace } = ui(page);
+	await chapter(2).click({ modifiers: ['Shift'] });
+	await expect(workspace.getByRole('alert')).toContainText('starts with text');
+	await expect(editor.locator('p')).toHaveText(['Text 1.']);
+	await expectFileEnabled(page, 'Save Project', false);
+	await chapter(2).click();
+	await expect(editor.locator('p')).toHaveText(['After the break']);
+	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
+	expect(chapterReads(calls)).toEqual([firstId, second.id]);
+});

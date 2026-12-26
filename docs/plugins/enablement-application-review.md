@@ -2,15 +2,15 @@
 
 ## Status and purpose
 
-**The owner approved all A–D contracts. The bundled, session-only implementation is part of the current application. Earlier full unit pipeline, browser smoke and word-processing runs passed locally. Current T1–T2 validation is narrower; see [validation status](#approval-and-validation-status). The owner confirmed the local macOS packaged walkthrough and passing CI. Individual remote job artifacts were not independently reviewed. Other packaged-platform checks remain unverified.** Editor integration and Basic Menu use the component host in the real workspace. The owner also confirmed that the bundled Basic Menu defaults to Enabled. Both initial session choices are explicitly Enabled. This is not full production enablement or durable integration.
+**The owner approved all A–D contracts. The bundled, session-only implementation is part of the current application. Earlier full unit pipeline, browser smoke and word-processing runs passed locally. Current T1–T2 validation is narrower; see [validation status](#approval-and-validation-status). The owner confirmed the local macOS packaged walkthrough and passing CI. Individual remote job artifacts were not independently reviewed. Other packaged-platform checks remain unverified.** Editor integration, Basic Menu, and Project Outline use the component host in the real workspace. All three default to Enabled. This is not full production enablement or durable integration.
 
 The [native bridge guide](enablement-native-review.md) describes the completed isolated fixture. This application slice does not enable production registry storage, native plugin authority or external loading.
 
 ## Current application
 
-The normal Svelte route acquires `BundledApplicationSession` through a singleton lease in browser `onMount`. The session registers both application-scoped slots and reconciles Editor integration before Basic Menu. `BundledPluginManager.svelte` receives only the reviewed `BundledPluginManagement` facade. Choices are not loaded from the native registry.
+The normal Svelte route acquires `BundledApplicationSession` through a singleton lease in browser `onMount`. The session registers three application-scoped slots and starts Editor integration before Basic Menu. Project Outline has no dependency on either one. `BundledPluginManager.svelte` receives only the reviewed `BundledPluginManagement` facade. Choices are not loaded from the native registry.
 
-The route also registers the ProseMirror view and creates its tab. The editor is app-owned, not owned by either feature's activation. Stopping formatting or its provider must not destroy the manuscript, selection or undo history. Basic Menu owns formatting keyboard shortcuts through an activation-owned `wordProcessingApi.registerBehavior` registration in both frontend and legacy wrappers. It reads the existing dynamic shortcut service. Formatting actions remain feature-owned. The editor keeps Enter/splitParagraph, undo/redo and the base keymap. Disabling Basic Menu or Editor integration removes formatting shortcuts without disabling typing, deletion or history. Re-enabling installs one handler, not an additional copy.
+The route also registers the ProseMirror view and creates its tab. The editor remains app-owned. Stopping formatting or its provider must not destroy the manuscript, selection or undo history. Basic Menu owns formatting keyboard shortcuts through an activation-owned `wordProcessingApi.registerBehavior` registration in both frontend and legacy wrappers. It reads the existing dynamic shortcut service. Formatting actions remain feature-owned. The editor keeps Enter/splitParagraph, undo/redo and the base keymap. Disabling Basic Menu or Editor integration removes formatting shortcuts without disabling typing, deletion or history. Re-enabling installs one handler, not an additional copy.
 
 Managed behavior hooks cannot call editing APIs synchronously. The shortcut hook consumes a configured formatting key and schedules `runCommand` after the hook returns. It retains only the exact target and cancellation signal. Changed state or deactivation discards queued work. The formatting plugin has its own unique ProseMirror key, separate from baseline shortcuts. No generic editor formatting fallback or public SDK change is introduced.
 
@@ -20,11 +20,11 @@ The application component host uses the real bar/tab registries, shared cooperat
 
 Planning and execution share source-neutral internal boundaries. The application uses `BundledSessionSource`, not the fault-injectable fixture source. The strict legacy fixture DTO and capture still require exact artifact provenance. Native DTOs, wire formats and Rust parity inputs remain unchanged.
 
-## Approved first-slice boundaries
+## Approved session boundaries
 
 - Use the real application route and workspace, not another isolated fixture.
-- Include only the trusted bundled Editor integration and Basic Menu features. Keep static imports. Do not add installation or external loading.
-- Keep both components application-scoped. Do not invent project registrations to fit the fixture model.
+- Use static imports for the three trusted bundled features. Do not add installation or external loading.
+- Keep the components application-scoped. Project Outline shows its sidebar only in the applicable Projects editor. It does not register a project with the plugin host.
 - Keep the ProseMirror view, content, history, schema and pagination app-owned. Do not remount the editor on feature toggles.
 - Preserve existing initial feature availability. Disclose that enablement choices reset on reload.
 - Manage through reviewed actions, not raw host activation buttons. Show intent, blockers and runtime outcomes separately.
@@ -53,14 +53,17 @@ The bundled catalog uses the package/component identities in the [package design
 | ------------------ | ------------------------------ | ------------ | ------- | ----------- |
 | Editor integration | `@writers-ide/word-processing` | `editor`     | `0.1.0` | Application |
 | Basic Menu         | `@writers-ide/basic-menu`      | `toolbar`    | `0.1.0` | Application |
+| Project Outline    | `@writers-ide/project-outline` | `outline`    | `0.1.0` | Application |
 
 These identify hosted features. They do not imply installed npm packages or independently delivered artifacts. Keep explicit bundled versions, rather than reading library versions at runtime. Display the provider as **Editor integration** with this description: “Lets plugins work with the document editor. Disabling this stops dependent plugins, but leaves your document open and editable.” Package, component, legacy provider and API identities remain unchanged.
 
 Basic Menu declares one required dependency, alias `editor`, on the Editor integration component. It requests the existing `writers-ide.word-processing` API, major `1`, with provider version range `>=0.1.0 <1.0.0`. Its activation uses alias-based lookup. Editor integration publishes connection-scoped facades through that same API. Formatting rules stay in Basic Menu. Its only contribution capability is `contributions.toolbar`; the provider needs no contribution capability. Neither requests native services.
 
-`src/lib/plugins/bundled-catalog.json` is the checked-in build-time structural descriptor consumed by TypeScript and the native `bundled_catalog.rs` validator. `createBundledCatalog()` validates it and binds entries through an explicit table of trusted static callbacks in `bundled-catalog.ts`. Display text stays outside the descriptor. JSON supplies no executable code, and structural agreement is not transport authentication. Tests cover the actual factory, fixed graph and callback mapping. See the [T1–T2 catalog contract](enablement-bundled-durable-review.md#t2-one-application-owned-structural-catalog-descriptor).
+`src/lib/plugins/bundled-catalog.json` is the fixed two-component descriptor used by TypeScript and the native `bundled_catalog.rs` validator. It supplies structural data, not executable code or transport authentication. `createBundledCatalog()` validates it and adds one fixed, frontend-only entry for Project Outline. Trusted static imports bind the three entries. The session captures this catalog once and starts all choices at Enabled. The native catalog, storage, and planner are unchanged. See the [T1–T2 native catalog contract](enablement-bundled-durable-review.md#t2-one-application-owned-structural-catalog-descriptor).
 
-Keep one immutable, application-owned catalog capture and its static entries per session owner. Both initial choices are explicitly Enabled. Register both structural slots before reconciling startup. Start the provider before the menu. Setup failure leaves Enabled intent visible and requires Retry; it does not silently fall back to the legacy host.
+Setup failure leaves Enabled intent visible and requires Retry. The session does not fall back to the legacy host.
+
+The session owns the private [Project Outline presentation slot](../../src/lib/editor/local-project/project-outline.svelte.ts). The plugin registers its sidebar for the lifetime of its activation. The workspace passes chapter IDs, titles, and the current chapter to the sidebar. The sidebar requests actions, which the workspace checks and applies. It receives no native capabilities and cannot access the editor instance or Save through this slot. Ending the activation removes its sidebar and leaves the editor mounted.
 
 Record provenance as bundled imports with an opaque catalog-lifetime identity. Do not assign artifact IDs, SHA-256 fingerprints, verified-resource URLs or native stamps. The package design's independently packaged, project-scoped example remains future work. This slice uses the approved application scope and existing global editor sources.
 
@@ -74,7 +77,7 @@ The generic coordinator shares reviewed execution: freshness checks, one action 
 
 The application session source has these private responsibilities:
 
-- Read a complete immutable snapshot of the two choices and its session revision.
+- Read a complete immutable snapshot of the catalog's choices and its session revision.
 - Notify its owner after an accepted change.
 - Atomically compare an expected source identity/revision and all expected old choices, then apply a reviewed choice batch. Reject a stale batch without changes.
 - Close admission when the session ends. It has no policy setter, projects, overrides, delayed-write controls or uncertain durable-write states.
@@ -134,7 +137,7 @@ Keep only current setup/blockage facts per slot and current adapter-error status
 
 Acceptance requires tests of the actual route and default singleton workspace:
 
-- Startup shows both features through the new host and keeps the editor app-owned.
+- Startup activates all three features through the session host and keeps the editor app-owned. Project Outline is visible only in the applicable Projects editor.
 - Reviewed menu/provider disable and enable preserve dependent intent and disclose cascade/provider changes.
 - Choice updates remain distinct from setup/publication failures. Exact Retry does not restart healthy unrelated instances or retry failed providers implicitly.
 - Stale, foreign and changes-away-and-back reviews are refused. Closing the manager does not cancel an admitted action.

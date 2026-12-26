@@ -1,6 +1,6 @@
 # Embedded Git comparison
 
-Writer's IDE must be able to save a project without asking the writer to install Git. This standalone trial compares three libraries that can read and write Git repositories. The [standard desktop Git trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace) still invokes the `git` executable. An [embedded workspace mode](prototype-plan.md#run-the-editable-git-workspace-without-system-git) tests the same save rules with vendored libgit2. No library has been selected for the app.
+Writer's IDE must be able to save a project without asking the writer to install Git. This standalone trial compares three libraries that can read and write Git repositories. The [standard desktop Git trial](prototype-plan.md#edit-and-save-a-git-sample-in-the-desktop-workspace) still invokes the `git` executable. An [embedded workspace mode](prototype-plan.md#run-the-editable-git-workspace-without-system-git) tests the same save rules with vendored libgit2. The [first desktop project workflow](context.md#first-desktop-project-workflow) uses vendored libgit2. This choice applies to that workflow. It does not select the long-term history engine.
 
 ## What the trial saves
 

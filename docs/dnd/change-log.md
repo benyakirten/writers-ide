@@ -4,11 +4,13 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ## In progress
 
-### [PR #93](https://github.com/benyakirten/writers-ide/pull/93) — Svelte drag-and-drop diagnostics
-
-**In progress / unmerged.** Updated the internal draggable, droppable, and sortable wrappers to supply live props to the installed DnD hooks. The active docking components and transfer rules are unchanged. `pnpm check` passed with zero diagnostics, and all 194 default Chromium and WebKit cases passed, including docking.
+None recorded.
 
 ## Merged PRs
+
+### [PR #93](https://github.com/benyakirten/writers-ide/pull/93) — Svelte drag-and-drop diagnostics
+
+**Merged 2026-12-24 (UTC).** Updated the internal draggable, droppable, and sortable wrappers to supply live props to the installed DnD hooks. The active docking components and transfer rules are unchanged. `pnpm check` passed with zero diagnostics, and all 194 default Chromium and WebKit cases passed, including docking.
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — replace the bar position menu
 

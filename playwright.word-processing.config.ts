@@ -13,6 +13,8 @@ export default defineConfig({
 		'word-processing-layout-markers.test.ts',
 		'word-processing-authored-project-history.test.ts',
 		'word-processing-authored-save-source.test.ts',
+		'word-processing-manuscript-boundary.test.ts',
+		'word-processing-incremental-manuscript.test.ts',
 	],
 	forbidOnly: Boolean(process.env.CI),
 	workers: process.env.CI ? 2 : undefined,

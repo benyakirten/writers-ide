@@ -6,6 +6,7 @@ import {
 	type LiveWriteAdmission,
 	type PlanningCatalog,
 } from './enablement-core';
+import { isBundledPlanningCatalog } from './enablement-core-catalog';
 import type { EnablementChoiceChange } from './enablement-planner-model';
 
 function dataRecord(input: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -34,6 +35,9 @@ export class BundledSessionSource implements EnablementSource<BundledPlanningSna
 	#listener: ((event: LiveSourceEvent) => void) | null = null;
 
 	constructor(catalog: PlanningCatalog) {
+		if (!isBundledPlanningCatalog(catalog)) {
+			throw new Error('Unknown bundled catalog provenance');
+		}
 		this.#snapshot = captureBundledPlanningSnapshot({
 			complete: true,
 			source: { association: crypto.randomUUID(), revision: 0 },
@@ -117,7 +121,7 @@ export class BundledSessionSource implements EnablementSource<BundledPlanningSna
 			}
 			if (
 				!Array.isArray(changes) ||
-				changes.length > 2 ||
+				changes.length > current.catalog.components.length ||
 				Reflect.ownKeys(changes).length !== changes.length + 1
 			) {
 				return { accepted: false };

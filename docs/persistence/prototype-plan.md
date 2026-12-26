@@ -1,6 +1,6 @@
 # Save and reopen prototype plan
 
-This plan covers a standalone SQLite fixture and opt-in trials in the desktop workspace. All use generated samples. None selects the production project format or adds project persistence to normal startup. See [project storage and history](context.md#accepted-product-direction) for the product requirements and the [fixture README](../../prototypes/save-reopen/README.md) for commands and test scope.
+This plan covers a standalone SQLite fixture and opt-in trials in the desktop workspace. All use generated samples. They are separate from the [first desktop project workflow](context.md#first-desktop-project-workflow), which creates and saves user projects from the regular desktop app. The trials do not select a long-term project format. See [project storage and history](context.md#accepted-product-direction) for the product requirements and the [fixture README](../../prototypes/save-reopen/README.md) for commands and test scope.
 
 ## What the prototype should answer
 

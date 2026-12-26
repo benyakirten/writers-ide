@@ -1,0 +1,794 @@
+use std::{env, fs, path::PathBuf, process::Command};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+use super::{format::CHAPTERS, *};
+
+const CHILD_PROJECT: &str = "WIDE_LOCAL_PROJECT_TEST_FOLDER";
+const CHILD_STOP: &str = "WIDE_LOCAL_PROJECT_TEST_STOP";
+const CHILD_MERGE: &str = "WIDE_LOCAL_PROJECT_TEST_MERGE";
+const INTERRUPTED: i32 = 42;
+const SECOND: &str = "0123456789abcdef0123456789abcdef";
+const FIRST_BODY: &str = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"First chapter","marks":[{"type":"bold"}]}]}]}"#;
+const DOCUMENT: &str = r#"{"type":"doc","content":[{"type":"heading","attrs":{"level":6},"content":[{"type":"text","text":"Café","marks":[{"type":"bold"},{"type":"italic"}]}]},{"type":"pageEnd"},{"type":"paragraph"}]}"#;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Boundary {
+    BeforePublish,
+    AfterPublish,
+    BeforeIndex,
+}
+
+impl Project {
+    pub(super) fn test_boundary(&mut self, boundary: Boundary) -> Result<()> {
+        if env::var_os(CHILD_PROJECT).is_some() {
+            let stop = env::var(CHILD_STOP)?;
+            if (boundary == Boundary::BeforePublish && stop == "before")
+                || (boundary == Boundary::AfterPublish && stop == "after")
+                || (boundary == Boundary::BeforeIndex && stop == "before-index")
+            {
+                // Bypass destructors so the test observes the files a stopped writer leaves.
+                std::process::exit(INTERRUPTED);
+            }
+        }
+        if self.fault == Some(boundary) {
+            self.fault = None;
+            return Err("Injected save interruption.".into());
+        }
+        Ok(())
+    }
+}
+
+fn fixture() -> (TempDir, PathBuf, Project) {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let project = Project::create(&parent, "Manuscript").unwrap();
+    (temp, parent.join("Manuscript"), project)
+}
+
+fn first_edit(project: &Project) -> Vec<ChapterEdit> {
+    vec![ChapterEdit {
+        id: project.summary().chapters[0].id.clone(),
+        document: DOCUMENT.into(),
+    }]
+}
+
+fn save_first(project: &mut Project, attempt: &str) -> Result<Receipt> {
+    let summary = project.summary();
+    project.save(
+        attempt.into(),
+        summary.commit,
+        summary.chapters,
+        first_edit(project),
+        &[],
+    )
+}
+
+fn read_ref(path: &Path) -> String {
+    fs::read_to_string(path.join(".git/refs/heads/main"))
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+#[test]
+fn create_save_reopen_and_confirm_lost_reply() {
+    let (_temp, folder, mut project) = fixture();
+    let first = project.summary();
+    let id = first.chapters[0].id.clone();
+    assert!(format::hex(&id, 32));
+    let blank = project.chapter(&id).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&blank).unwrap(),
+        serde_json::from_slice::<Value>(format::BLANK).unwrap()
+    );
+    assert_eq!(
+        project.check_save("unpublished", &first.commit).unwrap(),
+        None
+    );
+    let chapters = vec![
+        Chapter {
+            id: SECOND.into(),
+            title: "A new chapter".into(),
+        },
+        Chapter {
+            id: id.clone(),
+            title: "Renamed".into(),
+        },
+    ];
+    let receipt = project
+        .save(
+            "opaque: lost reply".into(),
+            first.commit.clone(),
+            chapters.clone(),
+            vec![ChapterEdit {
+                id: SECOND.into(),
+                document: DOCUMENT.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+    assert!(receipt.visible_files_current && receipt.index_current);
+    assert_eq!(
+        project
+            .check_save("opaque: lost reply", &first.commit)
+            .unwrap(),
+        Some(receipt.clone())
+    );
+    assert!(project.check_save("different", &first.commit).is_err());
+    assert!(project
+        .check_save("opaque: lost reply", "other base")
+        .is_err());
+    assert_eq!(project.chapter(&id).unwrap(), blank);
+    assert_eq!(read_ref(&folder), receipt.commit);
+    let encoded = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(encoded["visibleFilesCurrent"], true);
+    assert_eq!(encoded["indexCurrent"], true);
+    drop(project);
+    let mut reopened = Project::open(&folder).unwrap();
+    assert_eq!(reopened.summary().chapters, chapters);
+    assert_eq!(
+        serde_json::from_str::<Value>(&reopened.chapter(SECOND).unwrap()).unwrap(),
+        serde_json::from_str::<Value>(DOCUMENT).unwrap()
+    );
+    assert!(reopened
+        .check_save("opaque: lost reply", &first.commit)
+        .is_err());
+    let receipt = save_first(&mut reopened, "save again").unwrap();
+    assert!(receipt.index_current);
+}
+
+fn merge_fixture() -> (TempDir, PathBuf, Project) {
+    let (temp, folder, mut project) = fixture();
+    let mut summary = project.summary();
+    let first = summary.chapters[0].id.clone();
+    summary.chapters.push(Chapter {
+        id: SECOND.into(),
+        title: "Chapter Two".into(),
+    });
+    let edits = vec![
+        ChapterEdit {
+            id: first,
+            document: FIRST_BODY.into(),
+        },
+        ChapterEdit {
+            id: SECOND.into(),
+            document: DOCUMENT.into(),
+        },
+    ];
+    let receipt = project
+        .save(
+            "seed two chapters".into(),
+            summary.commit,
+            summary.chapters,
+            edits,
+            &[],
+        )
+        .unwrap();
+    assert!(receipt.visible_files_current && receipt.index_current);
+    (temp, folder, project)
+}
+
+fn merged_document() -> String {
+    let first: Value = serde_json::from_str(FIRST_BODY).unwrap();
+    let second: Value = serde_json::from_str(DOCUMENT).unwrap();
+    let mut blocks = first["content"].as_array().unwrap().clone();
+    blocks.extend_from_slice(second["content"].as_array().unwrap());
+    serde_json::json!({ "type": "doc", "content": blocks }).to_string()
+}
+
+fn save_merge(project: &mut Project, attempt: &str) -> Result<Receipt> {
+    let summary = project.summary();
+    let first = summary.chapters[0].clone();
+    let edit = ChapterEdit {
+        id: first.id.clone(),
+        document: merged_document(),
+    };
+    project.save(
+        attempt.into(),
+        summary.commit,
+        vec![first],
+        vec![edit],
+        &[SECOND.into()],
+    )
+}
+
+fn assert_merge_body(project: &Project, first: &str) {
+    let merged = project.chapter(first).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&merged).unwrap(),
+        serde_json::from_str::<Value>(&merged_document()).unwrap()
+    );
+    assert!(project.chapter(SECOND).is_err());
+}
+
+fn assert_old_chapters(project: &Project, previous: &Summary) {
+    let scratch = Scratch::new().unwrap();
+    let prior = Oid::from_str(&previous.commit).unwrap();
+    let old = Files::read(&scratch, &project.objects, prior).unwrap();
+    let manifest = scratch
+        .read(
+            &project.objects,
+            old.manifest,
+            ObjectType::Blob,
+            MANIFEST_LIMIT,
+        )
+        .unwrap();
+    assert_eq!(
+        Manifest::decode(&manifest).unwrap().chapters,
+        previous.chapters
+    );
+    for (id, original) in [
+        (&previous.chapters[0].id, FIRST_BODY),
+        (&previous.chapters[1].id, DOCUMENT),
+    ] {
+        let body = project.read_chapter(&scratch, old.chapters[id]).unwrap();
+        assert_eq!(body, format::encode_document(original.as_bytes()).unwrap());
+    }
+}
+
+#[test]
+fn saves_and_reopens_a_merge_with_the_original_revision_intact() {
+    let (_temp, folder, mut project) = merge_fixture();
+    let previous = project.summary();
+    let attempt = "merge reply lost";
+    let receipt = save_merge(&mut project, attempt).unwrap();
+    assert!(receipt.visible_files_current && receipt.index_current);
+    assert_eq!(
+        project.check_save(attempt, &previous.commit).unwrap(),
+        Some(receipt.clone())
+    );
+    let first = &previous.chapters[0].id;
+    let chapter_dir = folder.join(CHAPTERS);
+    assert!(!chapter_dir.join(format::filename(SECOND)).exists());
+    assert_eq!(
+        fs::read(chapter_dir.join(format::filename(first))).unwrap(),
+        format::encode_document(merged_document().as_bytes()).unwrap()
+    );
+    let manifest = Manifest::decode(&fs::read(folder.join(MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest.chapters, previous.chapters[..1]);
+    let index = git2::Index::open(&folder.join(".git/index")).unwrap();
+    assert_eq!(index.len(), 2);
+    let retired = format!("{CHAPTERS}/{}", format::filename(SECOND));
+    assert!(index.get_path(retired.as_ref(), 0).is_none());
+    let scratch = Scratch::new().unwrap();
+    let bytes = scratch
+        .read(
+            &project.objects,
+            project.saved.commit,
+            ObjectType::Commit,
+            4096,
+        )
+        .unwrap();
+    let parent = format!("parent {}", previous.commit);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap().lines().nth(1),
+        Some(parent.as_str())
+    );
+    drop(project);
+    let mut reopened = Project::open(&folder).unwrap();
+    assert_eq!(reopened.summary().commit, receipt.commit);
+    assert_eq!(reopened.summary().chapters, previous.chapters[..1]);
+    assert_merge_body(&reopened, first);
+    assert_old_chapters(&reopened, &previous);
+    let restored_bodies = vec![
+        ChapterEdit {
+            id: first.clone(),
+            document: FIRST_BODY.into(),
+        },
+        ChapterEdit {
+            id: SECOND.into(),
+            document: DOCUMENT.into(),
+        },
+    ];
+    let restored = reopened
+        .save(
+            "save after undo".into(),
+            receipt.commit,
+            previous.chapters.clone(),
+            restored_bodies,
+            &[],
+        )
+        .unwrap();
+    assert!(restored.visible_files_current && restored.index_current);
+    assert_eq!(reopened.summary().chapters, previous.chapters);
+    assert_eq!(
+        fs::read(chapter_dir.join(format::filename(SECOND))).unwrap(),
+        format::encode_document(DOCUMENT.as_bytes()).unwrap()
+    );
+}
+
+#[test]
+fn refuses_unapproved_or_mismatched_retirements_and_outside_chapter_edits() {
+    let (_temp, folder, mut project) = merge_fixture();
+    let previous = project.summary();
+    let outline = previous.chapters[..1].to_vec();
+    let index = fs::read(folder.join(".git/index")).unwrap();
+    let path = folder.join(CHAPTERS).join(format::filename(SECOND));
+    let original = fs::read(&path).unwrap();
+    for retirements in [
+        vec![],
+        vec![SECOND.into(), SECOND.into()],
+        vec![outline[0].id.clone()],
+    ] {
+        let error = project
+            .save(
+                "invalid retirements".into(),
+                previous.commit.clone(),
+                outline.clone(),
+                vec![],
+                &retirements,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("exactly match"));
+    }
+    let error = project
+        .save(
+            "not omitted".into(),
+            previous.commit.clone(),
+            previous.chapters.clone(),
+            vec![],
+            &[SECOND.into()],
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("exactly match"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::write(&path, b"outside edits").unwrap();
+    assert!(save_merge(&mut project, "dirty retirement").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"outside edits");
+    assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
+    assert_eq!(read_ref(&folder), previous.commit);
+    assert_eq!(
+        project
+            .check_save("dirty retirement", &previous.commit)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn keeps_changed_or_replaced_retirement_files_after_publication() {
+    fn change(dir: &Dir, name: &str) {
+        dir.write(name, b"outside edits").unwrap();
+    }
+    fn replace(dir: &Dir, name: &str) {
+        let original = dir.read(name).unwrap();
+        dir.rename(name, dir, "moved chapter").unwrap();
+        disk::write_new(dir, name, &original).unwrap();
+    }
+    for mutation in [change as fn(&Dir, &str), replace] {
+        let (temp, folder, mut project) = merge_fixture();
+        let previous = project.summary();
+        let index = fs::read(folder.join(".git/index")).unwrap();
+        project.before_retirement = Some(mutation);
+        let receipt = save_merge(&mut project, "saved before outside change").unwrap();
+        assert!(!receipt.visible_files_current && !receipt.index_current);
+        assert_eq!(read_ref(&folder), receipt.commit);
+        assert_eq!(
+            project
+                .check_save("saved before outside change", &previous.commit)
+                .unwrap(),
+            Some(receipt)
+        );
+        let path = folder.join(CHAPTERS).join(format::filename(SECOND));
+        let bytes = fs::read(&path).unwrap();
+        if path.with_file_name("moved chapter").exists() {
+            assert_eq!(bytes, format::encode_document(DOCUMENT.as_bytes()).unwrap());
+        } else {
+            assert_eq!(bytes, b"outside edits");
+        }
+        assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
+        assert!(save_first(&mut project, "blocked after refresh").is_err());
+        let first = &previous.chapters[0].id;
+        assert_merge_body(&project, first);
+        assert_old_chapters(&project, &previous);
+        let parent = temp.path().canonicalize().unwrap();
+        project.copy_saved(&parent).unwrap();
+        let copy = Project::open(&parent.join("Manuscript (saved copy)")).unwrap();
+        assert_merge_body(&copy, first);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn open_reads_only_catalog_and_chapter_reads_stay_pinned() {
+    let (_temp, folder, mut project) = fixture();
+    let initial = project.summary();
+    let id = &initial.chapters[0].id;
+    let initial_body = project.chapter(id).unwrap();
+    let receipt = save_first(&mut project, "next").unwrap();
+    let changed = project.chapter(id).unwrap();
+    let oid = project.saved.files.chapters[id].to_string();
+    let (prefix, rest) = oid.split_at(2);
+    let loose = folder.join(".git/objects").join(prefix).join(rest);
+    drop(project);
+    let compressed = fs::read(&loose).unwrap();
+    fs::remove_file(&loose).unwrap();
+    let mut pinned = Project::open(&folder).unwrap();
+    assert_eq!(pinned.summary().commit, receipt.commit);
+    assert!(pinned.chapter(id).is_err());
+    fs::write(loose, compressed).unwrap();
+    fs::write(
+        folder.join(".git/refs/heads/main"),
+        format!("{}\n", initial.commit),
+    )
+    .unwrap();
+    assert_eq!(pinned.chapter(id).unwrap(), changed);
+    assert_ne!(changed, initial_body);
+    assert!(pinned.check_save("next", &initial.commit).is_err());
+    assert!(save_first(&mut pinned, "stale").is_err());
+    assert_eq!(read_ref(&folder), initial.commit);
+}
+
+#[test]
+fn refuses_other_writer_existing_destination_and_foreign_folder() {
+    let (temp, folder, project) = fixture();
+    let parent = temp.path().canonicalize().unwrap();
+    assert!(Project::open(&folder).is_err());
+    assert!(Project::create(&parent, "Manuscript").is_err());
+    let foreign = parent.join("foreign");
+    fs::create_dir(&foreign).unwrap();
+    fs::create_dir(foreign.join(".git")).unwrap();
+    fs::write(foreign.join("project.json"), b"{}\n").unwrap();
+    assert!(Project::open(&foreign).is_err());
+    assert!(!foreign.join(".git").join(disk::WRITER).exists());
+    drop(project);
+    assert!(folder.join(".git").join(disk::WRITER).is_file());
+    Project::open(&folder).unwrap();
+}
+
+#[test]
+fn outside_files_index_and_git_lock_are_left_alone() {
+    let (_temp, folder, mut project) = fixture();
+    let summary = project.summary();
+    let name = format::filename(&summary.chapters[0].id);
+    let chapter = folder.join(CHAPTERS).join(name);
+    let original = fs::read(&chapter).unwrap();
+    fs::write(&chapter, b"outside prose").unwrap();
+    assert!(save_first(&mut project, "dirty").is_err());
+    assert_eq!(fs::read(&chapter).unwrap(), b"outside prose");
+    assert_eq!(
+        project.chapter(&summary.chapters[0].id).unwrap().as_bytes(),
+        original
+    );
+    fs::write(&chapter, original).unwrap();
+    let index = folder.join(".git/index");
+    let clean = fs::read(&index).unwrap();
+    fs::write(&index, b"unexpected staging index").unwrap();
+    assert!(save_first(&mut project, "staged").is_err());
+    assert_eq!(fs::read(&index).unwrap(), b"unexpected staging index");
+    fs::write(&index, clean).unwrap();
+    let lock = folder.join(".git/refs/heads/main.lock");
+    fs::write(&lock, b"a competing Git writer").unwrap();
+    assert!(save_first(&mut project, "branch locked").is_err());
+    assert_eq!(fs::read(&lock).unwrap(), b"a competing Git writer");
+    let unexpected = folder.join(CHAPTERS).join(format::filename(SECOND));
+    fs::write(&unexpected, b"outside chapter").unwrap();
+    fs::remove_file(lock).unwrap();
+    assert!(save_first(&mut project, "extra").is_err());
+    assert_eq!(fs::read(unexpected).unwrap(), b"outside chapter");
+    assert_eq!(read_ref(&folder), summary.commit);
+}
+
+#[test]
+fn stat_only_index_refresh_does_not_block_save() {
+    let (_temp, folder, mut project) = fixture();
+    let index_path = folder.join(".git/index");
+    let original = fs::read(&index_path).unwrap();
+    let chapter = &project.summary().chapters[0];
+    let path = format!("{CHAPTERS}/{}", format::filename(&chapter.id));
+    let mut index = git2::Index::open(&index_path).unwrap();
+    let mut entry = index.get_path(path.as_ref(), 0).unwrap();
+    entry.mtime = git2::IndexTime::new(123, 45);
+    entry.file_size = 321;
+    index.add(&entry).unwrap();
+    index.write().unwrap();
+    assert_ne!(fs::read(&index_path).unwrap(), original);
+    assert!(
+        save_first(&mut project, "after stat refresh")
+            .unwrap()
+            .index_current
+    );
+}
+
+#[test]
+fn desktop_file_browser_metadata_is_left_alone() {
+    let (_temp, folder, mut project) = fixture();
+    let root_metadata = folder.join(".DS_Store");
+    let chapter_metadata = folder.join(CHAPTERS).join("desktop.ini");
+    fs::write(&root_metadata, b"root view preferences").unwrap();
+    fs::write(&chapter_metadata, b"chapter view preferences").unwrap();
+    assert!(
+        save_first(&mut project, "viewed files")
+            .unwrap()
+            .index_current
+    );
+    assert_eq!(fs::read(root_metadata).unwrap(), b"root view preferences");
+    assert_eq!(
+        fs::read(chapter_metadata).unwrap(),
+        b"chapter view preferences"
+    );
+}
+
+#[test]
+fn refuses_unsupported_storage_layout() {
+    let (_temp, folder, mut project) = fixture();
+    let foreign = folder.join(".git/packed-refs");
+    fs::write(&foreign, b"unexpected packed refs").unwrap();
+    assert!(save_first(&mut project, "packed").is_err());
+    assert_eq!(fs::read(&foreign).unwrap(), b"unexpected packed refs");
+    drop(project);
+    assert!(Project::open(&folder).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_linked_paths_and_visible_files() {
+    use std::os::unix::fs::symlink;
+
+    let (temp, folder, mut project) = fixture();
+    let parent = temp.path().canonicalize().unwrap();
+    let chapter = folder
+        .join(CHAPTERS)
+        .join(format::filename(&project.summary().chapters[0].id));
+    let outside = parent.join("outside.json");
+    fs::rename(&chapter, &outside).unwrap();
+    symlink(&outside, &chapter).unwrap();
+    assert!(save_first(&mut project, "linked").is_err());
+    assert!(fs::symlink_metadata(&chapter).unwrap().is_symlink());
+    assert!(fs::read(&outside).unwrap().starts_with(b"{\n"));
+    drop(project);
+    let alias = parent.join("alias");
+    symlink(&folder, &alias).unwrap();
+    assert!(Project::open(&alias).is_err());
+    assert!(Project::create(&alias, "created through alias").is_err());
+}
+
+#[test]
+fn failures_before_publication_leave_main_visible_files_and_index_unchanged() {
+    let (_temp, folder, mut project) = fixture();
+    let summary = project.summary();
+    let visible = fs::read(folder.join(MANIFEST)).unwrap();
+    let index = fs::read(folder.join(".git/index")).unwrap();
+    project.fault = Some(Boundary::BeforePublish);
+    assert!(save_first(&mut project, "interrupted").is_err());
+    assert_eq!(
+        project.check_save("interrupted", &summary.commit).unwrap(),
+        None
+    );
+    assert_eq!(read_ref(&folder), summary.commit);
+    assert_eq!(fs::read(folder.join(MANIFEST)).unwrap(), visible);
+    assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
+    assert!(!folder.join(".git/index.lock").exists());
+    assert!(!folder.join(".git/refs/heads/main.lock").exists());
+    assert!(save_first(&mut project, "retry").unwrap().index_current);
+}
+
+#[test]
+fn failures_after_publication_confirm_and_copy_the_saved_revision() {
+    for boundary in [Boundary::AfterPublish, Boundary::BeforeIndex] {
+        let (temp, folder, mut project) = fixture();
+        let summary = project.summary();
+        let previous_index = fs::read(folder.join(".git/index")).unwrap();
+        project.fault = Some(boundary);
+        let receipt = save_first(&mut project, "reply lost after publish").unwrap();
+        assert_eq!(
+            receipt.visible_files_current,
+            boundary == Boundary::BeforeIndex
+        );
+        assert!(!receipt.index_current);
+        assert_eq!(read_ref(&folder), receipt.commit);
+        assert_eq!(fs::read(folder.join(".git/index")).unwrap(), previous_index);
+        assert_eq!(
+            project
+                .check_save("reply lost after publish", &summary.commit)
+                .unwrap(),
+            Some(receipt.clone())
+        );
+        assert!(save_first(&mut project, "blocked").is_err());
+        let saved = project.chapter(&summary.chapters[0].id).unwrap();
+        assert!(saved.contains("Café"));
+        // Check Save depends on the branch, not on a successful working-file refresh.
+        let chapters = folder.join(CHAPTERS);
+        let moved = folder.join("moved-chapters");
+        fs::rename(&chapters, &moved).unwrap();
+        assert_eq!(
+            project
+                .check_save("reply lost after publish", &summary.commit)
+                .unwrap(),
+            Some(receipt.clone())
+        );
+        fs::rename(moved, chapters).unwrap();
+        assert!(project.copy_saved(&folder).is_err());
+        let parent = temp.path().canonicalize().unwrap();
+        project.copy_saved(&parent).unwrap();
+        assert!(project.copy_saved(&parent).is_err());
+        let copy = Project::open(&parent.join("Manuscript (saved copy)")).unwrap();
+        assert_eq!(copy.chapter(&summary.chapters[0].id).unwrap(), saved);
+        assert_ne!(
+            copy.saved.manifest.project_id,
+            project.saved.manifest.project_id
+        );
+        let commit = Scratch::new()
+            .unwrap()
+            .read(&copy.objects, copy.saved.commit, ObjectType::Commit, 4096)
+            .unwrap();
+        assert!(!String::from_utf8(commit).unwrap().contains("\nparent "));
+        assert_eq!(read_ref(&folder), receipt.commit);
+        drop(project);
+        let mut reopened = Project::open(&folder).unwrap();
+        assert_eq!(reopened.chapter(&summary.chapters[0].id).unwrap(), saved);
+        assert!(save_first(&mut reopened, "no automatic repair").is_err());
+    }
+}
+
+#[test]
+#[ignore = "subprocess helper"]
+fn interrupted_save_child() {
+    let folder = PathBuf::from(env::var_os(CHILD_PROJECT).unwrap());
+    let mut project = Project::open(&folder).unwrap();
+    if env::var_os(CHILD_MERGE).is_some() {
+        save_merge(&mut project, "stopped merge writer").unwrap();
+    } else {
+        save_first(&mut project, "stopped writer").unwrap();
+    }
+    panic!("The test writer should have stopped before returning a receipt.");
+}
+
+fn stop_writer(folder: &Path, temp: &Path, stop: &str, merge: bool) {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "local_project::storage::tests::interrupted_save_child",
+            "--ignored",
+        ])
+        .env(CHILD_PROJECT, folder)
+        .env(CHILD_STOP, stop)
+        .env("TMPDIR", temp)
+        .env("TEMP", temp)
+        .env("TMP", temp)
+        .env_remove("PATH")
+        .env_remove(CHILD_MERGE);
+    if merge {
+        command.env(CHILD_MERGE, "1");
+    }
+    let result = command.output().unwrap();
+    assert_eq!(result.status.code(), Some(INTERRUPTED), "{result:?}");
+}
+
+#[test]
+fn fresh_reader_opens_the_published_state_after_a_writer_process_stops() {
+    for stop in ["before", "after"] {
+        let (temp, folder, project) = fixture();
+        let summary = project.summary();
+        let chapter_path = folder
+            .join(CHAPTERS)
+            .join(format::filename(&summary.chapters[0].id));
+        let original = fs::read(&chapter_path).unwrap();
+        let old_index = fs::read(folder.join(".git/index")).unwrap();
+        drop(project);
+        let temp = temp.path().canonicalize().unwrap();
+        stop_writer(&folder, &temp, stop, false);
+        let mut reopened = Project::open(&folder).unwrap();
+        let next = reopened.summary();
+        let body = reopened.chapter(&summary.chapters[0].id).unwrap();
+        if stop == "before" {
+            assert_eq!(next.commit, summary.commit);
+            assert_eq!(body.as_bytes(), original);
+        } else {
+            assert_ne!(next.commit, summary.commit);
+            assert!(body.contains("Café"));
+        }
+        assert!(save_first(&mut reopened, "refuse remaining lock").is_err());
+        reopened.copy_saved(&temp).unwrap();
+        let copy = Project::open(&temp.join("Manuscript (saved copy)")).unwrap();
+        assert_eq!(copy.chapter(&summary.chapters[0].id).unwrap(), body);
+        assert_eq!(fs::read(&chapter_path).unwrap(), original);
+        assert_eq!(fs::read(folder.join(".git/index")).unwrap(), old_index);
+        assert!(folder.join(".git/index.lock").is_file());
+    }
+}
+
+#[test]
+fn interruption_preserves_a_complete_revision_before_and_after_chapter_retirement() {
+    for stop in ["before", "after", "before-index"] {
+        let (temp, folder, project) = merge_fixture();
+        let previous = project.summary();
+        let index_path = folder.join(".git/index");
+        let original_index = fs::read(&index_path).unwrap();
+        let retired_path = folder.join(CHAPTERS).join(format::filename(SECOND));
+        let original_body = fs::read(&retired_path).unwrap();
+        drop(project);
+        let temp = temp.path().canonicalize().unwrap();
+        stop_writer(&folder, &temp, stop, true);
+        let mut reopened = Project::open(&folder).unwrap();
+        let committed = reopened.summary();
+        if stop == "before" {
+            assert_eq!(committed.commit, previous.commit);
+            assert_eq!(committed.chapters, previous.chapters);
+        } else {
+            assert_ne!(committed.commit, previous.commit);
+            assert_eq!(committed.chapters, previous.chapters[..1]);
+            assert_merge_body(&reopened, &previous.chapters[0].id);
+        }
+        if stop == "before-index" {
+            assert!(!retired_path.exists());
+        } else {
+            assert_eq!(fs::read(&retired_path).unwrap(), original_body);
+        }
+        assert_eq!(fs::read(&index_path).unwrap(), original_index);
+        assert!(folder.join(".git/index.lock").is_file());
+        assert_old_chapters(&reopened, &previous);
+        assert!(save_first(&mut reopened, "refuse remaining lock").is_err());
+        reopened.copy_saved(&temp).unwrap();
+        let copy = Project::open(&temp.join("Manuscript (saved copy)")).unwrap();
+        assert_eq!(copy.summary().chapters, committed.chapters);
+        if stop != "before" {
+            assert_merge_body(&copy, &previous.chapters[0].id);
+        }
+    }
+}
+
+#[test]
+fn staged_new_entries_do_not_replace_a_destination_that_appeared_late() {
+    let (_temp, folder, _project) = fixture();
+    let dir = disk::native_dir(&folder.join(CHAPTERS)).unwrap();
+    let name = format::filename(SECOND);
+    let staged = Staged::temporary(&dir, b"captured prose").unwrap();
+    disk::write_new(&dir, &name, b"new outside file").unwrap();
+    assert!(staged.publish_new(&name, b"captured prose").is_err());
+    assert_eq!(disk::read(&dir, &name, 100).unwrap(), b"new outside file");
+}
+
+#[test]
+fn manifest_and_documents_refuse_unsupported_input() {
+    let m = Manifest {
+        version: format::VERSION,
+        project_id: SECOND.into(),
+        title: "Book".into(),
+        chapters: vec![Chapter {
+            id: "a".repeat(32),
+            title: "Chapter".into(),
+        }],
+    };
+    let bytes = m.encode().unwrap();
+    let decoded = Manifest::decode(&bytes).unwrap();
+    assert_eq!(decoded.chapters, m.chapters);
+    let error = Manifest::decode(br#"{"version":2}"#).err().unwrap();
+    assert!(error
+        .to_string()
+        .contains("Unsupported Writer's IDE project version"));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(Manifest::decode(text.replace(&"a".repeat(32), &"A".repeat(32)).as_bytes()).is_err());
+    assert!(Manifest::decode(
+        text.replace("\"version\": 1", "\"version\": 1, \"extra\": 0")
+            .as_bytes()
+    )
+    .is_err());
+    let mut duplicate = m;
+    duplicate.chapters.push(duplicate.chapters[0].clone());
+    assert!(duplicate.encode().is_err());
+    let explicit_empty = br#"{"type":"doc","content":[{"type":"paragraph","content":[]}]}"#;
+    let formatted = format::encode_document(explicit_empty).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&formatted).unwrap(),
+        serde_json::from_slice::<Value>(explicit_empty).unwrap()
+    );
+    for invalid in [
+        r#"{"type":"doc","content":[]}"#,
+        r#"{"type":"doc","content":[{"type":"page"}]}"#,
+        r#"{"type":"doc","content":[{"type":"heading","attrs":{"level":7}}]}"#,
+        r#"{"type":"doc","content":[{"type":"paragraph","attrs":{"peer":true}}]}"#,
+        r#"{"type":"doc","content":[{"type":"pageEnd","attrs":{"index":0}}]}"#,
+        r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"bold","attrs":{"value":1}}]}]}]}"#,
+        r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"bold"},{"type":"bold"}]}]}]}"#,
+        r#"{"type":"doc","content":[{"type":"paragraph","content":null}]}"#,
+    ] {
+        assert!(
+            format::encode_document(invalid.as_bytes()).is_err(),
+            "accepted {invalid}"
+        );
+    }
+}
