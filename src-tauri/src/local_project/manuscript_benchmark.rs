@@ -194,11 +194,14 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("windowed") => Ok("index.html?case=sparse-manuscript&native=1&strategy=windowed"),
         Some("bulk-edit-32") => Ok("index.html?case=native-bulk-manuscript&chapters=32"),
         Some("bulk-edit-64") => Ok("index.html?case=native-bulk-manuscript&chapters=64"),
+        Some("bulk-edit-64-no-layout") => {
+            Ok("index.html?case=native-bulk-manuscript&chapters=64&layout=off")
+        }
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, or chapter-add."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, or chapter-add."
         )
         .into()),
     }
@@ -321,6 +324,7 @@ mod tests {
             "windowed&case=other",
             "bulk-edit-16",
             "bulk-edit-32&chapters=64",
+            "bulk-edit-64&layout=off",
             "chapter-add&chapters=32",
             "chapter-add ",
         ] {
@@ -348,6 +352,10 @@ mod tests {
             (
                 "chapter-add",
                 "tauri://localhost/index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add",
+            ),
+            (
+                "bulk-edit-64-no-layout",
+                "tauri://localhost/index.html?case=native-bulk-manuscript&chapters=64&layout=off",
             ),
         ] {
             let path = window_path(Some(OsStr::new(value))).unwrap();

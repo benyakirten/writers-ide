@@ -56,8 +56,9 @@ switch (fixtureCase) {
 	case 'native-bulk-manuscript': {
 		const count = params.get('chapters') === '32' ? 32 : 64;
 		const chapterAdd = params.get('workload') === 'chapter-add';
+		const paginated = params.get('layout') !== 'off';
 		void import('./NativeBulkManuscriptFixture.svelte').then(({ default: fixture }) => {
-			mount(fixture, { target, props: { count, chapterAdd } });
+			mount(fixture, { target, props: { count, chapterAdd, paginated } });
 		});
 		break;
 	}

@@ -14,6 +14,7 @@ const expectedCounts = {
 	windowed: [4, 3, 25],
 	'bulk-edit-32': [31, 0, 0, 0],
 	'bulk-edit-64': [63, 0, 0, 0],
+	'bulk-edit-64-no-layout': [63, 0, 0, 0],
 	'chapter-add': [0, 1, 61, 1, 0],
 };
 
@@ -53,7 +54,7 @@ function range(values) {
 
 function editorTimingRanges(phases) {
 	const ranges = {};
-	for (const key of ['modelApplyMs', 'documentViewMs', 'otherViewMs']) {
+	for (const key of ['modelApplyMs', 'documentViewMs', 'otherViewMs', 'afterReadyViewMs']) {
 		const values = phases.map((phase) => phase[key]);
 		const timings = values.filter(Number.isFinite);
 		if (timings.length > 0) {
@@ -75,11 +76,12 @@ function summarize(samples, strategies) {
 				phase: phase.label,
 				reads: phase.reads,
 				elapsedMs: range(phases.map((sample) => sample.elapsedMs)),
+				...(phase.firstFrameMs === undefined
+					? {}
+					: { firstFrameMs: range(phases.map((sample) => sample.firstFrameMs)) }),
 				...(phase.secondFrameMs === undefined
 					? {}
-					: {
-							secondFrameMs: range(phases.map((sample) => sample.secondFrameMs)),
-						}),
+					: { secondFrameMs: range(phases.map((sample) => sample.secondFrameMs)) }),
 				invokeMs: range(phases.map((sample) => sample.invokeMs)),
 				nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)),
 				...(includeEditorTimings ? editorTimingRanges(phases) : {}),
@@ -97,12 +99,14 @@ function main() {
 		options: {
 			'bulk-edit': { type: 'boolean' },
 			'chapter-add': { type: 'boolean' },
+			'compare-layout': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
 	});
-	if (values['bulk-edit'] && values['chapter-add']) {
-		throw new Error('--bulk-edit and --chapter-add are mutually exclusive.');
+	const workloadFlags = [values['bulk-edit'], values['chapter-add'], values['compare-layout']];
+	if (workloadFlags.filter(Boolean).length > 1) {
+		throw new Error('--bulk-edit, --chapter-add, and --compare-layout are mutually exclusive.');
 	}
 	const rounds = Number(values.rounds);
 	if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) {
@@ -113,6 +117,8 @@ function main() {
 		strategies = ['chapter-add'];
 	} else if (values['bulk-edit']) {
 		strategies = bulkEditStrategies;
+	} else if (values['compare-layout']) {
+		strategies = ['bulk-edit-64', 'bulk-edit-64-no-layout'];
 	}
 	const profile = values.debug ? 'debug' : 'release';
 	const executable = join(
@@ -136,6 +142,21 @@ function main() {
 		const order = round % 2 === 0 ? strategies : [...strategies].reverse();
 		for (const strategy of order) {
 			samples.push(run(executable, strategy, round + 1, directory));
+		}
+	}
+	if (values['compare-layout']) {
+		const { selectedCharacters, viewportSize } = samples[0];
+		const equivalent = samples.every(
+			(sample) =>
+				sample.selectedCharacters === selectedCharacters &&
+				sample.viewportSize?.width === viewportSize?.width &&
+				sample.viewportSize?.height === viewportSize?.height &&
+				sample.paginated === (sample.strategy === 'bulk-edit-64'),
+		);
+		if (!viewportSize || !equivalent) {
+			throw new Error(
+				`The layout workloads did not use the same text and viewport. See ${directory}`,
+			);
 		}
 	}
 	const summary = summarize(samples, strategies);

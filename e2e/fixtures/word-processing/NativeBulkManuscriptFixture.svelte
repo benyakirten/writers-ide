@@ -8,7 +8,11 @@
 	import { check, nativeManuscriptReader, until } from './native-manuscript-reader';
 	import { startProseMirrorUpdateProbe } from './prosemirror-update-probe';
 
-	const { count, chapterAdd = false }: { count: 32 | 64; chapterAdd?: boolean } = $props();
+	const {
+		count,
+		chapterAdd = false,
+		paginated = true,
+	}: { count: 32 | 64; chapterAdd?: boolean; paginated?: boolean } = $props();
 	const catalog = Array.from({ length: 64 }, (_, index) => ({
 		id: String(index + 1),
 		title: `Chapter ${index + 1}`,
@@ -22,8 +26,8 @@
 		  }
 		| undefined = $state();
 	let host: HTMLElement;
-	let current: string | undefined;
-	let reading = true;
+	let current = $state<string>();
+	let reading = $state(true);
 	let draftVersion = 0;
 	let draft: { outline: readonly Chapter[]; bodies: ReadonlyMap<string, Node> } | undefined;
 
@@ -40,6 +44,27 @@
 
 	function nextFrame(): Promise<number> {
 		return new Promise(requestAnimationFrame);
+	}
+
+	async function observeNextFrames(started: number) {
+		const stop = startProseMirrorUpdateProbe();
+		let firstFrameMs: number;
+		let secondFrameMs: number;
+		let timings: ReturnType<typeof stop>;
+		try {
+			await nextFrame();
+			firstFrameMs = performance.now() - started;
+			await nextFrame();
+			secondFrameMs = performance.now() - started;
+		} finally {
+			timings = stop();
+		}
+		return {
+			firstFrameMs,
+			secondFrameMs,
+			afterReadyViewMs: timings.documentViewMs + timings.otherViewMs,
+			afterReadySamplesMs: timings.updateSamplesMs,
+		};
 	}
 
 	async function measurePhase(
@@ -64,10 +89,8 @@
 			timings.updateSamplesMs.documentView.length > 0,
 			`${label} did not update the visible document.`,
 		);
-		await nextFrame();
-		await nextFrame();
-		const secondFrameMs = performance.now() - started;
-		return { ...summarize(label, elapsedMs, offset, expectedReads), ...timings, secondFrameMs };
+		const frames = await observeNextFrames(started);
+		return { ...summarize(label, elapsedMs, offset, expectedReads), ...timings, ...frames };
 	}
 
 	function key(editor: HTMLElement, key: string, metaKey = false, shiftKey = false): void {
@@ -176,8 +199,22 @@
 		return [firstBlank, second, prepare, final, finalBlank];
 	}
 
+	function pageGaps(editor: HTMLElement): number {
+		return editor.querySelectorAll('[data-stacked-page-gap]').length;
+	}
+
+	async function verifyLayout(editor: HTMLElement): Promise<void> {
+		if (paginated) {
+			await until(() => pageGaps(editor) > 0, 'a measured page gap');
+		} else {
+			check(pageGaps(editor) === 0, 'The comparison must not insert page gaps when layout is off.');
+		}
+	}
+
 	async function run(): Promise<void> {
-		const strategy = chapterAdd ? 'chapter-add' : `bulk-edit-${count}`;
+		const strategy = chapterAdd
+			? 'chapter-add'
+			: `bulk-edit-${count}${paginated ? '' : '-no-layout'}`;
 		try {
 			await until(() => current === '1' && !reading, 'the opening chapter');
 			await document.fonts.ready;
@@ -211,6 +248,7 @@
 				selectionText() === expectedText,
 				'The range did not include exactly the loaded prose.',
 			);
+			await verifyLayout(editor);
 			const remove = await measurePhase(
 				'Delete',
 				() => key(editor, 'Backspace'),
@@ -222,7 +260,11 @@
 				() => key(editor, 'z', true),
 				() => draftVersion === 2,
 			);
+			const pageGapsAtSecondUndoFrame = pageGaps(editor);
 			verifyRestoration(expectedText);
+			await verifyLayout(editor);
+			const viewport = editor.closest<HTMLElement>('.viewport')!;
+			const viewportSize = { width: viewport.clientWidth, height: viewport.clientHeight };
 			const redo = await measurePhase(
 				'Redo',
 				() => key(editor, 'z', true, true),
@@ -234,6 +276,9 @@
 					strategy,
 					selectedChapters: count,
 					selectedCharacters: expectedText.length,
+					paginated,
+					pageGapsAtSecondUndoFrame,
+					viewportSize,
 					userAgent: navigator.userAgent,
 					phases: [select, remove, undo, redo],
 					reads,
@@ -248,13 +293,14 @@
 	onMount(() => void run());
 </script>
 
-<main bind:this={host}>
+<main bind:this={host} data-current-chapter={current} data-reading={reading}>
 	<h1>Bulk manuscript edit benchmark</h1>
 	<IncrementalManuscriptEditor
 		bind:this={manuscript}
 		{catalog}
 		initialId="1"
 		{loadBody}
+		{paginated}
 		onReading={(value) => (reading = value)}
 		onCurrentChapter={(id) => (current = id)}
 		onEdit={updateDraft}

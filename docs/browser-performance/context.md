@@ -129,6 +129,16 @@ The chapter-add workload measures two different operations. **Add blank** calls 
 
 The two workloads time `EditorState.applyTransaction` and the view's `updateState` and `update` methods during each measured action. The report separates view calls that change the document from selection-only and view-prop calls. The raw JSON records each call as well as the totals. These totals exclude transaction construction before application, draft capture outside those methods, and later browser layout or paint. Very short calls can round to zero on the WebView clock. The measurements add no wrappers or timing code to the regular editor and do not change how it schedules work.
 
+### Compare bulk Undo with and without nearby page measurement
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --compare-layout --rounds 5
+```
+
+This packaged workload runs the same 64-chapter edit twice per round. One run uses nearby page measurement. The other turns it off only in the fixture. Both retain explicit breaks, use the same text and viewport dimensions, and verify the same Delete, Undo, and Redo results. The runner reverses the launch order between rounds.
+
+The report separates synchronous ProseMirror work, draft readiness, and the time to the first two animation-frame callbacks after readiness. It also counts time inside synchronous ProseMirror view updates between readiness and the second callback. That count does not include browser layout, paint, or other JavaScript. Differences between the variants show the effect of turning off nearby page measurement in this fixture. They do not isolate every cause of a late frame. No scheduling or pagination behavior in the regular app changes.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:
