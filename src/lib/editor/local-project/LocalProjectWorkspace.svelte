@@ -9,6 +9,7 @@
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
+	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
 	import {
 		bodyIsDirty,
 		checkProjectSave,
@@ -56,6 +57,7 @@
 	let namingProject = $state(false);
 	let projectTitle = $state('');
 	let titleInput: HTMLInputElement | undefined = $state();
+	let nativeFileMenu = $state.raw<NativeFileMenu>();
 
 	let renamingChapter = $state(false);
 	let chapterTitle = $state('');
@@ -391,7 +393,27 @@
 		}
 	}
 
+	function handleNativeFileAction(action: unknown): void {
+		switch (action) {
+			case 'new':
+				void beginNewProject();
+				break;
+			case 'open':
+				void pickProject('open');
+				break;
+			case 'save':
+				void save();
+				break;
+			case 'close':
+				closeFromFile();
+				break;
+		}
+	}
+
 	function saveShortcut(event: KeyboardEvent): void {
+		if (nativeFileMenu) {
+			return;
+		}
 		const modifier = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 		if (
 			!base ||
@@ -538,7 +560,14 @@
 		}
 	});
 
+	$effect(() => {
+		nativeFileMenu?.update({ pick: canPick, save: canSave, close: canClose });
+	});
+
 	onMount(() => {
+		if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') === true) {
+			nativeFileMenu = attachNativeFileMenu(handleNativeFileAction);
+		}
 		let stopped = false;
 		let unlisten: (() => void) | undefined;
 		void listen('local-project-exit-requested', () => {
@@ -562,6 +591,7 @@
 		return () => {
 			stopped = true;
 			unlisten?.();
+			nativeFileMenu?.dispose();
 		};
 	});
 </script>

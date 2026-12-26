@@ -23,7 +23,7 @@ For example, place the caret at the end of Chapter 1 just before the boundary wi
 
 ## File menu and bundled tools
 
-**Implemented:** the regular desktop app owns an in-window **File** menu. **New Project…** and **Open Project…** use the native folder picker and show the Projects workspace. Close any open project before creating or opening another. **Save Project** and **Cmd/Ctrl+S** save the whole project, not just the chapter at the caret. Neither can start a second save or retry an unconfirmed save. **Close Project** keeps the existing **Stay Open** and **Discard Unsaved Edits** choices for unsaved changes. **Check Save** and **Copy Saved Revision** remain in Projects. The workflow does not require a terminal, a Git installation, or a CI run.
+**Implemented:** the regular desktop app owns an in-window **File** menu. On macOS, the same four project commands also appear under **File** in the system menu bar. **New Project…** and **Open Project…** use the native folder picker and show the Projects workspace. Close any open project before creating or opening another. **Save Project** and **Cmd/Ctrl+S** save the whole project, not just the chapter at the caret. Neither can start a second save or retry an unconfirmed save. On macOS, the system menu handles **Cmd+S**. **Close Project** keeps the existing **Stay Open** and **Discard Unsaved Edits** choices for unsaved changes. **Check Save** and **Copy Saved Revision** remain in Projects. The workflow does not require a terminal, a Git installation, or a CI run.
 
 **Planned:** the following bundled plugins are not yet connected to the project editor.
 
@@ -32,7 +32,7 @@ For example, place the caret at the end of Chapter 1 just before the boundary wi
 | **Project Outline** | A docked view lists chapters in order and highlights the current chapter. Select a chapter to jump to it. Add, rename, or reorder chapters through project actions owned by the app.               |
 | **Insert Elements** | A small toolbar inserts or sets a paragraph, heading, or explicit page break at the editor selection. These are ordinary undoable edits. Text formatting stays with the existing formatting tools. |
 
-The plugins display state and request actions. They do not own drafts, receive filesystem access, or implement Save. Disabling either plugin removes its controls without closing the manuscript, losing edits, or disabling File actions. Reuse existing bundled presentation and editing contracts where they fit. This plan does not introduce a public project or element-insertion API.
+The plugins display state and request actions. They do not own drafts, receive filesystem access, or implement Save. Disabling either plugin removes its controls without closing the manuscript, losing edits, or disabling File actions. Once third-party installation and approved public project controls are available, a third-party outline should be able to replace the bundled Project Outline through the same supported API. Reuse existing bundled presentation and editing contracts where they fit. This plan does not introduce a public project or element-insertion API.
 
 ## Save authored content, not page layout
 

@@ -29,6 +29,7 @@ async function mockDesktop(
 	page: Page,
 	handle: Handle,
 	manuscriptMergeTrial = false,
+	nativeFileMenu = false,
 ): Promise<Call[]> {
 	const calls: Call[] = [];
 	await page.exposeFunction('invokeLocalProject', async (call: Call) => {
@@ -39,43 +40,52 @@ async function mockDesktop(
 			return { error: String(error) };
 		}
 	});
-	await page.addInitScript((manuscriptMergeTrial) => {
-		const callbacks = new Map<number, (event: unknown) => void>();
-		let listener: number | undefined;
-		function transformCallback(callback: (event: unknown) => void): number {
-			const id = callbacks.size + 1;
-			callbacks.set(id, callback);
-			return id;
-		}
-		async function invoke(command: string, args?: Record<string, unknown>) {
-			if (command === 'plugin:event|listen' && args?.event === 'local-project-exit-requested') {
-				listener = args.handler as number;
-				return listener;
+	await page.addInitScript(
+		({ manuscriptMergeTrial, nativeFileMenu }) => {
+			const callbacks = new Map<number, (event: unknown) => void>();
+			const listeners = new Map<string, number>();
+			function transformCallback(callback: (event: unknown) => void): number {
+				const id = callbacks.size + 1;
+				callbacks.set(id, callback);
+				return id;
 			}
-			if (command === 'plugin:event|unlisten') {
-				return;
+			async function invoke(command: string, args?: Record<string, unknown>) {
+				if (command === 'plugin:event|listen' && typeof args?.event === 'string') {
+					const listener = args.handler as number;
+					listeners.set(args.event, listener);
+					return listener;
+				}
+				if (command === 'plugin:event|unlisten') {
+					return;
+				}
+				const bridge = Reflect.get(window, 'invokeLocalProject') as Handle;
+				const reply = (await bridge({ command, args })) as { value: unknown } | { error: string };
+				if ('error' in reply) {
+					throw reply.error;
+				}
+				return reply.value;
 			}
-			const bridge = Reflect.get(window, 'invokeLocalProject') as Handle;
-			const reply = (await bridge({ command, args })) as { value: unknown } | { error: string };
-			if ('error' in reply) {
-				throw reply.error;
+			function emit(event: string, payload?: unknown): void {
+				const listener = listeners.get(event);
+				if (listener === undefined) {
+					throw new Error(`No listener for ${event}`);
+				}
+				callbacks.get(listener)?.({ event, id: listener, payload });
 			}
-			return reply.value;
-		}
-		function emitExit(): void {
-			if (listener === undefined) {
-				throw new Error('No exit listener registered');
-			}
-			callbacks.get(listener)?.({ event: 'local-project-exit-requested', id: listener });
-		}
-		Object.defineProperties(window, {
-			__writersIdeLocalProjects: { value: true },
-			__writersIdeManuscriptMergeTrial: { value: manuscriptMergeTrial },
-			__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
-			__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
-			emitLocalProjectExit: { value: emitExit },
-		});
-	}, manuscriptMergeTrial);
+			Object.defineProperties(window, {
+				__writersIdeLocalProjects: { value: true },
+				__writersIdeManuscriptMergeTrial: { value: manuscriptMergeTrial },
+				__writersIdeNativeProjectFileMenu: { value: nativeFileMenu },
+				__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
+				__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
+				emitLocalProjectExit: { value: () => emit('local-project-exit-requested') },
+				emitNativeFileAction: {
+					value: (action: unknown) => emit('local-project-file-action', action),
+				},
+			});
+		},
+		{ manuscriptMergeTrial, nativeFileMenu },
+	);
 	return calls;
 }
 
@@ -119,6 +129,15 @@ async function expectFileEnabled(page: Page, action: FileAction, enabled: boolea
 
 function emitExit(page: Page): Promise<void> {
 	return page.evaluate(() => Reflect.get(window, 'emitLocalProjectExit')());
+}
+
+function emitFileAction(page: Page, action: string): Promise<void> {
+	return page.evaluate((payload) => Reflect.get(window, 'emitNativeFileAction')(payload), action);
+}
+
+function fileAvailability(calls: Call[]) {
+	const update = calls.findLast(({ command }) => command === 'local_project_file_menu_state');
+	return update?.args?.availability;
 }
 
 function bodyWithText(text: string): string {
@@ -215,6 +234,89 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await expect(editor.locator('h2 strong em')).toHaveText('The Key');
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+});
+
+test('macOS File actions share project guards and the native menu owns the save shortcut', async ({
+	page,
+}) => {
+	const pendingSave = Promise.withResolvers<void>();
+	let body = blank;
+	let project = original;
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_file_menu_state':
+				case 'local_project_close':
+					return;
+				case 'local_project_create':
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					return body;
+				case 'local_project_save': {
+					const capture = args as SaveArgs;
+					await pendingSave.promise;
+					body = capture.edits[0].document;
+					project = { ...project, commit: receipt.commit };
+					return receipt;
+				}
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		false,
+		true,
+	);
+	await page.goto('/');
+	const { workspace, editor, button } = ui(page);
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: true, save: false, close: false });
+	await emitFileAction(page, 'not-a-project-action');
+	await emitFileAction(page, 'save');
+	await emitFileAction(page, 'new');
+	const title = workspace.getByLabel('Project title');
+	await expect(title).toBeFocused();
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: false, save: false, close: false });
+	await title.fill(project.title);
+	await button('Choose Parent Folder').click();
+	await editor.fill('Saved by the native menu');
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: false, save: true, close: true });
+
+	await emitFileAction(page, 'open');
+	await editor.press('ControlOrMeta+s');
+	expect(calls.map(({ command }) => command)).not.toContain('local_project_open');
+	expect(savedCaptures(calls)).toHaveLength(0);
+	// The real menu accelerator delivers the same event as choosing Save Project.
+	await emitFileAction(page, 'save');
+	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: false, save: false, close: false });
+	await emitFileAction(page, 'save');
+	await emitFileAction(page, 'close');
+	await expect(workspace.getByRole('dialog')).toHaveCount(0);
+	expect(savedCaptures(calls)).toHaveLength(1);
+	pendingSave.resolve();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+
+	await editor.fill('Later draft');
+	await emitFileAction(page, 'close');
+	await expect(workspace.getByRole('dialog')).toBeVisible();
+	await button('Stay Open').click();
+	await expect(editor).toHaveText('Later draft');
+	await emitFileAction(page, 'close');
+	await button('Discard Unsaved Edits').click();
+	await expect
+		.poll(() => fileAvailability(calls))
+		.toEqual({ pick: true, save: false, close: false });
+	await emitFileAction(page, 'open');
+	await expect(editor).toHaveText('Saved by the native menu');
 });
 
 test('checks exactly the lost attempt, retains later edits and blocks writes after a refresh failure', async ({

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod file_menu;
 mod storage;
 
 use std::{path::PathBuf, sync::Arc};
@@ -235,6 +237,9 @@ fn local_project_finish_exit(
 }
 
 pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
+    #[cfg(target_os = "macos")]
+    let builder = file_menu::install(builder);
+
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Session::default())
@@ -255,6 +260,8 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
             local_project_copy_saved,
             local_project_close,
             local_project_finish_exit,
+            #[cfg(target_os = "macos")]
+            file_menu::local_project_file_menu_state,
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN_WINDOW {
