@@ -42,9 +42,7 @@ function ui(page: Page) {
 async function expectManuscript(page: Page): Promise<void> {
 	const { workspace, chapterEditor } = ui(page);
 	const section = workspace.getByRole('region', { name: 'Manuscript editor', exact: true });
-	await expect(
-		section.getByRole('heading', { name: 'Manuscript editor', exact: true }),
-	).toBeVisible();
+	await expect(section.getByRole('heading')).toHaveCount(0);
 	await expect(section.getByRole('textbox', { name: 'Manuscript', exact: true })).toBeEditable();
 	await expect(chapterEditor).toHaveCount(0);
 }
@@ -98,6 +96,16 @@ function bodyWithText(text: string): string {
 	});
 }
 
+async function pasteHtml(editor: Locator, html: string): Promise<void> {
+	await editor.evaluate((target, value) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/html', value);
+		target.dispatchEvent(
+			new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+		);
+	}, html);
+}
+
 test('creates by title, authors in the manuscript and reopens the saved outline and bodies', async ({
 	page,
 }) => {
@@ -128,7 +136,10 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	const { workspace, outline, editor, button } = ui(page);
 	const file = page.getByRole('button', { name: 'File', exact: true });
 	await expect(file).toBeVisible();
-	await expect(workspace.getByRole('heading', { name: 'No project open' })).toBeVisible();
+	await expect(
+		page.getByRole('main').getByRole('heading', { name: 'No project open' }),
+	).toBeVisible();
+	await expect(editor).toHaveCount(0);
 	await file.click();
 	const menu = page.getByRole('menu', { name: 'File' });
 	const newProject = menu.getByRole('menuitem', { name: 'New Project…' });
@@ -153,11 +164,8 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	await expectFileEnabled(page, 'New Project…', false);
 	await expectFileEnabled(page, 'Open Project…', false);
 	await editor.focus();
-	await button('Heading').click();
-	await page.keyboard.insertText('The Key');
+	await pasteHtml(editor, '<h2>The Key</h2><hr data-authored-page-break><p>After the break</p>');
 	await expect(editor.locator('h2')).toHaveText('The Key');
-	await button('Insert Page Break').click();
-	await page.keyboard.insertText('After the break');
 	await expect(editor.locator('p')).toHaveText('After the break');
 
 	await button('Add Chapter').click();
@@ -192,7 +200,10 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	]);
 
 	await chooseFile(page, 'Close Project');
-	await expect(workspace.getByRole('heading', { name: 'No project open' })).toBeVisible();
+	await expect(
+		page.getByRole('main').getByRole('heading', { name: 'No project open' }),
+	).toBeVisible();
+	await expect(editor).toHaveCount(0);
 	await button('Open Project').click();
 	await expectManuscript(page);
 	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
@@ -224,6 +235,25 @@ test('moves File without remounting the editor and restores it if removed', asyn
 	await button('Open Project').click();
 	const projectName = workspace.getByRole('heading', { name: original.title, exact: true });
 	await expect(projectName).toBeVisible();
+	const writing = workspace.getByRole('region', { name: 'Manuscript editor' });
+	await expect(writing.getByRole('heading')).toHaveCount(0);
+	for (const label of [
+		'Paragraph',
+		'Heading',
+		'Insert Page Break',
+		'Use wide pages',
+		'Copy Saved Revision',
+	]) {
+		await expect(button(label)).toHaveCount(0);
+	}
+	const writingSize = await writing.boundingBox();
+	const editableSize = await editor.boundingBox();
+	if (!writingSize || !editableSize) {
+		throw new Error('Expected an editable manuscript surface');
+	}
+	expect(editableSize.width).toBeGreaterThanOrEqual(writingSize.width - 2);
+	expect(editableSize.height).toBeGreaterThanOrEqual(writingSize.height - 2);
+
 	await editor.click();
 	await page.keyboard.insertText('Draft survives the move');
 	await setPluginEnabled(page, 'Project Outline', false);
@@ -361,23 +391,27 @@ test('New, Open, and Close shortcuts obey project and discard guards', async ({ 
 	expect(calls.at(-1)?.command).toBe('local_project_close');
 });
 
-test('disabling Insert Elements only removes its toolbar and preserves Undo and Save', async ({
+test('the legacy editor still supports toggling Insert Elements without losing Undo and Save', async ({
 	page,
 }) => {
-	const calls = await mockDesktop(page, ({ command }) => {
-		switch (command) {
-			case 'local_project_open':
-				return original;
-			case 'local_project_chapter':
-				return blank;
-			case 'local_project_save':
-				return receipt;
-			default:
-				throw new Error(`Unexpected command: ${command}`);
-		}
-	});
+	const calls = await mockDesktop(
+		page,
+		({ command }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					return blank;
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ chapterEditor: true },
+	);
 	await page.goto('/');
-	const { workspace, editor, outline, button } = ui(page);
+	const { workspace, chapterEditor: editor, outline, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
 	await editor.locator('p').click();
 	await page.keyboard.insertText('Draft heading');
@@ -556,8 +590,6 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 				case 'local_project_check_save':
 					await pendingCheck.promise;
 					return { ...receipt, indexCurrent: false };
-				case 'local_project_copy_saved':
-					return true;
 				case 'local_project_close':
 				case 'local_project_finish_exit':
 					return;
@@ -610,9 +642,8 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
 	await expectFileEnabled(page, 'Save Project', false);
 	await editor.press('ControlOrMeta+s');
-	await button('Copy Saved Revision').click();
 	expect(savedCaptures(calls)).toHaveLength(1);
-	await expect(workspace.getByText('Saved revision copied.', { exact: false })).toBeVisible();
+	await expect(button('Copy Saved Revision')).toHaveCount(0);
 
 	await emitExit(page);
 	await button('Stay Open').click();
@@ -1251,20 +1282,28 @@ async function dragChapter(
 	const handle = sourceRow.locator('[draggable="true"]');
 	const target = page.getByRole('button', { name: `Chapter ${to}`, exact: true });
 	const row = rows.filter({ has: target });
-	await row.scrollIntoViewIfNeeded();
 	await handle.hover();
-	const bounds = await row.boundingBox();
-	const targetBounds = await target.boundingBox();
-	if (!bounds || !targetBounds) {
-		throw new Error('The destination chapter row is not visible');
+	const origin = await handle.boundingBox();
+	const index = await row.evaluate((element) =>
+		Array.from(element.parentElement!.children).indexOf(element),
+	);
+	if (!origin || index < 0) {
+		throw new Error('The source or destination chapter is not available');
 	}
-	const x = targetBounds.x + targetBounds.width / 2;
-	const y = bounds.y + bounds.height * (placement === 'before' ? 0.25 : 0.75);
+	const slot = index + (placement === 'after' ? 1 : 0);
+	const dropArea = outline.locator(`[data-drop-slot="${slot}"]`);
 	await page.mouse.down();
-	await page.mouse.move(x, y, { steps: 8 });
-	// A second move over the row lets every engine deliver dragover before drop.
-	await page.mouse.move(x + 1, y);
 	try {
+		await page.mouse.move(origin.x + origin.width / 2 + 8, origin.y + origin.height / 2 - 6);
+		await expect(dropArea).toBeVisible();
+		const destination = await dropArea.boundingBox();
+		if (!destination) {
+			throw new Error('The destination chapter drop zone is not visible');
+		}
+		const x = destination.x + destination.width / 2;
+		const y = destination.y + destination.height / 2;
+		await page.mouse.move(x, y);
+		await page.mouse.move(x + 1, y);
 		await whileDragging?.();
 	} finally {
 		await page.mouse.up();
@@ -1450,7 +1489,7 @@ test('Move Down preserves a caret and is one Undo action even after prepending c
 	expect(chapterReads(calls)).toEqual([first.id, fourth.id, fifth.id, second.id, third.id]);
 });
 
-test('native outline drag stages reads, drops after and before rows, and saves only the edited body', async ({
+test('native outline drag loads only the moved span and saves only the edited body', async ({
 	page,
 }) => {
 	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
@@ -1470,7 +1509,19 @@ test('native outline drag stages reads, drops after and before rows, and saves o
 	const paragraphs = editor.locator('p');
 	await expect(paragraphs).toHaveText(['Text 1.']);
 	await expect(outline.locator('[data-drop-slot]')).toHaveCount(0);
-	await dragChapter(page, outline, 4, 1, 'after', () => expectOutlineDropFeedback(outline));
+	const firstRow = outline.getByRole('listitem').first();
+	const firstTitle = firstRow.getByRole('button');
+	const idle = await firstRow.boundingBox();
+	const buttonBounds = await firstTitle.boundingBox();
+	if (!idle || !buttonBounds) {
+		throw new Error('Expected a visible chapter row');
+	}
+	expect(idle.height).toBeLessThan(buttonBounds.height + 8);
+	await dragChapter(page, outline, 4, 1, 'after', async () => {
+		await expectOutlineDropFeedback(outline);
+		const duringDrag = await firstRow.boundingBox();
+		expect(duringDrag?.height).toBeGreaterThan(idle.height);
+	});
 	await expect(outline.locator('[data-drop-slot]')).toHaveCount(0);
 	await expect(button('Cancel loading')).toBeVisible();
 	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id]);
@@ -1546,7 +1597,6 @@ test('native outline drag stages reads, drops after and before rows, and saves o
 		'Text 5.',
 		'SeXond chapter',
 		'After the break',
-		'Text 6.',
 	]);
 	await expect(editor).toBeFocused();
 	await expect.poll(() => manuscriptSelection(editor)).toEqual(editedSelection);
@@ -1570,14 +1620,7 @@ test('native outline drag stages reads, drops after and before rows, and saves o
 		[first, second, third, fifth, fourth, sixth],
 		[{ id: fourth.id, document }],
 	);
-	expect(chapterReads(calls)).toEqual([
-		first.id,
-		second.id,
-		third.id,
-		fourth.id,
-		fifth.id,
-		sixth.id,
-	]);
+	expect(chapterReads(calls)).toEqual([first.id, second.id, third.id, fourth.id, fifth.id]);
 });
 
 for (const outcome of ['canceled', 'failed'] as const) {
@@ -1726,7 +1769,7 @@ test('replacing a divider and an explicit break with a page break merges chapter
 		}
 	});
 	const { editor, chapter } = await openIncrementalProject(page);
-	const { workspace, button } = ui(page);
+	const { workspace } = ui(page);
 	await chapter(2).click({ modifiers: ['Shift'] });
 	await expect(editor.locator('em')).toHaveText('Second chapter');
 	const originalSelection = await editor.evaluate((element) => {
@@ -1740,7 +1783,7 @@ test('replacing a divider and an explicit break with a page break merges chapter
 		return selection.toString();
 	});
 	expect(originalSelection).toContain('Second chapter');
-	await button('Insert Page Break').click();
+	await pasteHtml(editor, '<hr data-authored-page-break>');
 	await expect(chapter(2)).toHaveCount(0);
 	await expect(editor.locator('p')).toHaveText(['First ', 'the break', outside.content[0].text]);
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(2);
@@ -1933,7 +1976,6 @@ test('canceling a pending selection does not release the native read guard or ad
 	await editor.fill('Keep my draft.');
 	await chapter(4).click({ modifiers: ['Shift'] });
 	await expect(loading).toBeVisible();
-	await expect(button('Insert Page Break')).toBeDisabled();
 	await expect(button('Add Chapter')).toBeDisabled();
 	await expect(button('Rename Chapter')).toBeDisabled();
 	await expect.poll(() => secondReads).toBe(1);
@@ -1944,7 +1986,6 @@ test('canceling a pending selection does not release the native read guard or ad
 	await expect(loading).toBeHidden();
 	await expect(waiting).toBeVisible();
 	await expectFileEnabled(page, 'Save Project', false);
-	await expect(button('Copy Saved Revision')).toBeDisabled();
 	await expectFileEnabled(page, 'Close Project', false);
 	await emitExit(page);
 	await expect(

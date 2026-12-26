@@ -65,22 +65,29 @@ async function measureTyping(page: Page, paragraph: Locator, label: string) {
 async function prepareChapterDrag(page: Page, outline: Locator, from: number, after: number) {
 	const rows = outline.getByRole('listitem');
 	await rows.nth(after - 1).evaluate((row) => row.scrollIntoView({ block: 'center' }));
-	const target = rows.nth(after - 1);
 	const handle = rows.nth(from - 1).locator('[draggable=true]');
 	await handle.hover();
-	const destination = await target.boundingBox();
-	if (!destination) {
-		throw new Error('The chapter drag target is not visible.');
+	const origin = await handle.boundingBox();
+	if (!origin) {
+		throw new Error('The chapter drag handle is not visible.');
 	}
-	const x = destination.x + destination.width / 2;
-	const y = destination.y + destination.height * 0.75;
-	expect(y).toBeGreaterThan(0);
-	expect(y).toBeLessThan(page.viewportSize()!.height);
 	return async () => {
 		await page.mouse.down();
-		await page.mouse.move(x, y, { steps: 8 });
-		await page.mouse.move(x + 1, y);
-		await page.mouse.up();
+		try {
+			await page.mouse.move(origin.x + origin.width / 2 + 8, origin.y + origin.height / 2 - 6);
+			const target = outline.locator(`[data-drop-slot="${after}"]`);
+			await target.scrollIntoViewIfNeeded();
+			const destination = await target.boundingBox();
+			if (!destination) {
+				throw new Error('The chapter drag target is not visible.');
+			}
+			const x = destination.x + destination.width / 2;
+			const y = destination.y + destination.height / 2;
+			await page.mouse.move(x, y);
+			await page.mouse.move(x + 1, y);
+		} finally {
+			await page.mouse.up();
+		}
 	};
 }
 

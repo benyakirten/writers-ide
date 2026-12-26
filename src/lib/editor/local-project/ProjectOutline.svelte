@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import type { Chapter } from './project';
 	import type { OutlineAction, OutlineProps } from './project-outline.svelte';
 
@@ -26,7 +27,9 @@
 	const dragEnabled = $derived(organize && canDrag && !controlsLocked && !renaming);
 	let dragSourceId = $state<string>();
 	const dragSourceIndex = $derived(chapters.findIndex(({ id }) => id === dragSourceId));
-	let dropTarget = $state.raw<{ row: number; slot: number }>();
+	let dropSlot = $state<number>();
+	let showDropSlots = $state(false);
+	let revealFrame = 0;
 
 	$effect(() => {
 		const sourceId = dragSourceId;
@@ -35,9 +38,20 @@
 		}
 	});
 
+	function cancelReveal(): void {
+		if (revealFrame) {
+			cancelAnimationFrame(revealFrame);
+			revealFrame = 0;
+		}
+	}
+
+	onDestroy(cancelReveal);
+
 	function clearDrag(): void {
+		cancelReveal();
+		showDropSlots = false;
 		dragSourceId = undefined;
-		dropTarget = undefined;
+		dropSlot = undefined;
 	}
 
 	function startDrag(event: DragEvent, sourceId: string): void {
@@ -51,6 +65,11 @@
 		// Do not supply text or HTML that a prose editor could insert.
 		transfer.setData(chapterDragType, sourceId);
 		dragSourceId = sourceId;
+		// Let WebKit capture the dragged row before insertion slots move it.
+		revealFrame = requestAnimationFrame(() => {
+			revealFrame = 0;
+			showDropSlots = true;
+		});
 	}
 
 	function isDropSlot(slot: number): boolean {
@@ -63,40 +82,52 @@
 		);
 	}
 
-	function getPlacement(event: ChapterRowDragEvent): ChapterMove['placement'] {
-		const row = event.currentTarget.getBoundingClientRect();
-		return event.clientY < row.top + row.height / 2 ? 'before' : 'after';
+	function slotAtPointer(event: ChapterRowDragEvent, index: number): number {
+		const target = event.target;
+		if (target instanceof HTMLElement && target.dataset.dropSlot !== undefined) {
+			return Number(target.dataset.dropSlot);
+		}
+		const row = event.currentTarget.querySelector('.draggable-row');
+		const bounds = (row ?? event.currentTarget).getBoundingClientRect();
+		return event.clientY < bounds.top + bounds.height / 2 ? index : index + 1;
 	}
 
-	function dragOverRow(event: ChapterRowDragEvent, row: number): void {
+	function dragOverRow(event: ChapterRowDragEvent, index: number): void {
 		const transfer = event.dataTransfer;
-		const slot = row + (getPlacement(event) === 'after' ? 1 : 0);
+		const slot = slotAtPointer(event, index);
 		if (!transfer?.types.includes(chapterDragType) || !isDropSlot(slot)) {
-			dropTarget = undefined;
+			dropSlot = undefined;
 			return;
 		}
 		event.preventDefault();
 		transfer.dropEffect = 'move';
-		if (dropTarget?.row !== row || dropTarget.slot !== slot) {
-			dropTarget = { row, slot };
-		}
+		dropSlot = slot;
 	}
 
-	function leaveRow(event: ChapterRowDragEvent, row: number): void {
-		if (dropTarget?.row !== row) {
+	function leaveOutline(event: DragEvent & { currentTarget: HTMLElement }): void {
+		if (dropSlot === undefined) {
 			return;
 		}
 		const next = event.relatedTarget;
-		if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
-			dropTarget = undefined;
+		if (next instanceof Node && event.currentTarget.contains(next)) {
+			return;
+		}
+		const bounds = event.currentTarget.getBoundingClientRect();
+		if (
+			event.clientX < bounds.left ||
+			event.clientX >= bounds.right ||
+			event.clientY < bounds.top ||
+			event.clientY >= bounds.bottom
+		) {
+			dropSlot = undefined;
 		}
 	}
 
-	function dropOnRow(event: ChapterRowDragEvent, row: number, destinationId: string): void {
+	function dropOnRow(event: ChapterRowDragEvent, index: number): void {
 		const sourceId = dragSourceId;
+		const sourceIndex = dragSourceIndex;
 		const transfer = event.dataTransfer;
-		const placement = getPlacement(event);
-		const slot = row + (placement === 'after' ? 1 : 0);
+		const slot = slotAtPointer(event, index);
 		if (
 			sourceId === undefined ||
 			!isDropSlot(slot) ||
@@ -104,9 +135,15 @@
 		) {
 			return;
 		}
+		// Use the chapter inside the moved span, not the unread one on its far side.
+		const placement: ChapterMove['placement'] = sourceIndex < slot ? 'after' : 'before';
+		const destination = chapters[placement === 'after' ? slot - 1 : slot];
+		if (!destination) {
+			return;
+		}
 		event.preventDefault();
 		clearDrag();
-		onAction({ kind: 'move-chapter', sourceId, destinationId, placement });
+		onAction({ kind: 'move-chapter', sourceId, destinationId: destination.id, placement });
 	}
 
 	function beginRename(chapter: Chapter): void {
@@ -126,21 +163,19 @@
 	}
 </script>
 
-<nav aria-label="Project outline">
+<nav aria-label="Project outline" ondragleave={leaveOutline}>
 	<h2>Project Outline</h2>
 	<ol>
 		{#each chapters as chapter, index (chapter.id)}
 			<li
-				class:with-drop-slots={organize && canDrag}
 				data-chapter-id={chapter.id}
 				ondragover={(event) => dragOverRow(event, index)}
-				ondragleave={(event) => leaveRow(event, index)}
-				ondrop={(event) => dropOnRow(event, index, chapter.id)}
+				ondrop={(event) => dropOnRow(event, index)}
 			>
-				{#if isDropSlot(index)}
+				{#if showDropSlots && isDropSlot(index)}
 					<span
 						class="drop-target"
-						class:expanded={dropTarget?.slot === index}
+						class:expanded={dropSlot === index}
 						data-drop-slot={index}
 						aria-hidden="true"
 					></span>
@@ -168,10 +203,10 @@
 							})}>{chapter.title}</button
 					>
 				</div>
-				{#if index === chapters.length - 1 && isDropSlot(index + 1)}
+				{#if showDropSlots && index === chapters.length - 1 && isDropSlot(index + 1)}
 					<span
-						class="drop-target end"
-						class:expanded={dropTarget?.slot === index + 1}
+						class="drop-target"
+						class:expanded={dropSlot === index + 1}
 						data-drop-slot={index + 1}
 						aria-hidden="true"
 					></span>
@@ -262,26 +297,13 @@
 		opacity: 1;
 	}
 
-	.with-drop-slots {
-		position: relative;
-		margin-block: 0;
-		padding-block: 1.25rem;
-	}
-
 	.drop-target {
-		position: absolute;
-		inset-inline: 0;
-		inset-block-start: 0;
+		display: block;
 		block-size: 0.5rem;
 		box-sizing: border-box;
 		border: 1px solid #2563eb;
 		border-radius: 0.125rem;
 		background-color: rgb(37 99 235 / 22%);
-	}
-
-	.drop-target.end {
-		inset-block-start: auto;
-		inset-block-end: 0;
 	}
 
 	.drop-target.expanded {
@@ -291,9 +313,7 @@
 
 	@media (prefers-reduced-motion: no-preference) {
 		.drop-target {
-			transition:
-				block-size 100ms ease-out,
-				background-color 100ms ease-out;
+			transition: background-color 100ms ease-out;
 		}
 	}
 

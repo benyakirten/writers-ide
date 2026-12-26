@@ -6,12 +6,6 @@
 	import { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
 	import type { Chapter } from './project';
-	import InsertElementsMount from './InsertElementsMount.svelte';
-	import {
-		applyElementAction,
-		type ElementAction,
-		type InsertElementsSlot,
-	} from './insert-elements.svelte';
 	import {
 		applyManuscriptTransaction,
 		copyAuthoredSlice,
@@ -31,7 +25,7 @@
 		onReading,
 		onComposition,
 		onCurrentChapter,
-		elementsSlot,
+		fill = false,
 		paginated = true,
 		diagnostics = false,
 		navigationDisabled = false,
@@ -44,7 +38,7 @@
 		onReading?: (active: boolean) => void;
 		onComposition?: (active: boolean) => void;
 		onCurrentChapter?: (id: string) => void;
-		elementsSlot?: InsertElementsSlot;
+		fill?: boolean;
 		paginated?: boolean;
 		diagnostics?: boolean;
 		navigationDisabled?: boolean;
@@ -677,12 +671,6 @@
 		editor.focus();
 	}
 
-	function runElement(action: ElementAction): void {
-		if (view && !composing && !view.composing && pending?.kind !== 'range') {
-			applyElementAction(view, action);
-		}
-	}
-
 	function loadNearEdge(event: WheelEvent): void {
 		if (pending || pumping || !view || event.deltaY === 0) {
 			return;
@@ -756,7 +744,7 @@
 		onclick={() => request({ kind: 'jump', index: openingIndex })}>Retry chapter load</button
 	>
 {/if}
-{#if paginated && view}
+{#if !fill && paginated && view}
 	<button
 		type="button"
 		onmousedown={(event) => event.preventDefault()}
@@ -779,15 +767,11 @@
 		<output data-testid="layout-report">{JSON.stringify(layoutReport)}</output>
 	{/if}
 {/if}
-<InsertElementsMount
-	slot={elementsSlot}
-	locked={!view || composing || pending?.kind === 'range'}
-	run={runElement}
-/>
 <div
 	class="viewport"
 	class:wide
-	class:desktop={!diagnostics}
+	class:desktop={!diagnostics && !fill}
+	class:fill
 	bind:this={host}
 	onwheel={loadNearEdge}
 ></div>
@@ -815,6 +799,15 @@
 		border: 1px solid currentColor;
 	}
 
+	.viewport.fill {
+		min-height: 0;
+		min-width: 0;
+		flex: 1;
+		height: auto;
+		width: auto;
+		background: hsl(var(--background));
+	}
+
 	.viewport.wide {
 		width: 38rem;
 	}
@@ -828,6 +821,13 @@
 	.viewport :global(.ProseMirror) {
 		padding: 0.5rem;
 		font: 16px / 32px monospace;
+	}
+	.viewport.fill :global(.ProseMirror) {
+		min-height: 100%;
+		padding: 1rem;
+		font: inherit;
+		line-height: 1.65;
+		outline: none;
 	}
 	.viewport :global([data-chapter-boundary]) {
 		border-block-start: 1px dashed;

@@ -17,7 +17,6 @@
 		bodyIsDirty,
 		checkProjectSave,
 		closeProject,
-		copySavedProject,
 		createProject,
 		finishExit,
 		newChapterId,
@@ -32,7 +31,7 @@
 		type SaveReceipt,
 	} from './project';
 
-	type Operation = 'picker' | 'save' | 'check' | 'copy' | 'close' | 'manuscript-load';
+	type Operation = 'picker' | 'save' | 'check' | 'close' | 'manuscript-load';
 	type CloseAction = 'project' | 'exit';
 	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
 	const {
@@ -498,9 +497,7 @@
 					: !receipt.visibleFilesCurrent
 						? 'the visible chapter files are out of date'
 						: 'the Git staging index is out of date';
-			blocked = `The save committed, but ${stale}. Further saves are blocked. You can copy the saved revision.`;
-		} else {
-			notice = 'Saved.';
+			blocked = `The save committed, but ${stale}. Further saves are blocked.`;
 		}
 	}
 
@@ -595,30 +592,6 @@
 		}
 	}
 
-	async function copySaved(): Promise<void> {
-		if (
-			!base ||
-			uncertain ||
-			operation ||
-			manuscriptReading ||
-			(incremental && composing) ||
-			closePrompt
-		) {
-			return;
-		}
-		operation = 'copy';
-		clearFeedback();
-		try {
-			if (await copySavedProject()) {
-				notice = 'Saved revision copied. Pending edits were not included.';
-			}
-		} catch (error) {
-			problem = `Could not copy the saved revision: ${errorText(error)}`;
-		} finally {
-			operation = undefined;
-		}
-	}
-
 	function closeFromFile(): void {
 		if (canClose) {
 			requestClose('project');
@@ -635,7 +608,7 @@
 		if (operation) {
 			if (operation === 'save' || operation === 'check') {
 				notice = 'Wait for Save or Check Save to finish before closing.';
-			} else if (operation === 'picker' || operation === 'copy') {
+			} else if (operation === 'picker') {
 				notice = 'Finish choosing a folder before closing.';
 			}
 			return;
@@ -777,66 +750,59 @@
 			{@render restoreFile()}
 		</header>
 	{/if}
-	<div class="workspace-content">
+	<div class="workspace-content" class:main-surface={!!incremental || !base}>
 		{#if !base}
-			<h1>No project open</h1>
-			<p>Create a project or open an existing project from this computer.</p>
-			{#if namingProject}
-				<form
-					onsubmit={(event) => {
-						event.preventDefault();
-						void pickProject('create');
-					}}
-				>
-					<label
-						>Project title <input
-							bind:this={titleInput}
-							bind:value={projectTitle}
-							required
-							disabled={!!operation}
-						/></label
+			<div class="empty-state">
+				<h1>No project open</h1>
+				{#if namingProject}
+					<form
+						onsubmit={(event) => {
+							event.preventDefault();
+							void pickProject('create');
+						}}
 					>
-					<p>The project will be created in a new folder inside the folder you choose.</p>
+						<label
+							>Project title <input
+								bind:this={titleInput}
+								bind:value={projectTitle}
+								required
+								disabled={!!operation}
+							/></label
+						>
+						<p>The project will be created in a new folder inside the folder you choose.</p>
+						<div class="actions">
+							<button type="submit" disabled={!!operation || !projectTitle.trim()}
+								>Choose Parent Folder</button
+							>
+							<button type="button" disabled={!!operation} onclick={() => (namingProject = false)}
+								>Cancel</button
+							>
+						</div>
+					</form>
+				{:else}
 					<div class="actions">
-						<button type="submit" disabled={!!operation || !projectTitle.trim()}
-							>Choose Parent Folder</button
-						>
-						<button type="button" disabled={!!operation} onclick={() => (namingProject = false)}
-							>Cancel</button
-						>
+						<button type="button" disabled={!canPick} onclick={beginNewProject}>New Project</button>
+						<button type="button" disabled={!canPick} onclick={() => handleFileAction('open')}>
+							Open Project
+						</button>
+						{@render restoreFile()}
 					</div>
-				</form>
-			{:else}
-				<div class="actions">
-					<button type="button" disabled={!canPick} onclick={beginNewProject}>New Project</button>
-					<button type="button" disabled={!canPick} onclick={() => handleFileAction('open')}>
-						Open Project
-					</button>
-					{@render restoreFile()}
-				</div>
-			{/if}
+				{/if}
+			</div>
 		{:else}
-			<div class="actions">
-				{#if uncertain}
-					<button
-						type="button"
-						onclick={checkSave}
-						disabled={!!operation || manuscriptReading || (!!incremental && composing)}
-						>Check Save</button
-					>
-				{/if}
-				{#if manuscriptMergeTrial && !manuscript && !incremental}
-					<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
-						>Open Manuscript Merge Trial</button
-					>
-				{/if}
+			{#if uncertain}
 				<button
 					type="button"
-					onclick={copySaved}
-					disabled={!!operation || !!uncertain || manuscriptReading || (!!incremental && composing)}
-					>Copy Saved Revision</button
+					onclick={checkSave}
+					disabled={!!operation || manuscriptReading || (!!incremental && composing)}
+					>Check Save</button
 				>
-			</div>
+			{/if}
+			{#if manuscriptMergeTrial && !manuscript && !incremental}
+				<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
+					>Open Manuscript Merge Trial</button
+				>
+			{/if}
 			{#if blocked}<p role="alert">{blocked}</p>{/if}
 		{/if}
 
@@ -861,27 +827,24 @@
 				/>
 			</section>
 		{:else if incremental}
-			<div class="panes" class:has-outline={!!outlinePanel}>
+			<div class="panes manuscript" class:has-outline={!!outlinePanel}>
 				{#if outlinePanel}
 					{@const Panel = outlinePanel.component}
-					<Panel
-						{chapters}
-						currentId={manuscriptCurrentId}
-						locked={incrementalNavigationLocked}
-						organize={true}
-						canDrag={true}
-						canExtendSelection={true}
-						organizationLocked={incrementalOrganizationLocked}
-						renaming={renamingChapter}
-						onAction={onOutlineAction}
-					/>
+					<div class="outline-pane">
+						<Panel
+							{chapters}
+							currentId={manuscriptCurrentId}
+							locked={incrementalNavigationLocked}
+							organize={true}
+							canDrag={true}
+							canExtendSelection={true}
+							organizationLocked={incrementalOrganizationLocked}
+							renaming={renamingChapter}
+							onAction={onOutlineAction}
+						/>
+					</div>
 				{/if}
 				<section class="writing" aria-label="Manuscript editor">
-					<h2>Manuscript editor</h2>
-					<p>Scroll near either end to load the previous or next chapter.</p>
-					{#if outlinePanel}<p>
-							Shift-click a chapter in Project Outline to select through the end of its text.
-						</p>{/if}
 					<IncrementalManuscriptEditor
 						bind:this={incrementalEditor}
 						catalog={incremental.catalog}
@@ -892,7 +855,7 @@
 						onReading={(active) => (manuscriptReading = active)}
 						onComposition={(active) => (composing = active)}
 						onCurrentChapter={showManuscriptChapter}
-						{elementsSlot}
+						fill
 						navigationDisabled={incrementalNavigationLocked}
 					/>
 				</section>
@@ -1000,6 +963,29 @@
 		padding: 1rem;
 	}
 
+	.workspace-content.main-surface {
+		display: flex;
+		flex-direction: column;
+		padding: 0;
+	}
+
+	.empty-state {
+		flex: 1;
+		display: grid;
+		align-content: center;
+		justify-items: center;
+		padding: 1rem;
+	}
+
+	.empty-state form {
+		width: min(100%, 24rem);
+	}
+
+	.main-surface > :is(button, p) {
+		align-self: flex-start;
+		margin: 0.5rem 1rem;
+	}
+
 	h1 {
 		font-size: 1.5rem;
 		font-weight: bold;
@@ -1033,6 +1019,41 @@
 	@media (min-width: 621px) {
 		.panes.has-outline {
 			grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
+		}
+	}
+
+	.panes.manuscript {
+		flex: 1;
+		min-height: 0;
+		gap: 0;
+		margin: 0;
+		grid-template-rows: minmax(0, 1fr);
+	}
+
+	.outline-pane {
+		overflow: auto;
+		padding: 0.75rem;
+		border-inline-end: 1px solid hsl(var(--border));
+	}
+
+	.outline-pane :global(nav) {
+		border: 0;
+	}
+
+	.manuscript .writing {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+	}
+
+	@media (max-width: 620px) {
+		.manuscript.has-outline {
+			grid-template-rows: minmax(0, 1fr) minmax(0, 2fr);
+		}
+
+		.outline-pane {
+			border-inline-end: 0;
+			border-block-end: 1px solid hsl(var(--border));
 		}
 	}
 
