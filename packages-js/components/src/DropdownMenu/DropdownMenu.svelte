@@ -1,9 +1,9 @@
 <script lang="ts">
 	import type { DropdownMenuGroup, Entry } from './dropdown-menu-types';
 	import { tick, type Snippet } from 'svelte';
-	import { anchorPopup } from './anchored-popup';
-	import Tooltip from './Tooltip.svelte';
-	import type { TooltipData, TooltipState } from './tooltip-state.svelte';
+	import { anchorPopup } from '../anchored-popup';
+	import Tooltip from '../Tooltip/Tooltip.svelte';
+	import type { TooltipData, TooltipState } from '../Tooltip/tooltip-state.svelte';
 
 	let {
 		label,
@@ -57,6 +57,14 @@
 		if (!item.disabled) {
 			close(true);
 			item.onselect();
+		}
+	}
+
+	function focusFromPointer(event: PointerEvent & { currentTarget: HTMLButtonElement }): void {
+		const item = event.currentTarget;
+		if (event.pointerType !== 'touch' && !item.matches(':focus')) {
+			prefix = '';
+			item.focus({ preventScroll: true });
 		}
 	}
 
@@ -194,6 +202,7 @@
 						data-menu-item
 						data-label={item.label}
 						class:highlighted={item.id === highlightedId}
+						onpointermove={focusFromPointer}
 						onclick={() => select(item)}
 					>
 						{#if item.checked !== undefined}<span aria-hidden="true" class="mark"
@@ -248,14 +257,12 @@
 		text-align: start;
 		font: inherit;
 	}
-	.popup button:focus,
-	.popup button:hover {
+	.popup button:focus {
 		background: var(--menu-active-background, #1e40af);
 		color: var(--menu-active-color, #fff);
 	}
 	@media (forced-colors: active) {
-		.popup button:focus,
-		.popup button:hover {
+		.popup button:focus {
 			forced-color-adjust: none;
 			background: Highlight;
 			color: HighlightText;
@@ -264,7 +271,7 @@
 	.popup button.highlighted {
 		box-shadow: inset 0 0 0 2px currentColor;
 	}
-	.popup button[aria-disabled='true']:not(:focus):not(:hover) {
+	.popup button[aria-disabled='true']:not(:focus) {
 		opacity: 0.6;
 	}
 	.mark {

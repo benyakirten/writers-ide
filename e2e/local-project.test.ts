@@ -197,6 +197,15 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	const file = page.getByRole('button', { name: 'File', exact: true });
 	await expect(file).toBeVisible();
 	await expect(workspace).toBeHidden();
+	await file.click();
+	const menu = page.getByRole('menu', { name: 'File' });
+	const newProject = menu.getByRole('menuitem', { name: 'New Project…' });
+	const openProject = menu.getByRole('menuitem', { name: 'Open Project…' });
+	await expect(newProject).toBeFocused();
+	await openProject.hover();
+	await expect(openProject).toBeFocused();
+	await expect(newProject).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+	await page.keyboard.press('Escape');
 	await expectFileEnabled(page, 'Save Project', false);
 	await file.press('ArrowDown');
 	await expect(page.getByRole('menuitem', { name: 'New Project…' })).toBeFocused();

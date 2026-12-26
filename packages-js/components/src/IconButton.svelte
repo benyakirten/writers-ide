@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { type Snippet } from 'svelte';
 
-	import type { TooltipData, TooltipState } from './tooltip-state.svelte';
-	import Tooltip from './Tooltip.svelte';
+	import type { TooltipData, TooltipState } from './Tooltip/tooltip-state.svelte';
+	import Tooltip from './Tooltip/Tooltip.svelte';
 
 	let buttonEl = $state<HTMLButtonElement>();
 
