@@ -954,6 +954,144 @@ async function openIncrementalTrial(page: Page) {
 	};
 }
 
+test('Add Chapter inserts after the current chapter without reading its neighbor, and Undo and Redo preserve its identity', async ({
+	page,
+}) => {
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return incrementalBody(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, outline, button } = ui(page);
+	const titles = incrementalProject.chapters.map(({ title }) => title);
+	await editor.focus();
+	await page.keyboard.press('ArrowRight');
+	await button('Add Chapter').click();
+	await expect(outline.getByRole('listitem')).toHaveText([
+		titles[0],
+		'Chapter 7',
+		...titles.slice(1),
+	]);
+	await expect(chapter(7)).toHaveAttribute('aria-current', 'true');
+	await expect(editor).toBeFocused();
+	await expect(editor.locator('p')).toHaveText(['Text 1.', '']);
+	expect(chapterReads(calls)).toEqual([firstId]);
+	await page.keyboard.insertText('New chapter body');
+	await editor.press('ControlOrMeta+z');
+	await expect(editor.locator('p')).toHaveText(['Text 1.', '']);
+	await editor.press('ControlOrMeta+z');
+	await expect(outline.getByRole('listitem')).toHaveText(titles);
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.focusOffset)).toBe(1);
+	await editor.press('ControlOrMeta+Shift+z');
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(editor.locator('p')).toHaveText(['Text 1.', 'New chapter body']);
+	await chapter(1).click();
+	await chapter(7).click();
+	await expect(chapter(7)).toHaveAttribute('aria-current', 'true');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [saved] = savedCaptures(calls);
+	const added = saved.chapters[1];
+	expect(added).toEqual({ id: expect.stringMatching(/^[a-f0-9]{32}$/), title: 'Chapter 7' });
+	expect(saved.chapters).toEqual([
+		incrementalProject.chapters[0],
+		added,
+		...incrementalProject.chapters.slice(1),
+	]);
+	expect(saved.edits).toEqual([{ id: added.id, document: bodyWithText('New chapter body') }]);
+	expect(saved.retiredChapterIds).toBeUndefined();
+
+	await chapter(2).click();
+	await expect(editor.locator('p')).toHaveText(['Text 1.', 'New chapter body', 'Text 2.']);
+	expect(chapterReads(calls)).toEqual([firstId, secondId]);
+	await editor.press('ControlOrMeta+z');
+	await editor.press('ControlOrMeta+z');
+	await expect(outline.getByRole('listitem')).toHaveText(titles);
+	await expect(editor.locator('p')).toHaveText(['Text 1.', 'Text 2.']);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [, retired] = savedCaptures(calls);
+	expect(retired.retiredChapterIds).toEqual([added.id]);
+	expect(retired.edits).toEqual([]);
+	await editor.press('ControlOrMeta+Shift+z');
+	await editor.press('ControlOrMeta+Shift+z');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [, , restored] = savedCaptures(calls);
+	expect(restored.chapters[1]).toEqual(added);
+	expect(restored.edits).toEqual(saved.edits);
+});
+
+test('Rename Chapter preserves the caret and its Undo remains tied to the chapter after prepending', async ({
+	page,
+}) => {
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return incrementalBody(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, outline, button } = ui(page);
+	await chapter(4).click();
+	await expect(editor.locator('p')).toHaveText(['Text 4.']);
+	await editor.focus();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
+	await button('Rename Chapter').click();
+	await outline.getByLabel('Chapter title').fill('A new title');
+	await button('Apply Name').click();
+	const renamed = button('A new title');
+	await expect(renamed).toHaveAttribute('aria-current', 'true');
+	await expect(editor).toBeFocused();
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.focusOffset)).toBe(2);
+	await expect(editor.locator('p')).toHaveText(['Text 4.']);
+	expect(chapterReads(calls)).toEqual([firstId, incrementalProject.chapters[3].id]);
+	await chapter(2).click();
+	await expect(editor.locator('p')).toHaveText(['Text 2.', 'Text 3.', 'Text 4.']);
+	await editor.press('ControlOrMeta+z');
+	await expect(chapter(4)).toHaveAttribute('aria-current', 'true');
+	await expect(renamed).toHaveCount(0);
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.focusOffset)).toBe(2);
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(renamed).toBeVisible();
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [saved] = savedCaptures(calls);
+	const originalChapters = incrementalProject.chapters;
+	expect(saved.chapters).toEqual(
+		originalChapters.map((chapter, index) =>
+			index === 3 ? { ...chapter, title: 'A new title' } : chapter,
+		),
+	);
+	expect(saved.edits).toEqual([]);
+	expect(saved.retiredChapterIds).toBeUndefined();
+});
+
 test('replacing a divider and an explicit break with a page break merges chapters in one Undo step', async ({
 	page,
 }) => {
@@ -1118,7 +1256,7 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
-	await expect(ui(page).button('Add Chapter')).toHaveCount(0);
+	await expect(ui(page).button('Move Up')).toHaveCount(0);
 	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
 	await setPluginEnabled(page, 'Project Outline', false);
 	await expect(ui(page).outline).toHaveCount(0);
@@ -1200,6 +1338,8 @@ test('canceling a pending selection does not release the native read guard or ad
 	await chapter(4).click({ modifiers: ['Shift'] });
 	await expect(workspace.getByText('Loading selection…')).toBeVisible();
 	await expect(button('Insert Page Break')).toBeDisabled();
+	await expect(button('Add Chapter')).toBeDisabled();
+	await expect(button('Rename Chapter')).toBeDisabled();
 	await expect.poll(() => secondReads).toBe(1);
 	await page.keyboard.press('Delete');
 	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);

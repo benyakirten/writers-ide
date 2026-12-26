@@ -13,21 +13,27 @@ import { authoredSchema, blankChapter } from './document';
 import type { Chapter } from './project';
 
 const schema = new Schema({
-	nodes: authoredSchema.spec.nodes.addToEnd('chapterBoundary', {
-		group: 'block',
-		selectable: false,
-		// Required attributes also prevent clipboard slice context from creating this node.
-		attrs: { nextId: { validate: 'string' }, title: { validate: 'string' } },
-		toDOM: () => [
-			'div',
-			{
-				'data-chapter-boundary': '',
-				role: 'separator',
-				'aria-label': 'Chapter boundary',
-				title: 'Chapter boundary · Delete to merge chapters',
-			},
-		],
-	}),
+	// Key title edits by chapter ID so prepending an unread chapter cannot retarget Undo.
+	nodes: authoredSchema.spec.nodes
+		.update('doc', {
+			...authoredSchema.nodes.doc.spec,
+			attrs: { chapterTitles: { default: Object.freeze({}) } },
+		})
+		.addToEnd('chapterBoundary', {
+			group: 'block',
+			selectable: false,
+			// Required attributes also prevent clipboard slice context from creating this node.
+			attrs: { nextId: { validate: 'string' }, title: { validate: 'string' } },
+			toDOM: () => [
+				'div',
+				{
+					'data-chapter-boundary': '',
+					role: 'separator',
+					'aria-label': 'Chapter boundary',
+					title: 'Chapter boundary · Delete to merge chapters',
+				},
+			],
+		}),
 	marks: authoredSchema.spec.marks,
 });
 const boundaryType = schema.nodes.chapterBoundary;
@@ -124,6 +130,20 @@ export function applyManuscriptTransaction(
 	return next.apply(closeHistory(next.tr));
 }
 
+function manuscriptChapterTitle(doc: Node, chapter: Chapter): string {
+	const titles = doc.attrs.chapterTitles as Readonly<Record<string, string>>;
+	return Object.hasOwn(titles, chapter.id) ? titles[chapter.id] : chapter.title;
+}
+
+export function renameManuscriptChapter(
+	state: EditorState,
+	id: string,
+	title: string,
+): Transaction {
+	const titles = Object.freeze({ ...state.doc.attrs.chapterTitles, [id]: title });
+	return closeHistory(state.tr.setDocAttribute('chapterTitles', titles));
+}
+
 export function readManuscriptSnapshot(doc: Node, firstChapter: Chapter) {
 	const chapters: Chapter[] = [];
 	const bodies = new Map<string, Node>();
@@ -134,7 +154,7 @@ export function readManuscriptSnapshot(doc: Node, firstChapter: Chapter) {
 		const body = blocks.length
 			? authoredSchema.topNodeType.createChecked(null, blocks)
 			: blankChapter();
-		chapters.push(chapter);
+		chapters.push({ id: chapter.id, title: manuscriptChapterTitle(doc, chapter) });
 		bodies.set(chapter.id, body);
 	}
 

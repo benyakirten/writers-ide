@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { redoDepth, undoDepth } from 'prosemirror-history';
+	import { closeHistory, redoDepth, undoDepth } from 'prosemirror-history';
 	import { Fragment, type Node } from 'prosemirror-model';
 	import { Selection, TextSelection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
@@ -17,6 +17,7 @@
 		copyAuthoredSlice,
 		createManuscriptEditor,
 		readManuscriptSnapshot,
+		renameManuscriptChapter,
 	} from './manuscript-merge';
 	import { nearbyManuscriptLayout, type LayoutReport } from './nearby-manuscript-layout';
 
@@ -87,9 +88,10 @@
 		}
 		const { chapters, bodies, outline } = current;
 		const edits = Array.from(bodies, ([id, doc]) => ({ id, doc }));
-		const changed = edits.filter(
-			({ id, doc }) => !doc.eq(loadedBody(catalog.findIndex((chapter) => chapter.id === id))),
-		);
+		const changed = edits.filter(({ id, doc }) => {
+			const index = catalog.findIndex((chapter) => chapter.id === id);
+			return index < 0 || !doc.eq(loadedBody(index));
+		});
 		const liveIds = new Set(chapters.map(({ id }) => id));
 		const retired = catalog.slice(start, end + 1).filter(({ id }) => !liveIds.has(id));
 		return {
@@ -139,10 +141,9 @@
 	function chapterTextEdge(
 		doc: Node,
 		first: number,
-		index: number,
+		id: string,
 		edge: 'start' | 'end',
 	): number | undefined {
-		const id = catalog[index].id;
 		let chapterId = catalog[first].id;
 		let target: number | undefined;
 		doc.forEach((node, offset) => {
@@ -190,7 +191,7 @@
 			tr.insert(0, blocks(first, start - 1, false).append(Fragment.from(marker)));
 		}
 		if (intent.kind === 'retained-jump') {
-			const head = chapterTextEdge(tr.doc, first, intent.index, 'start');
+			const head = chapterTextEdge(tr.doc, first, catalog[intent.index].id, 'start');
 			if (head === undefined) {
 				throw new Error('The destination chapter has no text position.');
 			}
@@ -203,7 +204,7 @@
 		if (intent.kind === 'retained-jump') {
 			editor.focus();
 		} else if (intent.kind === 'range') {
-			const head = chapterTextEdge(editor.state.doc, start, intent.index, 'end');
+			const head = chapterTextEdge(editor.state.doc, start, catalog[intent.index].id, 'end');
 			if (head !== undefined) {
 				const anchor = tr.mapping.map(intent.anchor, 1);
 				const selection = TextSelection.create(editor.state.doc, anchor, head);
@@ -418,30 +419,39 @@
 			return;
 		}
 		const index = catalog.findIndex((chapter) => chapter.id === id);
-		if (index < 0) {
-			return;
-		}
 		if (!editor) {
-			request({ kind: 'jump', index });
+			if (index >= 0) {
+				request({ kind: 'jump', index });
+			}
 			return;
 		}
+		const loaded = index < 0 || (index >= start && index <= end);
 		if (extend) {
 			if (
 				!(editor.state.selection instanceof TextSelection) ||
-				(index >= start &&
-					index <= end &&
-					chapterTextEdge(editor.state.doc, start, index, 'end') === undefined)
+				(loaded && chapterTextEdge(editor.state.doc, start, id, 'end') === undefined)
 			) {
 				cancel();
 				message = 'The trial needs a text position at each end of the selection.';
 				return;
 			}
-			request({ kind: 'range', index, anchor: editor.state.selection.anchor });
+			const anchor = editor.state.selection.anchor;
+			if (index < 0) {
+				const head = chapterTextEdge(editor.state.doc, start, id, 'end')!;
+				cancel();
+				editor.dispatch(
+					editor.state.tr.setSelection(TextSelection.create(editor.state.doc, anchor, head)),
+				);
+				editor.focus();
+				message = '';
+			} else {
+				request({ kind: 'range', index, anchor });
+			}
 			return;
 		}
 		cancel();
-		if (index >= start && index <= end) {
-			const head = chapterTextEdge(editor.state.doc, start, index, 'start');
+		if (loaded) {
+			const head = chapterTextEdge(editor.state.doc, start, id, 'start');
 			if (head !== undefined) {
 				editor.dispatch(
 					editor.state.tr
@@ -463,6 +473,49 @@
 		const kind =
 			capture && (capture.edits.length || capture.retired.length) ? 'retained-jump' : 'jump';
 		request({ kind, index });
+	}
+
+	function chapterActionTarget(id: string): EditorView | undefined {
+		if (!alive || !view || pumping || navigationDisabled || composing || view.composing) {
+			return;
+		}
+		const { doc, selection } = view.state;
+		return chapterAtSelectionHead(doc, selection.head) === id ? view : undefined;
+	}
+
+	export function addChapterAfter(id: string, chapter: Chapter): void {
+		const editor = chapterActionTarget(id);
+		if (!editor) {
+			return;
+		}
+		const { state } = editor;
+		const { doc, selection } = state;
+		let boundary = doc.content.size;
+		doc.forEach((node, offset) => {
+			if (offset > selection.head && offset < boundary && node.type.name === 'chapterBoundary') {
+				boundary = offset;
+			}
+		});
+		const marker = state.schema.nodes.chapterBoundary.create({
+			nextId: chapter.id,
+			title: chapter.title,
+		});
+		const paragraph = state.schema.nodes.paragraph.create();
+		const tr = state.tr.insert(boundary, [marker, paragraph]);
+		tr.setSelection(TextSelection.create(tr.doc, boundary + marker.nodeSize + 1)).scrollIntoView();
+		editor.dispatch(closeHistory(tr));
+		editor.dispatch(closeHistory(editor.state.tr));
+		editor.focus();
+	}
+
+	export function renameChapter(id: string, title: string): void {
+		const editor = chapterActionTarget(id);
+		if (!editor) {
+			return;
+		}
+		editor.dispatch(renameManuscriptChapter(editor.state, id, title));
+		editor.dispatch(closeHistory(editor.state.tr));
+		editor.focus();
 	}
 
 	function runElement(action: ElementAction): void {

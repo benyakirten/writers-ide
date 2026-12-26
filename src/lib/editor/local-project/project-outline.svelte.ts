@@ -16,6 +16,9 @@ export type OutlineProps = {
 	currentId?: string;
 	locked: boolean;
 	organize: boolean;
+	canReorder?: boolean;
+	canExtendSelection?: boolean;
+	organizationLocked?: boolean;
 	renaming?: boolean;
 	onAction: (action: OutlineAction) => void;
 };

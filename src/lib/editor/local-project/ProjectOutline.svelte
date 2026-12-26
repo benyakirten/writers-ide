@@ -7,12 +7,16 @@
 		currentId,
 		locked,
 		organize,
+		canReorder = true,
+		canExtendSelection = false,
+		organizationLocked = false,
 		renaming = false,
 		onAction,
 	}: OutlineProps = $props();
 	const currentIndex = $derived(chapters.findIndex(({ id }) => id === currentId));
 	const current = $derived(chapters[currentIndex]);
 	let title = $state('');
+	const controlsLocked = $derived(locked || organizationLocked);
 
 	function beginRename(chapter: Chapter): void {
 		title = chapter.title;
@@ -25,7 +29,7 @@
 	}
 
 	function keepManuscriptSelection(event: MouseEvent): void {
-		if (!organize) {
+		if (canExtendSelection) {
 			event.preventDefault();
 		}
 	}
@@ -42,38 +46,48 @@
 					disabled={locked || renaming}
 					onmousedown={keepManuscriptSelection}
 					onclick={(event) =>
-						onAction({ kind: 'navigate', id: chapter.id, extend: !organize && event.shiftKey })}
-					>{chapter.title}</button
+						onAction({
+							kind: 'navigate',
+							id: chapter.id,
+							extend: canExtendSelection && event.shiftKey,
+						})}>{chapter.title}</button
 				>
 			</li>
 		{/each}
 	</ol>
 	{#if organize}
 		<div class="actions">
-			<button type="button" onclick={() => onAction({ kind: 'add' })} disabled={locked || renaming}
-				>Add Chapter</button
+			<button
+				type="button"
+				onclick={() => onAction({ kind: 'add' })}
+				disabled={controlsLocked || renaming}>Add Chapter</button
 			>
 			{#if current}
-				<button type="button" onclick={() => beginRename(current)} disabled={locked || renaming}
-					>Rename Chapter</button
-				>
 				<button
 					type="button"
-					onclick={() => onAction({ kind: 'move', id: current.id, direction: -1 })}
-					disabled={locked || renaming || currentIndex === 0}>Move Up</button
+					onclick={() => beginRename(current)}
+					disabled={controlsLocked || renaming}>Rename Chapter</button
 				>
-				<button
-					type="button"
-					onclick={() => onAction({ kind: 'move', id: current.id, direction: 1 })}
-					disabled={locked || renaming || currentIndex === chapters.length - 1}>Move Down</button
-				>
+				{#if canReorder}
+					<button
+						type="button"
+						onclick={() => onAction({ kind: 'move', id: current.id, direction: -1 })}
+						disabled={controlsLocked || renaming || currentIndex === 0}>Move Up</button
+					>
+					<button
+						type="button"
+						onclick={() => onAction({ kind: 'move', id: current.id, direction: 1 })}
+						disabled={controlsLocked || renaming || currentIndex === chapters.length - 1}
+						>Move Down</button
+					>
+				{/if}
 			{/if}
 		</div>
 		{#if renaming && current}
 			<form onsubmit={(event) => submitName(event, current)}>
 				<label>Chapter title <input bind:value={title} required /></label>
 				<div class="actions">
-					<button type="submit" disabled={locked || !title.trim()}>Apply Name</button>
+					<button type="submit" disabled={controlsLocked || !title.trim()}>Apply Name</button>
 					<button type="button" onclick={() => onAction({ kind: 'cancel-rename' })}
 						>Cancel Rename</button
 					>

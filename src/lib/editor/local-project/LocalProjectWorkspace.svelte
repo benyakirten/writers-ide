@@ -73,8 +73,13 @@
 	let showPreview = $state(false);
 	let manuscript = $state.raw<ManuscriptEntry>();
 	let incremental = $state.raw<{ catalog: readonly Chapter[]; initialId: string }>();
-	let incrementalEditor: { navigateChapter(id: string, extend: boolean): void } | undefined =
-		$state();
+	let incrementalEditor:
+		| {
+				navigateChapter(id: string, extend: boolean): void;
+				addChapterAfter(id: string, chapter: Chapter): void;
+				renameChapter(id: string, title: string): void;
+		  }
+		| undefined = $state();
 	let manuscriptCurrentId = $state<string>();
 
 	const outlinePanel = $derived(outlineSlot.panel);
@@ -102,6 +107,7 @@
 	const incrementalNavigationLocked = $derived(
 		composing || !!operation || !!uncertain || !!closePrompt,
 	);
+	const incrementalOrganizationLocked = $derived(manuscriptReading || !manuscriptCurrentId);
 	const navigationLocked = $derived(
 		composing || (!!outlinePanel && renamingChapter) || operation === 'manuscript-load',
 	);
@@ -289,14 +295,12 @@
 			) {
 				return;
 			}
-			if (incremental) {
-				if (!incrementalNavigationLocked && action.kind === 'navigate' && liveIds.has(action.id)) {
-					incrementalEditor?.navigateChapter(action.id, action.extend);
-				}
-				return;
-			}
 			if (action.kind === 'cancel-rename') {
 				renamingChapter = false;
+				return;
+			}
+			if (incremental) {
+				handleIncrementalOutlineAction(action);
 				return;
 			}
 			if (outlineLocked) {
@@ -330,6 +334,50 @@
 					break;
 			}
 		};
+	}
+
+	function handleIncrementalOutlineAction(action: OutlineAction): void {
+		const editor = incrementalEditor;
+		if (!editor || incrementalNavigationLocked) {
+			return;
+		}
+		if (action.kind === 'navigate') {
+			if (!renamingChapter && liveIds.has(action.id)) {
+				editor.navigateChapter(action.id, action.extend);
+			}
+			return;
+		}
+		const currentId = manuscriptCurrentId;
+		if (incrementalOrganizationLocked || !currentId || !liveIds.has(currentId)) {
+			return;
+		}
+		if (action.kind === 'rename') {
+			const title = action.title.trim();
+			if (renamingChapter && action.id === currentId && title) {
+				renamingChapter = false;
+				const current = chapters.find(({ id }) => id === currentId);
+				if (current?.title !== title) {
+					editor.renameChapter(currentId, title);
+				}
+			}
+			return;
+		}
+		if (renamingChapter) {
+			return;
+		}
+		if (action.kind === 'add') {
+			const chapter = { id: newChapterId(), title: `Chapter ${chapters.length + 1}` };
+			editor.addChapterAfter(currentId, chapter);
+		} else if (action.kind === 'begin-rename' && action.id === currentId) {
+			renamingChapter = true;
+		}
+	}
+
+	function showManuscriptChapter(id: string): void {
+		if (id !== manuscriptCurrentId) {
+			renamingChapter = false;
+			manuscriptCurrentId = id;
+		}
 	}
 
 	function applyChapterName(id: string, name: string): void {
@@ -802,7 +850,11 @@
 						{chapters}
 						currentId={manuscriptCurrentId}
 						locked={incrementalNavigationLocked}
-						organize={false}
+						organize={true}
+						canReorder={false}
+						canExtendSelection={true}
+						organizationLocked={incrementalOrganizationLocked}
+						renaming={renamingChapter}
 						onAction={onOutlineAction}
 					/>
 				{/if}
@@ -821,7 +873,7 @@
 						onEdit={editManuscript}
 						onReading={(active) => (manuscriptReading = active)}
 						onComposition={(active) => (composing = active)}
-						onCurrentChapter={(id) => (manuscriptCurrentId = id)}
+						onCurrentChapter={showManuscriptChapter}
 						{elementsSlot}
 						navigationDisabled={incrementalNavigationLocked}
 					/>
