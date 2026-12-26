@@ -1,6 +1,6 @@
 import type { Node } from 'prosemirror-model';
 import { DecorationSet, type Decoration, type EditorView } from 'prosemirror-view';
-import { measureParagraphGap } from '../../../src/lib/editor/local-project/manuscript-page-gap';
+import { measureParagraphGap } from './manuscript-page-gap';
 
 const lookAhead = 64;
 const batchLimit = 2;
@@ -19,7 +19,8 @@ export type LayoutReport = {
 export function nearbyManuscriptLayout(
 	view: EditorView,
 	viewport: HTMLElement,
-	publish: (report: LayoutReport) => void,
+	isComposing: () => boolean,
+	publish?: (report: LayoutReport) => void,
 ) {
 	let viewportObserver: IntersectionObserver | undefined;
 	let frame = 0;
@@ -36,7 +37,7 @@ export function nearbyManuscriptLayout(
 	let held: Batch | undefined;
 
 	function report(): void {
-		publish({
+		publish?.({
 			epoch,
 			measured: Array.from(measured),
 			batches,
@@ -59,7 +60,14 @@ export function nearbyManuscriptLayout(
 		}
 	}
 
+	function paused(): boolean {
+		return isComposing() || view.composing;
+	}
+
 	function sync(): void {
+		if (paused()) {
+			return;
+		}
 		const currentWidth = view.dom.clientWidth;
 		const currentDoc = view.state.doc;
 		if (currentWidth === width && currentDoc === doc) {
@@ -117,13 +125,16 @@ export function nearbyManuscriptLayout(
 	}
 
 	function schedule(): void {
-		if (!frame && !held && candidates.size) {
+		if (!frame && !held && !paused() && candidates.size) {
 			frame = requestAnimationFrame(run);
 		}
 	}
 
 	function run(): void {
 		frame = 0;
+		if (paused()) {
+			return;
+		}
 		if (view.state.doc !== doc || view.dom.clientWidth !== width) {
 			sync();
 			return;
@@ -164,11 +175,15 @@ export function nearbyManuscriptLayout(
 	sync();
 	return {
 		sync,
+		resume() {
+			sync();
+			schedule();
+		},
 		hold() {
 			holdNext = true;
 		},
 		release() {
-			if (held) {
+			if (held && !paused()) {
 				const batch = held;
 				held = undefined;
 				apply(batch);

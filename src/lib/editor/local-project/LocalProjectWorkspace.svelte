@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
+	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
 	import {
@@ -39,6 +40,8 @@
 	let selectedId = $state<string>();
 	let chapterError = $state('');
 	let readGeneration = 0;
+	let chapterReads = $state(0);
+	let manuscriptReading = $state(false);
 	let operation = $state<Operation>();
 	let uncertain = $state.raw<SaveCapture>();
 	let blocked = $state('');
@@ -53,6 +56,7 @@
 	let chapterTitle = $state('');
 	let showPreview = $state(false);
 	let manuscript = $state.raw<ManuscriptEntry>();
+	let incremental = $state.raw<{ catalog: readonly Chapter[]; initialId: string }>();
 
 	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
 	const selectedChapter = $derived(chapters[selectedIndex]);
@@ -73,19 +77,21 @@
 	const navigationLocked = $derived(
 		composing || renamingChapter || operation === 'manuscript-load',
 	);
-	const canEnterManuscript = $derived(
+	const canEnterIncremental = $derived(
 		manuscriptMergeTrial &&
 			!!base &&
-			chapters.length > 0 &&
-			chapters.length <= 2 &&
 			!!selectedDraft &&
 			!manuscript &&
+			!incremental &&
 			!dirty &&
 			!operation &&
 			!navigationLocked &&
+			!chapterReads &&
+			!closePrompt &&
 			!uncertain &&
 			!blocked,
 	);
+	const canEnterManuscript = $derived(canEnterIncremental && chapters.length <= 2);
 
 	function errorText(error: unknown): string {
 		return error instanceof Error ? error.message : String(error);
@@ -112,6 +118,7 @@
 		if (drafts.has(id)) {
 			return;
 		}
+		chapterReads++;
 		try {
 			const document = await readChapter(id);
 			if (request !== readGeneration) {
@@ -123,6 +130,8 @@
 			if (request === readGeneration) {
 				chapterError = `Could not load this chapter: ${errorText(error)}`;
 			}
+		} finally {
+			chapterReads--;
 		}
 	}
 
@@ -230,6 +239,27 @@
 		}
 	}
 
+	function openIncremental(): void {
+		if (!canEnterIncremental || !selectedId) {
+			return;
+		}
+		clearFeedback();
+		incremental = { catalog: chapters, initialId: selectedId };
+	}
+
+	async function loadManuscriptBody({ id }: Chapter): Promise<Node> {
+		const saved = drafts.get(id)?.saved;
+		if (saved) {
+			return saved;
+		}
+		const document = await readChapter(id);
+		return decodeChapter(document);
+	}
+
+	function admitManuscriptBody(id: string, doc: Node): void {
+		putDraft(id, { doc, saved: doc });
+	}
+
 	function editManuscript(outline: readonly Chapter[], bodies: ReadonlyMap<string, Node>): void {
 		const updated = new Map(drafts);
 		for (const [id, doc] of bodies) {
@@ -277,10 +307,20 @@
 	}
 
 	async function save(): Promise<void> {
-		if (!base || !dirty || navigationLocked || operation || uncertain || blocked || closePrompt) {
+		if (
+			!base ||
+			!dirty ||
+			navigationLocked ||
+			operation ||
+			manuscriptReading ||
+			uncertain ||
+			blocked ||
+			closePrompt
+		) {
 			return;
 		}
-		const retired = manuscript ? base.chapters.filter(({ id }) => !liveIds.has(id)) : [];
+		const retired =
+			manuscript || incremental ? base.chapters.filter(({ id }) => !liveIds.has(id)) : [];
 		const capture: SaveCapture = {
 			attempt: crypto.randomUUID(),
 			baseCommit: base.commit,
@@ -304,7 +344,7 @@
 
 	async function checkSave(): Promise<void> {
 		const capture = uncertain;
-		if (!capture || operation || closePrompt) {
+		if (!capture || operation || manuscriptReading || (incremental && composing) || closePrompt) {
 			return;
 		}
 		operation = 'check';
@@ -326,7 +366,14 @@
 	}
 
 	async function copySaved(): Promise<void> {
-		if (!base || uncertain || operation || closePrompt) {
+		if (
+			!base ||
+			uncertain ||
+			operation ||
+			manuscriptReading ||
+			(incremental && composing) ||
+			closePrompt
+		) {
 			return;
 		}
 		operation = 'copy';
@@ -343,6 +390,12 @@
 	}
 
 	function requestClose(action: CloseAction): void {
+		if (manuscriptReading || (incremental && composing)) {
+			notice = manuscriptReading
+				? 'Wait for the chapter read to finish before closing.'
+				: 'Finish entering text before closing.';
+			return;
+		}
 		if (operation) {
 			if (operation === 'save' || operation === 'check') {
 				notice = 'Wait for Save or Check Save to finish before closing.';
@@ -373,7 +426,7 @@
 	}
 
 	async function performClose(action: CloseAction): Promise<void> {
-		if (!base || operation) {
+		if (!base || operation || manuscriptReading || (incremental && composing)) {
 			return;
 		}
 		operation = 'close';
@@ -393,6 +446,7 @@
 			renamingChapter = false;
 			showPreview = false;
 			manuscript = undefined;
+			incremental = undefined;
 			if (action === 'exit') {
 				await finishExit();
 			}
@@ -486,21 +540,41 @@
 					<button
 						type="button"
 						onclick={save}
-						disabled={!dirty || navigationLocked || !!operation || !!uncertain || !!blocked}
-						>Save</button
+						disabled={!dirty ||
+							navigationLocked ||
+							!!operation ||
+							manuscriptReading ||
+							!!uncertain ||
+							!!blocked}>Save</button
 					>
 					{#if uncertain}
-						<button type="button" onclick={checkSave} disabled={!!operation}>Check Save</button>
+						<button
+							type="button"
+							onclick={checkSave}
+							disabled={!!operation || manuscriptReading || (!!incremental && composing)}
+							>Check Save</button
+						>
 					{/if}
-					{#if manuscriptMergeTrial && !manuscript}
+					{#if manuscriptMergeTrial && !manuscript && !incremental}
 						<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
 							>Open Manuscript Merge Trial</button
 						>
+						<button type="button" onclick={openIncremental} disabled={!canEnterIncremental}
+							>Open Incremental Manuscript Trial</button
+						>
 					{/if}
-					<button type="button" onclick={copySaved} disabled={!!operation || !!uncertain}
-						>Copy Saved Revision</button
+					<button
+						type="button"
+						onclick={copySaved}
+						disabled={!!operation ||
+							!!uncertain ||
+							manuscriptReading ||
+							(!!incremental && composing)}>Copy Saved Revision</button
 					>
-					<button type="button" onclick={() => requestClose('project')} disabled={!!operation}
+					<button
+						type="button"
+						onclick={() => requestClose('project')}
+						disabled={!!operation || manuscriptReading || (!!incremental && composing)}
 						>Close Project</button
 					>
 				</div>
@@ -534,6 +608,21 @@
 					initialBodies={manuscript.bodies}
 					onEdit={editManuscript}
 					onComposition={(active) => (composing = active)}
+				/>
+			</section>
+		{:else if incremental}
+			<section class="writing" aria-label="Incremental manuscript trial">
+				<h2>Incremental manuscript trial</h2>
+				<p>Scroll down to load the next chapter. Shift-click a chapter to extend the selection.</p>
+				<IncrementalManuscriptEditor
+					catalog={incremental.catalog}
+					initialId={incremental.initialId}
+					loadBody={loadManuscriptBody}
+					onLoaded={admitManuscriptBody}
+					onEdit={editManuscript}
+					onReading={(active) => (manuscriptReading = active)}
+					onComposition={(active) => (composing = active)}
+					navigationDisabled={!!operation || !!uncertain || !!closePrompt}
 				/>
 			</section>
 		{:else if operation === 'manuscript-load'}

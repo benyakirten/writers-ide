@@ -135,6 +135,7 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	const { workspace, outline, editor, button } = ui(page);
 	await expect(workspace.getByRole('heading', { name: 'Projects' })).toBeVisible();
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+	await expect(button('Open Incremental Manuscript Trial')).toHaveCount(0);
 	await button('New Project').click();
 	await workspace.getByLabel('Project title').fill(' Draft Novel ');
 	await button('Choose Parent Folder').click();
@@ -608,4 +609,201 @@ test('undoing an in-flight merge keeps the restored chapter pending after Check 
 		{ id: firstId, document: firstBody },
 		{ id: secondId, document: secondBody },
 	]);
+});
+
+const incrementalProject = {
+	...original,
+	chapters: Array.from({ length: 6 }, (_, index) => ({
+		id: String(index + 1).repeat(32),
+		title: `Chapter ${index + 1}`,
+	})),
+};
+
+function incrementalBody(id: unknown): string {
+	const index = incrementalProject.chapters.findIndex((chapter) => chapter.id === id);
+	if (index < 0) {
+		throw new Error('Unexpected chapter ID');
+	}
+	return bodyWithText(`Text ${index + 1}.`);
+}
+
+function chapterReads(calls: Call[]) {
+	return calls
+		.filter(({ command }) => command === 'local_project_chapter')
+		.map(({ args }) => args?.id);
+}
+
+async function openIncrementalTrial(page: Page) {
+	await showProjects(page);
+	const { workspace, button } = ui(page);
+	await button('Open Project').click();
+	await button('Open Incremental Manuscript Trial').click();
+	const editor = page.getByRole('main').getByRole('textbox', { name: 'Incremental manuscript' });
+	await expect(editor).toBeEditable();
+	const destinations = workspace.getByRole('navigation', { name: 'Chapter destinations' });
+	return {
+		editor,
+		chapter: (number: number) =>
+			destinations.getByRole('button', { name: `Chapter ${number}`, exact: true }),
+	};
+}
+
+test('incremental manuscript saves a wide merge without reading or retiring chapters outside it', async ({
+	page,
+}) => {
+	const pendingSave = Promise.withResolvers<void>();
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return incrementalBody(args?.id);
+				case 'local_project_save':
+					await pendingSave.promise;
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, button } = ui(page);
+	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
+	await expect(editor.locator('p')).toHaveText(['Text 1.']);
+	expect(chapterReads(calls)).toEqual([first.id]);
+	await chapter(5).click();
+	await expect(editor.locator('p')).toHaveText(['Text 5.']);
+	expect(chapterReads(calls)).toEqual([first.id, fifth.id]);
+	await chapter(3).click({ modifiers: ['Shift'] });
+	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/Text 3\.[\s\S]*Text 4\./);
+	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
+	await expect(button('Save')).toBeDisabled();
+
+	await page.keyboard.insertText('Joined. ');
+	await expect(editor.locator('p')).toHaveText(['Joined. Text 5.']);
+	await expect(chapter(4)).toHaveCount(0);
+	await button('Save').click();
+	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+	await expect(chapter(6)).toBeDisabled();
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [merge] = savedCaptures(calls);
+	expect(merge).toMatchObject({
+		baseCommit: incrementalProject.commit,
+		chapters: [first, second, third, sixth],
+		retiredChapterIds: [fourth.id, fifth.id],
+		edits: [{ id: third.id, document: bodyWithText('Joined. Text 5.') }],
+	});
+
+	await editor.focus();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
+	pendingSave.resolve();
+	await expect(chapter(6)).toBeEnabled();
+	await expect(button('Save')).toBeEnabled();
+	await button('Save').click();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [, restored] = savedCaptures(calls);
+	expect(restored).toMatchObject({
+		baseCommit: receipt.commit,
+		chapters: incrementalProject.chapters,
+	});
+	expect(restored.retiredChapterIds).toBeUndefined();
+	const restoredEdits = restored.edits.toSorted((left, right) => left.id.localeCompare(right.id));
+	expect(restoredEdits).toEqual(
+		[third, fourth, fifth].map(({ id }) => ({ id, document: incrementalBody(id) })),
+	);
+	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
+});
+
+test('canceling a pending selection does not release the native read guard or admit a late body', async ({
+	page,
+}) => {
+	const heldRead = Promise.withResolvers<string>();
+	const [first, second, third, fourth] = incrementalProject.chapters;
+	let secondReads = 0;
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					if (args?.id === second.id) {
+						secondReads++;
+						if (secondReads === 1) {
+							return heldRead.promise;
+						}
+					}
+					return incrementalBody(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, button } = ui(page);
+	await editor.fill('Keep my draft.');
+	await chapter(4).click({ modifiers: ['Shift'] });
+	await expect(workspace.getByText('Loading selection…')).toBeVisible();
+	await expect.poll(() => secondReads).toBe(1);
+	await page.keyboard.press('Delete');
+	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
+	await button('Cancel loading').click();
+	await expect(workspace.getByText('Loading selection…')).toBeHidden();
+	await expect(button('Save')).toBeDisabled();
+	await expect(button('Copy Saved Revision')).toBeDisabled();
+	await expect(button('Close Project')).toBeDisabled();
+	await emitExit(page);
+	await expect(
+		workspace.getByText('Wait for the chapter read to finish before closing.'),
+	).toBeVisible();
+	heldRead.resolve(bodyWithText('Obsolete response.'));
+	await expect(button('Save')).toBeEnabled();
+	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
+	expect(chapterReads(calls)).toEqual([first.id, second.id]);
+	expect(calls.some(({ command }) => command === 'local_project_close')).toBe(false);
+	await chapter(4).click({ modifiers: ['Shift'] });
+	await expect(editor.locator('p')).toHaveText(['Keep my draft.', 'Text 2.', 'Text 3.', 'Text 4.']);
+	expect(chapterReads(calls)).toEqual([first.id, second.id, second.id, third.id, fourth.id]);
+});
+
+test('incremental range refuses a destination that opens with an explicit break', async ({
+	page,
+}) => {
+	const [, second] = incrementalProject.chapters;
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return args?.id === second.id
+						? JSON.stringify({ type: 'doc', content: [explicitBreak, tail] })
+						: incrementalBody(args?.id);
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, button } = ui(page);
+	await chapter(2).click({ modifiers: ['Shift'] });
+	await expect(workspace.getByRole('alert')).toContainText('starts with text');
+	await expect(editor.locator('p')).toHaveText(['Text 1.']);
+	await expect(button('Save')).toBeDisabled();
+	await chapter(2).click();
+	await expect(editor.locator('p')).toHaveText(['After the break']);
+	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
+	expect(chapterReads(calls)).toEqual([firstId, second.id]);
 });
