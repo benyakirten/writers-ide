@@ -868,7 +868,7 @@
 				{/if}
 				<section class="writing" aria-label="Manuscript editor">
 					<h2>Manuscript editor</h2>
-					<p>Scroll down to load the next chapter.</p>
+					<p>Scroll near either end to load the previous or next chapter.</p>
 					{#if outlinePanel}<p>
 							Shift-click a chapter in Project Outline to select through the end of its text.
 						</p>{/if}

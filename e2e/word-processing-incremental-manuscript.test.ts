@@ -351,6 +351,124 @@ test('Shift+Arrow waits at an unread boundary and can extend after the read', as
 	await expect(editor.locator('p')).toHaveText([chapterText(2), chapterText(3)]);
 });
 
+async function openPaginatedDraftAtChapterEight(page: Page) {
+	const editor = await open(page, true);
+	await destination(page, 8).click();
+	await expect(editor.locator('p')).toHaveText(chapterText(8, 22));
+	await expectReads(page, [2, 8]);
+	await editor.focus();
+	await page.keyboard.insertText('Draft. ');
+	const paragraph = editor.locator('p').filter({ hasText: 'Draft. Text of chapter 8.' });
+	await expect(paragraph.locator('[data-stacked-page-gap]')).toHaveCount(1);
+	await paragraph.evaluate((element) => {
+		const text = element.firstChild;
+		if (!(text instanceof Text) || !text.data.startsWith('Draft. ')) {
+			throw new Error('Expected the draft text before the page gap');
+		}
+		window.getSelection()?.setBaseAndExtent(text, 6, text, 4);
+	});
+	await expect.poll(async () => (await report(page)).selected).toBe('t.');
+	const viewport = page.locator('.viewport');
+	await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(0);
+	await expect(paragraph).toBeInViewport();
+	return { editor, paragraph, viewport };
+}
+
+async function expectSameViewportTop(paragraph: Locator, top: number): Promise<void> {
+	await expect.poll(async () => Math.abs((await topInViewport(paragraph)) - top)).toBeLessThan(2);
+}
+
+test('scrolling up prepends one chapter and preserves the draft through page layout', async ({
+	page,
+}) => {
+	const { editor, paragraph, viewport } = await openPaginatedDraftAtChapterEight(page);
+	const before = await report(page);
+	expect(before.undo).toBe(1);
+	expect(before.capture.edits.map(({ id }) => id)).toEqual(['8']);
+	const top = await topInViewport(paragraph);
+
+	await page.getByRole('button', { name: 'Hold next layout' }).click();
+	await page.getByLabel('Hold next read').check();
+	await viewport.hover({ position: { x: 36, y: 96 } });
+	await page.mouse.wheel(0, -120);
+	await expectReads(page, [2, 8, 7]);
+	const releaseRead = page.getByRole('button', { name: 'Release read' });
+	await expect(releaseRead).toBeVisible();
+	await viewport.hover({ position: { x: 36, y: 96 } });
+	await page.mouse.wheel(0, -120);
+	await page.mouse.wheel(0, -120);
+	await expectReads(page, [2, 8, 7]);
+	await expect(editor.locator('p')).toHaveCount(1);
+	await expect.poll(() => report(page)).toEqual(before);
+	await expectSameViewportTop(paragraph, top);
+
+	await releaseRead.click();
+	const previousText = chapterText(7, 22);
+	const previous = editor.locator('p').first();
+	await expect(editor.locator('p')).toHaveText([previousText, `Draft. ${chapterText(8, 22)}`]);
+	const releaseLayout = page.getByRole('button', { name: 'Release layout' });
+	await expect(releaseLayout).toBeVisible();
+	await expectSameViewportTop(paragraph, top);
+	await releaseLayout.click();
+	await expect(previous.locator('[data-stacked-page-gap]')).toHaveCount(1);
+	await expectSameViewportTop(paragraph, top);
+	await expect(previous).not.toBeInViewport();
+
+	await viewport.hover({ position: { x: 36, y: 96 } });
+	await page.mouse.wheel(0, -120);
+	await expect(previous).toBeInViewport();
+	await expectReads(page, [2, 8, 7]);
+	// The inserted paragraph adds two boundaries, plus one position for the chapter marker.
+	const insertedSize = previousText.length + 3;
+	await expect
+		.poll(() => report(page))
+		.toEqual({
+			...before,
+			window: [7, 8],
+			anchor: before.anchor + insertedSize,
+			head: before.head + insertedSize,
+		});
+	await editor.focus();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.locator('p')).toHaveText([previousText, chapterText(8, 22)]);
+	await expect
+		.poll(async () => (await report(page)).capture)
+		.toEqual({
+			outline,
+			edits: [],
+			retired: [],
+		});
+});
+
+for (const outcome of ['failed', 'canceled'] as const) {
+	test(`a ${outcome} prepend leaves the paginated draft and viewport unchanged`, async ({
+		page,
+	}) => {
+		const { editor, paragraph, viewport } = await openPaginatedDraftAtChapterEight(page);
+		const before = await report(page);
+		const top = await topInViewport(paragraph);
+		await page.getByLabel('Hold next read').check();
+		await viewport.hover({ position: { x: 36, y: 96 } });
+		await page.mouse.wheel(0, -120);
+		await expectReads(page, [2, 8, 7]);
+
+		const release = page.getByRole('button', { name: 'Release read' });
+		if (outcome === 'failed') {
+			await page.getByRole('button', { name: 'Fail read' }).click();
+			await expect(page.getByRole('alert')).toHaveText('Chapter read failed.');
+		} else {
+			await page.getByRole('button', { name: 'Cancel loading' }).click();
+			await release.click();
+			await expect(page.getByRole('alert')).toHaveCount(0);
+		}
+		await expect(release).toBeHidden();
+		await expectReads(page, [2, 8, 7]);
+		await expect(editor.locator('p')).toHaveText([`Draft. ${chapterText(8, 22)}`]);
+		await expect.poll(() => report(page)).toEqual(before);
+		await expectSameViewportTop(paragraph, top);
+	});
+}
+
 test('scrolling loads the neighbor in place without adding an Undo step', async ({ page }) => {
 	const editor = await open(page);
 	const before = await report(page);

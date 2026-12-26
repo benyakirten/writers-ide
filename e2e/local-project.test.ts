@@ -1312,6 +1312,38 @@ function expectSaveCapture(
 	});
 }
 
+test('scrolling up from a short chapter loads the previous body without shifting the text', async ({
+	page,
+}) => {
+	const [first, , third, fourth] = incrementalProject.chapters;
+	const previous = Promise.withResolvers<string>();
+	const calls = await mockIncrementalReorder(page, (id) =>
+		id === third.id ? previous.promise : incrementalBody(id),
+	);
+	const { editor, chapter } = await openIncrementalProject(page);
+	const { workspace, button } = ui(page);
+	await chapter(4).click();
+	const reading = editor.getByText('Text 4.', { exact: true });
+	await expect(reading).toBeVisible();
+	const topInViewport = () =>
+		reading.evaluate((paragraph) => {
+			const viewport = paragraph.closest('.viewport')!;
+			return paragraph.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+		});
+	const before = await topInViewport();
+	await reading.hover();
+	await page.mouse.wheel(0, -80);
+	await expect(button('Cancel loading')).toBeVisible();
+	await expect.poll(() => chapterReads(calls)).toEqual([first.id, fourth.id, third.id]);
+	await expect(editor.locator('p')).toHaveText(['Text 4.']);
+	previous.resolve(incrementalBody(third.id));
+	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.']);
+	await expect.poll(async () => Math.abs((await topInViewport()) - before)).toBeLessThan(2);
+	await expect(chapter(4)).toHaveAttribute('aria-current', 'true');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	expect(chapterReads(calls)).toEqual([first.id, fourth.id, third.id]);
+});
+
 test('the default manuscript reopens a drag-saved outline without writing body edits', async ({
 	page,
 }) => {

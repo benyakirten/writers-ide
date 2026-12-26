@@ -63,7 +63,9 @@
 		last: number;
 	};
 	const cache = new Map<number, Node>();
+	type ScrollAnchor = { position: number; top: number };
 	let host: HTMLDivElement;
+	let scrollTail = 0;
 	let view = $state.raw<EditorView>();
 	let openingIndex = $state(-1);
 	let start = 0;
@@ -193,6 +195,32 @@
 		return tr;
 	}
 
+	function captureScrollAnchor(editor: EditorView): ScrollAnchor {
+		const viewport = host.getBoundingClientRect();
+		const hit = editor.posAtCoords({ left: viewport.left + 18, top: viewport.top + 8 });
+		// The leading chapter marker is hidden until an earlier chapter is inserted.
+		const firstBody = editor.state.doc.firstChild!.nodeSize;
+		const position = Math.max(hit?.pos ?? firstBody, firstBody);
+		return { position, top: editor.coordsAtPos(position, 1).top - viewport.top };
+	}
+
+	function setScrollTail(size: number): void {
+		if (scrollTail !== size) {
+			scrollTail = size;
+			host.style.setProperty('--chapter-scroll-tail', `${size}px`);
+		}
+	}
+
+	function restoreScrollAnchor(editor: EditorView, tr: Transaction, anchor: ScrollAnchor): void {
+		const position = tr.mapping.map(anchor.position, 1);
+		const top = editor.coordsAtPos(position, 1).top - host.getBoundingClientRect().top;
+		const scroll = Math.max(0, host.scrollTop + top - anchor.top);
+		// For short chapters, reserve visual space so the browser can keep the old text at the top.
+		const neededTail = scroll > 0 ? scroll + host.clientHeight - editor.dom.offsetHeight : 0;
+		setScrollTail(Math.max(0, Math.ceil(neededTail)));
+		host.scrollTop = scroll;
+	}
+
 	function extendWindow(intent: Exclude<Intent, MoveIntent>): void {
 		const editor = view!;
 		const first = Math.min(start, intent.index);
@@ -205,9 +233,14 @@
 			}
 			tr.setSelection(TextSelection.create(tr.doc, head)).scrollIntoView();
 		}
+		const keepScroll = intent.kind === 'neighbor' && (first < start || scrollTail > 0);
+		const anchor = keepScroll ? captureScrollAnchor(editor) : undefined;
 		start = first;
 		end = last;
 		editor.updateState(editor.state.apply(tr));
+		if (anchor) {
+			restoreScrollAnchor(editor, tr, anchor);
+		}
 		layout?.sync();
 		if (intent.kind === 'retained-jump') {
 			editor.focus();
@@ -277,6 +310,7 @@
 				},
 			});
 		}
+		setScrollTail(0);
 		host.scrollTop = 0;
 		if (paginated) {
 			if (layout) {
@@ -605,11 +639,19 @@
 		}
 	}
 
-	function loadNearEnd(event: WheelEvent): void {
-		if (event.deltaY <= 0 || pending || !view || end + 1 >= catalog.length) {
+	function loadNearEdge(event: WheelEvent): void {
+		if (pending || pumping || !view || event.deltaY === 0) {
 			return;
 		}
-		if (host.scrollTop + host.clientHeight + event.deltaY >= host.scrollHeight - 24) {
+		const threshold = 24;
+		const scroll = host.scrollTop + event.deltaY;
+		if (event.deltaY < 0 && start > 0 && scroll <= threshold) {
+			request({ kind: 'neighbor', index: start - 1 });
+		} else if (
+			event.deltaY > 0 &&
+			end + 1 < catalog.length &&
+			scroll + host.clientHeight >= host.scrollHeight - scrollTail - threshold
+		) {
 			request({ kind: 'neighbor', index: end + 1 });
 		}
 	}
@@ -697,7 +739,7 @@
 	class:wide
 	class:desktop={!diagnostics}
 	bind:this={host}
-	onwheel={loadNearEnd}
+	onwheel={loadNearEdge}
 ></div>
 {#if diagnostics}
 	<button type="button" onclick={() => (saved = JSON.stringify(snapshot()))}>Capture Save</button>
@@ -711,6 +753,11 @@
 		width: 27rem;
 		overflow: auto;
 		overflow-anchor: none;
+	}
+	.viewport::after {
+		content: '';
+		display: block;
+		block-size: var(--chapter-scroll-tail, 0px);
 	}
 	.viewport.desktop {
 		height: clamp(16rem, 55vh, 40rem);
