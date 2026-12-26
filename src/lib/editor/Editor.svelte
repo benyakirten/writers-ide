@@ -352,10 +352,8 @@
 				<VerticalBaseBar />
 				<main class="main">
 					{#if projectWorkspace}
+						{@render projectWorkspace()}
 						<div class="workspace-pane" hidden={showProjectWorkspace}><MainView /></div>
-						<div class="workspace-pane" hidden={!showProjectWorkspace}>
-							{@render projectWorkspace()}
-						</div>
 					{:else}
 						<MainView />
 					{/if}

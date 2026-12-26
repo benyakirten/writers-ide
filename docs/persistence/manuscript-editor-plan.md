@@ -1,6 +1,6 @@
 # Editable manuscript in the main workspace
 
-**Approved behavior, not yet implemented.** This plan describes how a writer will create, edit, navigate, and save one paginated manuscript in the regular desktop app. The [first desktop project workflow](context.md#first-desktop-project-workflow) already saves individual chapters through a separate Projects workspace. It does not yet provide the experience below.
+**Approved manuscript workflow.** This plan describes how a writer will create, edit, navigate, and save one paginated manuscript in the regular desktop app. The [first desktop project workflow](context.md#first-desktop-project-workflow) already supports the File commands below. It uses the chapter editor in Projects by default. Editing across chapters is still opt-in.
 
 ## Write and navigate in one document
 
@@ -23,7 +23,9 @@ For example, place the caret at the end of Chapter 1 just before the boundary wi
 
 ## File menu and bundled tools
 
-The app owns an in-window **File** menu. **New Project…** and **Open Project…** use the native folder picker. **Save Project** and **Cmd/Ctrl+S** save the whole project, not just the chapter at the caret. **Close Project** keeps the existing **Stay Open** and **Discard Unsaved Edits** choices for unsaved changes. The workflow does not require a terminal, a Git installation, or a CI run.
+**Implemented:** the regular desktop app owns an in-window **File** menu. **New Project…** and **Open Project…** use the native folder picker and show the Projects workspace. Close any open project before creating or opening another. **Save Project** and **Cmd/Ctrl+S** save the whole project, not just the chapter at the caret. Neither can start a second save or retry an unconfirmed save. **Close Project** keeps the existing **Stay Open** and **Discard Unsaved Edits** choices for unsaved changes. **Check Save** and **Copy Saved Revision** remain in Projects. The workflow does not require a terminal, a Git installation, or a CI run.
+
+**Planned:** the following bundled plugins are not yet connected to the project editor.
 
 | Bundled plugin      | First version                                                                                                                                                                                      |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -48,9 +50,9 @@ Undo and Redo for edits in the open manuscript do not require durable Undo histo
 
 ### Packaged manuscript merge trial (macOS)
 
-The regular desktop app can show **Open Manuscript Merge Trial** in the Projects workspace when launched with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`. This mode is off by default. It opens a saved project with one or two chapters in a single editor in the central workspace. It uses the same native Save, Check Save, and Close controls as the existing Projects workspace. Use a disposable project for the walkthrough.
+The regular desktop app can show **Open Manuscript Merge Trial** in the Projects workspace when launched with `WIDE_MANUSCRIPT_MERGE_TRIAL=1`. This mode is off by default. It opens a saved project with one or two chapters in a single editor in the central workspace. It uses the same File commands and Check Save control as the regular Projects workspace. Use a disposable project for the walkthrough.
 
-The trial can display one measured page gap in the opening paragraph if it wraps past five lines. Use **Use wide pages** or **Use narrow pages** to move the gap while editing. The gap is a view decoration, not part of the authored paragraph or the save request. Opening paragraphs over 8,192 text units are left in continuous flow. Other blocks are not automatically paginated. This trial does not replace the current paginator, move File actions into menus, or load chapters on demand.
+The trial can display one measured page gap in the opening paragraph if it wraps past five lines. Use **Use wide pages** or **Use narrow pages** to move the gap while editing. The gap is a view decoration, not part of the authored paragraph or the save request. Opening paragraphs over 8,192 text units are left in continuous flow. Other blocks are not automatically paginated. This trial does not replace the current paginator or load chapters on demand.
 
 Launch the built macOS debug bundle from the repository root. Use the same command after quitting:
 
@@ -60,7 +62,7 @@ env PATH= WIDE_MANUSCRIPT_MERGE_TRIAL=1 './src-tauri/target/debug/bundle/macos/w
 
 1. Create or open a disposable project in **Projects**. Give it two chapters with different text and save them. For an extra check, add bold or italic text and an explicit page break before saving.
 2. Select **Open Manuscript Merge Trial**. Put the caret at the start of the second chapter, immediately after the chapter divider. Press **Backspace**. Both chapters' text should remain in the editor. The outline above the editor should show only the first chapter.
-3. Press **Cmd+Z** to restore the divider and both chapter entries. Press **Cmd+Shift+Z** to merge again. Select **Save**. Wait for **There are no unsaved edits**, then quit.
+3. Press **Cmd+Z** to restore the divider and both chapter entries. Press **Cmd+Shift+Z** to merge again. Select **File → Save Project**. Wait for **There are no unsaved edits**, then quit.
 4. Relaunch and open the same folder in **Projects**. Verify that one chapter contains both chapters' text and any formatting or explicit break you added. If you inspect `project.json` and `chapters/`, the current outline and chapter file should reflect the merge. The previous two-chapter revision remains in Git history.
 
 To check the page gap and Save together, use a disposable project whose first paragraph wraps to at least eight lines at the narrow width. In the trial, drag from before the automatic gap into Chapter Two. Select **Use wide pages** without changing the selection. Replace the selected text, Undo, and Redo. Save, quit, and reopen. Check that the first chapter contains the surviving text and that the second chapter is no longer listed. Check that an explicit break outside the selection survived but the automatic gap did not become an authored break.
@@ -175,7 +177,7 @@ The chapter destinations above the editor let you jump or Shift-click to extend 
 
 Save sends the full outline and only changed authored bodies. It compares retirements to the last acknowledged outline, not to the visible chapters. Undo can restore a chapter while its retirement is being saved. The restored chapter then stays pending for the next Save. Automatic gaps never appear in the capture. The [workspace tests](../../e2e/local-project.test.ts) check the exact requests with a mocked native bridge. The [native storage tests](../../src-tauri/src/local_project/storage/tests.rs) verify the existing writer separately. Neither test replaces the packaged walkthrough.
 
-For a packaged check, create five disposable chapters with distinct text and save. Select Chapter 2, then open the incremental trial. Shift-click Chapter 4 and replace the selection. The outline should now show Chapters 1, 2, and 5. Save, wait for **There are no unsaved edits**, quit, and relaunch with the same flag. Reopen the project through **Open Project**. Check that Chapters 1 and 5 still have their original text and Chapter 2 has the replacement followed by the surviving text of Chapter 4.
+For a packaged check, create five disposable chapters with distinct text and save. Select Chapter 2, then open the incremental trial. Shift-click Chapter 4 and replace the selection. The outline should now show Chapters 1, 2, and 5. Choose **File → Save Project**, wait for **There are no unsaved edits**, quit, and relaunch with the same flag. Reopen the project through **File → Open Project…**. Check that Chapters 1 and 5 still have their original text and Chapter 2 has the replacement followed by the surviving text of Chapter 4.
 
 ## Implementation order and acceptance
 

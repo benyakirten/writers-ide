@@ -38,6 +38,10 @@ All 68 Chromium and WebKit smoke cases passed, including 20 Projects cases with 
 
 The owner confirmed the [packaged macOS walkthrough](manuscript-editor-plan.md#incremental-projects-workspace). Replacing a selection from Chapter 2 to Chapter 4 merged the range. After Save, Quit, and reopening through the native picker, Chapter 2 contained the expected text and Chapters 1 and 5 were unchanged. Native composition, offscreen memory, and manuscript-scale performance remain open.
 
+**File menu.** The regular desktop app now offers **New Project…**, **Open Project…**, **Save Project**, and **Close Project** in one in-window menu. The menu is available from the Editor and Projects views. **Cmd/Ctrl+S** uses the same capture and admission checks as **Save Project**. The menu does not replace an open project or bypass the unsaved-edit prompt. **Check Save** and **Copy Saved Revision** stay in Projects. No native commands, folder format, or plugin APIs changed.
+
+All 68 Chromium and WebKit smoke cases passed. The Projects cases exercise keyboard menu navigation, creation and reopening from the Editor view, and shortcut refusal during an in-flight or unconfirmed save and after a refresh failure. They mock the native bridge. Type checking, scoped lint and formatting, and the macOS debug bundle build passed. The owner confirmed the packaged macOS walkthrough: create a project from the File menu, save with Cmd+S while typing focus remains in the editor, then close and reopen the project through File. The saved text was present after reopening.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

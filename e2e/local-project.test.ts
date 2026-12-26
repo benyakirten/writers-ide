@@ -94,6 +94,29 @@ function ui(page: Page) {
 	};
 }
 
+type FileAction = 'New Project…' | 'Open Project…' | 'Save Project' | 'Close Project';
+
+async function openFile(page: Page, action: FileAction): Promise<Locator> {
+	await page.getByRole('button', { name: 'File', exact: true }).click();
+	const menu = page.getByRole('menu', { name: 'File' });
+	return menu.getByRole('menuitem', { name: action, exact: true });
+}
+
+async function chooseFile(page: Page, action: FileAction): Promise<void> {
+	const item = await openFile(page, action);
+	await item.click();
+}
+
+async function expectFileEnabled(page: Page, action: FileAction, enabled: boolean): Promise<void> {
+	const item = await openFile(page, action);
+	if (enabled) {
+		await expect(item).toBeEnabled();
+	} else {
+		await expect(item).toBeDisabled();
+	}
+	await page.keyboard.press('Escape');
+}
+
 function emitExit(page: Page): Promise<void> {
 	return page.evaluate(() => Reflect.get(window, 'emitLocalProjectExit')());
 }
@@ -131,15 +154,24 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 				throw new Error(`Unexpected command: ${command}`);
 		}
 	});
-	await showProjects(page);
+	await page.goto('/');
 	const { workspace, outline, editor, button } = ui(page);
-	await expect(workspace.getByRole('heading', { name: 'Projects' })).toBeVisible();
-	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
-	await expect(button('Open Incremental Manuscript Trial')).toHaveCount(0);
-	await button('New Project').click();
-	await workspace.getByLabel('Project title').fill(' Draft Novel ');
+	const file = page.getByRole('button', { name: 'File', exact: true });
+	await expect(file).toBeVisible();
+	await expect(workspace).toBeHidden();
+	await expectFileEnabled(page, 'Save Project', false);
+	await file.press('ArrowDown');
+	await expect(page.getByRole('menuitem', { name: 'New Project…' })).toBeFocused();
+	await page.keyboard.press('Enter');
+	const title = workspace.getByLabel('Project title');
+	await expect(title).toBeFocused();
+	await title.fill(' Draft Novel ');
 	await button('Choose Parent Folder').click();
 	await editor.click();
+	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+	await expect(button('Open Incremental Manuscript Trial')).toHaveCount(0);
+	await expectFileEnabled(page, 'New Project…', false);
+	await expectFileEnabled(page, 'Open Project…', false);
 	await button('Heading').click();
 	await button('Bold').click();
 	await button('Italic').click();
@@ -160,7 +192,7 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await button('Apply Name').click();
 	await button('Move Up').click();
 	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const create = calls.find(({ command }) => command === 'local_project_create');
 	expect(create?.args).toEqual({ title: 'Draft Novel' });
@@ -175,8 +207,9 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 		'paragraph',
 	]);
 
-	await button('Close Project').click();
-	await button('Open Project').click();
+	await chooseFile(page, 'Close Project');
+	await page.getByRole('button', { name: 'Editor', exact: true }).click();
+	await chooseFile(page, 'Open Project…');
 	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
 	await button('First').click();
 	await expect(editor.locator('h2 strong em')).toHaveText('The Key');
@@ -212,10 +245,13 @@ test('checks exactly the lost attempt, retains later edits and blocks writes aft
 	});
 	await showProjects(page);
 	const { workspace, outline, editor, button } = ui(page);
-	await button('Open Project').click();
+	await chooseFile(page, 'Open Project…');
 	await editor.fill('Captured text');
-	await button('Save').click();
-	await expect(button('Close Project')).toBeDisabled();
+	await editor.press('ControlOrMeta+s');
+	await expect(editor).toBeFocused();
+	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+	await editor.press('ControlOrMeta+s');
+	await expectFileEnabled(page, 'Close Project', false);
 	await emitExit(page);
 	await expect(workspace.getByRole('dialog')).toHaveCount(0);
 	await editor.fill('Later first chapter text');
@@ -224,8 +260,10 @@ test('checks exactly the lost attempt, retains later edits and blocks writes aft
 	await button('Move Up').click();
 	pendingSave.resolve();
 	await expect(workspace.getByRole('alert')).toContainText('Save reply lost');
+	await editor.press('ControlOrMeta+s');
+	await expectFileEnabled(page, 'Save Project', false);
 	await button('Check Save').click();
-	await expect(button('Close Project')).toBeDisabled();
+	await expectFileEnabled(page, 'Close Project', false);
 	await emitExit(page);
 	await expect(workspace.getByRole('dialog')).toHaveCount(0);
 	pendingCheck.resolve();
@@ -246,8 +284,10 @@ test('checks exactly the lost attempt, retains later edits and blocks writes aft
 	await button('First').click();
 	await expect(editor).toHaveText('Later first chapter text');
 	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
-	await expect(button('Save')).toBeDisabled();
+	await expectFileEnabled(page, 'Save Project', false);
+	await editor.press('ControlOrMeta+s');
 	await button('Copy Saved Revision').click();
+	expect(savedCaptures(calls)).toHaveLength(1);
 	await expect(workspace.getByText('Saved revision copied.', { exact: false })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Editor', exact: true }).click();
@@ -290,16 +330,16 @@ test('saves only the bodies still dirty after acknowledging an earlier snapshot'
 	});
 	await showProjects(page);
 	const { workspace, editor, button } = ui(page);
-	await button('Open Project').click();
+	await chooseFile(page, 'Open Project…');
 	await editor.fill('First revision');
 	await button('Second').click();
 	await editor.fill('Second chapter');
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await button('First').click();
 	await editor.fill('Next revision');
 	pending.resolve();
 	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	expect(captured[0].edits).toEqual([
 		{ id: firstId, document: bodyWithText('First revision') },
@@ -339,20 +379,20 @@ test('ignores a late chapter read and keeps a refused draft open for an explicit
 	});
 	await showProjects(page);
 	const { workspace, editor, button } = ui(page);
-	await button('Open Project').click();
+	await chooseFile(page, 'Open Project…');
 	await expect(workspace.getByText('Loading chapter…')).toBeVisible();
 	await button('Second').click();
 	await editor.fill('Keep this text');
 	pendingChapter.resolve(bodyWithText('Old response'));
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByRole('alert')).toContainText('changed outside the app');
-	await button('Close Project').click();
+	await chooseFile(page, 'Close Project');
 	await button('Stay Open').click();
 	await expect(editor).toHaveText('Keep this text');
 	await button('Check Save').click();
 	await expect(workspace.getByText('The save did not commit.')).toBeVisible();
 	expect(saves).toBe(1);
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const [first, second] = calls
 		.filter(({ command }) => command === 'local_project_save')
@@ -380,7 +420,7 @@ const mergedBody = { type: 'doc', content: [beforeMerge, afterBoundary, explicit
 async function openManuscriptTrial(page: Page): Promise<Locator> {
 	await showProjects(page);
 	const { workspace, button } = ui(page);
-	await button('Open Project').click();
+	await chooseFile(page, 'Open Project…');
 	await button('Open Manuscript Merge Trial').click();
 	const editor = workspace.getByRole('textbox', { name: 'Manuscript text' });
 	await expect(editor).toBeEditable();
@@ -444,17 +484,18 @@ test('the opt-in manuscript merges, undoes, redoes and reopens the authored save
 		true,
 	);
 	const editor = await openManuscriptTrial(page);
-	const { workspace, button } = ui(page);
+	const { workspace } = ui(page);
 	const order = workspace.getByRole('list', { name: 'Manuscript chapter order' });
 	await expect(order.getByRole('listitem')).toHaveText(['First', 'Second']);
 	await deleteManuscriptBoundary(page, editor);
 	await expect(order.getByRole('listitem')).toHaveText(['First']);
 	await page.keyboard.press('ControlOrMeta+z');
 	await expect(order.getByRole('listitem')).toHaveText(['First', 'Second']);
-	await expect(button('Save')).toBeDisabled();
+	await expectFileEnabled(page, 'Save Project', false);
+	await editor.focus();
 	await page.keyboard.press('ControlOrMeta+Shift+z');
 	await expect(order.getByRole('listitem')).toHaveText(['First']);
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const [capture] = savedCaptures(calls);
 	expect(capture).toMatchObject({
@@ -539,7 +580,7 @@ test('the main-area trial saves a cross-page merge without serializing its page 
 	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(1);
 	await page.keyboard.press('ControlOrMeta+Shift+z');
 	await expect(editor.getByRole('separator', { name: 'Chapter boundary' })).toHaveCount(0);
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const [capture] = savedCaptures(calls);
 	expect(capture.retiredChapterIds).toEqual([secondId]);
@@ -589,7 +630,7 @@ test('undoing an in-flight merge keeps the restored chapter pending after Check 
 	const editor = await openManuscriptTrial(page);
 	const { workspace, button } = ui(page);
 	await deleteManuscriptBoundary(page, editor);
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect.poll(() => saves).toBe(1);
 	await editor.focus();
 	await page.keyboard.press('ControlOrMeta+z');
@@ -598,7 +639,7 @@ test('undoing an in-flight merge keeps the restored chapter pending after Check 
 	await expect(workspace.getByRole('alert')).toContainText('Merge reply lost');
 	await button('Check Save').click();
 	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const [merged, restored] = savedCaptures(calls);
 	expect(merged.retiredChapterIds).toEqual([secondId]);
@@ -636,7 +677,7 @@ function chapterReads(calls: Call[]) {
 async function openIncrementalTrial(page: Page) {
 	await showProjects(page);
 	const { workspace, button } = ui(page);
-	await button('Open Project').click();
+	await chooseFile(page, 'Open Project…');
 	await button('Open Incremental Manuscript Trial').click();
 	const editor = page.getByRole('main').getByRole('textbox', { name: 'Incremental manuscript' });
 	await expect(editor).toBeEditable();
@@ -670,7 +711,7 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 		true,
 	);
 	const { editor, chapter } = await openIncrementalTrial(page);
-	const { workspace, button } = ui(page);
+	const { workspace } = ui(page);
 	const [first, second, third, fourth, fifth, sixth] = incrementalProject.chapters;
 	await expect(editor.locator('p')).toHaveText(['Text 1.']);
 	expect(chapterReads(calls)).toEqual([first.id]);
@@ -683,12 +724,12 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
 		.toMatch(/Text 3\.[\s\S]*Text 4\./);
 	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
-	await expect(button('Save')).toBeDisabled();
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 
 	await page.keyboard.insertText('Joined. ');
 	await expect(editor.locator('p')).toHaveText(['Joined. Text 5.']);
 	await expect(chapter(4)).toHaveCount(0);
-	await button('Save').click();
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
 	await expect(chapter(6)).toBeDisabled();
 	await expect.poll(() => savedCaptures(calls).length).toBe(1);
@@ -705,8 +746,8 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
 	pendingSave.resolve();
 	await expect(chapter(6)).toBeEnabled();
-	await expect(button('Save')).toBeEnabled();
-	await button('Save').click();
+	await expectFileEnabled(page, 'Save Project', true);
+	await chooseFile(page, 'Save Project');
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	const [, restored] = savedCaptures(calls);
 	expect(restored).toMatchObject({
@@ -759,15 +800,15 @@ test('canceling a pending selection does not release the native read guard or ad
 	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
 	await button('Cancel loading').click();
 	await expect(workspace.getByText('Loading selection…')).toBeHidden();
-	await expect(button('Save')).toBeDisabled();
+	await expectFileEnabled(page, 'Save Project', false);
 	await expect(button('Copy Saved Revision')).toBeDisabled();
-	await expect(button('Close Project')).toBeDisabled();
+	await expectFileEnabled(page, 'Close Project', false);
 	await emitExit(page);
 	await expect(
 		workspace.getByText('Wait for the chapter read to finish before closing.'),
 	).toBeVisible();
 	heldRead.resolve(bodyWithText('Obsolete response.'));
-	await expect(button('Save')).toBeEnabled();
+	await expectFileEnabled(page, 'Save Project', true);
 	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
 	expect(chapterReads(calls)).toEqual([first.id, second.id]);
 	expect(calls.some(({ command }) => command === 'local_project_close')).toBe(false);
@@ -797,11 +838,11 @@ test('incremental range refuses a destination that opens with an explicit break'
 		true,
 	);
 	const { editor, chapter } = await openIncrementalTrial(page);
-	const { workspace, button } = ui(page);
+	const { workspace } = ui(page);
 	await chapter(2).click({ modifiers: ['Shift'] });
 	await expect(workspace.getByRole('alert')).toContainText('starts with text');
 	await expect(editor.locator('p')).toHaveText(['Text 1.']);
-	await expect(button('Save')).toBeDisabled();
+	await expectFileEnabled(page, 'Save Project', false);
 	await chapter(2).click();
 	await expect(editor.locator('p')).toHaveText(['After the break']);
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);

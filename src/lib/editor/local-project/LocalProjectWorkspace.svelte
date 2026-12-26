@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { listen } from '@tauri-apps/api/event';
 	import type { Node } from 'prosemirror-model';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
+	import { DropdownMenu, type DropdownMenuGroup } from '@writers-ide/components';
+	import { isMac } from '$lib/utils/misc';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
@@ -30,9 +32,10 @@
 	type CloseAction = 'project' | 'exit';
 	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
 	const {
+		visible,
 		reveal,
 		manuscriptMergeTrial = false,
-	}: { reveal: () => void; manuscriptMergeTrial?: boolean } = $props();
+	}: { visible: boolean; reveal: () => void; manuscriptMergeTrial?: boolean } = $props();
 
 	let base = $state.raw<ProjectOutline>();
 	let chapters = $state.raw<readonly Chapter[]>([]);
@@ -52,6 +55,8 @@
 	let closeDialog = $state<HTMLDialogElement>();
 	let namingProject = $state(false);
 	let projectTitle = $state('');
+	let titleInput: HTMLInputElement | undefined = $state();
+
 	let renamingChapter = $state(false);
 	let chapterTitle = $state('');
 	let showPreview = $state(false);
@@ -92,6 +97,45 @@
 			!blocked,
 	);
 	const canEnterManuscript = $derived(canEnterIncremental && chapters.length <= 2);
+	const canPick = $derived(!base && !operation && !namingProject);
+	const canSave = $derived(
+		!!base &&
+			dirty &&
+			!navigationLocked &&
+			!operation &&
+			!manuscriptReading &&
+			!uncertain &&
+			!blocked &&
+			!closePrompt,
+	);
+	const canClose = $derived(
+		!!base && !operation && !manuscriptReading && !(incremental && composing) && !closePrompt,
+	);
+	const fileGroups = $derived<DropdownMenuGroup[]>([
+		{
+			items: [
+				{ id: 'new', label: 'New Project…', disabled: !canPick, onselect: beginNewProject },
+				{
+					id: 'open',
+					label: 'Open Project…',
+					disabled: !canPick,
+					onselect: () => void pickProject('open'),
+				},
+			],
+		},
+		{
+			items: [
+				{
+					id: 'save',
+					label: 'Save Project',
+					shortcut: isMac() ? '⌘S' : 'Ctrl+S',
+					disabled: !canSave,
+					onselect: () => void save(),
+				},
+				{ id: 'close', label: 'Close Project', disabled: !canClose, onselect: closeFromFile },
+			],
+		},
+	]);
 
 	function errorText(error: unknown): string {
 		return error instanceof Error ? error.message : String(error);
@@ -135,11 +179,24 @@
 		}
 	}
 
+	async function beginNewProject(): Promise<void> {
+		if (!canPick) {
+			return;
+		}
+		reveal();
+		clearFeedback();
+		namingProject = true;
+		await tick();
+		titleInput?.focus();
+	}
+
 	async function pickProject(action: 'create' | 'open'): Promise<void> {
-		if (operation || base || (action === 'create' && !projectTitle.trim())) {
+		const canCreate = !operation && !base && namingProject && !!projectTitle.trim();
+		if (action === 'create' ? !canCreate : !canPick) {
 			return;
 		}
 		operation = 'picker';
+		reveal();
 		clearFeedback();
 		try {
 			const result =
@@ -307,16 +364,7 @@
 	}
 
 	async function save(): Promise<void> {
-		if (
-			!base ||
-			!dirty ||
-			navigationLocked ||
-			operation ||
-			manuscriptReading ||
-			uncertain ||
-			blocked ||
-			closePrompt
-		) {
+		if (!base || !canSave) {
 			return;
 		}
 		const retired =
@@ -329,6 +377,7 @@
 			retiredChapterIds: retired.map(({ id }) => id),
 		};
 		operation = 'save';
+		reveal();
 		clearFeedback();
 		try {
 			const receipt = await saveProject(capture);
@@ -339,6 +388,25 @@
 			problem = `Could not confirm Save: ${errorText(error)} Your working draft is still open.`;
 		} finally {
 			operation = undefined;
+		}
+	}
+
+	function saveShortcut(event: KeyboardEvent): void {
+		const modifier = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+		if (
+			!base ||
+			!modifier ||
+			event.key.toLowerCase() !== 's' ||
+			event.altKey ||
+			event.shiftKey ||
+			event.defaultPrevented ||
+			event.isComposing
+		) {
+			return;
+		}
+		event.preventDefault();
+		if (!event.repeat && canSave) {
+			void save();
 		}
 	}
 
@@ -386,6 +454,13 @@
 			problem = `Could not copy the saved revision: ${errorText(error)}`;
 		} finally {
 			operation = undefined;
+		}
+	}
+
+	function closeFromFile(): void {
+		if (canClose) {
+			reveal();
+			requestClose('project');
 		}
 	}
 
@@ -491,23 +566,17 @@
 	});
 </script>
 
-<section class="workspace" aria-label="Local project workspace">
+<svelte:window onkeydown={saveShortcut} />
+
+<div class="file-bar">
+	<DropdownMenu label="File" groups={fileGroups} />
+</div>
+
+<section class="workspace" aria-label="Local project workspace" hidden={!visible}>
 	<div inert={operation === 'close'}>
 		{#if !base}
 			<h1>Projects</h1>
-			<p>Create a project or open one from this computer.</p>
-			<div class="actions">
-				<button
-					type="button"
-					disabled={!!operation || namingProject}
-					onclick={() => (namingProject = true)}>New Project</button
-				>
-				<button
-					type="button"
-					disabled={!!operation || namingProject}
-					onclick={() => pickProject('open')}>Open Project</button
-				>
-			</div>
+			<p>Use the File menu to create or open a project from this computer.</p>
 			{#if namingProject}
 				<form
 					onsubmit={(event) => {
@@ -517,6 +586,7 @@
 				>
 					<label
 						>Project title <input
+							bind:this={titleInput}
 							bind:value={projectTitle}
 							required
 							disabled={!!operation}
@@ -537,16 +607,6 @@
 			<header>
 				<h1>{base.title}</h1>
 				<div class="actions">
-					<button
-						type="button"
-						onclick={save}
-						disabled={!dirty ||
-							navigationLocked ||
-							!!operation ||
-							manuscriptReading ||
-							!!uncertain ||
-							!!blocked}>Save</button
-					>
 					{#if uncertain}
 						<button
 							type="button"
@@ -570,12 +630,6 @@
 							!!uncertain ||
 							manuscriptReading ||
 							(!!incremental && composing)}>Copy Saved Revision</button
-					>
-					<button
-						type="button"
-						onclick={() => requestClose('project')}
-						disabled={!!operation || manuscriptReading || (!!incremental && composing)}
-						>Close Project</button
 					>
 				</div>
 				<p role="status">
@@ -738,10 +792,17 @@
 </section>
 
 <style>
+	.file-bar {
+		flex: none;
+		padding: 0.25rem 0.5rem;
+		border-block-end: 1px solid hsl(var(--border));
+	}
+
 	.workspace {
 		box-sizing: border-box;
+		flex: 1;
+		min-height: 0;
 		width: 100%;
-		height: 100%;
 		overflow: auto;
 		padding: 1rem;
 	}

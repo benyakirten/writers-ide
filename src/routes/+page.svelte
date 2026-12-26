@@ -232,7 +232,11 @@
 
 {#snippet localProjects()}
 	{#await import('$lib/editor/local-project/LocalProjectWorkspace.svelte') then { default: LocalProjectWorkspace }}
-		<LocalProjectWorkspace reveal={revealLocalProjects} {manuscriptMergeTrial} />
+		<LocalProjectWorkspace
+			visible={showLocalProjects}
+			reveal={revealLocalProjects}
+			{manuscriptMergeTrial}
+		/>
 	{:catch}
 		<p role="alert">Could not load the project workspace.</p>
 	{/await}
