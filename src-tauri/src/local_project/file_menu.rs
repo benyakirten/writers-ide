@@ -63,10 +63,10 @@ fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
     let file = file_submenu(&menu)?;
     let items = Items {
-        new: MenuItem::with_id(app, NEW, "New Project…", false, None::<&str>)?,
-        open: MenuItem::with_id(app, OPEN, "Open Project…", false, None::<&str>)?,
+        new: MenuItem::with_id(app, NEW, "New Project…", false, Some("CmdOrCtrl+N"))?,
+        open: MenuItem::with_id(app, OPEN, "Open Project…", false, Some("CmdOrCtrl+O"))?,
         save: MenuItem::with_id(app, SAVE, "Save Project", false, Some("CmdOrCtrl+S"))?,
-        close: MenuItem::with_id(app, CLOSE, "Close Project", false, None::<&str>)?,
+        close: MenuItem::with_id(app, CLOSE, "Close Project", false, Some("CmdOrCtrl+K"))?,
     };
     let separator = PredefinedMenuItem::separator(app)?;
     file.prepend_items(&[

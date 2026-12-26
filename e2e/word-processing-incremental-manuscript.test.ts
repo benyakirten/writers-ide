@@ -236,6 +236,79 @@ test('selecting a distant chapter keeps the live draft and its Undo history', as
 	expect((await report(page)).window).toEqual([2, 15]);
 });
 
+test('a distant plain jump retains a draft and its Undo history', async ({ page }) => {
+	const editor = await open(page);
+	await editor.focus();
+	await page.keyboard.insertText('Draft. ');
+	await expect.poll(async () => (await report(page)).undo).toBe(1);
+	const before = await report(page);
+	await page.getByLabel('Hold next read').check();
+	await destination(page, 15).click();
+	await expect(page.getByText('Loading chapter…')).toBeVisible();
+	await expectReads(page, [2, 3]);
+	await expect.poll(() => report(page)).toEqual(before);
+	await page.getByRole('button', { name: 'Release read' }).click();
+	await expect.poll(async () => (await report(page)).window).toEqual([2, 15]);
+	await expectReads(
+		page,
+		Array.from({ length: 14 }, (_, index) => index + 2),
+	);
+	const after = await report(page);
+	expect(after.capture).toEqual(before.capture);
+	expect(after.undo).toBe(1);
+	expect(after.selected).toBe('');
+	await expect
+		.poll(() =>
+			editor.evaluate((element) => {
+				const selection = window.getSelection();
+				return (
+					selection?.focusNode?.parentElement === element.lastElementChild &&
+					selection.focusOffset === 0
+				);
+			}),
+		)
+		.toBe(true);
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.locator('p').first()).toHaveText(chapterText(2));
+	await expect.poll(async () => (await report(page)).capture.edits).toEqual([]);
+});
+
+test('a backward jump preserves Redo across failed and canceled reads', async ({ page }) => {
+	const editor = await open(page);
+	await destination(page, 8).click();
+	await expect(editor.locator('p')).toHaveText(chapterText(8));
+	await editor.focus();
+	await page.keyboard.insertText('Restore me. ');
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.locator('p')).toHaveText(chapterText(8));
+	const before = await report(page);
+	expect(before.undo).toBe(0);
+	expect(before.capture.edits).toEqual([]);
+
+	await page.getByLabel('Hold next read').check();
+	await destination(page, 4).click();
+	await expectReads(page, [2, 8, 4]);
+	await page.getByRole('button', { name: 'Cancel loading' }).click();
+	await page.getByRole('button', { name: 'Release read' }).click();
+	await expect.poll(() => report(page)).toEqual(before);
+
+	await page.getByLabel('Hold next read').check();
+	await destination(page, 4).click();
+	await page.getByRole('button', { name: 'Fail read' }).click();
+	await expect(page.getByRole('alert')).toHaveText('Chapter read failed.');
+	await expect.poll(() => report(page)).toEqual(before);
+	await expectReads(page, [2, 8, 4, 4]);
+
+	await destination(page, 4).click();
+	await expect.poll(async () => (await report(page)).window).toEqual([4, 8]);
+	await expectReads(page, [2, 8, 4, 4, 4, 5, 6, 7]);
+	await page.keyboard.press('ControlOrMeta+Shift+z');
+	await expect(editor.locator('p').last()).toHaveText(`Restore me. ${chapterText(8)}`);
+	const after = await report(page);
+	expect(after.capture.outline).toEqual(outline);
+	expect(after.capture.edits.map(({ id }) => id)).toEqual(['8']);
+});
+
 test('a failed range read retains the old selection', async ({ page }) => {
 	const editor = await open(page);
 	await editor.focus();

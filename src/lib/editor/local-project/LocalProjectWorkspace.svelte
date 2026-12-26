@@ -134,13 +134,31 @@
 	const canClose = $derived(
 		!!base && !operation && !manuscriptReading && !(incremental && composing) && !closePrompt,
 	);
+	const fileKeys = { new: 'n', open: 'o', save: 's', close: 'k' } as const;
+	type FileAction = keyof typeof fileKeys;
+	const fileShortcuts = new Map<string, string>(
+		Object.entries(fileKeys).map(([action, key]) => [key, action]),
+	);
+
+	function shortcutLabel(action: FileAction): string {
+		const modifier = isMac() ? '⌘' : 'Ctrl+';
+		return modifier + fileKeys[action].toUpperCase();
+	}
+
 	const fileGroups = $derived<DropdownMenuGroup[]>([
 		{
 			items: [
-				{ id: 'new', label: 'New Project…', disabled: !canPick, onselect: beginNewProject },
+				{
+					id: 'new',
+					label: 'New Project…',
+					shortcut: shortcutLabel('new'),
+					disabled: !canPick,
+					onselect: beginNewProject,
+				},
 				{
 					id: 'open',
 					label: 'Open Project…',
+					shortcut: shortcutLabel('open'),
 					disabled: !canPick,
 					onselect: () => void pickProject('open'),
 				},
@@ -151,11 +169,17 @@
 				{
 					id: 'save',
 					label: 'Save Project',
-					shortcut: isMac() ? '⌘S' : 'Ctrl+S',
+					shortcut: shortcutLabel('save'),
 					disabled: !canSave,
 					onselect: () => void save(),
 				},
-				{ id: 'close', label: 'Close Project', disabled: !canClose, onselect: closeFromFile },
+				{
+					id: 'close',
+					label: 'Close Project',
+					shortcut: shortcutLabel('close'),
+					disabled: !canClose,
+					onselect: closeFromFile,
+				},
 			],
 		},
 	]);
@@ -460,7 +484,7 @@
 		}
 	}
 
-	function handleNativeFileAction(action: unknown): void {
+	function handleFileAction(action: unknown): void {
 		switch (action) {
 			case 'new':
 				void beginNewProject();
@@ -477,15 +501,13 @@
 		}
 	}
 
-	function saveShortcut(event: KeyboardEvent): void {
+	function fileShortcut(event: KeyboardEvent): void {
 		if (nativeFileMenu) {
 			return;
 		}
 		const modifier = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 		if (
-			!base ||
 			!modifier ||
-			event.key.toLowerCase() !== 's' ||
 			event.altKey ||
 			event.shiftKey ||
 			event.defaultPrevented ||
@@ -493,9 +515,13 @@
 		) {
 			return;
 		}
+		const action = fileShortcuts.get(event.key.toLowerCase());
+		if (!action) {
+			return;
+		}
 		event.preventDefault();
-		if (!event.repeat && canSave) {
-			void save();
+		if (!event.repeat) {
+			handleFileAction(action);
 		}
 	}
 
@@ -640,7 +666,7 @@
 
 	onMount(() => {
 		if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') === true) {
-			nativeFileMenu = attachNativeFileMenu(handleNativeFileAction);
+			nativeFileMenu = attachNativeFileMenu(handleFileAction);
 		}
 		let stopped = false;
 		let unlisten: (() => void) | undefined;
@@ -670,7 +696,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={saveShortcut} />
+<svelte:window onkeydown={fileShortcut} />
 
 <div class="file-bar">
 	<DropdownMenu label="File" groups={fileGroups} />

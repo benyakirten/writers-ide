@@ -264,6 +264,51 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
 });
 
+test('New, Open, and Close shortcuts obey project and discard guards', async ({ page }) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_close':
+				return;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await page.goto('/');
+	const { workspace, editor, button } = ui(page);
+	await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+	await page.keyboard.press('ControlOrMeta+n');
+	const title = workspace.getByLabel('Project title');
+	await expect(title).toBeFocused();
+	await page.keyboard.press('ControlOrMeta+o');
+	expect(calls).toEqual([]);
+	await button('Cancel').click();
+	await page.keyboard.press('ControlOrMeta+o');
+	await expect(editor).toBeEditable();
+	await editor.fill('Keep this draft');
+	await editor.press('ControlOrMeta+n');
+	await editor.press('ControlOrMeta+o');
+	await expect(title).toHaveCount(0);
+	expect(calls.map(({ command }) => command)).toEqual([
+		'local_project_open',
+		'local_project_chapter',
+	]);
+
+	await editor.press('ControlOrMeta+k');
+	const dialog = workspace.getByRole('dialog', { name: 'Unsaved edits' });
+	await expect(dialog).toBeVisible();
+	await button('Stay Open').click();
+	await expect(editor).toHaveText('Keep this draft');
+	expect(calls.some(({ command }) => command === 'local_project_close')).toBe(false);
+	await editor.press('ControlOrMeta+k');
+	await button('Discard Unsaved Edits').click();
+	await expect(editor).toHaveCount(0);
+	expect(calls.at(-1)?.command).toBe('local_project_close');
+});
+
 test('disabling Insert Elements only removes its toolbar and preserves Undo and Save', async ({
 	page,
 }) => {
@@ -385,6 +430,10 @@ test('macOS File actions share project guards and the native menu owns the save 
 	await expect
 		.poll(() => fileAvailability(calls))
 		.toEqual({ pick: true, save: false, close: false });
+	await page.keyboard.press('ControlOrMeta+n');
+	await page.keyboard.press('ControlOrMeta+o');
+	await expect(workspace.getByLabel('Project title')).toHaveCount(0);
+	expect(calls.some(({ command }) => command === 'local_project_open')).toBe(false);
 	await emitFileAction(page, 'not-a-project-action');
 	await emitFileAction(page, 'save');
 	await emitFileAction(page, 'new');
@@ -401,6 +450,8 @@ test('macOS File actions share project guards and the native menu owns the save 
 		.toEqual({ pick: false, save: true, close: true });
 
 	await emitFileAction(page, 'open');
+	await editor.press('ControlOrMeta+k');
+	await expect(workspace.getByRole('dialog')).toHaveCount(0);
 	await editor.press('ControlOrMeta+s');
 	expect(calls.map(({ command }) => command)).not.toContain('local_project_open');
 	expect(savedCaptures(calls)).toHaveLength(0);
@@ -975,6 +1026,57 @@ test('replacing a divider and an explicit break with a page break merges chapter
 		explicitBreak,
 		outside,
 	]);
+});
+
+test('a plain jump after editing preserves the mounted manuscript and saves only the changed body', async ({
+	page,
+}) => {
+	const heldRead = Promise.withResolvers<string>();
+	const [first, second, third, fourth, fifth] = incrementalProject.chapters;
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return args?.id === third.id ? heldRead.promise : incrementalBody(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace } = ui(page);
+	await chapter(2).click();
+	await expect(editor.locator('p')).toHaveText(['Text 2.']);
+	await editor.evaluate((element) => Reflect.set(element, 'jumpTestMount', true));
+	await editor.fill('Unsaved Chapter 2');
+	await chapter(5).click();
+	await expect(workspace.getByText('Loading chapter…')).toBeVisible();
+	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id, third.id]);
+	await expect(editor.locator('p')).toHaveText(['Unsaved Chapter 2']);
+	await expect(chapter(2)).toHaveAttribute('aria-current', 'true');
+	heldRead.resolve(incrementalBody(third.id));
+	await expect(chapter(5)).toHaveAttribute('aria-current', 'true');
+	await expect(editor.locator('p')).toHaveText([
+		'Unsaved Chapter 2',
+		'Text 3.',
+		'Text 4.',
+		'Text 5.',
+	]);
+	await expect(editor).toBeFocused();
+	expect(await editor.evaluate((element) => Reflect.get(element, 'jumpTestMount'))).toBe(true);
+	expect(chapterReads(calls)).toEqual([first.id, second.id, third.id, fourth.id, fifth.id]);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture.chapters).toEqual(incrementalProject.chapters);
+	expect(capture.retiredChapterIds).toBeUndefined();
+	expect(capture.edits).toEqual([{ id: second.id, document: bodyWithText('Unsaved Chapter 2') }]);
 });
 
 test('incremental manuscript saves a wide merge without reading or retiring chapters outside it', async ({

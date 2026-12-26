@@ -52,6 +52,12 @@ All 1,939 app unit cases and all 76 browser smoke cases passed. All 182 word-pro
 
 **Outline selection endpoint.** Shift-click in the incremental editor now extends from the caret or fixed end of the current selection to the end of the destination's last text block. It includes destination text after a leading page break without selecting a trailing break or the next divider. A destination without a text block leaves the old range intact. Plain chapter clicks are unchanged. All 22 incremental-manuscript fixture cases and 28 Projects browser cases passed across Chromium and WebKit. Type checking, scoped lint and formatting, and the macOS debug bundle build passed.
 
+**Distant jumps with edits or history.** The opt-in incremental editor now loads the missing contiguous span before moving the caret when an edit, Undo, or Redo needs to be preserved. A clean jump still reads only its destination. A failed or canceled jump does not replace the current view. Tests cover both directions, the original mount, Undo and Redo, and a Save that writes only the edited chapter. Loaded chapters stay in memory. The regular chapter editor is unchanged.
+
+All 26 incremental manuscript fixture cases, 30 Projects cases, and 78 app smoke cases passed across Chromium and WebKit. The full word-processing suite passed 185 cases and reproduced the earlier Chromium discard-fence formatting failure. All four isolated reruns of that test passed. Type checking, scoped lint and formatting, and the macOS debug build passed. The owner confirmed the packaged macOS jump: after editing Chapter 1 and jumping to Chapter 5, Undo and Redo still reached the Chapter 1 edit.
+
+**Project shortcuts.** Added Cmd+N for New Project, Cmd+O for Open Project, and Cmd+K for Close Project. The native macOS menu handles the shortcuts. Windows and Linux use the in-window Ctrl equivalents. The shortcuts use the same guards as the menu: New and Open do not replace an open project, and Close still prompts about unsaved edits. Standard window closing and Cmd+S are unchanged. All 80 Chromium and WebKit smoke cases and 19 focused native tests passed. Type checking, scoped lint and formatting, Rust formatting, and the macOS debug build passed. The new native key combinations still need an interactive macOS check.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

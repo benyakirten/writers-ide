@@ -49,7 +49,7 @@
 	} = $props();
 
 	type Intent =
-		| { kind: 'jump' | 'neighbor'; index: number }
+		| { kind: 'jump' | 'retained-jump' | 'neighbor'; index: number }
 		| { kind: 'range'; index: number; anchor: number };
 	const cache = new Map<number, Node>();
 	let host: HTMLDivElement;
@@ -136,35 +136,20 @@
 		});
 	}
 
-	function chapterStart(index: number): number | undefined {
-		const doc = view?.state.doc;
-		if (!doc) {
-			return;
-		}
-		if (index === start) {
-			return doc.firstChild?.isTextblock ? 1 : undefined;
-		}
+	function chapterTextEdge(
+		doc: Node,
+		first: number,
+		index: number,
+		edge: 'start' | 'end',
+	): number | undefined {
+		const id = catalog[index].id;
+		let chapterId = catalog[first].id;
 		let target: number | undefined;
 		doc.forEach((node, offset) => {
-			if (node.type.name === 'chapterBoundary' && node.attrs.nextId === catalog[index].id) {
-				const next = offset + node.nodeSize;
-				if (doc.nodeAt(next)?.isTextblock) {
-					target = next + 1;
-				}
-			}
-		});
-		return target;
-	}
-
-	function chapterTextEnd(index: number): number | undefined {
-		const id = catalog[index].id;
-		let chapterId = catalog[start].id;
-		let target: number | undefined;
-		view?.state.doc.forEach((node, offset) => {
 			if (node.type.name === 'chapterBoundary') {
 				chapterId = node.attrs.nextId;
-			} else if (chapterId === id && node.isTextblock) {
-				target = offset + 1 + node.content.size;
+			} else if (chapterId === id && node.isTextblock && (edge === 'end' || target === undefined)) {
+				target = offset + 1 + (edge === 'end' ? node.content.size : 0);
 			}
 		});
 		return target;
@@ -204,12 +189,21 @@
 			const marker = editor.state.schema.nodes.chapterBoundary.create({ nextId: id, title });
 			tr.insert(0, blocks(first, start - 1, false).append(Fragment.from(marker)));
 		}
+		if (intent.kind === 'retained-jump') {
+			const head = chapterTextEdge(tr.doc, first, intent.index, 'start');
+			if (head === undefined) {
+				throw new Error('The destination chapter has no text position.');
+			}
+			tr.setSelection(TextSelection.create(tr.doc, head)).scrollIntoView();
+		}
 		start = first;
 		end = last;
 		editor.updateState(editor.state.apply(tr));
 		layout?.sync();
-		if (intent.kind === 'range') {
-			const head = chapterTextEnd(intent.index);
+		if (intent.kind === 'retained-jump') {
+			editor.focus();
+		} else if (intent.kind === 'range') {
+			const head = chapterTextEdge(editor.state.doc, start, intent.index, 'end');
 			if (head !== undefined) {
 				const anchor = tr.mapping.map(intent.anchor, 1);
 				const selection = TextSelection.create(editor.state.doc, anchor, head);
@@ -387,8 +381,9 @@
 	}
 
 	async function loadIntent(intent: Intent): Promise<void> {
-		const first = intent.kind === 'range' ? Math.min(start, intent.index) : intent.index;
-		const last = intent.kind === 'range' ? Math.max(end, intent.index) : intent.index;
+		const contiguous = intent.kind === 'range' || intent.kind === 'retained-jump';
+		const first = contiguous ? Math.min(start, intent.index) : intent.index;
+		const last = contiguous ? Math.max(end, intent.index) : intent.index;
 		for (let index = first; index <= last; index++) {
 			if (!cache.has(index)) {
 				const { id } = catalog[index];
@@ -433,7 +428,9 @@
 		if (extend) {
 			if (
 				!(editor.state.selection instanceof TextSelection) ||
-				(index >= start && index <= end && chapterTextEnd(index) === undefined)
+				(index >= start &&
+					index <= end &&
+					chapterTextEdge(editor.state.doc, start, index, 'end') === undefined)
 			) {
 				cancel();
 				message = 'The trial needs a text position at each end of the selection.';
@@ -444,7 +441,7 @@
 		}
 		cancel();
 		if (index >= start && index <= end) {
-			const head = chapterStart(index);
+			const head = chapterTextEdge(editor.state.doc, start, index, 'start');
 			if (head !== undefined) {
 				editor.dispatch(
 					editor.state.tr
@@ -454,22 +451,18 @@
 				editor.focus();
 				message = '';
 			} else {
-				message = 'This chapter does not start with text. Scroll to it in the manuscript.';
+				message = 'The destination chapter has no text position. Scroll to it in the manuscript.';
 			}
 			return;
 		}
-		const capture = snapshot();
-		if (
-			capture &&
-			(capture.edits.length ||
-				capture.retired.length ||
-				undoDepth(editor.state) ||
-				redoDepth(editor.state))
-		) {
-			message = 'This trial only jumps to a distant chapter from a clean editor.';
+		if (undoDepth(editor.state) || redoDepth(editor.state)) {
+			request({ kind: 'retained-jump', index });
 			return;
 		}
-		request({ kind: 'jump', index });
+		const capture = snapshot();
+		const kind =
+			capture && (capture.edits.length || capture.retired.length) ? 'retained-jump' : 'jump';
+		request({ kind, index });
 	}
 
 	function runElement(action: ElementAction): void {
