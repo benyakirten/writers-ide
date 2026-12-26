@@ -76,6 +76,8 @@ All 46 Projects cases, 94 app smoke cases, and 186 word-processing cases passed 
 
 **Packaged bulk-edit benchmark.** The [macOS fixture](../browser-performance/context.md#measure-a-wide-selection-and-bulk-delete-in-the-packaged-editor) uses the default incremental editor component with a generated manuscript. It measures loading the selected range before Delete, Undo, and Redo. It verifies that those edits need no further body reads and that Undo restores the formatted chapters and selection. It does not publish a Save or change how the app handles selection.
 
+**Chapter loading feedback.** The incremental editor names the pending action and reports chapter read progress after 200 ms. Counts include only missing bodies. **Cancel loading** remains available immediately. After cancellation, the editor can show that a native read is still finishing. Save and Close remain guarded until it returns. No loading policy, storage, history, or scheduler behavior changed. The [cooperative scheduler](../pagination/context.md#generic-work-queue) can yield between short generator steps. It cannot interrupt a synchronous ProseMirror commit. This feedback change does not split those commits into scheduled work. Chromium and WebKit tests verify the 199/200 ms boundary, no late message after a fast read, progress counts during held reads, and the cancellation wait message. The full word-processing and app smoke suites passed. Type checking, scoped formatting and lint, and the macOS debug bundle build also passed.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

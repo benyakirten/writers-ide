@@ -1254,6 +1254,8 @@ test('scrolling up from a short chapter loads the previous body without shifting
 	await page.mouse.wheel(0, -80);
 	await expect(button('Cancel loading')).toBeVisible();
 	await expect.poll(() => chapterReads(calls)).toEqual([first.id, fourth.id, third.id]);
+	await expect(workspace.getByText('Loading chapter…', { exact: true })).toBeVisible();
+	await expect(workspace.getByText('0 of 1 chapters loaded', { exact: true })).toBeVisible();
 	await expect(editor.locator('p')).toHaveText(['Text 4.']);
 	previous.resolve(incrementalBody(third.id));
 	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.']);
@@ -1391,16 +1393,27 @@ test('native outline drag stages reads, drops after and before rows, and saves o
 	await expect(outline.locator('[data-drop-slot]')).toHaveCount(0);
 	await expect(button('Cancel loading')).toBeVisible();
 	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id]);
+	const loading = workspace.getByText('Loading chapters for move…', { exact: true });
+	const progress = workspace.getByRole('progressbar', {
+		name: 'Chapter bodies loaded',
+		exact: true,
+	});
+	await expect(loading).toBeVisible();
+	await expect(progress).toBeVisible();
+	await expect(workspace.getByText('0 of 3 chapters loaded', { exact: true })).toBeVisible();
 	await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
 	await expect(paragraphs).toHaveText(['Text 1.']);
 	await expect(chapter(1)).toHaveAttribute('aria-current', 'true');
 	secondRead.resolve(incrementalBody(second.id));
 	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id, third.id, fourth.id]);
+	await expect(workspace.getByText('2 of 3 chapters loaded', { exact: true })).toBeVisible();
 	await expectChapterOrder(outline, [1, 2, 3, 4, 5, 6]);
 	await expect(paragraphs).toHaveText(['Text 1.']);
 	fourthRead.resolve(secondBody);
 
 	await expectChapterOrder(outline, [1, 4, 2, 3, 5, 6]);
+	await expect(loading).toBeHidden();
+	await expect(progress).toBeHidden();
 	await expect(paragraphs).toHaveText([
 		'Text 1.',
 		'Second chapter',
@@ -1698,7 +1711,8 @@ test('a plain jump after editing preserves the mounted manuscript and saves only
 	await editor.evaluate((element) => Reflect.set(element, 'jumpTestMount', true));
 	await editor.fill('Unsaved Chapter 2');
 	await chapter(5).click();
-	await expect(workspace.getByText('Loading chapter…')).toBeVisible();
+	await expect(workspace.getByText('Loading chapters for jump…', { exact: true })).toBeVisible();
+	await expect(workspace.getByText('0 of 3 chapters loaded', { exact: true })).toBeVisible();
 	await expect.poll(() => chapterReads(calls)).toEqual([first.id, second.id, third.id]);
 	await expect(editor.locator('p')).toHaveText(['Unsaved Chapter 2']);
 	await expect(chapter(2)).toHaveAttribute('aria-current', 'true');
@@ -1830,17 +1844,24 @@ test('canceling a pending selection does not release the native read guard or ad
 	});
 	const { editor, chapter } = await openIncrementalProject(page);
 	const { workspace, button } = ui(page);
+	const loading = workspace.getByText('Loading selection…', { exact: true });
+	const cancel = button('Cancel loading');
+	const waiting = workspace.getByText('Waiting for the current chapter read to finish.', {
+		exact: true,
+	});
 	await editor.fill('Keep my draft.');
 	await chapter(4).click({ modifiers: ['Shift'] });
-	await expect(workspace.getByText('Loading selection…')).toBeVisible();
+	await expect(loading).toBeVisible();
 	await expect(button('Insert Page Break')).toBeDisabled();
 	await expect(button('Add Chapter')).toBeDisabled();
 	await expect(button('Rename Chapter')).toBeDisabled();
 	await expect.poll(() => secondReads).toBe(1);
 	await page.keyboard.press('Delete');
 	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
-	await button('Cancel loading').click();
-	await expect(workspace.getByText('Loading selection…')).toBeHidden();
+	await cancel.click();
+	await expect(cancel).toBeHidden();
+	await expect(loading).toBeHidden();
+	await expect(waiting).toBeVisible();
 	await expectFileEnabled(page, 'Save Project', false);
 	await expect(button('Copy Saved Revision')).toBeDisabled();
 	await expectFileEnabled(page, 'Close Project', false);
@@ -1850,6 +1871,7 @@ test('canceling a pending selection does not release the native read guard or ad
 	).toBeVisible();
 	heldRead.resolve(bodyWithText('Obsolete response.'));
 	await expectFileEnabled(page, 'Save Project', true);
+	await expect(waiting).toBeHidden();
 	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
 	expect(chapterReads(calls)).toEqual([first.id, second.id]);
 	expect(calls.some(({ command }) => command === 'local_project_close')).toBe(false);

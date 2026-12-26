@@ -188,7 +188,8 @@ test('a pending range does not cut, delete, type, or replay an edit after loadin
 	const before = await report(page);
 	await page.getByLabel('Hold next read').check();
 	await destination(page, 15).click({ modifiers: ['Shift'] });
-	await expect(page.getByText('Loading selection…')).toBeVisible();
+	await expect(page.getByText('Loading selection…', { exact: true })).toBeVisible();
+	await expect(page.getByText('0 of 13 chapters loaded', { exact: true })).toBeVisible();
 	await expectReads(page, [2, 3]);
 	await editor.focus();
 	await page.keyboard.press('ControlOrMeta+x');
@@ -206,18 +207,66 @@ test('a newer jump supersedes a held range without installing any partial select
 	page,
 }) => {
 	const editor = await open(page);
-	await page.getByLabel('Hold next read').check();
-	await destination(page, 15).click({ modifiers: ['Shift'] });
+	const holdNext = page.getByLabel('Hold next read');
+	const release = page.getByRole('button', { name: 'Release read', exact: true });
+	const cancel = page.getByRole('button', { name: 'Cancel loading', exact: true });
+	const selection = page.getByText('Loading selection…', { exact: true });
+	const jump = page.getByText('Loading chapter…', { exact: true });
+	const progress = page.getByRole('progressbar', { name: 'Chapter bodies loaded', exact: true });
+	await holdNext.check();
+	await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+	await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+
+	// Dispatch clicks directly while paused so Playwright does not wait for animation frames.
+	await destination(page, 15).dispatchEvent('click', { shiftKey: true });
 	await expectReads(page, [2, 3]);
-	await destination(page, 17).click();
+	await expect(cancel).toBeVisible();
+	await expect(cancel).toBeEnabled();
+	await expect(selection).toBeHidden();
+	await page.clock.fastForward(100);
+
+	await destination(page, 17).dispatchEvent('click');
 	await expect(editor.locator('p')).toHaveText([chapterText(2)]);
 	await expectReads(page, [2, 3]);
-	await page.getByRole('button', { name: 'Release read' }).click();
+	await holdNext.press('Space');
+	await expect(holdNext).toBeChecked();
+	await release.dispatchEvent('click');
 	await expectReads(page, [2, 3, 17]);
+
+	// The old selection is past its threshold, but the new jump is only 199 ms old.
+	await page.clock.fastForward(199);
+	await expect(selection).toBeHidden();
+	await expect(jump).toBeHidden();
+	await expect(progress).toBeHidden();
+	await expect(cancel).toBeEnabled();
+	await page.clock.fastForward(1);
+	await expect(jump).toBeVisible();
+	await expect(selection).toBeHidden();
+	await expect(progress).toBeVisible();
+	await expect(page.getByText('0 of 1 chapters loaded', { exact: true })).toBeVisible();
+
+	await page.clock.resume();
+	await release.click();
 	await expect(editor.locator('p')).toHaveText([chapterText(17)]);
+	await expect(jump).toBeHidden();
+	await expect(progress).toBeHidden();
 	const current = await report(page);
 	expect(current.selected).toBe('');
 	expect(current.capture).toEqual({ outline, edits: [], retired: [] });
+});
+
+test('a completed chapter read never shows delayed progress', async ({ page }) => {
+	const editor = await open(page);
+	await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+	await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+
+	await destination(page, 17).dispatchEvent('click');
+	await expectReads(page, [2, 17]);
+	await expect(editor.locator('p')).toHaveText([chapterText(17)]);
+	await page.clock.fastForward(500);
+	await expect(page.getByRole('progressbar', { name: 'Chapter bodies loaded' })).toHaveCount(0);
+	await expect(page.getByText('Loading chapter…', { exact: true })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Cancel loading', exact: true })).toHaveCount(0);
 });
 
 test('selecting a distant chapter keeps the live draft and its Undo history', async ({ page }) => {
@@ -244,7 +293,7 @@ test('a distant plain jump retains a draft and its Undo history', async ({ page 
 	const before = await report(page);
 	await page.getByLabel('Hold next read').check();
 	await destination(page, 15).click();
-	await expect(page.getByText('Loading chapter…')).toBeVisible();
+	await expect(page.getByText('Loading chapters for jump…', { exact: true })).toBeVisible();
 	await expectReads(page, [2, 3]);
 	await expect.poll(() => report(page)).toEqual(before);
 	await page.getByRole('button', { name: 'Release read' }).click();

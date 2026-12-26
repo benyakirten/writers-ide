@@ -62,6 +62,15 @@
 		first: number;
 		last: number;
 	};
+	const progressDelayMs = 200;
+	const loadingLabel = {
+		jump: 'Loading chapter…',
+		neighbor: 'Loading chapter…',
+		'retained-jump': 'Loading chapters for jump…',
+		range: 'Loading selection…',
+		move: 'Loading chapters for move…',
+	} satisfies Record<Intent['kind'], string>;
+	type ReadProgress = { loaded: number; total: number };
 	const cache = new Map<number, Node>();
 	type ScrollAnchor = { position: number; top: number };
 	let host: HTMLDivElement;
@@ -76,6 +85,10 @@
 	let compositionFrame = 0;
 	let pending = $state.raw<Intent>();
 	let pumping = $state(false);
+	let readingBody = $state(false);
+	let showProgress = $state(false);
+	let progress = $state.raw<ReadProgress>();
+	let progressTimer: number | undefined;
 	let alive = true;
 
 	let message = $state('');
@@ -384,8 +397,17 @@
 		return false;
 	}
 
+	function resetProgress(): void {
+		window.clearTimeout(progressTimer);
+		showProgress = false;
+		progress = undefined;
+	}
+
 	function cancel(): void {
 		pending = undefined;
+		if (!readingBody) {
+			resetProgress();
+		}
 	}
 
 	function request(intent: Intent): void {
@@ -396,7 +418,11 @@
 			openingIndex = intent.index;
 		}
 		message = '';
+		resetProgress();
 		pending = intent;
+		progressTimer = window.setTimeout(() => {
+			showProgress = alive && (pending === intent || readingBody);
+		}, progressDelayMs);
 		void pump();
 	}
 
@@ -421,6 +447,7 @@
 			}
 		} finally {
 			pumping = false;
+			resetProgress();
 			if (alive) {
 				onReading?.(false);
 			}
@@ -443,14 +470,29 @@
 		return { first: index, last: index };
 	}
 
+	async function readBody(index: number): Promise<Node> {
+		readingBody = true;
+		try {
+			return await loadBody(catalog[index]);
+		} finally {
+			readingBody = false;
+		}
+	}
+
 	async function loadIntent(intent: Intent): Promise<void> {
 		const { first, last } = readSpan(intent);
-		const staged = new Map<number, Node>();
+		const missing: number[] = [];
 		for (let index = first; index <= last; index++) {
-			if (cache.has(index)) {
-				continue;
+			if (!cache.has(index)) {
+				missing.push(index);
 			}
-			const body = await loadBody(catalog[index]);
+		}
+		const total = missing.length;
+		progress = { loaded: 0, total };
+		const staged = new Map<number, Node>();
+		let loaded = 0;
+		for (const index of missing) {
+			const body = await readBody(index);
 			if (!alive || pending !== intent) {
 				return;
 			}
@@ -459,6 +501,8 @@
 			} else {
 				admitBody(index, body);
 			}
+			loaded++;
+			progress = { loaded, total };
 		}
 		if (intent.kind === 'move') {
 			commitMove(intent, staged);
@@ -664,6 +708,7 @@
 		return () => {
 			alive = false;
 			cancel();
+			resetProgress();
 			cancelAnimationFrame(compositionFrame);
 			layout?.destroy();
 			view?.destroy();
@@ -686,14 +731,19 @@
 	</nav>
 {/if}
 
+{#if showProgress}
+	{#if pending}<p role="status">{loadingLabel[pending.kind]}</p>{/if}
+	{#if pending && progress && progress.total > 0}
+		<p>
+			<progress aria-label="Chapter bodies loaded" value={progress.loaded} max={progress.total}
+			></progress>
+			<span aria-hidden="true">{progress.loaded} of {progress.total} chapters loaded</span>
+		</p>
+	{:else if readingBody}
+		<p role={pending ? undefined : 'status'}>Waiting for the current chapter read to finish.</p>
+	{/if}
+{/if}
 {#if pending}
-	<p role="status">
-		{pending.kind === 'range'
-			? 'Loading selection…'
-			: pending.kind === 'move'
-				? 'Loading chapters for move…'
-				: 'Loading chapter…'}
-	</p>
 	<button type="button" onmousedown={(event) => event.preventDefault()} onclick={cancel}
 		>Cancel loading</button
 	>
