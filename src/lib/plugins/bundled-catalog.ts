@@ -1,6 +1,10 @@
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { wordProcessingApi } from '@writers-ide/word-processing';
 import {
+	createInsertElementsFrontendEntry,
+	InsertElementsSlot,
+} from '../editor/local-project/insert-elements.svelte';
+import {
 	createProjectOutlineFrontendEntry,
 	ProjectOutlineSlot,
 } from '../editor/local-project/project-outline.svelte';
@@ -15,6 +19,8 @@ import {
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
 	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
+	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
+	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
 } from './bundled-identities';
 
 export type BundledCatalog = {
@@ -207,6 +213,7 @@ function createStaticEntry(
 export function createBundledCatalog(
 	ownCleanup?: (cleanup: Promise<void>) => void,
 	outlineSlot = new ProjectOutlineSlot(),
+	elementsSlot = new InsertElementsSlot(),
 ): BundledCatalog {
 	const base = captureBundledCatalogStructure(descriptor);
 	const catalog = extendBundledSessionCatalog(base);
@@ -217,6 +224,11 @@ export function createBundledCatalog(
 			...outline,
 			entry: outlineEntry,
 			implementation: Object.freeze(implementation),
+		}),
+		Object.freeze({
+			...elements,
+			entry: elementsEntry,
+			implementation: Object.freeze(createInsertElementsFrontendEntry(elementsSlot)),
 		}),
 	);
 	return Object.freeze({ catalog, entries: Object.freeze(entries) });

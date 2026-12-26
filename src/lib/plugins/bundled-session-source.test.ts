@@ -7,6 +7,7 @@ import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
 } from './bundled-identities';
 
 function setup() {
@@ -42,7 +43,7 @@ describe('bundled session source', () => {
 		expect(snapshot.source.association).not.toBe(
 			new BundledSessionSource(catalog).read().source.association,
 		);
-		expect(snapshot.applications).toHaveLength(3);
+		expect(snapshot.applications).toHaveLength(4);
 		expect(snapshot.applications).toContainEqual({ ...outline, choice: 'enabled' });
 		expect(snapshot.applications.every((row) => row.choice === 'enabled')).toBe(true);
 		for (const key of ['windows', 'instances', 'projects', 'overrides'] as const) {
@@ -65,7 +66,12 @@ describe('bundled session source', () => {
 		});
 		source.subscribe(listener);
 		await saved(
-			source.admit(before.source, owner, [edit(provider), edit(consumer), edit(outline)]),
+			source.admit(before.source, owner, [
+				edit(provider),
+				edit(consumer),
+				edit(outline),
+				edit(elements),
+			]),
 		);
 		expect(listener).toHaveBeenCalledExactlyOnceWith({ owner, replaced: false });
 		const [delivered] = snapshots;
@@ -89,7 +95,10 @@ describe('bundled session source', () => {
 	it.each([
 		['wrong old choice', [edit(provider), edit(consumer, 'disabled')]],
 		['duplicate', [edit(provider), edit(provider)]],
-		['excess batch', [edit(provider), edit(consumer), edit(outline), edit(provider)]],
+		[
+			'excess batch',
+			[edit(provider), edit(consumer), edit(outline), edit(elements), edit(provider)],
+		],
 		[
 			'unknown identity',
 			[edit(provider), { ...edit(consumer), component: { ...consumer, componentId: 'unknown' } }],

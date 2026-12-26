@@ -1,6 +1,7 @@
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { createApplicationComponentHost } from './application-component-host.svelte';
 import { createBundledCatalog } from './bundled-catalog';
+import { InsertElementsSlot } from '../editor/local-project/insert-elements.svelte';
 import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
 import { BundledSessionSource } from './bundled-session-source';
 import { EnablementCoreCoordinator, type EnablementCoreOptions } from './enablement-core';
@@ -37,11 +38,13 @@ export class BundledApplicationSession {
 	#managementSubscription: { notify: () => void; release: () => void } | null = null;
 	readonly management: BundledPluginManagement;
 	readonly outlineSlot = new ProjectOutlineSlot();
+	readonly elementsSlot = new InsertElementsSlot();
 
 	constructor(options: SessionOptions = {}) {
 		const { catalog, entries } = createBundledCatalog(
 			(cleanup) => this.#ownCleanup(cleanup),
 			this.outlineSlot,
+			this.elementsSlot,
 		);
 		this.#source = new BundledSessionSource(catalog);
 		this.#coordinator = new EnablementCoreCoordinator({

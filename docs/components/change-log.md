@@ -6,7 +6,7 @@
 
 **In progress / unmerged.** The in-window File menu uses the existing shared dropdown. Moving a pointer over an item now moves focus instead of painting a separate hover background. This prevents the first item from staying highlighted while another item is active. Keyboard navigation, disabled items, and the optional caller-supplied outline remain available. Grouped the dropdown, tooltip, and toast source files in `DropdownMenu/`, `Tooltip/`, and `Toast/`. Package exports are unchanged. The popup positioning helper remains shared with the pickers.
 
-All 66 component browser cases and the app smoke suite passed across Chromium and WebKit. The new checks cover switching from pointer to keyboard and the highlight in the in-window File menu. All 33 portable SDK checks passed. Type checking, scoped lint and formatting, and the macOS debug bundle build passed. The packaged highlight has not been checked interactively.
+All 66 component browser cases and the app smoke suite passed across Chromium and WebKit. The new checks cover switching from pointer to keyboard and the highlight in the in-window File menu. All 33 portable SDK checks passed. Type checking, scoped lint and formatting, and the macOS debug bundle build passed. The owner confirmed that the in-window File menu no longer shows two filled highlights in the packaged macOS app.
 
 ### `bh/add-async-loading-to-selects` — async search prototype
 

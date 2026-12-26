@@ -237,6 +237,7 @@
 				visible={showLocalProjects}
 				reveal={revealLocalProjects}
 				outlineSlot={lease.session.outlineSlot}
+				elementsSlot={lease.session.elementsSlot}
 				{manuscriptMergeTrial}
 			/>
 		{/if}

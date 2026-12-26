@@ -127,15 +127,15 @@ async function expectFileEnabled(page: Page, action: FileAction, enabled: boolea
 	await page.keyboard.press('Escape');
 }
 
-async function setOutlineEnabled(page: Page, enabled: boolean): Promise<void> {
+async function setPluginEnabled(page: Page, name: string, enabled: boolean): Promise<void> {
 	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
 	await launcher.click();
 	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
-	const action = enabled ? 'Enable Project Outline' : 'Disable Project Outline';
+	const action = `${enabled ? 'Enable' : 'Disable'} ${name}`;
 	await manager.getByRole('button', { name: action, exact: true }).click();
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
 	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
-	const article = manager.getByRole('article', { name: 'Project Outline', exact: true });
+	const article = manager.getByRole('article', { name, exact: true });
 	await expect(article.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
 	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
 	// The app restores focus and unmounts the dialog controls in the close event.
@@ -264,6 +264,44 @@ test('creates by title, authors on a continuous surface and reopens the saved ou
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
 });
 
+test('disabling Insert Elements only removes its toolbar and preserves Undo and Save', async ({
+	page,
+}) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_save':
+				return receipt;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await showProjects(page);
+	const { workspace, editor, outline, button } = ui(page);
+	await chooseFile(page, 'Open Project…');
+	await editor.fill('Draft heading');
+	await button('Heading').click();
+	await expect(editor.locator('h2')).toHaveText('Draft heading');
+	await button('Paragraph').click();
+	await expect(editor.locator('p')).toHaveText('Draft heading');
+	const toolbar = workspace.getByRole('group', { name: 'Insert Elements' });
+	await setPluginEnabled(page, 'Insert Elements', false);
+	await expect(toolbar).toHaveCount(0);
+	await expect(outline).toBeVisible();
+	await expect(button('Bold')).toBeEnabled();
+	await editor.press('ControlOrMeta+z');
+	await expect(editor.locator('h2')).toHaveText('Draft heading');
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	expect(savedCaptures(calls)[0].edits[0].document).toContain('Draft heading');
+	await setPluginEnabled(page, 'Insert Elements', true);
+	await expect(toolbar).toBeVisible();
+	await expect(editor.locator('h2')).toHaveText('Draft heading');
+});
+
 test('disabling Project Outline leaves the same chapter editor, Undo, and Save available', async ({
 	page,
 }) => {
@@ -288,7 +326,7 @@ test('disabling Project Outline leaves the same chapter editor, Undo, and Save a
 	await page.keyboard.insertText('Draft survives');
 	await button('Rename Chapter').click();
 	await workspace.getByLabel('Chapter title').fill('Unapplied name');
-	await setOutlineEnabled(page, false);
+	await setPluginEnabled(page, 'Project Outline', false);
 	await expect(outline).toHaveCount(0);
 	await expect(editor).toHaveText('Draft survives');
 	expect(await editor.evaluate((element) => Reflect.get(element, 'outlineTestMount'))).toBe(true);
@@ -301,7 +339,7 @@ test('disabling Project Outline leaves the same chapter editor, Undo, and Save a
 	const [capture] = savedCaptures(calls);
 	expect(capture.chapters).toEqual(original.chapters);
 	expect(capture.edits).toEqual([{ id: firstId, document: bodyWithText('Draft survives') }]);
-	await setOutlineEnabled(page, true);
+	await setPluginEnabled(page, 'Project Outline', true);
 	await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
 	await expect(button('First')).toHaveAttribute('aria-current', 'true');
 	await expect(workspace.getByLabel('Chapter title')).toHaveCount(0);
@@ -865,6 +903,80 @@ async function openIncrementalTrial(page: Page) {
 	};
 }
 
+test('replacing a divider and an explicit break with a page break merges chapters in one Undo step', async ({
+	page,
+}) => {
+	const outside = {
+		type: 'paragraph',
+		content: [{ type: 'text', text: 'Keep this break outside the selection.' }],
+	};
+	const secondWithBreaks = JSON.stringify({
+		type: 'doc',
+		content: [afterBoundary, explicitBreak, tail, explicitBreak, outside],
+	});
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return incrementalProject;
+				case 'local_project_chapter':
+					return args?.id === firstId
+						? firstBody
+						: args?.id === secondId
+							? secondWithBreaks
+							: incrementalBody(args?.id);
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		true,
+	);
+	const { editor, chapter } = await openIncrementalTrial(page);
+	const { workspace, button } = ui(page);
+	await chapter(2).click({ modifiers: ['Shift'] });
+	await expect(editor.locator('em')).toHaveText('Second chapter');
+	const originalSelection = await editor.evaluate((element) => {
+		const start = element.querySelector('strong')?.firstChild;
+		const end = element.querySelectorAll('p')[2]?.firstChild;
+		if (!start || !end) {
+			throw new Error('Expected the two selection endpoints');
+		}
+		const selection = window.getSelection()!;
+		selection.setBaseAndExtent(start, 6, end, 6);
+		return selection.toString();
+	});
+	expect(originalSelection).toContain('Second chapter');
+	await button('Insert Page Break').click();
+	await expect(chapter(2)).toHaveCount(0);
+	await expect(editor.locator('p')).toHaveText(['First ', 'the break', outside.content[0].text]);
+	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(2);
+	await editor.press('ControlOrMeta+z');
+	await expect(chapter(2)).toBeVisible();
+	await expect(editor.locator('em')).toHaveText('Second chapter');
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toBe(originalSelection);
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(chapter(2)).toHaveCount(0);
+	await chooseFile(page, 'Save Project');
+	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
+	const [capture] = savedCaptures(calls);
+	expect(capture.retiredChapterIds).toEqual([secondId]);
+	expect(capture.chapters).toEqual(incrementalProject.chapters.filter(({ id }) => id !== secondId));
+	expect(capture.edits.map(({ id }) => id)).toEqual([firstId]);
+	expect(JSON.parse(capture.edits[0].document).content).toEqual([
+		{ type: 'paragraph', content: [{ ...beforeMerge.content[0], text: 'First ' }] },
+		explicitBreak,
+		{ type: 'paragraph', content: [{ type: 'text', text: 'the break' }] },
+		explicitBreak,
+		outside,
+	]);
+});
+
 test('incremental manuscript saves a wide merge without reading or retiring chapters outside it', async ({
 	page,
 }) => {
@@ -899,24 +1011,24 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 	await chapter(3).click({ modifiers: ['Shift'] });
 	await expect(editor.locator('p')).toHaveText(['Text 3.', 'Text 4.', 'Text 5.']);
 	await expect
-		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
-		.toMatch(/Text 3\.[\s\S]*Text 4\./);
+		.poll(() => page.evaluate(() => window.getSelection()?.toString().trim()))
+		.toBe('Text 4.');
 	expect(chapterReads(calls)).toEqual([first.id, fifth.id, third.id, fourth.id]);
 	await expect(workspace.getByText('There are no unsaved edits.')).toBeVisible();
 	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
 	await expect(ui(page).button('Add Chapter')).toHaveCount(0);
 	await editor.evaluate((element) => Reflect.set(element, 'outlineTestMount', true));
-	await setOutlineEnabled(page, false);
+	await setPluginEnabled(page, 'Project Outline', false);
 	await expect(ui(page).outline).toHaveCount(0);
 	await editor.focus();
 	await expect
-		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
-		.toMatch(/Text 3\.[\s\S]*Text 4\./);
+		.poll(() => page.evaluate(() => window.getSelection()?.toString().trim()))
+		.toBe('Text 4.');
 	expect(await editor.evaluate((element) => Reflect.get(element, 'outlineTestMount'))).toBe(true);
 
 	await page.keyboard.insertText('Joined. ');
-	await expect(editor.locator('p')).toHaveText(['Joined. Text 5.']);
-	await setOutlineEnabled(page, true);
+	await expect(editor.locator('p')).toHaveText(['Text 3.Joined. Text 5.']);
+	await setPluginEnabled(page, 'Project Outline', true);
 	await expect(chapter(4)).toHaveCount(0);
 	await expect(chapter(3)).toHaveAttribute('aria-current', 'true');
 	await chooseFile(page, 'Save Project');
@@ -928,7 +1040,7 @@ test('incremental manuscript saves a wide merge without reading or retiring chap
 		baseCommit: incrementalProject.commit,
 		chapters: [first, second, third, sixth],
 		retiredChapterIds: [fourth.id, fifth.id],
-		edits: [{ id: third.id, document: bodyWithText('Joined. Text 5.') }],
+		edits: [{ id: third.id, document: bodyWithText('Text 3.Joined. Text 5.') }],
 	});
 
 	await editor.focus();
@@ -985,6 +1097,7 @@ test('canceling a pending selection does not release the native read guard or ad
 	await editor.fill('Keep my draft.');
 	await chapter(4).click({ modifiers: ['Shift'] });
 	await expect(workspace.getByText('Loading selection…')).toBeVisible();
+	await expect(button('Insert Page Break')).toBeDisabled();
 	await expect.poll(() => secondReads).toBe(1);
 	await page.keyboard.press('Delete');
 	await expect(editor.locator('p')).toHaveText(['Keep my draft.']);
@@ -1007,10 +1120,10 @@ test('canceling a pending selection does not release the native read guard or ad
 	expect(chapterReads(calls)).toEqual([first.id, second.id, second.id, third.id, fourth.id]);
 });
 
-test('incremental range refuses a destination that opens with an explicit break', async ({
+test('Shift-click includes destination text after a leading break and stops before a trailing break', async ({
 	page,
 }) => {
-	const [, second] = incrementalProject.chapters;
+	const [, second, third] = incrementalProject.chapters;
 	const calls = await mockDesktop(
 		page,
 		({ command, args }) => {
@@ -1018,9 +1131,13 @@ test('incremental range refuses a destination that opens with an explicit break'
 				case 'local_project_open':
 					return incrementalProject;
 				case 'local_project_chapter':
-					return args?.id === second.id
-						? JSON.stringify({ type: 'doc', content: [explicitBreak, tail] })
-						: incrementalBody(args?.id);
+					if (args?.id === second.id) {
+						return JSON.stringify({ type: 'doc', content: [explicitBreak, tail, explicitBreak] });
+					}
+					if (args?.id === third.id) {
+						return JSON.stringify({ type: 'doc', content: [explicitBreak] });
+					}
+					return incrementalBody(args?.id);
 				default:
 					throw new Error(`Unexpected command: ${command}`);
 			}
@@ -1029,12 +1146,31 @@ test('incremental range refuses a destination that opens with an explicit break'
 	);
 	const { editor, chapter } = await openIncrementalTrial(page);
 	const { workspace } = ui(page);
+	await editor.focus();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
 	await chapter(2).click({ modifiers: ['Shift'] });
-	await expect(workspace.getByRole('alert')).toContainText('starts with text');
-	await expect(editor.locator('p')).toHaveText(['Text 1.']);
-	await expectFileEnabled(page, 'Save Project', false);
-	await chapter(2).click();
-	await expect(editor.locator('p')).toHaveText(['After the break']);
-	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
+	await expect(editor.locator('p')).toHaveText(['Text 1.', 'After the break']);
+	await expect
+		.poll(() =>
+			editor.evaluate((element) => {
+				const selection = window.getSelection();
+				const last = element.querySelectorAll('p')[1];
+				return (
+					selection?.focusNode?.parentElement === last &&
+					selection.focusOffset === 'After the break'.length
+				);
+			}),
+		)
+		.toBe(true);
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/^xt 1\.[\s\S]*After the break$/);
 	expect(chapterReads(calls)).toEqual([firstId, second.id]);
+	await chapter(3).click({ modifiers: ['Shift'] });
+	await expect(workspace.getByRole('alert')).toContainText('needs a text block');
+	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(2);
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/^xt 1\.[\s\S]*After the break$/);
 });

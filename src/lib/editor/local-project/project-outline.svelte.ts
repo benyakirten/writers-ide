@@ -1,5 +1,5 @@
 import type { SvelteFrontendEntry } from '@writers-ide/plugins/svelte';
-import type { Component } from 'svelte';
+import { ProjectPresentationSlot, type ProjectPresentation } from './presentation-slot.svelte';
 import type { Chapter } from './project';
 import ProjectOutline from './ProjectOutline.svelte';
 
@@ -20,29 +20,9 @@ export type OutlineProps = {
 	onAction: (action: OutlineAction) => void;
 };
 
-export type OutlinePanel = Readonly<{ component: Component<OutlineProps> }>;
+export type OutlinePanel = ProjectPresentation<OutlineProps>;
 
-/** Private presentation slot for a single workspace. The session owns its lifetime. */
-export class ProjectOutlineSlot {
-	#panel = $state.raw<OutlinePanel>();
-
-	get panel(): OutlinePanel | undefined {
-		return this.#panel;
-	}
-
-	register(component: Component<OutlineProps>): () => void {
-		if (this.#panel) {
-			throw new Error('Project Outline is already registered');
-		}
-		const panel = Object.freeze({ component });
-		this.#panel = panel;
-		return () => {
-			if (this.#panel === panel) {
-				this.#panel = undefined;
-			}
-		};
-	}
-}
+export class ProjectOutlineSlot extends ProjectPresentationSlot<OutlineProps> {}
 
 export function createProjectOutlineFrontendEntry(slot: ProjectOutlineSlot): SvelteFrontendEntry {
 	return {

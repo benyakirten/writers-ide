@@ -15,6 +15,13 @@ export const BUNDLED_PROJECT_OUTLINE_IDENTITY = Object.freeze({
 
 export const BUNDLED_PROJECT_OUTLINE_ENTRY = 'bundled-project-outline';
 
+export const BUNDLED_INSERT_ELEMENTS_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/insert-elements',
+	componentId: 'elements',
+});
+
+export const BUNDLED_INSERT_ELEMENTS_ENTRY = 'bundled-insert-elements';
+
 export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
 	'component:' +
 	JSON.stringify([

@@ -1,4 +1,4 @@
-import { baseKeymap, setBlockType, toggleMark } from 'prosemirror-commands';
+import { baseKeymap, toggleMark } from 'prosemirror-commands';
 import { history, redo, undo } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { Schema, type Node } from 'prosemirror-model';
@@ -42,8 +42,6 @@ export function decodeChapter(document: string): Node {
 	return doc;
 }
 
-export const paragraph = setBlockType(authoredSchema.nodes.paragraph);
-export const heading = setBlockType(authoredSchema.nodes.heading, { level: 2 });
 export const bold = toggleMark(authoredSchema.marks.bold);
 export const italic = toggleMark(authoredSchema.marks.italic);
 
@@ -64,11 +62,11 @@ export const insertPageBreak: Command = (state, dispatch) => {
 			boundary++;
 		}
 	}
-	const pageBreak = authoredSchema.nodes.pageEnd.create();
+	const pageBreak = state.schema.nodes.pageEnd.create();
 	tr.insert(boundary, pageBreak);
 	const afterBreak = boundary + pageBreak.nodeSize;
 	if (afterBreak === tr.doc.content.size) {
-		tr.insert(afterBreak, authoredSchema.nodes.paragraph.create());
+		tr.insert(afterBreak, state.schema.nodes.paragraph.create());
 	}
 	tr.setSelection(Selection.near(tr.doc.resolve(afterBreak), 1));
 	dispatch?.(tr.scrollIntoView());

@@ -127,12 +127,17 @@ afterEach(async () => {
 });
 
 describe('bundled application session', () => {
-	it('starts the three bundled components with one assembly and no feature-owned editor view', async () => {
+	it('starts the four bundled components with one assembly and no feature-owned editor view', async () => {
 		const f = fixture();
 		await settle();
 		const snapshot = f.management.snapshot();
 		expect(f.createAssembly).toHaveBeenCalledOnce();
-		expect(f.assembly.host.list().map((row) => row.status)).toEqual(['active', 'active', 'active']);
+		expect(f.assembly.host.list().map((row) => row.status)).toEqual([
+			'active',
+			'active',
+			'active',
+			'active',
+		]);
 		expect(snapshot).toMatchObject({
 			unavailable: false,
 			closed: false,
@@ -142,7 +147,7 @@ describe('bundled application session', () => {
 		expect(snapshot.planning.windows).toEqual([
 			{ id: 'workspace', name: 'Workspace', openings: [] },
 		]);
-		expect(snapshot.planning.instances).toHaveLength(3);
+		expect(snapshot.planning.instances).toHaveLength(4);
 		expect(snapshot.planning.instances.every((row) => row.status === 'active')).toBe(true);
 		expect(choice(snapshot, provider.packageId)).toBe('enabled');
 		expect(choice(snapshot, consumer.packageId)).toBe('enabled');
@@ -360,7 +365,12 @@ describe('bundled application session', () => {
 		const outcomes = Object.fromEntries(
 			result.instances.map(({ componentId, outcome }) => [componentId, outcome]),
 		);
-		expect(outcomes).toEqual({ toolbar: 'stopped', editor: 'stopped', outline: 'unchanged' });
+		expect(outcomes).toEqual({
+			toolbar: 'stopped',
+			editor: 'stopped',
+			outline: 'unchanged',
+			elements: 'unchanged',
+		});
 		const disabled = f.management.snapshot();
 		expect(choice(disabled, provider.packageId)).toBe('disabled');
 		expect(choice(disabled, consumer.packageId)).toBe('enabled');
@@ -512,7 +522,7 @@ describe('private deferred physical cleanup ownership', () => {
 		const before = f.management.snapshot();
 		const hostBefore = f.assembly.host.list();
 		expect(before).toMatchObject({ closed: false, pending: false, unavailable: false });
-		expect(hostBefore.filter(({ status }) => status === 'active')).toHaveLength(1);
+		expect(hostBefore.filter(({ status }) => status === 'active')).toHaveLength(2);
 		expect(f.session.outlineSlot.panel).toBeDefined();
 		const failure = new Error('Retired cleanup failed during close preparation');
 		handles[0].gate.reject(failure);

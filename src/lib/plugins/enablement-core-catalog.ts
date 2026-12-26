@@ -5,6 +5,8 @@ import {
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
 	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
+	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
+	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
 } from './bundled-identities';
 
 const catalogs = new WeakSet<object>();
@@ -217,7 +219,7 @@ export function captureBundledPlanningCatalog(input: unknown): PlanningCatalog {
 	return result;
 }
 
-/** Append the fixed application-only registration to a captured V1 static catalog. */
+/** Append the fixed application-only registrations to a captured V1 static catalog. */
 export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
 	if (
 		!isBundledPlanningCatalog(base) ||
@@ -232,16 +234,30 @@ export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
 		fail();
 	}
 
-	const metadata = {
-		packageId: outline.packageId,
-		displayName: 'Project Outline',
-		description: 'Navigate and organize chapters in the open project.',
-	};
-	const component: ManifestRuntimeComponent = {
-		...metadata,
-		componentId: outline.componentId,
+	const registrations = [
+		{
+			...outline,
+			entry: outlineEntry,
+			displayName: 'Project Outline',
+			description: 'Navigate and organize chapters in the open project.',
+		},
+		{
+			...elements,
+			entry: elementsEntry,
+			displayName: 'Insert Elements',
+			description:
+				'Set paragraphs and headings or insert explicit page breaks in the project editor.',
+		},
+	];
+	const packages = registrations.map(({ packageId, displayName, description }) => ({
+		packageId,
+		displayName,
+		description,
+		version: '0.1.0',
+	}));
+	const components = registrations.map((registration): ManifestRuntimeComponent => ({
+		...registration,
 		scope: 'application',
-		entry: outlineEntry,
 		styles: [],
 		runtimeProfile: 'bundled',
 		defaultEnabled: true,
@@ -250,14 +266,20 @@ export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
 		provides: [],
 		commands: [],
 		dependencies: [],
-	};
+	}));
+	const identities = [outline, elements];
+	const resolutions = identities.map((identity) => ({
+		...identity,
+		blockers: [],
+		dependencies: [],
+	}));
 	const result: PlanningCatalog = freezePlanningData({
 		...base,
-		packages: [...base.packages, { ...metadata, version: '0.1.0' }],
-		components: [...base.components, component],
+		packages: [...base.packages, ...packages],
+		components: [...base.components, ...components],
 		resolution: {
-			components: [...base.resolution.components, { ...outline, blockers: [], dependencies: [] }],
-			requiredOrder: [...base.resolution.requiredOrder, outline],
+			components: [...base.resolution.components, ...resolutions],
+			requiredOrder: [...base.resolution.requiredOrder, ...identities],
 			requiredCycles: base.resolution.requiredCycles,
 		},
 	});

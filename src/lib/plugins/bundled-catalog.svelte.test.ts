@@ -19,6 +19,7 @@ import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
 	BUNDLED_BASIC_MENU_PLACEMENT_ID as placement,
 } from './bundled-identities';
 
@@ -271,12 +272,18 @@ describe('static bundled catalog and frontend entries', () => {
 	});
 	it('captures a frozen fixed graph once per owner with static entry labels and matching callbacks', () => {
 		const { catalog, entries } = createBundledCatalog();
-		expect(catalog.packages.map((row) => row.version)).toEqual(['0.1.0', '0.1.0', '0.1.0']);
-		expect(catalog.resolution.requiredOrder).toEqual([provider, consumer, outline]);
+		expect(catalog.packages.map((row) => row.version)).toEqual([
+			'0.1.0',
+			'0.1.0',
+			'0.1.0',
+			'0.1.0',
+		]);
+		expect(catalog.resolution.requiredOrder).toEqual([provider, consumer, outline, elements]);
 		expect(catalog.components.map((row) => row.displayName)).toEqual([
 			'Editor integration',
 			'Basic Menu',
 			'Project Outline',
+			'Insert Elements',
 		]);
 		expect(
 			catalog.components.every((row) => row.scope === 'application' && row.defaultEnabled),
@@ -348,7 +355,12 @@ describe('static bundled catalog and frontend entries', () => {
 		try {
 			coordinator.openWindow('workspace', 'Workspace');
 			await settle();
-			expect(assembly.host.list().map((row) => row.status)).toEqual(['active', 'active', 'active']);
+			expect(assembly.host.list().map((row) => row.status)).toEqual([
+				'active',
+				'active',
+				'active',
+				'active',
+			]);
 			function observeOutline() {
 				const { instances } = coordinator.status().planning;
 				return instances.find((row) => row.packageId === outline.packageId);

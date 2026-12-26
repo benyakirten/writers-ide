@@ -10,6 +10,7 @@
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
 	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
+	import type { InsertElementsSlot } from './insert-elements.svelte';
 	import type { OutlineAction, OutlinePanel, ProjectOutlineSlot } from './project-outline.svelte';
 	import {
 		bodyIsDirty,
@@ -37,11 +38,13 @@
 		visible,
 		reveal,
 		outlineSlot,
+		elementsSlot,
 		manuscriptMergeTrial = false,
 	}: {
 		visible: boolean;
 		reveal: () => void;
 		outlineSlot: ProjectOutlineSlot;
+		elementsSlot: InsertElementsSlot;
 		manuscriptMergeTrial?: boolean;
 	} = $props();
 
@@ -781,7 +784,7 @@
 					<h2>Incremental manuscript trial</h2>
 					<p>Scroll down to load the next chapter.</p>
 					{#if outlinePanel}<p>
-							Shift-click a chapter in Project Outline to extend the selection.
+							Shift-click a chapter in Project Outline to select through the end of its text.
 						</p>{/if}
 					<IncrementalManuscriptEditor
 						bind:this={incrementalEditor}
@@ -793,6 +796,7 @@
 						onReading={(active) => (manuscriptReading = active)}
 						onComposition={(active) => (composing = active)}
 						onCurrentChapter={(id) => (manuscriptCurrentId = id)}
+						{elementsSlot}
 						navigationDisabled={incrementalNavigationLocked}
 					/>
 				</section>
@@ -823,6 +827,7 @@
 						{#if selectedDraft}
 							{#key id}
 								<ChapterEditor
+									{elementsSlot}
 									doc={selectedDraft.doc}
 									onEdit={(doc) => editChapter(id, doc)}
 									onComposition={(active) => (composing = active)}

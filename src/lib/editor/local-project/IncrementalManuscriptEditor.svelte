@@ -6,6 +6,12 @@
 	import { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
 	import type { Chapter } from './project';
+	import InsertElementsMount from './InsertElementsMount.svelte';
+	import {
+		applyElementAction,
+		type ElementAction,
+		type InsertElementsSlot,
+	} from './insert-elements.svelte';
 	import {
 		applyManuscriptTransaction,
 		copyAuthoredSlice,
@@ -23,6 +29,7 @@
 		onReading,
 		onComposition,
 		onCurrentChapter,
+		elementsSlot,
 		paginated = true,
 		diagnostics = false,
 		navigationDisabled = false,
@@ -35,6 +42,7 @@
 		onReading?: (active: boolean) => void;
 		onComposition?: (active: boolean) => void;
 		onCurrentChapter?: (id: string) => void;
+		elementsSlot?: InsertElementsSlot;
 		paginated?: boolean;
 		diagnostics?: boolean;
 		navigationDisabled?: boolean;
@@ -148,6 +156,20 @@
 		return target;
 	}
 
+	function chapterTextEnd(index: number): number | undefined {
+		const id = catalog[index].id;
+		let chapterId = catalog[start].id;
+		let target: number | undefined;
+		view?.state.doc.forEach((node, offset) => {
+			if (node.type.name === 'chapterBoundary') {
+				chapterId = node.attrs.nextId;
+			} else if (chapterId === id && node.isTextblock) {
+				target = offset + 1 + node.content.size;
+			}
+		});
+		return target;
+	}
+
 	function loadedBody(index: number): Node {
 		const body = cache.get(index);
 		if (!body) {
@@ -187,7 +209,7 @@
 		editor.updateState(editor.state.apply(tr));
 		layout?.sync();
 		if (intent.kind === 'range') {
-			const head = chapterStart(intent.index);
+			const head = chapterTextEnd(intent.index);
 			if (head !== undefined) {
 				const anchor = tr.mapping.map(intent.anchor, 1);
 				const selection = TextSelection.create(editor.state.doc, anchor, head);
@@ -381,9 +403,11 @@
 		if (
 			intent.kind === 'range' &&
 			(intent.index < start || intent.index > end) &&
-			!loadedBody(intent.index).firstChild?.isTextblock
+			!loadedBody(intent.index).children.some((block) => block.isTextblock)
 		) {
-			throw new Error('The trial only extends a selection to a chapter that starts with text.');
+			throw new Error(
+				'The trial needs a text block in the destination chapter to extend the selection.',
+			);
 		}
 		if (intent.kind === 'jump') {
 			open(intent.index);
@@ -409,7 +433,7 @@
 		if (extend) {
 			if (
 				!(editor.state.selection instanceof TextSelection) ||
-				(index >= start && index <= end && chapterStart(index) === undefined)
+				(index >= start && index <= end && chapterTextEnd(index) === undefined)
 			) {
 				cancel();
 				message = 'The trial needs a text position at each end of the selection.';
@@ -446,6 +470,12 @@
 			return;
 		}
 		request({ kind: 'jump', index });
+	}
+
+	function runElement(action: ElementAction): void {
+		if (view && !composing && !view.composing && pending?.kind !== 'range') {
+			applyElementAction(view, action);
+		}
 	}
 
 	function loadNearEnd(event: WheelEvent): void {
@@ -517,6 +547,11 @@
 		<output data-testid="layout-report">{JSON.stringify(layoutReport)}</output>
 	{/if}
 {/if}
+<InsertElementsMount
+	slot={elementsSlot}
+	locked={composing || pending?.kind === 'range'}
+	run={runElement}
+/>
 <div
 	class="viewport"
 	class:wide

@@ -38,9 +38,8 @@ function expectReads(page: Page, reads: number[]) {
 	return expect(page.getByTestId('reads')).toHaveText(JSON.stringify(reads));
 }
 
-const selectedChapters = Array.from({ length: 13 }, (_, index) => chapterText(index + 2));
-// The report uses ProseMirror's block separator, including the one before Chapter 15.
-const selectedSpan = `${selectedChapters.join('\n')}\n`;
+const selectedChapters = Array.from({ length: 14 }, (_, index) => chapterText(index + 2));
+const selectedSpan = selectedChapters.join('\n');
 const outline = Array.from({ length: 18 }, (_, index) => String(index + 1));
 
 type LayoutReport = { epoch: number; measured: number[]; largestBatch: number; discarded: number };
@@ -59,7 +58,7 @@ async function topInViewport(paragraph: Locator): Promise<number> {
 }
 
 function paginatedSelection(): string {
-	return Array.from({ length: 13 }, (_, index) => `${chapterText(index + 2, 22)}\n`).join('');
+	return Array.from({ length: 14 }, (_, index) => chapterText(index + 2, 22)).join('\n');
 }
 
 test('wide selection lays out nearby paragraphs without measuring the entire range', async ({
@@ -106,7 +105,7 @@ test('resizing discards a held page measurement and keeps the range editable', a
 	await expect.poll(async () => (await layoutReport(page)).discarded).toBe(before.discarded + 1);
 	await expect.poll(() => report(page)).toEqual(selected);
 	await page.keyboard.insertText('Replaced. ');
-	await expect(editor.locator('p')).toHaveText([`Replaced. ${chapterText(15, 22)}`]);
+	await expect(editor.locator('p')).toHaveText(['Replaced.']);
 	expect((await report(page)).capture.retired).toEqual(outline.slice(2, 15));
 	await page.keyboard.press('ControlOrMeta+z');
 	await expect.poll(() => report(page)).toEqual(selected);
@@ -134,6 +133,10 @@ test('a forward outline Shift-click loads one range and can replace it as one ed
 	page,
 }) => {
 	const editor = await open(page);
+	await editor.focus();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
+	await expect.poll(async () => (await report(page)).anchor).toBe(3);
 	await destination(page, 15).click({ modifiers: ['Shift'] });
 	await expect.poll(async () => (await report(page)).window).toEqual([2, 15]);
 	await expectReads(
@@ -141,12 +144,13 @@ test('a forward outline Shift-click loads one range and can replace it as one ed
 		Array.from({ length: 14 }, (_, index) => index + 2),
 	);
 	const range = await report(page);
-	expect(range.selected).toBe(selectedSpan);
+	expect(range.selected).toBe(selectedSpan.slice(2));
+	expect(range.anchor).toBe(3);
 	expect(range.anchor).toBeLessThan(range.head);
 	expect(range.undo).toBe(0);
 	expect(range.capture).toEqual({ outline, edits: [], retired: [] });
 	await page.keyboard.insertText('Replacement. ');
-	await expect(editor.locator('p')).toHaveText([`Replacement. ${chapterText(15)}`]);
+	await expect(editor.locator('p')).toHaveText(['TeReplacement.']);
 	await page.getByRole('button', { name: 'Capture Save' }).click();
 	const capture: Capture = JSON.parse(await page.getByTestId('capture').innerText());
 	expect(capture.outline).toEqual(['1', '2', '16', '17', '18']);
@@ -168,7 +172,8 @@ test('a distant jump reads only its destination and backward selection fills the
 	await expect.poll(async () => (await report(page)).window).toEqual([2, 15]);
 	await expectReads(page, [2, 15, ...Array.from({ length: 12 }, (_, index) => index + 3)]);
 	const range = await report(page);
-	expect(range.selected).toBe(selectedSpan);
+	expect(range.selected).toBe(`\n${selectedChapters.slice(1, -1).join('\n')}\n`);
+	expect(range.head).toBe(chapterText(2).length + 1);
 	expect(range.anchor).toBeGreaterThan(range.head);
 	expect(range.capture).toEqual({ outline, edits: [], retired: [] });
 });

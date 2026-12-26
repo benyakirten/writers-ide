@@ -3,26 +3,31 @@
 	import type { Node } from 'prosemirror-model';
 	import type { Command } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import { bold, createEditorState, heading, insertPageBreak, italic, paragraph } from './document';
+	import { bold, createEditorState, italic } from './document';
+	import InsertElementsMount from './InsertElementsMount.svelte';
+	import {
+		applyElementAction,
+		type ElementAction,
+		type InsertElementsSlot,
+	} from './insert-elements.svelte';
 
 	const {
 		doc,
 		onEdit,
 		onComposition,
+		elementsSlot,
 	}: {
 		doc: Node;
 		onEdit: (doc: Node) => void;
 		onComposition: (active: boolean) => void;
+		elementsSlot: InsertElementsSlot;
 	} = $props();
 
 	let host: HTMLDivElement;
 	let view: EditorView | undefined;
 	const tools = [
-		{ label: 'Paragraph', command: paragraph },
-		{ label: 'Heading', command: heading },
 		{ label: 'Bold', command: bold },
 		{ label: 'Italic', command: italic },
-		{ label: 'Insert Page Break', command: insertPageBreak },
 	];
 
 	function run(command: Command): void {
@@ -33,6 +38,14 @@
 		command(view.state, view.dispatch, view);
 	}
 
+	let composing = $state(false);
+
+	function runElement(action: ElementAction): void {
+		if (view && !composing && !view.composing) {
+			applyElementAction(view, action);
+		}
+	}
+
 	onMount(() => {
 		let compositionFrame = 0;
 		function waitForComposition(target: EditorView): void {
@@ -40,6 +53,7 @@
 				compositionFrame = requestAnimationFrame(() => waitForComposition(target));
 				return;
 			}
+			composing = false;
 			onComposition(false);
 		}
 
@@ -49,6 +63,7 @@
 			handleDOMEvents: {
 				compositionstart() {
 					cancelAnimationFrame(compositionFrame);
+					composing = true;
 					onComposition(true);
 					return false;
 				},
@@ -85,6 +100,7 @@
 		</button>
 	{/each}
 </div>
+<InsertElementsMount slot={elementsSlot} locked={composing} run={runElement} />
 <div class="draft" bind:this={host}></div>
 
 <style>

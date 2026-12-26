@@ -258,7 +258,7 @@ describe('bundled source-neutral boundaries', () => {
 		const base = captureBundledPlanningCatalog(staticInput);
 		const extended = extendBundledSessionCatalog(base);
 		expect(base.components).toHaveLength(2);
-		expect(extended.components).toHaveLength(3);
+		expect(extended.components).toHaveLength(4);
 		expect(() => extendBundledSessionCatalog(staticInput)).toThrow();
 		expect(() =>
 			extendBundledSessionCatalog(captureBundledPlanningCatalog(catalogInput())),
@@ -869,7 +869,7 @@ describe('shared bundled execution', () => {
 			coordinator.openWindow('workspace', 'Workspace');
 			await tick();
 			const { instances } = coordinator.status().planning;
-			expect(instances.map((row) => row.status)).toEqual(['active', 'active', 'active']);
+			expect(instances.map((row) => row.status)).toEqual(['active', 'active', 'active', 'active']);
 		} finally {
 			await coordinator.shutdown();
 		}
