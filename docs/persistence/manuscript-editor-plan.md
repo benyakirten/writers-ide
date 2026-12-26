@@ -146,7 +146,7 @@ Test a generated manuscript with several chapters, including a long chapter and 
 4. Request an extended selection from Chapter 2 to Chapter 15, then repeat in reverse. Check that only missing bodies in the range are read and the selection includes the intervening text in outline order. Hold a read and verify that a cut does not act on a partial range or run after loading. Also cancel one request and verify its late reply does not change the selection.
 5. Resize with an active selection, then edit and save. The same range is edited. Save does not treat an unread chapter as removed. Reopen and check the changed body and unchanged outline entries.
 
-These checks cover selective reads, scroll stability, and the amount of measurement code that runs per frame. They do not establish long-term rules for unloading chapters or performance on the 8 GB baseline.
+These checks cover selective reads, scroll stability, and the amount of measurement code that runs per frame. The [manuscript workspace benchmark](../browser-performance/context.md#manuscript-workspace-benchmark) also measures open, typing, memory growth, jumps, and a move in a generated 64-chapter book. It uses the default app route with a mocked desktop bridge. It does not establish long-term rules for unloading chapters or performance on the 8 GB baseline.
 
 ### Current incremental browser fixture
 

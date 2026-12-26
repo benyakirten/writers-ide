@@ -1,4 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import {
+	chooseFile,
+	mockDesktop,
+	openFile,
+	showProjects,
+	type Call,
+	type FileAction,
+} from './fixtures/local-project';
 
 const firstId = '11111111111111111111111111111111';
 const secondId = '22222222222222222222222222222222';
@@ -13,7 +21,6 @@ const original = {
 const blank = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] });
 const receipt = { commit: 'next-commit', visibleFilesCurrent: true, indexCurrent: true };
 
-type Call = { command: string; args?: Record<string, unknown> };
 type SaveArgs = {
 	attempt: string;
 	baseCommit: string;
@@ -21,81 +28,6 @@ type SaveArgs = {
 	edits: { id: string; document: string }[];
 	retiredChapterIds?: string[];
 };
-interface Handle {
-	(call: Call): unknown;
-}
-
-type DesktopOptions = {
-	chapterEditor?: boolean;
-	manuscriptMergeTrial?: boolean;
-	nativeFileMenu?: boolean;
-};
-
-async function mockDesktop(
-	page: Page,
-	handle: Handle,
-	options: DesktopOptions = {},
-): Promise<Call[]> {
-	const calls: Call[] = [];
-	await page.exposeFunction('invokeLocalProject', async (call: Call) => {
-		calls.push(call);
-		try {
-			return { value: await handle(call) };
-		} catch (error) {
-			return { error: String(error) };
-		}
-	});
-	await page.addInitScript(({ chapterEditor, manuscriptMergeTrial, nativeFileMenu }) => {
-		const callbacks = new Map<number, (event: unknown) => void>();
-		const listeners = new Map<string, number>();
-		function transformCallback(callback: (event: unknown) => void): number {
-			const id = callbacks.size + 1;
-			callbacks.set(id, callback);
-			return id;
-		}
-		async function invoke(command: string, args?: Record<string, unknown>) {
-			if (command === 'plugin:event|listen' && typeof args?.event === 'string') {
-				const listener = args.handler as number;
-				listeners.set(args.event, listener);
-				return listener;
-			}
-			if (command === 'plugin:event|unlisten') {
-				return;
-			}
-			const bridge = Reflect.get(window, 'invokeLocalProject') as Handle;
-			const reply = (await bridge({ command, args })) as { value: unknown } | { error: string };
-			if ('error' in reply) {
-				throw reply.error;
-			}
-			return reply.value;
-		}
-		function emit(event: string, payload?: unknown): void {
-			const listener = listeners.get(event);
-			if (listener === undefined) {
-				throw new Error(`No listener for ${event}`);
-			}
-			callbacks.get(listener)?.({ event, id: listener, payload });
-		}
-		Object.defineProperties(window, {
-			__writersIdeLocalProjects: { value: true },
-			...(chapterEditor && { __writersIdeProjectChapterEditor: { value: true } }),
-			...(manuscriptMergeTrial && { __writersIdeManuscriptMergeTrial: { value: true } }),
-			...(nativeFileMenu && { __writersIdeNativeProjectFileMenu: { value: true } }),
-			__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
-			__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
-			emitLocalProjectExit: { value: () => emit('local-project-exit-requested') },
-			emitNativeFileAction: {
-				value: (action: unknown) => emit('local-project-file-action', action),
-			},
-		});
-	}, options);
-	return calls;
-}
-
-async function showProjects(page: Page): Promise<void> {
-	await page.goto('/');
-	await page.getByRole('button', { name: 'Projects', exact: true }).click();
-}
 
 function ui(page: Page) {
 	const workspace = page.getByRole('region', { name: 'Local project workspace' });
@@ -116,19 +48,6 @@ async function expectManuscript(page: Page): Promise<void> {
 	).toBeVisible();
 	await expect(section.getByRole('textbox', { name: 'Manuscript', exact: true })).toBeEditable();
 	await expect(chapterEditor).toHaveCount(0);
-}
-
-type FileAction = 'New Project…' | 'Open Project…' | 'Save Project' | 'Close Project';
-
-async function openFile(page: Page, action: FileAction): Promise<Locator> {
-	await page.getByRole('button', { name: 'File', exact: true }).click();
-	const menu = page.getByRole('menu', { name: 'File' });
-	return menu.getByRole('menuitem', { name: action, exact: true });
-}
-
-async function chooseFile(page: Page, action: FileAction): Promise<void> {
-	const item = await openFile(page, action);
-	await item.click();
 }
 
 async function expectFileEnabled(page: Page, action: FileAction, enabled: boolean): Promise<void> {

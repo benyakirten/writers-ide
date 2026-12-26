@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
 	testDir: 'performance',
+	testIgnore: 'manuscript-workspace.test.ts',
 	fullyParallel: false,
 	workers: 1,
 	retries: 0,

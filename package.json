@@ -22,6 +22,7 @@
 		"test:smoke": "playwright test smoke.test.ts pagination-selection.test.ts plugin-manager.test.ts local-project.test.ts",
 		"test:components": "playwright test --config playwright.components.config.ts",
 		"test:performance": "playwright test --config playwright.performance.config.ts",
+		"test:performance:manuscript": "playwright test --config playwright.manuscript-performance.config.ts",
 		"test:locales": "node --test tooling/locales.test.mjs",
 		"test:tasks": "playwright test --config playwright.tasks.config.ts",
 		"test:plugins": "playwright test --config playwright.plugins.config.ts",

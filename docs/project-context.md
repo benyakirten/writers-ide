@@ -284,7 +284,7 @@ Conversion decisions should be repeatable for the same content, profile, convert
 - Use Web Workers for suitable CPU-heavy frontend work. Promises alone do not move computation off the UI thread.
 - Use asynchronous request/result workflows for backend work. The backend must also avoid blocking the UI through synchronous calls.
 
-No end-to-end startup or latency target has been verified. No maximum project size is established. The [browser performance suite](browser-performance/context.md) checks paragraph split search and limits measurement probes. It does not enforce timing thresholds or measure the whole editor.
+No end-to-end desktop startup or latency target has been verified. No maximum project size is established. The [Storybook performance suite](browser-performance/context.md) checks paragraph split search and limits measurement probes. The separate [manuscript benchmark](browser-performance/context.md#manuscript-workspace-benchmark) measures the default Projects editor in Chromium with a mocked desktop bridge. Neither suite enforces elapsed-time thresholds or qualifies the 8 GB target.
 
 ## Current implementation map
 

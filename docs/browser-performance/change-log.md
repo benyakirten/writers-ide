@@ -6,7 +6,13 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 ## In progress
 
-None.
+### `bh/continue-persistance-work` — Default manuscript workspace benchmark
+
+**In progress / unmerged.** The built app now has a separate opt-in Chromium benchmark for a generated 64-chapter project. It checks first-chapter reads, typing with a small and large loaded span, retained jumps, a drag across unread chapters, and the Save capture. It reports elapsed time, frame gaps, JavaScript and embedder heap, and DOM growth. See [run instructions and limits](context.md#manuscript-workspace-benchmark). The desktop bridge is mocked, no production instrumentation is added, and Storybook CI is unchanged.
+
+Three consecutive runs passed on an Apple M2 Max with 64 GB RAM, Chromium 158.0.8127.18, and Node 26.8.1. Open took 88–90 ms with one body read. The largest retained jump loaded 32 new chapters in 147–149 ms. The drag loaded four bodies and completed in 132–149 ms. The longest sampled frame gap during the drag was about 33 ms. The median typing proxy ranged from 14–17 ms with one chapter loaded and 19–22 ms at 48 chapters. Used JavaScript heap after collection grew from about 7.1 MB to 13.0 MB. Renderer DOM nodes grew from 4,612 to 12,937 with all 64 chapters loaded. These samples do not include native disk access or total process memory. A packaged baseline on the target hardware remains open.
+
+All 104 app smoke cases and 13 Storybook performance cases passed. Performance type checking, scoped formatting and lint, and whitespace checks passed.
 
 ## Merged PRs
 

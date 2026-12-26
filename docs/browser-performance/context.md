@@ -1,6 +1,6 @@
 # Browser performance tests
 
-The browser performance suite measures focused operations in real Chromium using static Storybook fixtures. It is separate from the application geometry tests and from unit tests. Correctness and deterministic work bounds gate changes; elapsed timings are diagnostic, **not pass/fail thresholds**.
+The Storybook performance suite measures focused operations in real Chromium using static fixtures. It is separate from the application geometry tests and from unit tests. The [manuscript workspace benchmark](#manuscript-workspace-benchmark) measures the default editor on the built app route instead. Both use correctness checks. Elapsed timings are diagnostic, **not pass/fail thresholds**.
 
 See the [merged PR history](change-log.md) for shipped decisions and the [project context](../project-context.md) for the broader performance target. This suite does not verify that target.
 
@@ -41,7 +41,24 @@ Tests require equal variant results and bound hybrid predicate probes by `20 + c
 
 The production text splitter probes the first ten offsets linearly, narrows the remaining range with binary search until its window is at most ten, then finishes linearly. This assumes a monotonic fit predicate. The shared mapper preserves UTF-16 offsets, text-node boundary behavior and the unmeasured exclusive end sentinel. See [pagination context](../pagination/context.md) for integration and remaining limitations.
 
-**There is no end-to-end editor performance fixture yet.** This suite measures paragraph split search, not a full pagination transaction, typing latency, scrolling, scheduler responsiveness, memory use or startup. Existing [pagination geometry tests](../../e2e/pagination.test.ts) remain separate and necessary; search correctness does not replace page-bound and editor integration coverage.
+The Storybook suite measures paragraph split search, not a full pagination transaction, typing latency, scrolling, scheduler responsiveness, memory use or startup. Existing [pagination geometry tests](../../e2e/pagination.test.ts) remain separate and necessary. Search correctness does not replace editor integration coverage.
+
+## Manuscript workspace benchmark
+
+Run from the repository root with the same Node and pnpm versions as the Storybook suite. Use Playwright's Chromium. Leave port 4185 free. Do not run another task that builds the application at the same time.
+
+```sh
+pnpm test:performance:manuscript
+pnpm exec playwright show-report manuscript-performance-report
+```
+
+[This benchmark](../../performance/manuscript-workspace.test.ts) opens the built app in one Chromium worker at 1280 × 900. It uses the default **File → Open Project…** route with a mock desktop bridge. The bridge serves a generated outline of 64 chapters. Each has 24 paragraphs, a heading, formatted text, and an explicit page break. The project has about 92,000 prose words. The benchmark does not open a picker, read or write project files, or measure the native bridge or Tauri WebView. No instrumentation ships in the app.
+
+- **Open, jump, and move:** The wall clock includes the Playwright gesture and waiting for the expected editor state. The frame probe reports the longest gap between animation frames during the operation. The first jump with edits loads through Chapter 16, then another loads through Chapter 48. A drag moves Chapter 48 after unread Chapter 52. A final jump loads the rest of the book. Read counts, final order and the changed bodies in the Save request are checked.
+- **Typing:** A real browser keyboard gesture inserts one short phrase with a one-chapter editor and again with 48 chapters loaded. The reported time starts at `beforeinput` and ends at the second animation frame. It is a proxy for how soon the browser can present the edit, not an input-to-display measurement.
+- **Memory:** Chromium reports used JavaScript heap, embedder heap when available, and renderer DOM node counts after requested garbage collection. The benchmark also counts top-level editor blocks. These figures are not process resident memory or whole-app memory. They do not qualify operation on an 8 GB machine.
+
+The JSON report includes raw samples and the browser, Node, and host environment. Each test writes `manuscript-benchmark.json` under `manuscript-performance-results/` and attaches it to the HTML report. For several runs in one report, use `pnpm test:performance:manuscript --repeat-each=3`. Compare runs on the same machine and avoid treating one timing as a regression. This benchmark is opt-in and does not run in the Storybook performance CI job.
 
 ## Benchmark lifecycle
 

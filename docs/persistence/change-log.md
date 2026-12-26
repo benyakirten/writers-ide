@@ -72,6 +72,8 @@ All 46 Projects cases, 94 app smoke cases, and 186 word-processing cases passed 
 
 **Scroll backward in the manuscript.** A wheel or trackpad gesture near the start of the loaded text requests the previous chapter. The editor adds one chapter above the current text. It anchors the visible text during the insert and keeps the selection and Undo history. Short chapters can use extra scroll space to keep their text in place. That space is not authored content. Failed and canceled reads leave the editor unchanged. The existing native reader, Save path, and chapter editor fallback are unchanged. The browser checks cover scroll position with page gaps and with short chapter bodies. They also verify that a backward read preserves a selection and Undo, and that late canceled bodies do not mount. All 192 word-processing cases passed on an isolated run after a concurrent run lost Playwright trace files. The app smoke suite, type checking, scoped lint and formatting, and macOS debug bundle build passed. The trackpad gesture still needs an interactive packaged check.
 
+**Manuscript workspace benchmark.** The [browser performance entry](../browser-performance/change-log.md#bhcontinue-persistance-work--default-manuscript-workspace-benchmark) records the first baseline for a generated 64-chapter book. The benchmark uses the default File and Projects route. It verifies that Open reads only the first body and that moving a chapter does not add unchanged bodies to the Save request. It does not change the editor or storage code. The desktop bridge is mocked, so native disk access and packaged memory still need a measurement.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture
