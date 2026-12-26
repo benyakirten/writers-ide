@@ -7,6 +7,7 @@ import AuthoredProjectHistoryFixture from './AuthoredProjectHistoryFixture.svelt
 import AuthoredSaveSourceFixture from './AuthoredSaveSourceFixture.svelte';
 import AuthoredPreviewFixture from './AuthoredPreviewFixture.svelte';
 import ManuscriptBoundaryFixture from './ManuscriptBoundaryFixture.svelte';
+import IncrementalManuscriptFixture from './IncrementalManuscriptFixture.svelte';
 
 const target = document.getElementById('fixture');
 if (!target) {
@@ -31,6 +32,9 @@ switch (fixtureCase) {
 		break;
 	case 'authored-project-history':
 		mount(AuthoredProjectHistoryFixture, { target });
+		break;
+	case 'incremental-manuscript':
+		mount(IncrementalManuscriptFixture, { target });
 		break;
 	case 'editable-stacked-manuscript':
 		mount(ManuscriptBoundaryFixture, { target, props: { stacked: 'manuscript' } });

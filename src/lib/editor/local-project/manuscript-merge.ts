@@ -124,7 +124,7 @@ export function applyManuscriptTransaction(
 	return next.apply(closeHistory(next.tr));
 }
 
-function readSnapshot(doc: Node, firstChapter: Chapter) {
+export function readManuscriptSnapshot(doc: Node, firstChapter: Chapter) {
 	const chapters: Chapter[] = [];
 	const bodies = new Map<string, Node>();
 	let chapter = firstChapter;
@@ -189,5 +189,5 @@ export function createManuscriptEditor(
 			keymap(baseKeymap),
 		],
 	});
-	return { state, snapshot: (current: Node) => readSnapshot(current, firstChapter) };
+	return { state, snapshot: (current: Node) => readManuscriptSnapshot(current, firstChapter) };
 }

@@ -105,9 +105,9 @@ The browser tests distinguish two edits. Deleting selected text across just the 
 
 This probe still inserts at most one measured gap. It does not choose a production pagination design, validate native text composition, or write a merge to disk.
 
-## Proposed incremental manuscript trial
+## Incremental manuscript trial
 
-**For review.** The packaged trial proves that a visual gap can move without entering the saved document. It loads at most two chapters up front and measures only the opening paragraph. The next trial would test loading and layout as the writer moves through a longer manuscript. It would not replace the regular editor or change the project format.
+**Approved in stages.** The packaged merge trial loads at most two chapters up front and measures only the opening paragraph. The [incremental browser fixture](#current-incremental-browser-fixture) implements the next loading and selection slice. Bounded page layout and native Save integration remain planned. The regular editor and project format are unchanged.
 
 | Approach                                             | Benefit                                                                                               | Cost                                                                                  |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -148,6 +148,14 @@ Test a generated manuscript with several chapters, including a long chapter and 
 5. Resize with an active selection, then edit and save. The same range is edited. Save does not treat an unread chapter as removed. Reopen and check the changed body and unchanged outline entries.
 
 The trial would compare startup work, scroll stability, and responsiveness. It would not establish the long-term editor model, cache and eviction rules, or performance on the 8 GB baseline.
+
+### Current incremental browser fixture
+
+The [incremental fixture](../../e2e/fixtures/word-processing/IncrementalManuscriptFixture.svelte) starts at Chapter 2 of an 18-chapter outline. It uses generated bodies and can hold or fail a read. A plain outline click reads the destination only. Shift-click loads the missing range, in either direction, with one read in flight. It adds the adjacent text to the same editor and installs the selection only after all required reads complete. Scroll near the end of the editor to request the next chapter. At the last text position, Shift+Right Arrow requests that chapter without extending through unloaded text.
+
+The [browser tests](../../e2e/word-processing-incremental-manuscript.test.ts) check the exact requests, preservation of live drafts and Undo, and a stable scroll offset when the next chapter arrives. They verify that keyboard editing is blocked during a held range and does not run later. A newer jump supersedes a held request. A failed read leaves the original selection. Once a wide range is ready, its replacement is one Undo action. The fixture's **Capture Save** control reports the outline, changed bodies, and explicitly retired chapters without writing to disk. The tests check that unread chapters remain in the captured outline.
+
+This fixture does not paginate its text, replace the desktop reader, or export a plugin API. It tests a forward wheel gesture and a horizontal keyboard gesture at an unread edge, not drag selection through unloaded text. It does not unload bodies or switch between distant dirty ranges. Native text composition and large manuscript performance are not qualified here.
 
 ## Implementation order and acceptance
 
