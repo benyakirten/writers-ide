@@ -14,6 +14,7 @@ const expectedCounts = {
 	windowed: [4, 3, 25],
 	'bulk-edit-32': [31, 0, 0, 0],
 	'bulk-edit-64': [63, 0, 0, 0],
+	'chapter-add': [0, 1, 61, 1, 0],
 };
 
 function run(executable, strategy, index, directory) {
@@ -50,10 +51,23 @@ function range(values) {
 	return low === high ? low : `${low}–${high}`;
 }
 
+function editorTimingRanges(phases) {
+	const ranges = {};
+	for (const key of ['modelApplyMs', 'documentViewMs', 'otherViewMs']) {
+		const values = phases.map((phase) => phase[key]);
+		const timings = values.filter(Number.isFinite);
+		if (timings.length > 0) {
+			ranges[key] = range(timings);
+		}
+	}
+	return ranges;
+}
+
 function summarize(samples, strategies) {
 	const summary = [];
 	for (const strategy of strategies) {
 		const matching = samples.filter((sample) => sample.strategy === strategy);
+		const includeEditorTimings = !jumpStrategies.includes(strategy);
 		for (const [index, phase] of matching[0].phases.entries()) {
 			const phases = matching.map((sample) => sample.phases[index]);
 			summary.push({
@@ -68,6 +82,7 @@ function summarize(samples, strategies) {
 						}),
 				invokeMs: range(phases.map((sample) => sample.invokeMs)),
 				nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)),
+				...(includeEditorTimings ? editorTimingRanges(phases) : {}),
 			});
 		}
 	}
@@ -81,15 +96,24 @@ function main() {
 	const { values } = parseArgs({
 		options: {
 			'bulk-edit': { type: 'boolean' },
+			'chapter-add': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
 	});
+	if (values['bulk-edit'] && values['chapter-add']) {
+		throw new Error('--bulk-edit and --chapter-add are mutually exclusive.');
+	}
 	const rounds = Number(values.rounds);
 	if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) {
 		throw new Error('--rounds must be between 1 and 12.');
 	}
-	const strategies = values['bulk-edit'] ? bulkEditStrategies : jumpStrategies;
+	let strategies = jumpStrategies;
+	if (values['chapter-add']) {
+		strategies = ['chapter-add'];
+	} else if (values['bulk-edit']) {
+		strategies = bulkEditStrategies;
+	}
 	const profile = values.debug ? 'debug' : 'release';
 	const executable = join(
 		root,

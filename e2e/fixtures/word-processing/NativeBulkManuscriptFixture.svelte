@@ -6,15 +6,21 @@
 	import { decodeChapter } from '../../../src/lib/editor/local-project/document';
 	import type { Chapter } from '../../../src/lib/editor/local-project/project';
 	import { check, nativeManuscriptReader, until } from './native-manuscript-reader';
+	import { startProseMirrorUpdateProbe } from './prosemirror-update-probe';
 
-	const { count }: { count: 32 | 64 } = $props();
+	const { count, chapterAdd = false }: { count: 32 | 64; chapterAdd?: boolean } = $props();
 	const catalog = Array.from({ length: 64 }, (_, index) => ({
 		id: String(index + 1),
 		title: `Chapter ${index + 1}`,
 	}));
 	const { read, reads, summarize } = nativeManuscriptReader();
 	const originals = new Map<string, Node>();
-	let manuscript: { navigateChapter(id: string, extend: boolean): void } | undefined = $state();
+	let manuscript:
+		| {
+				navigateChapter(id: string, extend: boolean): void;
+				addChapterAfter(id: string, chapter: Chapter): void;
+		  }
+		| undefined = $state();
 	let host: HTMLElement;
 	let current: string | undefined;
 	let reading = true;
@@ -43,14 +49,25 @@
 		expectedReads: number[] = [],
 	) {
 		const offset = reads.length;
+		const stop = startProseMirrorUpdateProbe();
 		const started = performance.now();
-		action();
-		await until(ready, label);
+		let timings: ReturnType<typeof stop>;
+		try {
+			action();
+			await until(ready, label);
+		} finally {
+			timings = stop();
+		}
 		const elapsedMs = performance.now() - started;
+		check(timings.updateSamplesMs.modelApply.length > 0, `${label} did not apply a transaction.`);
+		check(
+			timings.updateSamplesMs.documentView.length > 0,
+			`${label} did not update the visible document.`,
+		);
 		await nextFrame();
 		await nextFrame();
 		const secondFrameMs = performance.now() - started;
-		return { ...summarize(label, elapsedMs, offset, expectedReads), secondFrameMs };
+		return { ...summarize(label, elapsedMs, offset, expectedReads), ...timings, secondFrameMs };
 	}
 
 	function key(editor: HTMLElement, key: string, metaKey = false, shiftKey = false): void {
@@ -96,8 +113,71 @@
 		check(selectionText() === expectedText, 'Undo did not restore the selection.');
 	}
 
+	async function addBlank(label: string, after: string, id: string, loaded: number) {
+		const blank = { id, title: 'New chapter' };
+		const controller = manuscript!;
+		const phase = await measurePhase(
+			label,
+			() => controller.addChapterAfter(after, blank),
+			() => current === id,
+		);
+		const sourceIndex = draft?.outline.findIndex((chapter) => chapter.id === after) ?? -1;
+		check(
+			sourceIndex >= 0 && draft?.outline[sourceIndex + 1]?.id === id,
+			'The blank chapter was not added in the expected position.',
+		);
+		check(
+			draft.bodies.size === loaded + 1 && draft.bodies.get(id)?.textContent === '',
+			'The added chapter was not an empty body.',
+		);
+		return phase;
+	}
+
+	async function loadNextSavedChapter(label: string, editor: HTMLElement, number: number) {
+		const viewport = editor.closest<HTMLElement>('.viewport');
+		check(viewport, 'Could not find the manuscript viewport.');
+		const before = current;
+		const deltaY = viewport.scrollHeight;
+		const phase = await measurePhase(
+			label,
+			() => {
+				viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY }));
+			},
+			() => reads.at(-1)?.number === number && !reading,
+			[number],
+		);
+		check(current === before, 'Loading the next saved chapter moved the active chapter.');
+		const headings = editor.querySelectorAll('h2');
+		check(
+			headings.length === number && headings[number - 1].textContent === `Chapter ${number}`,
+			'The saved chapter did not mount at the end.',
+		);
+		return phase;
+	}
+
+	async function runChapterAdd(editor: HTMLElement) {
+		const blankId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+		const firstBlank = await addBlank('Add blank with 1 loaded', '1', blankId, 1);
+		key(editor, 'z', true);
+		await until(() => current === '1' && !draft?.bodies.has(blankId), 'Undo first blank chapter');
+		const second = await loadNextSavedChapter('Load saved Chapter 2', editor, 2);
+		const expectedReads = Array.from({ length: 61 }, (_, index) => index + 3);
+		const prepare = await measurePhase(
+			'Prepare 63 chapters',
+			() => manuscript!.navigateChapter('63', true),
+			() => current === '63' && !reading,
+			expectedReads,
+		);
+		const final = await loadNextSavedChapter('Load saved Chapter 64', editor, 64);
+		manuscript!.navigateChapter('64', false);
+		await until(() => current === '64', 'Chapter 64');
+		await nextFrame();
+		const finalBlank = await addBlank('Add blank with 64 loaded', '64', blankId, 64);
+		return [firstBlank, second, prepare, final, finalBlank];
+	}
+
 	async function run(): Promise<void> {
-		const strategy = `bulk-edit-${count}`;
+		const strategy = chapterAdd ? 'chapter-add' : `bulk-edit-${count}`;
 		try {
 			await until(() => current === '1' && !reading, 'the opening chapter');
 			await document.fonts.ready;
@@ -111,6 +191,13 @@
 			editor.focus();
 			window.getSelection()?.collapse(heading, 0);
 			await nextFrame();
+			if (chapterAdd) {
+				const phases = await runChapterAdd(editor);
+				await invoke('manuscript_benchmark_finish', {
+					report: { strategy, userAgent: navigator.userAgent, phases, reads },
+				});
+				return;
+			}
 			const expectedReads = Array.from({ length: count - 1 }, (_, index) => index + 2);
 			const target = String(count);
 			const select = await measurePhase(

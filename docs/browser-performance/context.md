@@ -116,6 +116,19 @@ This workload uses the app's incremental editor component and nearby page layout
 
 Elapsed time ends when the editor publishes the expected selection or draft. A separate sample ends at the second animation-frame callback after that update. It helps show the cost of rebuilding the view but does not measure when pixels appear. The initial selection includes native chapter reads; the edit phases do not. This does not measure Command-A on unread chapters, Pages import, moving selected text, or native Save. The generated manuscript is discarded at the end.
 
+### Measure ProseMirror updates and chapter additions
+
+Use the same packaged release bundle:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --chapter-add --rounds 3
+node tooling/manuscript-native-benchmark.mjs --bulk-edit --rounds 3
+```
+
+The chapter-add workload measures two different operations. **Add blank** calls the same editor action as **Add Chapter** in Project Outline and verifies the empty body and its position. It runs with one chapter loaded and again with 64. **Load saved** invokes the next-chapter wheel handler without physically scrolling the browser. It reads and mounts one saved body, first next to Chapter 1 and later after 63 chapters. The setup phase that loads through Chapter 63 is reported separately.
+
+The two workloads time `EditorState.applyTransaction` and the view's `updateState` and `update` methods during each measured action. The report separates view calls that change the document from selection-only and view-prop calls. The raw JSON records each call as well as the totals. These totals exclude transaction construction before application, draft capture outside those methods, and later browser layout or paint. Very short calls can round to zero on the WebView clock. The measurements add no wrappers or timing code to the regular editor and do not change how it schedules work.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:
