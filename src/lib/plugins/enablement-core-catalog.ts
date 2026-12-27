@@ -277,7 +277,7 @@ export function extendBundledSessionCatalog(
 		styles: [],
 		runtimeProfile: 'bundled',
 		defaultEnabled: true,
-		capabilities: [],
+		capabilities: registration.packageId === history.packageId ? ['contributions.toolbar'] : [],
 		permissions: [],
 		provides: [],
 		commands: [],

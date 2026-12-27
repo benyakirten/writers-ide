@@ -28,6 +28,8 @@ Whole bars and individual items have separate drag handles. Using a feature cont
 
 The [desktop File toolbar](../persistence/manuscript-editor-plan.md#file-menu-and-bundled-tools) starts at the top left on Windows and Linux, including Ubuntu. macOS uses it when the system File menu is unavailable. Move File with its grip, not the menu button. The project workspace owns the draft and commands, so moving File does not reset them. If the toolbar is removed or minimized, **Restore File Toolbar** returns it to the top dock. Placement is not saved across launches.
 
+In the opt-in Git trial, [Commit History](../persistence/authored-project-history.md#use-the-commit-history-graph) starts in the right dock. It uses the standard item grip, edge drop slots, and floating placement. Moving it does not move the project or reset the editor. Like other toolbar placements, its position is not saved across launches.
+
 ## Transfer contracts and rationale
 
 The transfer handler owns committed layout changes. Drag-and-drop supplies a typed source and proposed destination. `canDrop()` checks validity without changing state. `drop()` checks again before committing. Sources identify bars by stable IDs, not collection indexes that may change during a move.

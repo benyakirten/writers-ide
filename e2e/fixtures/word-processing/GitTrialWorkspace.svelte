@@ -2,13 +2,16 @@
 	import { onMount } from 'svelte';
 	import { TooltipProvider, type DropdownMenuGroup } from '@writers-ide/components';
 	import type { OutlineAction } from '$lib/editor/local-project/project-outline.svelte';
-	import type { CommitHistoryProps } from '$lib/editor/local-project/commit-history';
-	import { ProjectPresentationSlot } from '$lib/editor/local-project/presentation-slot.svelte';
+	import type { CommitHistoryAccess } from '$lib/editor/local-project/commit-history';
 	import Editor from '$lib/editor/Editor.svelte';
-	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
+	import {
+		BUNDLED_BASIC_MENU_PLACEMENT_ID,
+		BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID,
+	} from '$lib/plugins/bundled-identities';
 	import HorizontalBars, {
 		HorizontalBarPosition,
 	} from '$lib/editor/state/horizontal-bar-state.svelte';
+	import VerticalBars, { VerticalBarPosition } from '$lib/editor/state/vertical-bar-state.svelte';
 	import TransferHandler from '$lib/editor/state/bar-transfer-handler.svelte';
 	import TooltipManager from '$lib/services/tooltip.svelte';
 	import BundledPluginManager from '$lib/plugins/BundledPluginManager.svelte';
@@ -32,9 +35,10 @@
 	let closeDialog: HTMLDialogElement;
 	const outlinePanel = $derived(lease?.session.outlineSlot.panel);
 	const navigation = $derived(manuscript?.projectNavigation());
-	const historySlot = new ProjectPresentationSlot<CommitHistoryProps>();
-	const historyPanel = $derived(historySlot.panel);
-	const history = $derived(manuscript?.commitHistory());
+	const historyAccess: CommitHistoryAccess = {
+		read: () => ({ history: manuscript?.commitHistory(), busy: navigation?.busy ?? false }),
+		visit: (id) => manuscript?.visitRevision(id),
+	};
 	const projectMenu: DropdownMenuGroup[] = $derived([
 		{
 			items: [
@@ -58,10 +62,6 @@
 		if (action.kind === 'navigate') {
 			manuscript?.navigateToChapter(action.id);
 		}
-	}
-
-	function visitRevision(id: string): void {
-		manuscript?.visitRevision(id);
 	}
 
 	async function requestClose(): Promise<void> {
@@ -106,7 +106,7 @@
 	onMount(() => {
 		let disposed = false;
 		void acquireBundledApplicationSession({
-			trialCommitHistory: { slot: historySlot, component: GitTrialCommitHistory },
+			trialCommitHistory: { access: historyAccess, component: GitTrialCommitHistory },
 		})
 			.then(async (acquired) => {
 				if (disposed) {
@@ -115,6 +115,9 @@
 					const top = HorizontalBarPosition.WindowBlockStart;
 					const bar = HorizontalBars.add({}, top);
 					TransferHandler.append(top, bar.id, BUNDLED_BASIC_MENU_PLACEMENT_ID);
+					const right = VerticalBarPosition.InlineEnd;
+					const history = VerticalBars.add({ width: 260 }, right);
+					TransferHandler.append(right, history.id, BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID);
 					lease = acquired;
 				}
 			})
@@ -163,12 +166,6 @@
 							checkTrial={check}
 							{contiguous}
 						/>
-						{#if historyPanel}
-							{@const Panel = historyPanel.component}
-							<aside class="history-pane" aria-label="History sidebar">
-								<Panel {history} busy={navigation?.busy ?? false} onVisit={visitRevision} />
-							</aside>
-						{/if}
 					</section>
 				{/snippet}
 			</Editor>
@@ -214,10 +211,5 @@
 		flex: none;
 		overflow: auto;
 		border-inline-end: 1px solid hsl(var(--border));
-	}
-	.trial-workspace .history-pane {
-		inline-size: min(17rem, 24%);
-		border-inline-end: 0;
-		border-inline-start: 1px solid hsl(var(--border));
 	}
 </style>

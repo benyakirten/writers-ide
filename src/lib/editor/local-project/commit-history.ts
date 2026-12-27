@@ -6,8 +6,9 @@ export type CommitHistorySnapshot = Readonly<{
 	revisions: readonly CommitHistoryRevision[];
 }>;
 
-export type CommitHistoryProps = {
-	history?: CommitHistorySnapshot;
-	busy: boolean;
-	onVisit: (id: string) => void;
-};
+export interface CommitHistoryAccess {
+	read(): { history?: CommitHistorySnapshot; busy: boolean };
+	visit(id: string): void;
+}
+
+export type CommitHistoryProps = { access: CommitHistoryAccess };

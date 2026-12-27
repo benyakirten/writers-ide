@@ -406,7 +406,7 @@ test('the trial workspace shows the next short chapter and keeps the draft throu
 	await page.mouse.down();
 	await page.mouse.move(start.x + 8, start.y + 8, { steps: 4 });
 	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
-	const target = (await right.locator('.dock-gap').boundingBox())!;
+	const target = (await right.locator('.dock-gap').last().boundingBox())!;
 	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
 	await page.mouse.up();
 	await expect(right.getByRole('button', { name: 'Drag Basic Menu', exact: true })).toBeVisible();
@@ -552,8 +552,10 @@ for (const action of [
 			await outline.getByRole('button', { name: 'Chapter 2' }).click();
 			await page.keyboard.press(action);
 		} else if (action === 'Delete') {
-			const edge = await textPoint(first, 1);
-			await page.mouse.click(edge.x + 3, edge.y);
+			await outline.getByRole('button', { name: 'Chapter 1' }).click();
+			for (let offset = 0; offset < 'First.'.length; offset++) {
+				await page.keyboard.press('ArrowRight', { delay: 25 });
+			}
 			await expect
 				.poll(() =>
 					page.evaluate(() => {
@@ -712,6 +714,28 @@ test('workspace Outline survives open and close, and its toggle preserves the ed
 	expect(await closeCount()).toBe(2);
 });
 
+async function dragCommitHistory(page: Page, target: Locator): Promise<void> {
+	const grip = page.getByRole('button', { name: 'Drag Commit History', exact: true });
+	await grip.scrollIntoViewIfNeeded();
+	const source = (await grip.boundingBox())!;
+	const x = source.x + source.width / 2;
+	const y = source.y + source.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x - 8, y + 8, { steps: 4 });
+	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
+	await expect(target).toBeVisible();
+	const destination = (await target.boundingBox())!;
+	await page.mouse.move(
+		destination.x + destination.width / 2,
+		destination.y + destination.height / 2,
+		{ steps: 20 },
+	);
+	await page.mouse.up();
+	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
+	await expect(page.locator('.dock-gap')).toHaveCount(0);
+}
+
 test('the Commit History graph keeps both forks after saving and reopening one', async ({
 	page,
 }) => {
@@ -778,9 +802,26 @@ test('the Commit History graph keeps both forks after saving and reopening one',
 	await expect(b.getByText('Current', { exact: true })).toBeVisible();
 	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
 	const mounted = await editor.elementHandle();
+	const grip = { name: 'Drag Commit History', exact: true };
+	const right = page.locator('[data-dock="INLINE_END"]');
+	const left = page.locator('[data-dock="INLINE_START"]');
+	const bottom = page.locator('[data-dock="WINDOW_BLOCK_END"]');
+	await expect(right.getByRole('button', grip)).toBeVisible();
+	for (const dock of [left, bottom]) {
+		await dragCommitHistory(page, dock.locator('.dock-gap'));
+		await expect(dock.getByRole('button', grip)).toBeVisible();
+		await expect(graph.getByRole('listitem')).toHaveCount(3);
+	}
+	await dragCommitHistory(page, page.locator('main.main'));
+	const floater = page.locator('.floater');
+	await expect(floater.getByRole('button', grip)).toBeVisible();
+	await expect(floater.getByRole('region', { name: 'Commit History' })).toBeVisible();
+	// The pointer sensor suppresses clicks briefly after release.
+	await page.waitForTimeout(60);
 	await toggleTrialPlugin(page, 'Commit History', false);
 	await expect(graph).toHaveCount(0);
 	await toggleTrialPlugin(page, 'Commit History', true);
+	await expect(floater.getByRole('region', { name: 'Commit History' })).toBeVisible();
 	await expect(graph.getByRole('listitem')).toHaveCount(3);
 	await expect(editor).toContainText('Keep draft. Branch B: Base text.');
 	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);

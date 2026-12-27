@@ -1,7 +1,13 @@
-import type { SvelteFrontendEntry, SveltePresentation } from '@writers-ide/plugins/svelte';
+import {
+	defineSveltePresentation,
+	type SvelteFrontendEntry,
+	type SveltePresentation,
+} from '@writers-ide/plugins/svelte';
 import type { Component } from 'svelte';
-import type { CommitHistoryProps } from '../editor/local-project/commit-history';
-import type { ProjectPresentationSlot } from '../editor/local-project/presentation-slot.svelte';
+import type {
+	CommitHistoryAccess,
+	CommitHistoryProps,
+} from '../editor/local-project/commit-history';
 import { wordProcessingApi } from '@writers-ide/word-processing';
 import {
 	createInsertElementsFrontendEntry,
@@ -26,6 +32,7 @@ import {
 	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
 	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
 	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
+	BUNDLED_TRIAL_COMMIT_HISTORY_TOOLBAR as historyToolbar,
 } from './bundled-identities';
 
 export type BundledCatalog = {
@@ -34,7 +41,7 @@ export type BundledCatalog = {
 };
 
 export type TrialCommitHistoryRegistration = {
-	slot: ProjectPresentationSlot<CommitHistoryProps>;
+	access: CommitHistoryAccess;
 	component: Component<CommitHistoryProps>;
 };
 
@@ -243,10 +250,16 @@ export function createBundledCatalog(
 		}),
 	);
 	if (trialCommitHistory) {
-		const { slot, component } = trialCommitHistory;
+		const { access, component } = trialCommitHistory;
 		const implementation: SvelteFrontendEntry = {
 			activate(context) {
-				context.own(slot.register(component));
+				const presentation = defineSveltePresentation(component, { access });
+				context.contributions.toolbar({
+					id: historyToolbar,
+					name: 'Commit History',
+					horizontal: { presentation, size: 3 },
+					vertical: { presentation, size: 3 },
+				});
 			},
 		};
 		entries.push(

@@ -28,6 +28,16 @@ export const BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY = Object.freeze({
 });
 
 export const BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY = 'bundled-trial-commit-history';
+export const BUNDLED_TRIAL_COMMIT_HISTORY_TOOLBAR = 'commit-history';
+export const BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID =
+	'component:' +
+	JSON.stringify([
+		BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY.packageId,
+		BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY.componentId,
+		'toolbar',
+		BUNDLED_TRIAL_COMMIT_HISTORY_TOOLBAR,
+		null,
+	]);
 
 export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
 	'component:' +

@@ -133,14 +133,14 @@ Use **Plugins** to disable or re-enable Project Outline while a copy is open. Th
 
 #### Use the Commit History graph
 
-In either workspace copy mode, **Commit History** appears on the right. Each dot is one retained revision. The lines connect revisions to their parents. Children appear above their parents. Independent branches use different columns. Each row shows a label and short commit ID. **Current** marks the editor's revision. **Saved** marks the revision that **Reopen saved revision** selects. The panel also names the parent of the next recording.
+In either workspace copy mode, **Commit History** starts in the right dock. Drag its grip to another edge, or drop it over the writing area to float it. In a shallow top or bottom bar, scroll the graph to see the remaining revisions. Dock placement resets when you relaunch the trial. Each dot is one retained revision. The lines connect revisions to their parents. Children appear above their parents. Independent branches use different columns. Each row shows a label and short commit ID. **Current** marks the editor's revision. **Saved** marks the revision that **Reopen saved revision** selects. The panel also names the parent of the next recording.
 
 1. Start at A. Make an edit and choose **Record revision** to create B.
 2. In the graph, select A. Make a different edit and record C. Both B and C should connect to A.
 3. Select B and choose **Save revision**. Visit C, then choose **Reopen saved revision**. The editor should return to B. A and C should still be selectable.
 4. Make an unrecorded edit and try visiting another revision. The workspace refuses the visit until you record the edit. Your current draft and saved pointer stay in place.
 
-Use **Plugins** to disable or re-enable Commit History independently of Project Outline. This hides or restores the panel without changing the trial copy, draft, or revision history. The graph shows only the copy's retained revisions, not the original project's prior history. Do not close the copy during this check. Closing deletes it and its revisions.
+Use **Plugins** to disable or re-enable Commit History independently of Project Outline. This hides or restores the graph at its current placement without changing the trial copy, draft, or revision history. The graph shows only the copy's retained revisions, not the original project's prior history. Do not close the copy during this check. Closing deletes it and its revisions.
 
 #### Try the continuous paginated draft
 

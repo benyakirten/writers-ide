@@ -3,8 +3,7 @@ import { flushSync } from 'svelte';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { wordProcessingApi, type WordProcessingApi } from '@writers-ide/word-processing';
 import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
-import type { CommitHistoryProps } from '../editor/local-project/commit-history';
-import { ProjectPresentationSlot } from '../editor/local-project/presentation-slot.svelte';
+
 import { BarItemRegistry } from '../editor/state/bar-item-registry.svelte';
 import { TabStateRegistry } from '../editor/state/tab-state-registry.svelte';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
@@ -57,7 +56,7 @@ describe('static bundled catalog and frontend entries', () => {
 	it('adds only the fixed opt-in history registration without changing the regular catalog', () => {
 		const regular = createBundledCatalog();
 		const trial = createBundledCatalog(undefined, undefined, undefined, {
-			slot: new ProjectPresentationSlot<CommitHistoryProps>(),
+			access: { read: () => ({ busy: false }), visit: () => {} },
 			component: () => ({}),
 		});
 		expect(regular.catalog.components).toHaveLength(4);
@@ -66,6 +65,7 @@ describe('static bundled catalog and frontend entries', () => {
 			...history,
 			scope: 'application',
 			defaultEnabled: true,
+			capabilities: ['contributions.toolbar'],
 			permissions: [],
 			commands: [],
 			dependencies: [],

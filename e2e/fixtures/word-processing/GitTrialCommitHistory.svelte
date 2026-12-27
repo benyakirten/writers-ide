@@ -2,19 +2,19 @@
 	import type { CommitHistoryProps } from '$lib/editor/local-project/commit-history';
 	import { commitHistoryGraph, laneX } from './commit-history-graph';
 
-	const { history, busy, onVisit }: CommitHistoryProps = $props();
+	const { access }: CommitHistoryProps = $props();
+	const { history, busy } = $derived(access.read());
 	const graph = $derived(commitHistoryGraph(history?.revisions ?? []));
 	const current = $derived(history?.revisions.find(({ id }) => id === history?.active));
 
 	function visit(id: string): void {
 		if (!busy && history?.active !== id) {
-			onVisit(id);
+			access.visit(id);
 		}
 	}
 </script>
 
 <section aria-label="Commit History">
-	<h2>Commit History</h2>
 	{#if !history}
 		<p>No project loaded</p>
 	{:else}
@@ -67,10 +67,10 @@
 
 <style>
 	section {
-		padding: 0.65rem;
-	}
-	h2 {
-		font-weight: 600;
+		box-sizing: border-box;
+		max-block-size: 100%;
+		overflow: auto;
+		padding: 0.3rem 0.5rem;
 	}
 	p {
 		margin-block: 0.5rem;
