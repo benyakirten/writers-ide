@@ -42,6 +42,8 @@ The [cooperative Open comparison](context.md#compare-synchronous-and-cooperative
 
 The [cooperative Record comparison](context.md#compare-synchronous-and-cooperative-record-revision) measures the same pagination work in both modes. Three packaged debug pairs per size recorded and verified the draft at 2, 8, and 16 chapters. At 16 chapters the largest frame gap fell from 31–32 ms to 17–20 ms, while editing resumed after 81–84 ms instead of 40 ms. There was no frame-gap benefit at the two smaller sizes. Browser cases verify that the editor stays locked through the write and that a layout failure keeps the draft without sending a write request. The Git history suite passed 43 Chromium and WebKit cases with one intentional skip. The focused native suite passed 14 tests with two ignored. Type checking, scoped lint and formatting, and one final packaged smoke round each for Open and Record passed.
 
+The interactive continuous trial now records and marks revisions saved without paginating. The benchmark modes retain their earlier Record paths for comparison, so these timings do not measure the interactive path. Browser tests verify exact authored output without heading measurement. Three packaged debug restart rounds passed with the new write path.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

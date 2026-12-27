@@ -799,13 +799,17 @@
 		return true;
 	}
 
-	function captureTrialChapter(view: EditorView): void {
+	function requireCapturableDraft(view: EditorView): void {
 		if (composition || view.composing) {
 			throw new Error('Finish composing text before changing revisions or chapters.');
 		}
 		if (!trialDrafts.length) {
 			throw new Error('Finish editing before changing revisions or chapters.');
 		}
+	}
+
+	function captureTrialChapter(view: EditorView): void {
+		requireCapturableDraft(view);
 		if (copyMode) {
 			verifyCopyCandidate(view.state.doc);
 		}
@@ -827,17 +831,27 @@
 			copyAcceptedDoc = view.state.doc;
 		}
 		if (contiguous) {
-			const chapters = captureManuscriptBodies(encodeMarkedContent(body));
-			trialDrafts = chapters.map((chapter, index) => {
-				const previous = trialDrafts[index];
-				return chapter.eq(decodeChapter(previous)) ? previous : JSON.stringify(chapter.toJSON());
-			});
+			storeManuscriptDrafts(body);
 			return;
 		}
 		const previous = decodeChapter(trialDrafts[trialChapter]);
 		if (!body.eq(previous)) {
 			trialDrafts[trialChapter] = JSON.stringify(body.toJSON());
 		}
+	}
+
+	function captureVerifiedManuscript(view: EditorView): void {
+		requireCapturableDraft(view);
+		const candidate = verifyCopyCandidate(view.state.doc);
+		storeManuscriptDrafts(candidate);
+	}
+
+	function storeManuscriptDrafts(candidate: Node): void {
+		const chapters = captureManuscriptBodies(encodeMarkedContent(candidate));
+		trialDrafts = chapters.map((chapter, index) => {
+			const previous = trialDrafts[index];
+			return chapter.eq(decodeChapter(previous)) ? previous : JSON.stringify(chapter.toJSON());
+		});
 	}
 
 	function jumpInManuscript(view: EditorView, chapter: number): void {
@@ -1019,6 +1033,12 @@
 		trialError = '';
 		let lockedView: EditorView | undefined;
 		const benchmarkRecord = kind === 'record' ? recordMode : undefined;
+		// Keep the historical layout measurements on their dedicated paths.
+		const authoredWrite =
+			contiguous &&
+			copyMode &&
+			scalingChapters === undefined &&
+			(kind === 'record' || kind === 'save');
 		try {
 			const base = trial?.active;
 			let request: object = { kind, base, ...(target ? { target } : {}) };
@@ -1033,13 +1053,7 @@
 					}
 					lockedView = view;
 					trialBusy = true;
-					view.setProps({
-						editable: () => false,
-						handleDOMEvents: {},
-						handleKeyDown: undefined,
-						handlePaste: undefined,
-						handleDrop: undefined,
-					});
+					lockTrialInput(view);
 					await captureBenchmarkRecord(view, benchmarkRecord === 'cooperative');
 					if (
 						benchmarkLifetime.signal.aborted ||
@@ -1048,6 +1062,8 @@
 					) {
 						throw new Error('Record was cancelled before the write.');
 					}
+				} else if (authoredWrite) {
+					captureVerifiedManuscript(view);
 				} else {
 					captureTrialChapter(view);
 				}
@@ -1075,8 +1091,12 @@
 				lockedView = view;
 			}
 			trialBusy = true;
-			if (!benchmarkRecord) {
-				lockedView?.setProps({ editable: () => false });
+			if (lockedView && !benchmarkRecord) {
+				if (authoredWrite) {
+					lockTrialInput(lockedView);
+				} else {
+					lockedView.setProps({ editable: () => false });
+				}
 			}
 			const metrics = scalingProbe.metrics;
 			const start = metrics ? performance.now() : 0;
@@ -1102,7 +1122,7 @@
 			trialError = error instanceof Error ? error.message : String(error);
 		} finally {
 			if (lockedView && !lockedView.isDestroyed) {
-				if (benchmarkRecord) {
+				if (benchmarkRecord || authoredWrite) {
 					installTrialInput(lockedView);
 				} else {
 					lockedView.setProps({ editable: () => true });
@@ -1223,6 +1243,16 @@
 		refusal = '';
 		layoutFault = '';
 		return { draft, initial };
+	}
+
+	function lockTrialInput(view: EditorView): void {
+		view.setProps({
+			editable: () => false,
+			handleDOMEvents: {},
+			handleKeyDown: undefined,
+			handlePaste: undefined,
+			handleDrop: undefined,
+		});
 	}
 
 	function installTrialInput(view: EditorView): void {

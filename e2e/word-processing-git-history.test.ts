@@ -605,6 +605,81 @@ test('cooperative open verifies a manuscript beyond the synchronous step limit',
 	await expect(editor).toContainText('After the break in chapter 16.');
 });
 
+test('the continuous trial records and saves a verified split heading without reflow', async ({
+	page,
+}) => {
+	const tail = 'After the explicit break in Chapter 1.';
+	const documents = [chapterBody('road', tail), sample.documents[1]];
+	await installBranchingHistory(page, { ...sample, documents });
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const paragraph = editor.getByText(tail, { exact: true });
+	await expect(paragraph).toBeAttached();
+	const original = await editor.elementHandle();
+	await editor.focus();
+	await paragraph.evaluate((element) => {
+		const text = element.firstChild!.firstChild ?? element.firstChild!;
+		window.getSelection()!.setBaseAndExtent(text, 0, text, 0);
+	});
+	await page.keyboard.insertText('B ');
+	await expect(editor).toContainText(`B ${tail}`);
+	await page.evaluate(() => {
+		const measure = HTMLElement.prototype.getBoundingClientRect;
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			if (this.matches('.ProseMirror h2')) {
+				throw new Error('Record and Save must not measure manuscript headings.');
+			}
+			return measure.call(this);
+		};
+	});
+	const pointer = page.getByTestId('git-trial-current');
+	const save = page.getByRole('button', { name: 'Save revision', exact: true });
+	await save.click();
+	await expect(page.getByRole('alert')).toHaveText(
+		'Record the current edits before saving or changing revisions.',
+	);
+	await expect(pointer).toHaveText('Current: aaaa1111 · Saved: aaaa1111');
+
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(pointer).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	const expected = [documents[0].replace(tail, `B ${tail}`), documents[1]];
+	expect(capture.outline).toEqual(sample.outline);
+	expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(
+		expected.map((body) => JSON.parse(body)),
+	);
+	await save.click();
+	await expect(pointer).toHaveText('Current: bbbb2222 · Saved: bbbb2222');
+	await expect(editor).toHaveAttribute('contenteditable', 'true');
+	expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
+});
+
+test('the continuous trial leaves unverified edits in place without recording them', async ({
+	page,
+}) => {
+	await installBranchingHistory(page);
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await editor
+		.getByText('After the explicit break.', { exact: true })
+		.evaluate((paragraph) => paragraph.append(' UNVERIFIED'));
+	await expect(editor).toContainText('UNVERIFIED');
+	await page.evaluate(
+		() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+	);
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByRole('alert')).toContainText(
+		'The draft was left in place and no revision was written.',
+	);
+	await expect(editor).toContainText('UNVERIFIED');
+	await expect(page.getByTestId('git-trial-current')).toHaveText(
+		'Current: aaaa1111 · Saved: aaaa1111',
+	);
+	expect(await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'))).toBeUndefined();
+});
+
 const recordCases = [
 	{ name: 'writes the verified draft while the editor is locked' },
 	{

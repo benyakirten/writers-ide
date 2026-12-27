@@ -197,7 +197,7 @@ pnpm tauri build --debug --config src-tauri/tauri.manuscript-benchmark.conf.json
 node tooling/manuscript-native-benchmark.mjs --scale-workspace --debug --rounds 3
 ```
 
-Omit `--debug` from both commands for a release run. Each launch creates and removes its own temporary Git repository. It does not open a user project or change the default editor. The generated manuscripts contain 2, 8, or 16 chapters, each with a heading, three paragraphs, and one explicit page break. The trial mounts every chapter in one ProseMirror view with fixed 250 × 230 CSS-pixel pages. It uses the original paginator with the trial's existing synchronous 40-step limit.
+Omit `--debug` from both commands for a release run. Each launch creates and removes its own temporary Git repository. It does not open a user project or change the default editor. The generated manuscripts contain 2, 8, or 16 chapters, each with a heading, three paragraphs, and one explicit page break. The benchmark mounts every chapter in one ProseMirror view with fixed 250 × 230 CSS-pixel pages. It retains the synchronous layout passes and 40-step limit so its samples remain comparable. The [interactive continuous trial](../persistence/authored-project-history.md#try-the-continuous-paginated-draft) does not run those passes during Record or Save.
 
 The runner writes `workspace-scaling-report.json` and per-launch logs in the printed `test-results/` directory. It measures opening a seeded snapshot after the workspace and fonts are ready, a synthetic `beforeinput` insertion just after the first explicit page break, a programmatic half-viewport scroll, and a click on the last chapter in the outline. It then measures **Record revision** and the switch from revision C to B through **Commit History**. B and C are alternate edits from the same base. The fixture checks the first explicit break in the laid-out editor, the expected chapter bodies, and the retained branch links. The click must select the target in the same view. The report checks separately whether that caret is visible. A capped open reports its partial counts and skips later actions.
 
@@ -289,7 +289,7 @@ Three packaged **debug** pairs per size on macOS 27.0.1 with an Apple M2 Max and
 | 8        |                 32 |                 23–25 |                 49–51 |                         18–20 |                         19–20 |
 | 16       |                 64 |                    40 |                 81–84 |                         31–32 |                         17–20 |
 
-At 16 chapters, native Git and snapshot processing took 7.2–8.9 ms across both modes. Cooperative Record shortened the longest sampled frame gap at that size, but more than doubled the time before editing resumed. At 2 and 8 chapters, it did not show a frame-gap benefit. These results do not justify replacing synchronous Record for every draft. They also do not test recording on the 8 GB target or measure branch switching.
+At 16 chapters, native Git and snapshot processing took 7.2–8.9 ms across both modes. Cooperative Record shortened the longest sampled frame gap at that size, but more than doubled the time before editing resumed. At 2 and 8 chapters, it did not show a frame-gap benefit. These results compare two ways of scheduling the same layout pass. They do not measure the [interactive Record path](../persistence/authored-project-history.md#try-the-continuous-paginated-draft), which avoids reflow during recording. They also do not test recording on the 8 GB target or measure branch switching.
 
 ## Benchmark lifecycle
 
