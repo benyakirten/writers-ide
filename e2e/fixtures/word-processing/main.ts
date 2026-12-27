@@ -22,6 +22,11 @@ switch (fixtureCase) {
 	case 'authored-content':
 		mount(AuthoredContentFixture, { target });
 		break;
+	case 'paginated-project-chapter':
+		void import('./PaginatedProjectChapterFixture.svelte').then(({ default: fixture }) => {
+			mount(fixture, { target });
+		});
+		break;
 	case 'layout-markers':
 		mount(LayoutMarkersFixture, { target });
 		break;

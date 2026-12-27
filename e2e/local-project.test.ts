@@ -136,6 +136,10 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	const { workspace, outline, editor, button } = ui(page);
 	const file = page.getByRole('button', { name: 'File', exact: true });
 	await expect(file).toBeVisible();
+	await expect(outline).toBeVisible();
+	await expect(outline.getByRole('listitem')).toHaveCount(0);
+	await expect(button('Add Chapter')).toHaveCount(0);
+	const outlineNode = await outline.elementHandle();
 	await expect(
 		page.getByRole('main').getByRole('heading', { name: 'No project open' }),
 	).toBeVisible();
@@ -158,6 +162,7 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 	await title.fill(' Draft Novel ');
 	await button('Choose Parent Folder').click();
 	await expectManuscript(page);
+	await expect(outlineNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
 	await expect(button('Open Incremental Manuscript Trial')).toHaveCount(0);
 	await expect(button('Show Page Preview')).toHaveCount(0);
@@ -204,15 +209,82 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 		page.getByRole('main').getByRole('heading', { name: 'No project open' }),
 	).toBeVisible();
 	await expect(editor).toHaveCount(0);
+	await expect(outline).toBeVisible();
+	await expect(outline.getByRole('listitem')).toHaveCount(0);
+	await expect(button('Add Chapter')).toHaveCount(0);
+	await expect(outlineNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
 	await button('Open Project').click();
 	await expectManuscript(page);
 	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
+	await expect(outlineNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
 	await expect(editor.locator('p')).toHaveText('Before the story');
 	await button('First').click();
 	await expect(editor.locator('h2')).toHaveText('The Key');
 	await expect(editor.getByText('After the break', { exact: true })).toBeVisible();
 	await expect(editor.locator('[data-authored-page-break]')).toHaveCount(1);
 	await expect(button('Open Manuscript Merge Trial')).toHaveCount(0);
+});
+
+test('Project Outline can be toggled without opening a project', async ({ page }) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		throw new Error(`Unexpected command: ${command}`);
+	});
+	await page.goto('/');
+	const { outline, workspace } = ui(page);
+	const empty = workspace.getByRole('heading', { name: 'No project open' });
+	await expect(outline).toBeVisible();
+	await setPluginEnabled(page, 'Project Outline', false);
+	await expect(outline).toHaveCount(0);
+	await expect(empty).toBeVisible();
+	await setPluginEnabled(page, 'Project Outline', true);
+	await expect(outline).toBeVisible();
+	await expect(outline.getByRole('listitem')).toHaveCount(0);
+	await expect(empty).toBeVisible();
+	expect(calls).toEqual([]);
+});
+
+test('the Outline Project menu opens and closes through the existing project guards', async ({
+	page,
+}) => {
+	const calls = await mockDesktop(page, ({ command }) => {
+		switch (command) {
+			case 'local_project_open':
+				return original;
+			case 'local_project_chapter':
+				return blank;
+			case 'local_project_close':
+				return;
+			default:
+				throw new Error(`Unexpected command: ${command}`);
+		}
+	});
+	await page.goto('/');
+	const { workspace, outline, editor, button } = ui(page);
+	const project = outline.getByRole('button', { name: 'Project', exact: true });
+	const menu = page.getByRole('menu', { name: 'Project', exact: true });
+	const open = menu.getByRole('menuitem', { name: 'Open Project…', exact: true });
+	const close = menu.getByRole('menuitem', { name: 'Close Project', exact: true });
+	await expect(outline.getByText('No project loaded', { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+	await project.click();
+	await expect(close).toBeDisabled();
+	await open.click();
+	await expectManuscript(page);
+	await expect(outline.getByText('No project loaded', { exact: true })).toHaveCount(0);
+	await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
+	await editor.fill('Unsaved draft');
+	await project.click();
+	await expect(open).toBeDisabled();
+	await close.click();
+	await expect(workspace.getByRole('dialog', { name: 'Unsaved edits' })).toBeVisible();
+	expect(calls.filter(({ command }) => command === 'local_project_close')).toHaveLength(0);
+	await button('Stay Open').click();
+	await expect(editor).toHaveText('Unsaved draft');
+	await project.click();
+	await close.click();
+	await button('Discard Unsaved Edits').click();
+	await expect(outline.getByText('No project loaded', { exact: true })).toBeVisible();
+	expect(calls.filter(({ command }) => command === 'local_project_close')).toHaveLength(1);
 });
 
 test('moves File without remounting the editor and restores it if removed', async ({ page }) => {
@@ -1315,6 +1387,7 @@ async function expectOutlineDropFeedback(outline: Locator): Promise<void> {
 	await expect(slots).toHaveCount(5);
 	await expect(outline.locator('[data-drop-slot="3"], [data-drop-slot="4"]')).toHaveCount(0);
 	const hovered = outline.locator('[data-drop-slot="1"]');
+	await expect(hovered).toHaveCSS('transition-property', 'block-size, background-color');
 	await expect(hovered).toHaveCSS('background-color', 'rgb(37, 99, 235)');
 	const idle = outline.locator('[data-drop-slot="0"]');
 	await expect(idle).toHaveCSS('border-top-color', 'rgb(37, 99, 235)');

@@ -1,3 +1,4 @@
+import type { DropdownMenuGroup } from '@writers-ide/components';
 import type { SvelteFrontendEntry } from '@writers-ide/plugins/svelte';
 import { ProjectPresentationSlot, type ProjectPresentation } from './presentation-slot.svelte';
 import type { Chapter } from './project';
@@ -13,6 +14,8 @@ export type OutlineAction =
 	| { kind: 'cancel-rename' };
 
 export type OutlineProps = {
+	projectLoaded: boolean;
+	projectMenu: readonly DropdownMenuGroup[];
 	chapters: readonly Chapter[];
 	currentId?: string;
 	locked: boolean;

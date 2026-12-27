@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { DropdownMenu } from '@writers-ide/components';
 	import type { Chapter } from './project';
 	import type { OutlineAction, OutlineProps } from './project-outline.svelte';
 
@@ -9,6 +10,8 @@
 	const chapterDragType = 'application/x-writers-ide-outline-chapter';
 
 	const {
+		projectLoaded,
+		projectMenu,
 		chapters,
 		currentId,
 		locked,
@@ -164,7 +167,13 @@
 </script>
 
 <nav aria-label="Project outline" ondragleave={leaveOutline}>
-	<h2>Project Outline</h2>
+	<header>
+		<h2>Project Outline</h2>
+		<DropdownMenu label="Project" groups={projectMenu} />
+	</header>
+	{#if !projectLoaded}
+		<p>No project loaded</p>
+	{/if}
 	<ol>
 		{#each chapters as chapter, index (chapter.id)}
 			<li
@@ -258,8 +267,19 @@
 
 <style>
 	nav {
-		border-inline-end: 1px solid hsl(var(--border));
-		padding-inline-end: 0.75rem;
+		min-width: 0;
+	}
+
+	header {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.4rem;
+	}
+
+	p {
+		margin-block: 0.5rem;
 	}
 
 	h2 {
@@ -313,7 +333,9 @@
 
 	@media (prefers-reduced-motion: no-preference) {
 		.drop-target {
-			transition: background-color 100ms ease-out;
+			transition:
+				block-size 120ms ease-out,
+				background-color 120ms ease-out;
 		}
 	}
 
@@ -361,12 +383,5 @@
 
 	input {
 		display: block;
-	}
-
-	@media (max-width: 620px) {
-		nav {
-			border-inline-end: 0;
-			border-block-end: 1px solid hsl(var(--border));
-		}
 	}
 </style>

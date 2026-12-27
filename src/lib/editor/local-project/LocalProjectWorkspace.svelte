@@ -151,44 +151,23 @@
 		return modifier + fileKeys[action].toUpperCase();
 	}
 
+	function fileItem(action: FileAction, label: string, enabled: boolean) {
+		return {
+			id: action,
+			label,
+			shortcut: shortcutLabel(action),
+			disabled: !enabled,
+			onselect: () => handleFileAction(action),
+		};
+	}
+
+	const openItem = $derived(fileItem('open', 'Open Project…', canPick));
+	const closeItem = $derived(fileItem('close', 'Close Project', canClose));
 	const fileGroups = $derived<DropdownMenuGroup[]>([
-		{
-			items: [
-				{
-					id: 'new',
-					label: 'New Project…',
-					shortcut: shortcutLabel('new'),
-					disabled: !canPick,
-					onselect: () => handleFileAction('new'),
-				},
-				{
-					id: 'open',
-					label: 'Open Project…',
-					shortcut: shortcutLabel('open'),
-					disabled: !canPick,
-					onselect: () => handleFileAction('open'),
-				},
-			],
-		},
-		{
-			items: [
-				{
-					id: 'save',
-					label: 'Save Project',
-					shortcut: shortcutLabel('save'),
-					disabled: !canSave,
-					onselect: () => handleFileAction('save'),
-				},
-				{
-					id: 'close',
-					label: 'Close Project',
-					shortcut: shortcutLabel('close'),
-					disabled: !canClose,
-					onselect: () => handleFileAction('close'),
-				},
-			],
-		},
+		{ items: [fileItem('new', 'New Project…', canPick), openItem] },
+		{ items: [fileItem('save', 'Save Project', canSave), closeItem] },
 	]);
+	const outlineMenu = $derived<DropdownMenuGroup[]>([{ items: [openItem, closeItem] }]);
 
 	function errorText(error: unknown): string {
 		return error instanceof Error ? error.message : String(error);
@@ -736,115 +715,121 @@
 {/snippet}
 
 <section class="workspace" aria-label="Local project workspace" inert={operation === 'close'}>
-	{#if base}
-		<header aria-label="Open project">
-			<h1>{base.title}</h1>
-			<p role="status">
-				{#if operation === 'save'}Saving…
-				{:else if operation === 'check'}Checking Save…
-				{:else if uncertain}The last save is unconfirmed.
-				{:else if dirty}There are unsaved edits.
-				{:else}There are no unsaved edits.
-				{/if}
-			</p>
-			{@render restoreFile()}
-		</header>
+	{#if outlinePanel}
+		{@const Panel = outlinePanel.component}
+		<aside class="outline-pane" aria-label="Project sidebar">
+			<Panel
+				projectLoaded={!!base}
+				projectMenu={outlineMenu}
+				{chapters}
+				currentId={incremental ? manuscriptCurrentId : selectedId}
+				locked={!base ||
+					!!manuscript ||
+					(incremental ? incrementalNavigationLocked : outlineLocked)}
+				organize={!!base && !manuscript}
+				canDrag={!!incremental}
+				canExtendSelection={!!incremental}
+				organizationLocked={!!incremental && incrementalOrganizationLocked}
+				renaming={renamingChapter}
+				onAction={onOutlineAction}
+			/>
+		</aside>
 	{/if}
-	<div class="workspace-content" class:main-surface={!!incremental || !base}>
-		{#if !base}
-			<div class="empty-state">
-				<h1>No project open</h1>
-				{#if namingProject}
-					<form
-						onsubmit={(event) => {
-							event.preventDefault();
-							void pickProject('create');
-						}}
-					>
-						<label
-							>Project title <input
-								bind:this={titleInput}
-								bind:value={projectTitle}
-								required
-								disabled={!!operation}
-							/></label
-						>
-						<p>The project will be created in a new folder inside the folder you choose.</p>
-						<div class="actions">
-							<button type="submit" disabled={!!operation || !projectTitle.trim()}
-								>Choose Parent Folder</button
-							>
-							<button type="button" disabled={!!operation} onclick={() => (namingProject = false)}
-								>Cancel</button
-							>
-						</div>
-					</form>
-				{:else}
-					<div class="actions">
-						<button type="button" disabled={!canPick} onclick={beginNewProject}>New Project</button>
-						<button type="button" disabled={!canPick} onclick={() => handleFileAction('open')}>
-							Open Project
-						</button>
-						{@render restoreFile()}
-					</div>
-				{/if}
-			</div>
-		{:else}
-			{#if uncertain}
-				<button
-					type="button"
-					onclick={checkSave}
-					disabled={!!operation || manuscriptReading || (!!incremental && composing)}
-					>Check Save</button
-				>
-			{/if}
-			{#if manuscriptMergeTrial && !manuscript && !incremental}
-				<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
-					>Open Manuscript Merge Trial</button
-				>
-			{/if}
-			{#if blocked}<p role="alert">{blocked}</p>{/if}
+	<div class="project-main">
+		{#if base}
+			<header aria-label="Open project">
+				<h1>{base.title}</h1>
+				<p role="status">
+					{#if operation === 'save'}Saving…
+					{:else if operation === 'check'}Checking Save…
+					{:else if uncertain}The last save is unconfirmed.
+					{:else if dirty}There are unsaved edits.
+					{:else}There are no unsaved edits.
+					{/if}
+				</p>
+				{@render restoreFile()}
+			</header>
 		{/if}
-
-		{#if notice}<p role="status">{notice}</p>{/if}
-		{#if problem}<p role="alert">{problem}</p>{/if}
-
-		{#if manuscript}
-			<section class="writing" aria-label="Manuscript merge trial">
-				<h2>Manuscript merge trial</h2>
-				<p>Delete the chapter boundary to merge chapters. Undo restores it.</p>
-				<p>The opening paragraph can show one automatic page gap. The gap is not saved.</p>
-				<ol aria-label="Manuscript chapter order">
-					{#each chapters as chapter (chapter.id)}
-						<li>{chapter.title}</li>
-					{/each}
-				</ol>
-				<ManuscriptMergeEditor
-					initialChapters={manuscript.chapters}
-					initialBodies={manuscript.bodies}
-					onEdit={editManuscript}
-					onComposition={(active) => (composing = active)}
-				/>
-			</section>
-		{:else if incremental}
-			<div class="panes manuscript" class:has-outline={!!outlinePanel}>
-				{#if outlinePanel}
-					{@const Panel = outlinePanel.component}
-					<div class="outline-pane">
-						<Panel
-							{chapters}
-							currentId={manuscriptCurrentId}
-							locked={incrementalNavigationLocked}
-							organize={true}
-							canDrag={true}
-							canExtendSelection={true}
-							organizationLocked={incrementalOrganizationLocked}
-							renaming={renamingChapter}
-							onAction={onOutlineAction}
-						/>
-					</div>
+		<div class="workspace-content" class:main-surface={!!incremental || !base}>
+			{#if !base}
+				<div class="empty-state">
+					<h1>No project open</h1>
+					{#if namingProject}
+						<form
+							onsubmit={(event) => {
+								event.preventDefault();
+								void pickProject('create');
+							}}
+						>
+							<label
+								>Project title <input
+									bind:this={titleInput}
+									bind:value={projectTitle}
+									required
+									disabled={!!operation}
+								/></label
+							>
+							<p>The project will be created in a new folder inside the folder you choose.</p>
+							<div class="actions">
+								<button type="submit" disabled={!!operation || !projectTitle.trim()}
+									>Choose Parent Folder</button
+								>
+								<button type="button" disabled={!!operation} onclick={() => (namingProject = false)}
+									>Cancel</button
+								>
+							</div>
+						</form>
+					{:else}
+						<div class="actions">
+							<button type="button" disabled={!canPick} onclick={beginNewProject}
+								>New Project</button
+							>
+							<button type="button" disabled={!canPick} onclick={() => handleFileAction('open')}>
+								Open Project
+							</button>
+							{@render restoreFile()}
+						</div>
+					{/if}
+				</div>
+			{:else}
+				{#if uncertain}
+					<button
+						type="button"
+						onclick={checkSave}
+						disabled={!!operation || manuscriptReading || (!!incremental && composing)}
+						>Check Save</button
+					>
 				{/if}
-				<section class="writing" aria-label="Manuscript editor">
+				{#if manuscriptMergeTrial && !manuscript && !incremental}
+					<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
+						>Open Manuscript Merge Trial</button
+					>
+				{/if}
+				{#if blocked}<p role="alert">{blocked}</p>{/if}
+			{/if}
+
+			{#if notice}<p role="status">{notice}</p>{/if}
+			{#if problem}<p role="alert">{problem}</p>{/if}
+
+			{#if manuscript}
+				<section class="writing" aria-label="Manuscript merge trial">
+					<h2>Manuscript merge trial</h2>
+					<p>Delete the chapter boundary to merge chapters. Undo restores it.</p>
+					<p>The opening paragraph can show one automatic page gap. The gap is not saved.</p>
+					<ol aria-label="Manuscript chapter order">
+						{#each chapters as chapter (chapter.id)}
+							<li>{chapter.title}</li>
+						{/each}
+					</ol>
+					<ManuscriptMergeEditor
+						initialChapters={manuscript.chapters}
+						initialBodies={manuscript.bodies}
+						onEdit={editManuscript}
+						onComposition={(active) => (composing = active)}
+					/>
+				</section>
+			{:else if incremental}
+				<section class="writing manuscript" aria-label="Manuscript editor">
 					<IncrementalManuscriptEditor
 						bind:this={incrementalEditor}
 						catalog={incremental.catalog}
@@ -859,26 +844,12 @@
 						navigationDisabled={incrementalNavigationLocked}
 					/>
 				</section>
-			</div>
-		{:else if operation === 'manuscript-load'}
-			<p role="status">Loading the manuscript…</p>
-		{:else if base}
-			{#if manuscriptMergeTrial && chapters.length > 2}
-				<p>The manuscript merge trial supports projects with one or two saved chapters.</p>
-			{/if}
-			<div class="panes" class:has-outline={!!outlinePanel}>
-				{#if outlinePanel}
-					{@const Panel = outlinePanel.component}
-					<Panel
-						{chapters}
-						currentId={selectedId}
-						locked={outlineLocked}
-						organize={true}
-						renaming={renamingChapter}
-						onAction={onOutlineAction}
-					/>
+			{:else if operation === 'manuscript-load'}
+				<p role="status">Loading the manuscript…</p>
+			{:else if base}
+				{#if manuscriptMergeTrial && chapters.length > 2}
+					<p>The manuscript merge trial supports projects with one or two saved chapters.</p>
 				{/if}
-
 				<section class="writing" aria-label="Chapter editor">
 					{#if selectedChapter}
 						{@const id = selectedChapter.id}
@@ -912,8 +883,8 @@
 						<p>Add a chapter to start writing.</p>
 					{/if}
 				</section>
-			</div>
-		{/if}
+			{/if}
+		</div>
 	</div>
 
 	{#if closePrompt}
@@ -938,12 +909,16 @@
 </section>
 
 <style>
-	.workspace {
+	.workspace,
+	.project-main {
 		display: flex;
-		flex-direction: column;
 		flex: 1;
 		min-height: 0;
 		min-width: 0;
+	}
+
+	.project-main {
+		flex-direction: column;
 	}
 
 	header {
@@ -1009,52 +984,19 @@
 		margin-block: 0.5rem;
 	}
 
-	.panes {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 1rem;
-		margin-block-start: 1rem;
-	}
-
-	@media (min-width: 621px) {
-		.panes.has-outline {
-			grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
-		}
-	}
-
-	.panes.manuscript {
-		flex: 1;
-		min-height: 0;
-		gap: 0;
-		margin: 0;
-		grid-template-rows: minmax(0, 1fr);
-	}
-
 	.outline-pane {
+		flex: none;
+		inline-size: min(18rem, 31%);
 		overflow: auto;
 		padding: 0.75rem;
 		border-inline-end: 1px solid hsl(var(--border));
 	}
 
-	.outline-pane :global(nav) {
-		border: 0;
-	}
-
-	.manuscript .writing {
+	.writing.manuscript {
 		display: flex;
 		flex-direction: column;
+		flex: 1;
 		min-height: 0;
-	}
-
-	@media (max-width: 620px) {
-		.manuscript.has-outline {
-			grid-template-rows: minmax(0, 1fr) minmax(0, 2fr);
-		}
-
-		.outline-pane {
-			border-inline-end: 0;
-			border-block-end: 1px solid hsl(var(--border));
-		}
 	}
 
 	.writing {
