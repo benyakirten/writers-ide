@@ -257,7 +257,17 @@ A headless Chromium and WebKit regression compares both modes with a separate 16
 | Chromium |                          36–38 |                         33–83 |                            54–59 |                            17 |                  1.5–1.8 |
 | WebKit   |                          54–56 |                         85–87 |                           95–105 |                         21–27 |                        2 |
 
-These are short browser samples with mocked storage, not an equal-work speed comparison or a packaged WebView result. The packaged comparison was blocked by a locked macOS desktop. Repeat it in an unlocked session before drawing native performance or memory conclusions.
+These browser samples use mocked storage. They are separate from the packaged measurements below.
+
+Three packaged **debug** pairs per size on macOS 27.0.1 with an Apple M2 Max and 64 GiB RAM gave these ranges in milliseconds. Wall time for capped Open ends when the trial stops, not when an editable draft is ready.
+
+| Chapters | Synchronous wall time | Synchronous largest frame gap | Cooperative wall time | Cooperative largest frame gap | Verified pages, cooperative |
+| -------- | --------------------: | ----------------------------: | --------------------: | ----------------------------: | --------------------------: |
+| 2        |                 16–18 |                         18–19 |                 25–26 |                         17–18 |                           8 |
+| 8        |                 36–38 |                         37–39 |                 65–70 |                         18–19 |                          32 |
+| 16       |        65–68 (capped) |                         67–70 |               127–140 |                            19 |                          64 |
+
+At eight chapters both modes completed the same 32 steps. Measured reflow took 24–26 ms synchronously and 24–25 ms cooperatively. The cooperative mode took longer to unlock, but animation callbacks did not have to wait through the full pass. At 16 chapters, the longest individual cooperative step was 2–3 ms. Native Git and snapshot work took 1.52–1.81 ms on that path. The cooperative 16-chapter runs peaked at 113.4–113.6 MiB of native app RSS. This excludes the separate WebKit content process and does not qualify the 8 GB target. The 16-chapter rows are not an equal-work speed comparison.
 
 ## Benchmark lifecycle
 
