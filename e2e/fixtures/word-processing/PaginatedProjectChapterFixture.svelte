@@ -6,6 +6,7 @@
 	import { Fragment, Slice, type Node } from 'prosemirror-model';
 	import {
 		prepareAdjacentParagraphPaste,
+		prepareChapterBoundaryEdit,
 		projectSelectionToLayout,
 	} from './authored-project-history';
 	import { EditorState, TextSelection } from 'prosemirror-state';
@@ -294,6 +295,9 @@
 			}
 			const current = view.state;
 			verifyCopyCandidate(current.doc);
+			if (contiguous && editChapterBoundary(view, { kind: 'replace', text: event.data })) {
+				return true;
+			}
 			const layout = prepareJoinedHeadingEdit(current, event.data);
 			const { $from: from, $to: to } = current.selection;
 			if (!layout && (!from.sameParent(to) || !from.parent.isTextblock)) {
@@ -418,9 +422,76 @@
 		}
 	}
 
-	function trialHistoryKey(_view: EditorView, event: KeyboardEvent): boolean {
+	function editChapterBoundary(
+		view: EditorView,
+		edit: Parameters<typeof prepareChapterBoundaryEdit>[3],
+	): boolean {
+		const { doc, selection } = view.state;
+		if (!copyExpected || !(selection instanceof TextSelection) || view.composing || trialBusy) {
+			return false;
+		}
+		const prepared = prepareChapterBoundaryEdit(copyExpected, doc, selection, edit);
+		if (!prepared) {
+			return false;
+		}
+		const { retiredId, transaction } = prepared;
+		const retiredIndex = trialOutline.findIndex(({ id }) => id === retiredId);
+		if (retiredIndex < 1) {
+			throw new Error('The trial cannot verify the retired chapter.');
+		}
+		const outline = trialOutline.filter(({ id }) => id !== retiredId);
+		const expected = encodeCandidate(transaction.doc, outline);
+		const bodies = captureManuscriptBodies(encodeMarkedContent(expected), outline);
+		const drafts = outline.map(({ id }, index) => {
+			const previous = trialOutline.findIndex((chapter) => chapter.id === id);
+			const body = trialDrafts[previous];
+			return bodies[index].eq(decodeChapter(body)) ? body : JSON.stringify(bodies[index].toJSON());
+		});
+		view.dispatch(
+			view.state.tr
+				.replaceWith(0, doc.content.size, transaction.doc.content)
+				.setMeta('addToHistory', false),
+		);
+		reflowMarkedChapter();
+		if (!encodeCandidate(view.state.doc, outline).eq(expected)) {
+			throw new Error('Reflow changed the verified chapter merge. No revision was written.');
+		}
+		const { anchor, head } = projectSelectionToLayout(
+			view.state.doc,
+			transaction.doc,
+			transaction.selection,
+		);
+		const caret = TextSelection.create(view.state.doc, anchor, head);
+		view.dispatch(view.state.tr.setSelection(caret).scrollIntoView());
+		trialOutline = outline;
+		trialDrafts = drafts;
+		trialChapter = retiredIndex - 1;
+		copyExpected = expected;
+		copyAcceptedDoc = view.state.doc;
+		trialLayoutDoc = view.state.doc;
+		trialError = '';
+		return true;
+	}
+
+	function trialHistoryKey(view: EditorView, event: KeyboardEvent): boolean {
 		const shortcut = event.metaKey || event.ctrlKey;
 		const key = event.key.toLowerCase();
+		if (
+			contiguous &&
+			!shortcut &&
+			!event.altKey &&
+			!event.shiftKey &&
+			!view.composing &&
+			(key === 'backspace' || key === 'delete')
+		) {
+			try {
+				verifyCopyCandidate(view.state.doc);
+				editChapterBoundary(view, { kind: 'delete', direction: key === 'backspace' ? -1 : 1 });
+			} catch (error) {
+				trialError = error instanceof Error ? error.message : String(error);
+			}
+			return true;
+		}
 		if (!shortcut || (key !== 'z' && key !== 'y')) {
 			return copyMode && (key === 'enter' || key === 'backspace' || key === 'delete');
 		}
@@ -577,6 +648,7 @@
 				const saved = trial.snapshot;
 				const unchanged =
 					trialTitle === saved.title &&
+					trialOutline.length === saved.outline.length &&
 					trialOutline.every(
 						({ id, title }, index) =>
 							id === saved.outline[index].id && title === saved.outline[index].title,
@@ -595,6 +667,11 @@
 						outline: trialOutline.map(({ id, title }) => ({ id, title })),
 						documents: [...trialDrafts],
 					};
+					if (contiguous) {
+						const kept = new Set(trialOutline.map(({ id }) => id));
+						const retired = saved.outline.filter(({ id }) => !kept.has(id));
+						request = { ...request, retiredChapterIds: retired.map(({ id }) => id) };
+					}
 				} else if (!unchanged) {
 					throw new Error('Record the current edits before saving or changing revisions.');
 				}
@@ -745,7 +822,7 @@
 		});
 	}
 
-	function captureManuscriptBodies(projected: string): Node[] {
+	function captureManuscriptBodies(projected: string, outline = trialOutline): Node[] {
 		const authored: { type: string; attrs?: { nextId?: string } }[] = JSON.parse(projected);
 		const bodies: Node[] = [];
 		let blocks: object[] = [];
@@ -754,14 +831,14 @@
 				blocks.push(block);
 				continue;
 			}
-			if (block.attrs?.nextId !== trialOutline[bodies.length + 1]?.id) {
+			if (block.attrs?.nextId !== outline[bodies.length + 1]?.id) {
 				throw new Error('The trial cannot verify the chapter order. No revision was written.');
 			}
 			bodies.push(decodeVerifiedChapter(JSON.stringify(blocks)));
 			blocks = [];
 		}
 		bodies.push(decodeVerifiedChapter(JSON.stringify(blocks)));
-		if (bodies.length !== trialOutline.length) {
+		if (bodies.length !== outline.length) {
 			throw new Error(
 				'The trial cannot verify a changed chapter boundary. No revision was written.',
 			);
@@ -769,7 +846,7 @@
 		return bodies;
 	}
 
-	function encodeCandidate(doc: Node): Node {
+	function encodeCandidate(doc: Node, outline = trialOutline): Node {
 		if (layoutFault) {
 			throw new Error(layoutFault);
 		}
@@ -782,7 +859,7 @@
 			type: 'doc',
 			content: [{ type: 'page', content: blocks }],
 		});
-		captureManuscriptBodies(projected);
+		captureManuscriptBodies(projected, outline);
 		return candidate;
 	}
 

@@ -124,7 +124,7 @@ enum Workload {
     Branching(branching::History),
     Comparison(comparison::Comparison),
     HistoryTrial(history_trial::Trial),
-    HistoryCopyPending,
+    HistoryCopyPending { allow_merges: bool },
 }
 
 #[derive(Clone)]
@@ -255,16 +255,16 @@ async fn manuscript_history_copy_project(
     let guard = Arc::clone(&session.0)
         .try_lock_owned()
         .map_err(|_| "A benchmark operation is already in progress.")?;
-    if !matches!(guard.as_ref(), Some(Workload::HistoryCopyPending)) {
+    let Some(&Workload::HistoryCopyPending { allow_merges }) = guard.as_ref() else {
         return Err("The project copy picker is only available before a copy is loaded.".into());
-    }
+    };
     let (mut guard, folder) =
         pick_folder(window, guard, "Choose a saved WIDE project to copy").await?;
     let Some(folder) = folder else {
         return Ok(None);
     };
     work(move || {
-        let mut trial = history_trial::Trial::copy_project(&folder)?;
+        let mut trial = history_trial::Trial::copy_project(&folder, allow_merges)?;
         let snapshot = trial.run(history_trial::Request::Status)?;
         *guard = Some(Workload::HistoryTrial(trial));
         Ok(Some(snapshot))
@@ -397,8 +397,11 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         Some("git-history-trial" | "git-history-trial-check") => {
             Workload::HistoryTrial(history_trial::Trial::create()?)
         }
-        Some("git-history-copy" | "git-history-workspace" | "git-history-workspace-contiguous") => {
-            Workload::HistoryCopyPending
+        Some("git-history-copy" | "git-history-workspace") => Workload::HistoryCopyPending {
+            allow_merges: false,
+        },
+        Some("git-history-workspace-contiguous") => {
+            Workload::HistoryCopyPending { allow_merges: true }
         }
         Some("git-history-copy-check" | "git-history-workspace-check") => {
             Workload::HistoryTrial(history_trial::Trial::copy_check()?)
@@ -411,7 +414,7 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         }
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
-    let allow_copy_picker = matches!(workload, Workload::HistoryCopyPending);
+    let allow_copy_picker = matches!(workload, Workload::HistoryCopyPending { .. });
     let session = Session(Arc::new(Mutex::new(Some(workload))));
     let builder = tauri::Builder::default();
     let builder = if allow_copy_picker {
@@ -442,7 +445,7 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     if let Some(workload) = unfinished {
         if !matches!(
             workload,
-            Workload::HistoryTrial(_) | Workload::HistoryCopyPending
+            Workload::HistoryTrial(_) | Workload::HistoryCopyPending { .. }
         ) {
             return Err("The window closed without a benchmark report.".into());
         }

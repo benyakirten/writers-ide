@@ -298,6 +298,82 @@ function replacementState(
 	return EditorState.create({ doc, selection: authoredSelection });
 }
 
+type ChapterEdit = { kind: 'replace'; text: string } | { kind: 'delete'; direction: -1 | 1 };
+
+function hasChapterDivider(doc: Node, from: number, to: number): boolean {
+	let found = false;
+	doc.nodesBetween(from, to, (node) => {
+		if (node.type === markerSchema.nodes.chapterBoundary) {
+			found = true;
+		}
+		return !found;
+	});
+	return found;
+}
+
+export function prepareChapterBoundaryEdit(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+	edit: ChapterEdit,
+): { transaction: Transaction; retiredId: string } | undefined {
+	if (
+		selection.empty
+			? edit.kind !== 'delete'
+			: !hasChapterDivider(layout, selection.from, selection.to)
+	) {
+		return;
+	}
+	const fragments = mapTextFragments(layout, authored);
+	function project(pos: number): number | undefined {
+		const fragment = fragments.find(
+			({ layoutStart, size }) => pos >= layoutStart && pos <= layoutStart + size,
+		);
+		return fragment && fragment.authoredStart + pos - fragment.layoutStart;
+	}
+	const anchor = project(selection.anchor);
+	const head = project(selection.head);
+	if (anchor === undefined || head === undefined) {
+		return;
+	}
+	const authoredSelection = TextSelection.create(authored, anchor, head);
+	const state = EditorState.create({ doc: authored, selection: authoredSelection });
+	if (edit.kind === 'delete' && authoredSelection.empty) {
+		const { $head } = authoredSelection;
+		const backward = edit.direction < 0;
+		const end = backward ? 0 : $head.parent.content.size;
+		if ($head.parentOffset !== end) {
+			return;
+		}
+		const edge = authored.resolve(backward ? $head.before() : $head.after());
+		const divider = backward ? edge.nodeBefore : edge.nodeAfter;
+		if (divider?.type !== markerSchema.nodes.chapterBoundary) {
+			return;
+		}
+		const from = backward ? edge.pos - divider.nodeSize : edge.pos;
+		return {
+			transaction: state.tr.delete(from, from + divider.nodeSize),
+			retiredId: divider.attrs.nextId,
+		};
+	}
+	const dividers: Node[] = [];
+	authored.nodesBetween(authoredSelection.from, authoredSelection.to, (node) => {
+		if (node.type === markerSchema.nodes.chapterBoundary) {
+			dividers.push(node);
+		}
+	});
+	if (
+		dividers.length !== 1 ||
+		authoredSelection.$from.parent.type !== markerSchema.nodes.paragraph ||
+		authoredSelection.$to.parent.type !== markerSchema.nodes.paragraph
+	) {
+		throw new Error('Select text in two paragraphs across one chapter divider.');
+	}
+	const transaction =
+		edit.kind === 'replace' ? state.tr.insertText(edit.text) : state.tr.deleteSelection();
+	return { transaction, retiredId: dividers[0].attrs.nextId };
+}
+
 export function prepareAdjacentParagraphPaste(
 	doc: Node,
 	layout: Node,

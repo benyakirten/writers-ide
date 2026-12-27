@@ -42,7 +42,12 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 	await page.addInitScript((a) => {
 		type Snapshot = typeof a;
 		type Revision = { id: string; parent: string | null; snapshot: Snapshot };
-		type Request = { kind: string; base?: string; target?: string } & Partial<Snapshot>;
+		type Request = {
+			kind: string;
+			base?: string;
+			target?: string;
+			retiredChapterIds?: string[];
+		} & Partial<Snapshot>;
 		const initial: Revision = { id: 'aaaa1111', parent: null, snapshot: a };
 		const revisions = new Map([[initial.id, initial]]);
 		let current = initial;
@@ -59,13 +64,14 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 					break;
 				case 'record': {
 					const { title, outline, documents } = request;
-					if (!title || !outline || documents?.length !== 2) {
+					if (!title || !outline?.length || documents?.length !== outline.length) {
 						throw new Error('Expected a complete project snapshot');
 					}
 					const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
 					current = { id, parent: current.id, snapshot: { title, outline, documents } };
 					revisions.set(id, current);
 					Reflect.set(window, 'recordedTrialSnapshot', current.snapshot);
+					Reflect.set(window, 'recordedRetiredChapters', request.retiredChapterIds);
 					break;
 				}
 				case 'undo':
@@ -495,6 +501,102 @@ test('one paginated draft edits both chapters and records their exact bodies tog
 	await expect(editor).toContainText('Changed Second chapter.');
 	await expect(pages.nth(1).locator('em')).toHaveText('After the explicit break.');
 });
+
+for (const action of [
+	'replace',
+	'replace across pages',
+	'delete range',
+	'Backspace',
+	'Delete',
+] as const) {
+	test(`continuous history merges chapters with ${action} and restores both revisions`, async ({
+		page,
+	}) => {
+		const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+		const tail = {
+			type: 'paragraph',
+			content: [{ type: 'text', text: 'Keep this.', marks: [{ type: 'italic' }] }],
+		};
+		const pageEnd = { type: 'pageEnd' };
+		const body = (content: object[]) => ({ type: 'doc', content });
+		const acrossPages = action === 'replace across pages';
+		const firstBlocks = acrossPages ? [paragraph('First.'), pageEnd] : [paragraph('First.')];
+		const source = [body(firstBlocks), body([paragraph('Second.'), pageEnd, tail])];
+		await installBranchingHistory(page, {
+			...sample,
+			documents: source.map((doc) => JSON.stringify(doc)),
+		});
+		await page.goto('/?case=git-history-workspace&contiguous=1');
+		await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		const outline = page.getByRole('navigation', { name: 'Project outline' });
+		const divider = editor.locator('[data-trial-chapter-boundary]');
+		await expect(divider).toHaveCount(1);
+		const first = editor.getByText('First.', { exact: true });
+		const second = editor.getByText('Second.', { exact: true });
+		const pages = editor.locator('.prosemirror-page');
+		await expect(pages).toHaveCount(acrossPages ? 3 : 2);
+		await expect(pages.nth(acrossPages ? 1 : 0)).toContainText('Second.');
+		let mergedBlocks: object[] = [paragraph('First.'), paragraph('Second.')];
+		if (action === 'Backspace') {
+			await outline.getByRole('button', { name: 'Chapter 2' }).click();
+			await page.keyboard.press(action);
+		} else if (action === 'Delete') {
+			const edge = await textPoint(first, 1);
+			await page.mouse.click(edge.x + 3, edge.y);
+			await page.keyboard.press(action);
+		} else {
+			const start = await textPoint(first, 0);
+			const end = await textPoint(second, 1);
+			const afterSecond = { x: end.x + 3, y: end.y };
+			const anchor = acrossPages ? afterSecond : start;
+			const head = acrossPages ? start : afterSecond;
+			await page.mouse.move(anchor.x, anchor.y);
+			await page.mouse.down();
+			await page.mouse.move(head.x, head.y, { steps: 12 });
+			await page.mouse.up();
+			await expect
+				.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+				.toMatch(/First\.[\s\S]*Second\./);
+			if (action === 'replace' || acrossPages) {
+				await page.keyboard.insertText('Joined.');
+				mergedBlocks = [paragraph('Joined.')];
+			} else {
+				await page.keyboard.press('Delete');
+				mergedBlocks = [{ type: 'paragraph' }];
+			}
+		}
+		await expect(divider).toHaveCount(0);
+		await expect(outline.getByRole('button', { name: 'Chapter 2' })).toHaveCount(0);
+		await expect(editor.locator('.prosemirror-page').nth(1).locator('em')).toHaveText('Keep this.');
+		const save = page.getByRole('button', { name: 'Save revision' });
+		await save.click();
+		await expect(page.getByRole('alert')).toContainText('Record the current edits');
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		const pointer = page.getByTestId('git-trial-current');
+		await expect(pointer).toContainText('Current: bbbb2222');
+		const snapshot = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		expect(snapshot.outline).toEqual([sample.outline[0]]);
+		expect(snapshot.documents.map((document: string) => JSON.parse(document))).toEqual([
+			body([...mergedBlocks, pageEnd, tail]),
+		]);
+		expect(await page.evaluate(() => Reflect.get(window, 'recordedRetiredChapters'))).toEqual([
+			'2',
+		]);
+
+		await save.click();
+		await expect(pointer).toContainText('Saved: bbbb2222');
+		await page.getByRole('button', { name: 'Undo revision' }).click();
+		await expect(divider).toHaveCount(1);
+		await expect(outline.getByRole('button', { name: 'Chapter 2' })).toBeVisible();
+		await expect(first).toBeVisible();
+		await expect(second).toBeVisible();
+		await page.getByRole('button', { name: 'Reopen saved revision' }).click();
+		await expect(divider).toHaveCount(0);
+		await expect(outline.getByRole('button', { name: 'Chapter 2' })).toHaveCount(0);
+		await expect(editor.locator('.prosemirror-page').nth(1).locator('em')).toHaveText('Keep this.');
+	});
+}
 
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
 	page,

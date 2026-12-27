@@ -133,7 +133,11 @@ Drag Basic Menu by its grip to move it. The editor remains mounted. Bold and ita
 
 Use the same macOS benchmark bundle with `git-history-workspace-contiguous` instead of `git-history-workspace`. Choose a saved project with at least two chapters. Edit text in both chapters. Use **Project Outline** to jump between them in the same editor. Choose **Record revision** once. **Undo revision** restores both original bodies. Select the recorded revision to restore both edits.
 
-This mode uses one editable view and the original paginator. It has no separate chapter preview. A divider identifies where the next chapter starts. It is not an explicit page break. Capture checks the chapter IDs and extracts the bodies without saving the dividers or automatic page breaks. The mode accepts the trial's verified text edits but does not yet support cross-chapter replacement, chapter merges, paste, or chapter reordering. It uses the same disposable copy and leaves the original project untouched. See the [remaining checks](manuscript-editor-plan.md#git-workspace-roadmap-and-remaining-checks).
+This mode uses one editable view and the original paginator. A divider identifies where the next chapter starts. It is not an explicit page break. Capture checks the chapter IDs and extracts the bodies without saving the dividers or automatic page breaks. The original project stays untouched.
+
+To merge two adjacent chapters, put the caret just after their divider and press **Backspace**. You can also put it just before the divider and press **Delete**. Both keep the two paragraphs in the preceding chapter. To replace a range instead, select from one paragraph into a paragraph in the next chapter, across one divider. Type plain text or press **Delete** to remove the selection. The outline updates when the edit succeeds. The trial keeps the preceding chapter's ID and title.
+
+Choose **Record revision** before saving or visiting another revision. **Undo revision** restores both chapters. Selecting the merge revision restores the merged chapter. **Save revision** and **Reopen saved revision** can verify this without closing the disposable copy. The native trial checks that the record omits exactly the chapter IDs declared as retired. It does not retire files in the original project. The continuous mode does not yet support paste, chapter reordering, or replacing a range across more than one divider. See the [remaining checks](manuscript-editor-plan.md#git-workspace-roadmap-and-remaining-checks).
 
 ## Run the evidence
 

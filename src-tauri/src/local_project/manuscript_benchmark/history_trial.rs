@@ -74,6 +74,8 @@ pub(super) enum Request {
         title: String,
         outline: Vec<Chapter>,
         documents: Vec<String>,
+        #[serde(default, rename = "retiredChapterIds")]
+        retired_chapter_ids: Vec<String>,
     },
     Undo {
         base: String,
@@ -112,6 +114,7 @@ pub(super) struct Trial {
     repository: PathBuf,
     _directory: Option<TempDir>,
     active: Oid,
+    allow_merges: bool,
 }
 
 impl Trial {
@@ -125,10 +128,11 @@ impl Trial {
             repository,
             _directory: Some(directory),
             active,
+            allow_merges: false,
         })
     }
 
-    pub(super) fn copy_project(folder: &Path) -> Result<Self> {
+    pub(super) fn copy_project(folder: &Path, allow_merges: bool) -> Result<Self> {
         let source = read_trial_source(folder, MAX_CHAPTERS, MAX_BODY_BYTES, MAX_TOTAL_BYTES)?;
         let snapshot = Snapshot {
             title: source.title,
@@ -144,6 +148,7 @@ impl Trial {
             repository,
             _directory: Some(directory),
             active,
+            allow_merges,
         })
     }
 
@@ -190,7 +195,7 @@ impl Trial {
             &[],
         )?;
         // The read-only import must work even while the original writer owns its lease.
-        Self::copy_project(&source.path().join(project_title))
+        Self::copy_project(&source.path().join(project_title), false)
     }
 
     pub(super) fn restart_run(create: bool) -> Result<Self> {
@@ -242,6 +247,7 @@ impl Trial {
             repository,
             _directory: None,
             active,
+            allow_merges: false,
         })
     }
 
@@ -256,6 +262,7 @@ impl Trial {
                 title,
                 outline,
                 documents,
+                retired_chapter_ids,
             } => {
                 check_base(current, &base)?;
                 let mut snapshot = Snapshot {
@@ -265,6 +272,12 @@ impl Trial {
                 };
                 snapshot.validate()?;
                 let previous = read_snapshot(&repo, active)?;
+                validate_retirements(
+                    &previous,
+                    &snapshot,
+                    &retired_chapter_ids,
+                    self.allow_merges,
+                )?;
                 reuse_unchanged_bodies(&previous, &mut snapshot)?;
                 if previous != snapshot {
                     if repo.references_glob(&format!("{RETAINED}/*"))?.count() >= MAX_REVISIONS {
@@ -345,10 +358,37 @@ fn seed_snapshot(path: &Path, snapshot: &Snapshot) -> Result<Oid> {
     Ok(active)
 }
 
-fn reuse_unchanged_bodies(previous: &Snapshot, next: &mut Snapshot) -> Result<()> {
-    if previous.outline.len() != next.outline.len() {
-        return Err("The trial does not add or remove chapters.".into());
+fn validate_retirements(
+    previous: &Snapshot,
+    next: &Snapshot,
+    retired: &[String],
+    allow_merges: bool,
+) -> Result<()> {
+    if retired.is_empty() && previous.outline.len() == next.outline.len() {
+        return Ok(());
     }
+    if !allow_merges || retired.is_empty() {
+        return Err("Only the continuous trial can record explicitly retired chapters.".into());
+    }
+    let retained = previous
+        .outline
+        .iter()
+        .filter(|chapter| !retired.contains(&chapter.id));
+    let same_order = retained
+        .map(|chapter| &chapter.id)
+        .eq(next.outline.iter().map(|chapter| &chapter.id));
+    let removed = previous.outline.len().checked_sub(next.outline.len());
+    if !same_order
+        || removed != Some(retired.len())
+        || previous.outline.first().map(|chapter| &chapter.id)
+            != next.outline.first().map(|chapter| &chapter.id)
+    {
+        return Err("A merge must retain the first chapter and remove exactly the declared chapters without reordering them.".into());
+    }
+    Ok(())
+}
+
+fn reuse_unchanged_bodies(previous: &Snapshot, next: &mut Snapshot) -> Result<()> {
     for (chapter, document) in next.outline.iter().zip(&mut next.documents) {
         let index = previous
             .outline
@@ -500,7 +540,54 @@ mod tests {
             title: snapshot.title,
             outline: snapshot.outline,
             documents: snapshot.documents,
+            retired_chapter_ids: Vec::new(),
         })
+    }
+
+    #[test]
+    fn records_a_declared_merge_and_retains_the_previous_chapters() {
+        let mut trial = Trial::create().unwrap();
+        let original = trial.run(Request::Status).unwrap();
+        let retained = &original.snapshot.outline[0];
+        let retired = original.snapshot.outline[1].id.clone();
+        let record_merge = |retired_chapter_ids| Request::Record {
+            base: original.active.clone(),
+            title: original.snapshot.title.clone(),
+            outline: vec![retained.clone()],
+            documents: vec![changed("Merge", "Merged text").documents[0].clone()],
+            retired_chapter_ids,
+        };
+        assert!(trial.run(record_merge(vec![retired.clone()])).is_err());
+        trial.allow_merges = true;
+        assert!(trial.run(record_merge(Vec::new())).is_err());
+        assert!(trial.run(record_merge(vec![retained.id.clone()])).is_err());
+        assert!(trial
+            .run(record_merge(vec![retired.clone(), retired.clone()]))
+            .is_err());
+        assert_eq!(trial.run(Request::Status).unwrap().revisions.len(), 1);
+
+        let merged = trial.run(record_merge(vec![retired])).unwrap();
+        assert_eq!(merged.snapshot.outline, vec![retained.clone()]);
+        assert_eq!(merged.parent.as_deref(), Some(original.active.as_str()));
+        trial
+            .run(Request::Save {
+                base: merged.active.clone(),
+            })
+            .unwrap();
+        let restored = trial
+            .run(Request::Undo {
+                base: merged.active.clone(),
+            })
+            .unwrap();
+        assert_eq!(restored.snapshot, original.snapshot);
+        assert_eq!(restored.saved, merged.active);
+        let reopened = trial
+            .run(Request::Reopen {
+                base: restored.active,
+            })
+            .unwrap();
+        assert_eq!(reopened.snapshot, merged.snapshot);
+        assert_eq!(reopened.revisions.len(), 2);
     }
 
     #[test]
@@ -508,7 +595,7 @@ mod tests {
         use crate::local_project::storage::{ChapterEdit, Project};
 
         let root = tempfile::tempdir_in("/private/tmp").unwrap();
-        assert!(Trial::copy_project(root.path()).is_err());
+        assert!(Trial::copy_project(root.path(), false).is_err());
         let mut original = Project::create(root.path(), "Original").unwrap();
         let path = root.path().join("Original");
         let initial = original.summary();
@@ -543,7 +630,7 @@ mod tests {
         let saved_text = original.chapter(&outline[0].id).unwrap();
         fs::write(&visible, b"Uncommitted outside change").unwrap();
 
-        let mut copy = Trial::copy_project(&path).unwrap();
+        let mut copy = Trial::copy_project(&path, false).unwrap();
         let a = copy.run(Request::Status).unwrap();
         assert_eq!(a.snapshot.outline, outline);
         assert_eq!(a.snapshot.documents[0], saved_text);
