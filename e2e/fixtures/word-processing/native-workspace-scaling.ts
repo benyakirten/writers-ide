@@ -9,6 +9,7 @@ export type ScalingMetrics = {
 	nativeMs?: number;
 	applySnapshotMs?: number;
 	reflowMs: number;
+	longestStepMs?: number;
 	paginationSteps: number;
 	capReached: boolean;
 };
@@ -178,8 +179,9 @@ export async function runWorkspaceScaling(
 	chapters: number,
 	workspace: Workspace,
 	probe: ProgressProbe,
+	cooperativeOpen = false,
 ): Promise<void> {
-	const strategy = `git-workspace-scale-${chapters}`;
+	const strategy = `git-workspace-scale-${cooperativeOpen ? 'cooperative-' : ''}${chapters}`;
 	let corpus;
 	let error: string | undefined;
 	try {
@@ -206,7 +208,14 @@ export async function runWorkspaceScaling(
 			viewportHeight: workspace.viewport.clientHeight,
 		};
 		if (!opening.capReached) {
-			await exercise(workspace, probe);
+			if (cooperativeOpen) {
+				workspace.verify(snapshot.documents);
+				if (!view.editable || !Number.isFinite(opening.longestStepMs)) {
+					throw new Error('Cooperative open did not verify and unlock the editor.');
+				}
+			} else {
+				await exercise(workspace, probe);
+			}
 		}
 	} catch (failure) {
 		error = workspace.fault() || String(failure);
@@ -216,6 +225,7 @@ export async function runWorkspaceScaling(
 		report: {
 			strategy,
 			chapters,
+			cooperativeOpen,
 			corpus,
 			phases: probe.phases,
 			cappedAt: capped?.action,

@@ -201,64 +201,105 @@ function summarize(samples, strategies) {
 	return summary;
 }
 
-function runWorkspaceScaling(bundle, directory, rounds, environment) {
+function runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen) {
 	const sizes = [2, 8, 16];
 	const actions = ['open', 'type', 'scroll', 'outline-jump', 'record', 'switch-branch'];
 	const samples = [];
 	for (let round = 0; round < rounds; round++) {
 		for (let index = 0; index < sizes.length; index++) {
 			const chapters = sizes[(round + index) % sizes.length];
-			const strategy = `git-workspace-scale-${chapters}`;
-			const log = join(directory, `${round + 1}-${strategy}.log`);
-			const result = launchForeground(bundle, strategy, log);
-			const report = parseReport(result, strategy, log);
-			const names = report.phases.map(({ action }) => action);
-			const capIndex = report.phases.findIndex(({ capReached }) => capReached);
-			const expected = capIndex < 0 ? actions : actions.slice(0, capIndex + 1);
-			if (
-				report.chapters !== chapters ||
-				!report.corpus ||
-				names.join() !== expected.join() ||
-				report.cappedAt !== actions[capIndex]
-			) {
-				throw new Error(`${strategy} returned incomplete scaling data. See ${log}`);
+			const modes = compareOpen ? (round % 2 === 0 ? [false, true] : [true, false]) : [false];
+			const pair = modes.map((cooperative) =>
+				runScalingSample(bundle, directory, round, chapters, cooperative, actions),
+			);
+			if (compareOpen) {
+				verifyMatchedOpening(pair);
 			}
-			samples.push(report);
+			samples.push(...pair);
 		}
 	}
-	const summary = sizes.flatMap((chapters) => {
-		const matching = samples.filter((sample) => sample.chapters === chapters);
-		return actions.map((action) => {
-			const attempts = matching.flatMap((sample) =>
-				sample.phases.filter((phase) => phase.action === action),
+	const groups = [false, ...(compareOpen ? [true] : [])];
+	const summary = groups.flatMap((cooperative) =>
+		sizes.flatMap((chapters) => {
+			const matching = samples.filter(
+				(sample) => sample.chapters === chapters && sample.cooperativeOpen === cooperative,
 			);
-			const capped = attempts.filter((phase) => phase.capReached).length;
-			const notRevealed = attempts.filter((phase) => phase.destinationVisible === false).length;
-			const timing = (key) => {
-				const values = attempts.map((phase) => phase[key]).filter(Number.isFinite);
-				return values.length ? range(values) : undefined;
-			};
-			return {
-				chapters,
-				action,
-				completed: attempts.length - capped - notRevealed,
-				capped,
-				notRevealed,
-				skipped: rounds - attempts.length,
-				actionMs: timing('actionMs'),
-				frameGapMs: timing('frameGapMs'),
-				applySnapshotMs: timing('applySnapshotMs'),
-				reflowMs: timing('reflowMs'),
-				invokeMs: timing('invokeMs'),
-				nativeMs: timing('nativeMs'),
-			};
-		});
-	});
+			const measured = compareOpen ? ['open'] : actions;
+			return measured.map((action) => {
+				const attempts = matching.flatMap((sample) =>
+					sample.phases.filter((phase) => phase.action === action),
+				);
+				const capped = attempts.filter((phase) => phase.capReached).length;
+				const notRevealed = attempts.filter((phase) => phase.destinationVisible === false).length;
+				const timing = (key) => {
+					const values = attempts.map((phase) => phase[key]).filter(Number.isFinite);
+					return values.length ? range(values) : undefined;
+				};
+				return {
+					chapters,
+					...(compareOpen && { mode: cooperative ? 'cooperative' : 'synchronous' }),
+					action,
+					completed: attempts.length - capped - notRevealed,
+					capped,
+					notRevealed,
+					skipped: rounds - attempts.length,
+					actionMs: timing('actionMs'),
+					frameGapMs: timing('frameGapMs'),
+					applySnapshotMs: timing('applySnapshotMs'),
+					reflowMs: timing('reflowMs'),
+					...(compareOpen && {
+						longestStepMs: timing('longestStepMs'),
+						steps: timing('paginationSteps'),
+					}),
+					invokeMs: timing('invokeMs'),
+					nativeMs: timing('nativeMs'),
+				};
+			});
+		}),
+	);
+	const reportFile = compareOpen
+		? 'workspace-open-comparison.json'
+		: 'workspace-scaling-report.json';
 	writeFileSync(
-		join(directory, 'workspace-scaling-report.json'),
+		join(directory, reportFile),
 		JSON.stringify({ environment, samples, summary }, null, 2),
 	);
 	console.table(summary);
+}
+
+function runScalingSample(bundle, directory, round, chapters, cooperative, actions) {
+	const strategy = `git-workspace-scale-${cooperative ? 'cooperative-' : ''}${chapters}`;
+	const log = join(directory, `${round + 1}-${strategy}.log`);
+	const result = launchForeground(bundle, strategy, log);
+	const report = parseReport(result, strategy, log);
+	const names = report.phases.map(({ action }) => action);
+	const capIndex = report.phases.findIndex(({ capReached }) => capReached);
+	const planned = cooperative ? ['open'] : actions;
+	const expected = capIndex < 0 ? planned : planned.slice(0, capIndex + 1);
+	if (
+		report.chapters !== chapters ||
+		report.cooperativeOpen !== cooperative ||
+		!report.corpus ||
+		names.join() !== expected.join() ||
+		report.cappedAt !== planned[capIndex]
+	) {
+		throw new Error(`${strategy} returned incomplete scaling data. See ${log}`);
+	}
+	return report;
+}
+
+function verifyMatchedOpening([first, second]) {
+	const matchingInput = ['bodyBytes', 'pageWidth', 'pageHeight', 'viewportWidth', 'viewportHeight'];
+	if (!first.phases[0].capReached && !second.phases[0].capReached) {
+		matchingInput.push('pagesAfterOpen', 'editorElementsAfterOpen');
+	}
+	for (const key of matchingInput) {
+		if (first.corpus[key] !== second.corpus[key]) {
+			throw new Error(
+				`The open strategies reported different ${key} for ${first.chapters} chapters.`,
+			);
+		}
+	}
 }
 
 function main() {
@@ -275,6 +316,7 @@ function main() {
 			'restart-history': { type: 'boolean' },
 			'restart-workspace-history': { type: 'boolean' },
 			'scale-workspace': { type: 'boolean' },
+			'compare-workspace-open': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -288,10 +330,11 @@ function main() {
 		values['restart-history'],
 		values['restart-workspace-history'],
 		values['scale-workspace'],
+		values['compare-workspace-open'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, and --scale-workspace are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, and --compare-workspace-open are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -331,8 +374,9 @@ function main() {
 		cpu: cpus()[0]?.model,
 		ramBytes: totalmem(),
 	};
-	if (values['scale-workspace']) {
-		runWorkspaceScaling(bundle, directory, rounds, environment);
+	const compareOpen = values['compare-workspace-open'] === true;
+	if (values['scale-workspace'] || compareOpen) {
+		runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen);
 		return;
 	}
 	const workspaceRestart = values['restart-workspace-history'] === true;

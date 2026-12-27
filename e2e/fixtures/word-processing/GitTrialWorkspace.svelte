@@ -30,11 +30,13 @@
 		contiguous = false,
 		restartPhase,
 		scalingChapters,
+		cooperativeOpen = false,
 	}: {
 		check?: boolean;
 		contiguous?: boolean;
 		restartPhase?: 'write' | 'read';
 		scalingChapters?: number;
+		cooperativeOpen?: boolean;
 	} = $props();
 	const automated = $derived(check || restartPhase !== undefined || scalingChapters !== undefined);
 	let workbench = $state<HTMLDivElement>();
@@ -251,6 +253,7 @@
 							{contiguous}
 							{restartPhase}
 							{scalingChapters}
+							{cooperativeOpen}
 							scalingJump={scalingChapters ? clickOutlineChapter : undefined}
 							restartGraph={restartPhase || scalingChapters ? restartGraph : undefined}
 						/>
@@ -295,9 +298,11 @@
 		min-inline-size: 0;
 	}
 	.trial-workspace aside {
+		box-sizing: border-box;
 		inline-size: min(18rem, 31%);
 		flex: none;
 		overflow: auto;
+		padding-inline: 0.75rem;
 		border-inline-end: 1px solid hsl(var(--border));
 	}
 </style>

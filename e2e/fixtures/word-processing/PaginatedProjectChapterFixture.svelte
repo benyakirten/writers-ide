@@ -10,6 +10,8 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
+	import { createTaskService } from '@writers-ide/tasks';
+	import { workQueue } from '$lib/editor/state/work-queue.svelte';
 	import 'prosemirror-view/style/prosemirror.css';
 	import { undo, redo, undoDepth } from 'prosemirror-history';
 	import { Fragment, Slice, type Node } from 'prosemirror-model';
@@ -45,7 +47,11 @@
 	} from './layout-marker-transactions';
 	import { createMarkedPageProvenance } from './marked-page-provenance';
 	import GitTrialRevisionTree from './GitTrialRevisionTree.svelte';
-	import { ProgressProbe, runWorkspaceScaling } from './native-workspace-scaling';
+	import {
+		ProgressProbe,
+		runWorkspaceScaling,
+		type ScalingMetrics,
+	} from './native-workspace-scaling';
 
 	const {
 		marked = false,
@@ -58,6 +64,7 @@
 		restartPhase,
 		restartGraph,
 		scalingChapters,
+		cooperativeOpen = false,
 		scalingJump,
 		inWorkspace = false,
 	}: {
@@ -71,6 +78,7 @@
 		restartPhase?: 'write' | 'read';
 		restartGraph?: RestartGraphProbe;
 		scalingChapters?: number;
+		cooperativeOpen?: boolean;
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -125,6 +133,8 @@
 			(contiguous && (restartPhase !== undefined || scalingChapters !== undefined)),
 	);
 	const scalingProbe = new ProgressProbe();
+	const openLifetime = new AbortController();
+	const cooperativeStepLimit = 128;
 	type GitTrialState = {
 		active: string;
 		saved: string;
@@ -1045,7 +1055,12 @@
 			}
 			const applyStart = metrics ? performance.now() : 0;
 			try {
-				loadTrial(next, kind !== 'record' && kind !== 'save');
+				if (kind === 'status' && cooperativeOpen) {
+					loadTrial(next, false);
+					await openCooperatively();
+				} else {
+					loadTrial(next, kind !== 'record' && kind !== 'save');
+				}
 			} finally {
 				if (metrics) {
 					metrics.applySnapshotMs = performance.now() - applyStart;
@@ -1111,7 +1126,7 @@
 		return markerSchema.nodes.doc.createChecked(null, page);
 	}
 
-	function open(chapter: ChapterId, restored?: string): void {
+	function mountChapter(chapter: ChapterId, restored?: string, locked = false) {
 		clearManuscriptComposition();
 		disposeView?.();
 		current = chapter;
@@ -1134,21 +1149,10 @@
 			}
 			editorEvents.update({ id, event: { type: ProseMirrorEventBusEventType.SetActiveTab } });
 		}
-		if (gitTrial) {
-			Editors.get(id)?.view.setProps({
-				handleDOMEvents: {
-					beforeinput: copyMode ? copyBeforeInput : trialBeforeInput,
-					...(contiguous && {
-						copy: copyOrCutManuscript,
-						cut: copyOrCutManuscript,
-						compositionstart: beginManuscriptComposition,
-						compositionend: finishManuscriptComposition,
-					}),
-				},
-				handleKeyDown: trialHistoryKey,
-				handlePaste: contiguous ? pasteManuscript : copyMode ? copyPaste : () => true,
-				handleDrop: () => true,
-			});
+		if (locked) {
+			scalingView().setProps({ editable: () => false });
+		} else if (gitTrial) {
+			installTrialInput(scalingView());
 		} else if (marked && repair && chapter === 'heading') {
 			Editors.get(id)?.view.setProps({ handleDOMEvents: { beforeinput: replaceJoinedHeading } });
 		}
@@ -1156,14 +1160,126 @@
 		report = '';
 		refusal = '';
 		layoutFault = '';
+		return { draft, initial };
+	}
+
+	function installTrialInput(view: EditorView): void {
+		view.setProps({
+			editable: () => true,
+			handleDOMEvents: {
+				beforeinput: copyMode ? copyBeforeInput : trialBeforeInput,
+				...(contiguous && {
+					copy: copyOrCutManuscript,
+					cut: copyOrCutManuscript,
+					compositionstart: beginManuscriptComposition,
+					compositionend: finishManuscriptComposition,
+				}),
+			},
+			handleKeyDown: trialHistoryKey,
+			handlePaste: contiguous ? pasteManuscript : copyMode ? copyPaste : () => true,
+			handleDrop: () => true,
+		});
+	}
+
+	function open(chapter: ChapterId, restored?: string): void {
+		const { draft, initial } = mountChapter(chapter, restored);
 		reflowMarkedChapter();
 		if (gitTrial) {
-			trialLayoutDoc = Editors.get(id)?.view.state.doc;
+			trialLayoutDoc = scalingView().state.doc;
 			if (copyMode) {
 				copyExpected = contiguous ? encodeCandidate(initial) : draft;
 				copyAcceptedDoc = trialLayoutDoc;
 			}
 		}
+	}
+
+	async function openCooperatively(): Promise<void> {
+		if (openLifetime.signal.aborted) {
+			throw new Error('Cooperative manuscript open was cancelled.');
+		}
+		copyExpected = undefined;
+		copyAcceptedDoc = undefined;
+		const { initial } = mountChapter('heading', trialDrafts[trialChapter], true);
+		const view = scalingView();
+		const expected = encodeCandidate(initial);
+		const metrics = scalingProbe.metrics;
+		if (!metrics) {
+			throw new Error('Cooperative open is only available in the scaling benchmark.');
+		}
+		const tasks = createTaskService({ queue: workQueue, ownerId: id, signal: openLifetime.signal });
+		try {
+			const job = tasks.cooperative({
+				key: 'cooperative-open',
+				label: 'Paginating generated manuscript',
+				priority: 'interactive',
+				create: ({ signal }) => paginateOpeningDraft(view, metrics, signal),
+			});
+			const outcome = await job.result;
+			if (outcome.status === 'failed') {
+				throw outcome.error;
+			}
+			if (
+				outcome.status !== 'completed' ||
+				openLifetime.signal.aborted ||
+				view.isDestroyed ||
+				view.editable ||
+				scalingView() !== view
+			) {
+				throw new Error('Cooperative manuscript open was cancelled.');
+			}
+			if (!encodeCandidate(view.state.doc).eq(expected)) {
+				throw new Error('Cooperative pagination changed the authored draft.');
+			}
+			verifyOpeningBreaks(view.state.doc);
+			copyExpected = expected;
+			copyAcceptedDoc = view.state.doc;
+			trialLayoutDoc = view.state.doc;
+			installTrialInput(view);
+		} finally {
+			tasks.dispose();
+		}
+	}
+
+	function* paginateOpeningDraft(view: EditorView, metrics: ScalingMetrics, signal: AbortSignal) {
+		const pages = markedLayout.paginateRange(id, view, 0, undefined, signal);
+		let lastDoc = view.state.doc;
+		try {
+			while (!signal.aborted && !openLifetime.signal.aborted) {
+				if (view.isDestroyed || view.editable || view.state.doc !== lastDoc) {
+					throw new Error('The locked draft changed during cooperative pagination.');
+				}
+				const start = performance.now();
+				const step = pages.next();
+				const elapsed = performance.now() - start;
+				metrics.reflowMs += elapsed;
+				metrics.longestStepMs = Math.max(metrics.longestStepMs ?? 0, elapsed);
+				if (step.done) {
+					return;
+				}
+				metrics.paginationSteps++;
+				if (metrics.paginationSteps >= cooperativeStepLimit) {
+					metrics.capReached = true;
+					throw new Error('Cooperative paginator exceeded the benchmark step limit.');
+				}
+				lastDoc = view.state.doc;
+				yield;
+			}
+		} finally {
+			pages.return(0);
+		}
+	}
+
+	function verifyOpeningBreaks(doc: Node): void {
+		doc.forEach((page, _offset, index) => {
+			page.forEach((block, _offset, blockIndex) => {
+				if (
+					block.type === markerSchema.nodes.pageEnd &&
+					(blockIndex !== page.childCount - 1 || index === doc.childCount - 1)
+				) {
+					throw new Error('An explicit break did not advance to the next page.');
+				}
+			});
+		});
 	}
 
 	async function changePageWidth(): Promise<void> {
@@ -1655,6 +1771,7 @@
 					fault: () => layoutFault || trialError,
 				},
 				scalingProbe,
+				cooperativeOpen,
 			);
 			return;
 		}
@@ -1691,6 +1808,7 @@
 			? editorEvents.subscribe(acceptWorkspaceFormatting)
 			: undefined;
 		return () => {
+			openLifetime.abort();
 			stop();
 			stopFormatting?.();
 			removeTab?.();

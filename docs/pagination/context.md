@@ -184,6 +184,8 @@ A job uses the key `pagination:<viewId>` and interactive priority. A new layout 
 
 Failed jobs remain recorded rather than retrying forever. A new revision allows a retry. After about one second, an active job still behind its target can show a modal catch-up dialog. Dismissing it leaves background work running.
 
+The [cooperative Open benchmark](../browser-performance/context.md#compare-synchronous-and-cooperative-open) runs a separate full-manuscript task on the same queue. It applies only to generated manuscripts in the continuous Git workspace benchmark. The draft is read-only while the task runs. The fixture verifies authored content and explicit breaks before enabling edits. Closing the fixture cancels the task. The default viewport jobs, paginator, and transaction rules are unchanged.
+
 ### Generic work queue
 
 Private `@writers-ide/tasks` owns generic `WorkQueue` mechanics. The app keeps its existing queue instance and compatibility exports. The library has no singleton or editor dependency. Pagination invalidation, revisions and catch-up UI remain app-owned.

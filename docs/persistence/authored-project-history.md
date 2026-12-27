@@ -99,7 +99,7 @@ Add `--debug` if you built the debug bundle. This check uses the continuous pagi
 
 The runner compares the retained IDs and requires distinct process IDs. It writes the reports and per-process logs under `test-results/manuscript-native-*`. Each round uses a new generated repository. The runner removes it when the round ends. No project picker is used and no existing manuscript is touched. This is a normal process-exit check, not a crash recovery test. Interactive copies are still deleted when they close.
 
-For timing and scale rather than restart correctness, run the [continuous workspace benchmark](../browser-performance/context.md#scale-the-continuous-git-history-workspace) with the same bundle. It uses generated manuscripts and reports Git snapshot work separately from editor pagination.
+For timing and scale rather than restart correctness, run the [continuous workspace benchmark](../browser-performance/context.md#scale-the-continuous-git-history-workspace) with the same bundle. It uses generated manuscripts and reports Git snapshot work separately from editor pagination. Use the [cooperative Open comparison](../browser-performance/context.md#compare-synchronous-and-cooperative-open) to test spreading the opening layout work across frames. This prototype does not run on interactive copies.
 
 ### Try history on a copy of a saved WIDE project
 

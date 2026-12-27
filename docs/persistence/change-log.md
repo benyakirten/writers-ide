@@ -122,6 +122,8 @@ The [continuous workspace restart check](authored-project-history.md#repeat-the-
 
 The [continuous Git workspace scaling benchmark](../browser-performance/context.md#scale-the-continuous-git-history-workspace) uses generated temporary projects and the existing docked history graph. All six 2- and 8-chapter samples recorded and restored alternate revisions with the expected text. Native branch switches took about 1–1.5 ms. Reflow took 17–19 ms for the 8-chapter switch. The smaller fixtures exposed an outline reveal problem. The trial now focuses ProseMirror before requesting the selection scroll. Browser tests verify that keyboard and pointer navigation reveal offscreen chapters without replacing the editor. All six packaged outline jumps revealed the caret after the fix. The 16-chapter fixture still reaches the pagination cap at open. The [roadmap](manuscript-editor-plan.md#git-workspace-roadmap-and-remaining-checks) calls for bounded pagination work before default-editor adoption. No storage, pagination, or plugin API changed.
 
+The Git trial sidebar now has horizontal padding without increasing its width. The [cooperative Open benchmark](../browser-performance/context.md#compare-synchronous-and-cooperative-open) keeps a generated draft read-only until full pagination and authored-content checks pass. Chromium and WebKit verify the lock and complete a 16-chapter fixture that stops at the synchronous cap. The interactive trial, default editor, storage, Record, and branch switching retain their existing behavior.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

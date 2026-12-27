@@ -53,7 +53,14 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 		let current = initial;
 		let saved = initial;
 		let closeCount = 0;
-		function invoke(command: string, { request = { kind: 'status' } }: { request?: Request } = {}) {
+		function invoke(
+			command: string,
+			{ request = { kind: 'status' }, report }: { request?: Request; report?: unknown } = {},
+		) {
+			if (command === 'manuscript_benchmark_finish') {
+				Reflect.set(window, 'trialBenchmarkReport', report);
+				return Promise.resolve();
+			}
 			if (command === 'manuscript_history_close_copy') {
 				revisions.clear();
 				revisions.set(initial.id, initial);
@@ -102,6 +109,7 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 			return Promise.resolve({
 				active: current.id,
 				saved: saved.id,
+				nativeMs: 0,
 				parent: current.parent,
 				snapshot: current.snapshot,
 				revisions: Array.from(revisions.values(), ({ id, parent, snapshot }) => ({
@@ -510,6 +518,85 @@ test('one paginated draft edits both chapters and records their exact bodies tog
 	await expect(editor).toContainText('New Short opening.');
 	await expect(editor).toContainText('Changed Second chapter.');
 	await expect(pages.nth(1).locator('em')).toHaveText('After the explicit break.');
+});
+
+test('cooperative open locks the trial editor until all chapters are verified', async ({
+	page,
+}) => {
+	await installBranchingHistory(page);
+	await page.addInitScript(() => {
+		const watch = new MutationObserver(() => {
+			const editor = document.querySelector('.ProseMirror[contenteditable="false"]');
+			if (!editor) {
+				return;
+			}
+			watch.disconnect();
+			const record = Array.from(document.querySelectorAll('button')).find(
+				(button) => button.textContent?.trim() === 'Record revision',
+			);
+			Reflect.set(window, 'trialOpenWasLocked', record?.disabled);
+			editor.dispatchEvent(
+				new InputEvent('beforeinput', {
+					inputType: 'insertText',
+					data: 'must not edit during open',
+					cancelable: true,
+					bubbles: true,
+				}),
+			);
+		});
+		watch.observe(document, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ['contenteditable'],
+		});
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1&scale=2&open=cooperative');
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await expect(editor).toHaveAttribute('contenteditable', 'true');
+	await expect(editor).not.toContainText('must not edit during open');
+	await expect(editor).toContainText('Chapter two after the explicit break.');
+	expect(await page.evaluate(() => Reflect.get(window, 'trialOpenWasLocked'))).toBe(true);
+	await expect
+		.poll(() => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport')))
+		.toMatchObject({
+			strategy: 'git-workspace-scale-cooperative-2',
+			phases: [{ action: 'open', capReached: false, longestStepMs: expect.any(Number) }],
+		});
+});
+
+test('cooperative open verifies a manuscript beyond the synchronous step limit', async ({
+	page,
+}, testInfo) => {
+	const outline = Array.from({ length: 16 }, (_, index) => ({
+		id: String(index + 1),
+		title: `Chapter ${index + 1}`,
+	}));
+	const documents = outline.map(({ id }) =>
+		chapterBody('quay', `After the break in chapter ${id}.`),
+	);
+	await installBranchingHistory(page, { ...sample, outline, documents });
+	const path = '/?case=git-history-workspace&contiguous=1&scale=16';
+	const report = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
+	await page.goto(path);
+	await expect.poll(report).toMatchObject({ strategy: 'git-workspace-scale-16', cappedAt: 'open' });
+	const synchronous = await report();
+
+	await page.goto(`${path}&open=cooperative`);
+	await expect.poll(report).toMatchObject({
+		strategy: 'git-workspace-scale-cooperative-16',
+		chapters: 16,
+		phases: [{ action: 'open', capReached: false }],
+	});
+	const result = await report();
+	await testInfo.attach('workspace-open-comparison', {
+		body: JSON.stringify({ synchronous, cooperative: result }),
+		contentType: 'application/json',
+	});
+	expect(result.phases[0].paginationSteps).toBeGreaterThan(40);
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await expect(editor).toHaveAttribute('contenteditable', 'true');
+	await expect(editor).toContainText('After the break in chapter 16.');
 });
 
 test('the continuous outline reveals offscreen chapters in the same editor', async ({ page }) => {

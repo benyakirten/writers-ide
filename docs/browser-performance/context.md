@@ -236,6 +236,29 @@ Peak resident memory is for the native app process across its lifetime. It exclu
 
 Prioritize the synchronous pagination work before changing Git storage or making the trial the default. The 16-chapter runs stopped during open, so they give no evidence about editing or branch switching at that size. Repeat the measurement after an approved fix. Use larger, more varied manuscripts and measure WebKit process memory on the 8 GB target before drawing capacity conclusions.
 
+### Compare synchronous and cooperative Open
+
+Use the same dedicated macOS bundle. With the desktop unlocked and the window visible, run from the repository root:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --compare-workspace-open --debug --rounds 3
+```
+
+Omit `--debug` for a release bundle. The comparison runs the same 2-, 8-, and 16-chapter generated manuscripts in both modes. It alternates which mode starts first and writes `workspace-open-comparison.json` in the printed output directory. The synchronous samples still run the existing downstream checks if Open succeeds. The cooperative samples measure Open only. The runner checks that both modes used the same input size and geometry. When both finish, it also checks page and editor element counts.
+
+The cooperative mode runs the same paginator on the shared work queue. The queue checks an 8 ms soft budget between generator steps. It cannot interrupt a long step. The draft remains read-only until the fixture verifies all authored bodies and the page advance at each explicit break. The original synchronous run still stops at 40 steps. The cooperative mode has a separate 128-step safety limit for this generated workload. This distinction matters: completing a longer manuscript depends on the higher total limit, while yielding between steps gives the browser time to respond. Neither limit changes the default editor. Record and branch switching do not use this prototype.
+
+The Open wall time includes waiting for the queue and verification. For cooperative Open, the reflow timing adds time spent inside the paginator calls. The longest step is the largest measured single call. Neither includes frame waits. Animation-frame gaps are diagnostic, not paint or input latency measurements.
+
+A headless Chromium and WebKit regression compares both modes with a separate 16-chapter manuscript and a mocked desktop bridge. Three paired samples per browser produced the following ranges in milliseconds on an Apple M2 Max. The synchronous path stopped at 40 steps. The cooperative path verified and unlocked all 49 pages in every run.
+
+| Browser  | Synchronous wall time (capped) | Synchronous largest frame gap | Cooperative wall time (complete) | Cooperative largest frame gap | Longest cooperative step |
+| -------- | -----------------------------: | ----------------------------: | -------------------------------: | ----------------------------: | -----------------------: |
+| Chromium |                          36–38 |                         33–83 |                            54–59 |                            17 |                  1.5–1.8 |
+| WebKit   |                          54–56 |                         85–87 |                           95–105 |                         21–27 |                        2 |
+
+These are short browser samples with mocked storage, not an equal-work speed comparison or a packaged WebView result. The packaged comparison was blocked by a locked macOS desktop. Repeat it in an unlocked session before drawing native performance or memory conclusions.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:
