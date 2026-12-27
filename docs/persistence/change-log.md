@@ -124,6 +124,8 @@ The [continuous Git workspace scaling benchmark](../browser-performance/context.
 
 The Git trial sidebar now has horizontal padding without increasing its width. The [cooperative Open benchmark](../browser-performance/context.md#compare-synchronous-and-cooperative-open) keeps a generated draft read-only until full pagination and authored-content checks pass. Chromium and WebKit verify the lock and complete a 16-chapter fixture that stops at the synchronous cap. The interactive trial, default editor, storage, Record, and branch switching retain their existing behavior.
 
+The [cooperative Record benchmark](../browser-performance/context.md#compare-synchronous-and-cooperative-record-revision) keeps the draft locked through reflow, verification, and the Git reply. It checks the exact recorded bodies, the revision parent, and the unchanged saved pointer. If validation fails, it restores the draft and writes nothing. Native debug pairs verified recorded drafts at all three sizes. Chromium and WebKit verified failure handling and the locked write. Interactive Record and branch switching are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

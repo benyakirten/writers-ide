@@ -31,11 +31,14 @@ switch (fixtureCase) {
 		const scale = contiguous ? params.get('scale') : null;
 		const scalingChapters =
 			scale === '2' || scale === '8' || scale === '16' ? Number(scale) : undefined;
-		const cooperativeOpen = scalingChapters !== undefined && params.get('open') === 'cooperative';
+		const record = scalingChapters === undefined ? null : params.get('record');
+		const recordMode = record === 'sync' || record === 'cooperative' ? record : undefined;
+		const cooperativeOpen =
+			!!recordMode || (scalingChapters !== undefined && params.get('open') === 'cooperative');
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
-				props: { check, contiguous, restartPhase, scalingChapters, cooperativeOpen },
+				props: { check, contiguous, restartPhase, scalingChapters, cooperativeOpen, recordMode },
 			});
 		});
 		break;

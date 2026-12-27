@@ -84,6 +84,12 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 					if (!title || !outline?.length || documents?.length !== outline.length) {
 						throw new Error('Expected a complete project snapshot');
 					}
+					const editor = window.document.querySelector('.ProseMirror');
+					Reflect.set(
+						window,
+						'trialRecordWasLocked',
+						editor?.getAttribute('contenteditable') === 'false',
+					);
 					const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
 					current = { id, parent: current.id, snapshot: { title, outline, documents } };
 					revisions.set(id, current);
@@ -598,6 +604,74 @@ test('cooperative open verifies a manuscript beyond the synchronous step limit',
 	await expect(editor).toHaveAttribute('contenteditable', 'true');
 	await expect(editor).toContainText('After the break in chapter 16.');
 });
+
+const recordCases = [
+	{ name: 'writes the verified draft while the editor is locked' },
+	{
+		name: 'keeps the draft after an injected layout failure',
+		inject: true,
+		error: 'Injected Record measurement failure',
+	},
+	{
+		name: 'keeps the draft when a split heading fails verification',
+		split: true,
+		error: 'Outgoing layout token has no match at the next direct page boundary',
+	},
+];
+for (const { name, inject, split, error } of recordCases) {
+	test(`cooperative Record ${name}`, async ({ page }) => {
+		const tail = 'After the explicit break in Chapter 1.';
+		const longHeadings = [chapterBody('road', tail), sample.documents[1]];
+		const documents = split
+			? longHeadings
+			: longHeadings.map((body, index) => {
+					const chapter = JSON.parse(body);
+					chapter.content[0].content[0].text = `Chapter ${index + 1}`;
+					return JSON.stringify(chapter);
+				});
+		await installBranchingHistory(page, { ...sample, documents });
+		if (inject) {
+			await page.addInitScript(() => {
+				const original = HTMLElement.prototype.getBoundingClientRect;
+				let injected = false;
+				HTMLElement.prototype.getBoundingClientRect = function () {
+					const editor = this.closest('.ProseMirror[contenteditable="false"]');
+					if (
+						!injected &&
+						this.matches('h2') &&
+						this.textContent === 'Chapter 2' &&
+						editor?.textContent?.includes('B After the explicit break in Chapter 1.')
+					) {
+						injected = true;
+						throw new Error('Injected Record measurement failure');
+					}
+					return original.call(this);
+				};
+			});
+		}
+		await page.goto('/?case=git-history-workspace&contiguous=1&scale=2&record=cooperative');
+		const report = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
+		await expect.poll(report).toMatchObject({
+			strategy: 'git-workspace-scale-record-cooperative-2',
+			phases: [{ action: 'open' }, { action: 'record' }],
+			...(error && { error }),
+		});
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		await expect(editor).toHaveAttribute('contenteditable', 'true');
+		await expect(editor).toContainText(`B ${tail}`);
+		const pointer = page.getByTestId('git-trial-current');
+		if (error) {
+			await expect(pointer).toHaveText('Current: aaaa1111 · Saved: aaaa1111');
+			const receipt = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+			expect(receipt).toBeUndefined();
+		} else {
+			expect(await report()).not.toHaveProperty('error');
+			await expect(pointer).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
+			const locked = await page.evaluate(() => Reflect.get(window, 'trialRecordWasLocked'));
+			expect(locked).toBe(true);
+		}
+	});
+}
 
 test('the continuous outline reveals offscreen chapters in the same editor', async ({ page }) => {
 	await page.setViewportSize({ width: 1200, height: 540 });

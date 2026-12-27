@@ -18,6 +18,8 @@ The [heading replacement probe](../persistence/pagination-provenance-design.md#c
 
 The [cooperative Open benchmark](../browser-performance/context.md#compare-synchronous-and-cooperative-open) advances the existing marked layout iterator on the shared queue. This isolates scheduling from paginator behavior. The draft stays locked throughout the pass. The task cancels at teardown and refuses to continue if the view or document changes between steps. Browser checks verify authored chapter bodies and explicit breaks before unlock. Three paired runs in each browser completed 49 pages through the queue, beyond the synchronous 40-step limit. The cooperative mode has its own 128-step safety limit. Three packaged macOS debug rounds also completed the 16-chapter workload in 64 steps. The largest sampled frame gap was 19 ms. The app paginator, its viewport queue, and synchronous history actions are unchanged.
 
+The [Record benchmark](../browser-performance/context.md#compare-synchronous-and-cooperative-record-revision) uses the existing iterator and the same 128-step guard for both modes. The shared queue shortened frame gaps at 16 chapters but did not improve the two smaller cases. The fixture restores the draft if measurement or layout verification fails. Browser tests verify this with an injected error and a split-heading provenance mismatch. No production pagination or history rule changed.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

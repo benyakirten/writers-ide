@@ -65,6 +65,7 @@
 		restartGraph,
 		scalingChapters,
 		cooperativeOpen = false,
+		recordMode,
 		scalingJump,
 		inWorkspace = false,
 	}: {
@@ -79,6 +80,7 @@
 		restartGraph?: RestartGraphProbe;
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
+		recordMode?: 'sync' | 'cooperative';
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -133,8 +135,8 @@
 			(contiguous && (restartPhase !== undefined || scalingChapters !== undefined)),
 	);
 	const scalingProbe = new ProgressProbe();
-	const openLifetime = new AbortController();
-	const cooperativeStepLimit = 128;
+	const benchmarkLifetime = new AbortController();
+	const benchmarkStepLimit = 128;
 	type GitTrialState = {
 		active: string;
 		saved: string;
@@ -811,6 +813,10 @@
 			reflowMarkedChapter();
 			trialLayoutDoc = view.state.doc;
 		}
+		captureTrialBodies(view);
+	}
+
+	function captureTrialBodies(view: EditorView): void {
 		const body = encodeCandidate(view.state.doc);
 		if (copyMode) {
 			if (!copyExpected || !body.eq(copyExpected)) {
@@ -1012,6 +1018,7 @@
 		}
 		trialError = '';
 		let lockedView: EditorView | undefined;
+		const benchmarkRecord = kind === 'record' ? recordMode : undefined;
 		try {
 			const base = trial?.active;
 			let request: object = { kind, base, ...(target ? { target } : {}) };
@@ -1020,7 +1027,30 @@
 				if (!view || !trialDrafts.length) {
 					throw new Error('Expected an open chapter and project draft.');
 				}
-				captureTrialChapter(view);
+				if (benchmarkRecord) {
+					if (composition || view.composing) {
+						throw new Error('Finish composing text before recording the revision.');
+					}
+					lockedView = view;
+					trialBusy = true;
+					view.setProps({
+						editable: () => false,
+						handleDOMEvents: {},
+						handleKeyDown: undefined,
+						handlePaste: undefined,
+						handleDrop: undefined,
+					});
+					await captureBenchmarkRecord(view, benchmarkRecord === 'cooperative');
+					if (
+						benchmarkLifetime.signal.aborted ||
+						view.isDestroyed ||
+						Editors.get(id)?.view !== view
+					) {
+						throw new Error('Record was cancelled before the write.');
+					}
+				} else {
+					captureTrialChapter(view);
+				}
 				const saved = trial.snapshot;
 				const unchanged = draftMatches(saved);
 				if (kind === 'record') {
@@ -1045,7 +1075,9 @@
 				lockedView = view;
 			}
 			trialBusy = true;
-			lockedView?.setProps({ editable: () => false });
+			if (!benchmarkRecord) {
+				lockedView?.setProps({ editable: () => false });
+			}
 			const metrics = scalingProbe.metrics;
 			const start = metrics ? performance.now() : 0;
 			const next = await invoke<GitTrialState>('manuscript_history_trial', { request });
@@ -1070,9 +1102,39 @@
 			trialError = error instanceof Error ? error.message : String(error);
 		} finally {
 			if (lockedView && !lockedView.isDestroyed) {
-				lockedView.setProps({ editable: () => true });
+				if (benchmarkRecord) {
+					installTrialInput(lockedView);
+				} else {
+					lockedView.setProps({ editable: () => true });
+				}
 			}
 			trialBusy = false;
+		}
+	}
+
+	async function captureBenchmarkRecord(view: EditorView, cooperative: boolean): Promise<void> {
+		const baseline = view.state;
+		verifyCopyCandidate(baseline.doc);
+		const scrollTop = viewport.scrollTop;
+		const scrollLeft = viewport.scrollLeft;
+		try {
+			if (baseline.doc !== trialLayoutDoc) {
+				await paginateLockedDraft(view, cooperative);
+			}
+			verifyExplicitBreaks(view.state.doc);
+			captureTrialBodies(view);
+			trialLayoutDoc = view.state.doc;
+		} catch (error) {
+			if (
+				!benchmarkLifetime.signal.aborted &&
+				!view.isDestroyed &&
+				Editors.get(id)?.view === view
+			) {
+				restoreCompositionBaseline(view, baseline);
+				viewport.scrollTop = scrollTop;
+				viewport.scrollLeft = scrollLeft;
+			}
+			throw error;
 		}
 	}
 
@@ -1194,7 +1256,7 @@
 	}
 
 	async function openCooperatively(): Promise<void> {
-		if (openLifetime.signal.aborted) {
+		if (benchmarkLifetime.signal.aborted) {
 			throw new Error('Cooperative manuscript open was cancelled.');
 		}
 		copyExpected = undefined;
@@ -1202,17 +1264,39 @@
 		const { initial } = mountChapter('heading', trialDrafts[trialChapter], true);
 		const view = scalingView();
 		const expected = encodeCandidate(initial);
+		await paginateLockedDraft(view, true);
+		if (!encodeCandidate(view.state.doc).eq(expected)) {
+			throw new Error('Cooperative pagination changed the authored draft.');
+		}
+		verifyExplicitBreaks(view.state.doc);
+		copyExpected = expected;
+		copyAcceptedDoc = view.state.doc;
+		trialLayoutDoc = view.state.doc;
+		installTrialInput(view);
+	}
+
+	async function paginateLockedDraft(view: EditorView, cooperative: boolean): Promise<void> {
 		const metrics = scalingProbe.metrics;
 		if (!metrics) {
-			throw new Error('Cooperative open is only available in the scaling benchmark.');
+			throw new Error('Locked pagination is only available in the scaling benchmark.');
 		}
-		const tasks = createTaskService({ queue: workQueue, ownerId: id, signal: openLifetime.signal });
+		if (!cooperative) {
+			for (const _ of paginateBenchmarkDraft(view, metrics, benchmarkLifetime.signal)) {
+				// Drain the same bounded iterator without yielding for the control run.
+			}
+			return;
+		}
+		const tasks = createTaskService({
+			queue: workQueue,
+			ownerId: id,
+			signal: benchmarkLifetime.signal,
+		});
 		try {
 			const job = tasks.cooperative({
-				key: 'cooperative-open',
+				key: 'benchmark-pagination',
 				label: 'Paginating generated manuscript',
 				priority: 'interactive',
-				create: ({ signal }) => paginateOpeningDraft(view, metrics, signal),
+				create: ({ signal }) => paginateBenchmarkDraft(view, metrics, signal),
 			});
 			const outcome = await job.result;
 			if (outcome.status === 'failed') {
@@ -1220,31 +1304,23 @@
 			}
 			if (
 				outcome.status !== 'completed' ||
-				openLifetime.signal.aborted ||
+				benchmarkLifetime.signal.aborted ||
 				view.isDestroyed ||
 				view.editable ||
 				scalingView() !== view
 			) {
-				throw new Error('Cooperative manuscript open was cancelled.');
+				throw new Error('Cooperative manuscript pagination was cancelled.');
 			}
-			if (!encodeCandidate(view.state.doc).eq(expected)) {
-				throw new Error('Cooperative pagination changed the authored draft.');
-			}
-			verifyOpeningBreaks(view.state.doc);
-			copyExpected = expected;
-			copyAcceptedDoc = view.state.doc;
-			trialLayoutDoc = view.state.doc;
-			installTrialInput(view);
 		} finally {
 			tasks.dispose();
 		}
 	}
 
-	function* paginateOpeningDraft(view: EditorView, metrics: ScalingMetrics, signal: AbortSignal) {
+	function* paginateBenchmarkDraft(view: EditorView, metrics: ScalingMetrics, signal: AbortSignal) {
 		const pages = markedLayout.paginateRange(id, view, 0, undefined, signal);
 		let lastDoc = view.state.doc;
 		try {
-			while (!signal.aborted && !openLifetime.signal.aborted) {
+			while (!signal.aborted) {
 				if (view.isDestroyed || view.editable || view.state.doc !== lastDoc) {
 					throw new Error('The locked draft changed during cooperative pagination.');
 				}
@@ -1257,9 +1333,9 @@
 					return;
 				}
 				metrics.paginationSteps++;
-				if (metrics.paginationSteps >= cooperativeStepLimit) {
+				if (metrics.paginationSteps >= benchmarkStepLimit) {
 					metrics.capReached = true;
-					throw new Error('Cooperative paginator exceeded the benchmark step limit.');
+					throw new Error('Paginator exceeded the benchmark step limit.');
 				}
 				lastDoc = view.state.doc;
 				yield;
@@ -1269,7 +1345,7 @@
 		}
 	}
 
-	function verifyOpeningBreaks(doc: Node): void {
+	function verifyExplicitBreaks(doc: Node): void {
 		doc.forEach((page, _offset, index) => {
 			page.forEach((block, _offset, blockIndex) => {
 				if (
@@ -1772,6 +1848,7 @@
 				},
 				scalingProbe,
 				cooperativeOpen,
+				recordMode,
 			);
 			return;
 		}
@@ -1808,7 +1885,7 @@
 			? editorEvents.subscribe(acceptWorkspaceFormatting)
 			: undefined;
 		return () => {
-			openLifetime.abort();
+			benchmarkLifetime.abort();
 			stop();
 			stopFormatting?.();
 			removeTab?.();

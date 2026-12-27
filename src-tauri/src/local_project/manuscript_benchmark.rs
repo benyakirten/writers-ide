@@ -396,6 +396,12 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("git-workspace-scale-cooperative-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2&open=cooperative"),
         Some("git-workspace-scale-cooperative-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8&open=cooperative"),
         Some("git-workspace-scale-cooperative-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&open=cooperative"),
+        Some("git-workspace-scale-record-sync-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2&record=sync"),
+        Some("git-workspace-scale-record-sync-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8&record=sync"),
+        Some("git-workspace-scale-record-sync-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&record=sync"),
+        Some("git-workspace-scale-record-cooperative-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2&record=cooperative"),
+        Some("git-workspace-scale-record-cooperative-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8&record=cooperative"),
+        Some("git-workspace-scale-record-cooperative-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&record=cooperative"),
         Some("git-history-workspace-check") => Ok("index.html?case=git-history-workspace&check=1"),
         Some("git-history-workspace-restart-write") => {
             Ok("index.html?case=git-history-workspace&contiguous=1&restart=write")
@@ -409,7 +415,7 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, or a git-workspace-scale strategy (2, 8, 16, cooperative-2, cooperative-8, or cooperative-16)."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, or a git-workspace-scale strategy (2, 8, or 16 with optional cooperative-, record-sync-, or record-cooperative- prefix)."
         )
         .into()),
     }
@@ -499,15 +505,24 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         Some("git-history-restart-read" | "git-history-workspace-restart-read") => {
             Workload::HistoryTrial(history_trial::Trial::restart_run(false)?)
         }
-        Some("git-workspace-scale-2" | "git-workspace-scale-cooperative-2") => {
-            Workload::HistoryScaling(history_trial::Trial::scaling(2)?)
-        }
-        Some("git-workspace-scale-8" | "git-workspace-scale-cooperative-8") => {
-            Workload::HistoryScaling(history_trial::Trial::scaling(8)?)
-        }
-        Some("git-workspace-scale-16" | "git-workspace-scale-cooperative-16") => {
-            Workload::HistoryScaling(history_trial::Trial::scaling(16)?)
-        }
+        Some(
+            "git-workspace-scale-2"
+            | "git-workspace-scale-cooperative-2"
+            | "git-workspace-scale-record-sync-2"
+            | "git-workspace-scale-record-cooperative-2",
+        ) => Workload::HistoryScaling(history_trial::Trial::scaling(2)?),
+        Some(
+            "git-workspace-scale-8"
+            | "git-workspace-scale-cooperative-8"
+            | "git-workspace-scale-record-sync-8"
+            | "git-workspace-scale-record-cooperative-8",
+        ) => Workload::HistoryScaling(history_trial::Trial::scaling(8)?),
+        Some(
+            "git-workspace-scale-16"
+            | "git-workspace-scale-cooperative-16"
+            | "git-workspace-scale-record-sync-16"
+            | "git-workspace-scale-record-cooperative-16",
+        ) => Workload::HistoryScaling(history_trial::Trial::scaling(16)?),
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
     let allow_copy_picker = matches!(workload, Workload::HistoryCopyPending { .. });
@@ -650,6 +665,8 @@ mod tests {
             ("git-workspace-scale-cooperative-2", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=2&open=cooperative"),
             ("git-workspace-scale-cooperative-8", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=8&open=cooperative"),
             ("git-workspace-scale-cooperative-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16&open=cooperative"),
+            ("git-workspace-scale-record-sync-2", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=2&record=sync"),
+            ("git-workspace-scale-record-cooperative-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16&record=cooperative"),
             (
                 "git-history-workspace-restart-write",
                 "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&restart=write",

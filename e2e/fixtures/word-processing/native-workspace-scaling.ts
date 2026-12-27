@@ -3,6 +3,7 @@ import { tick } from 'svelte';
 import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import type { CommitHistorySnapshot } from '$lib/editor/local-project/commit-history';
+import { decodeChapter } from '$lib/editor/local-project/document';
 
 export type ScalingMetrics = {
 	invokeMs?: number;
@@ -175,13 +176,57 @@ async function exercise(workspace: Workspace, probe: ProgressProbe): Promise<voi
 	workspace.verify(branchB);
 }
 
+async function exerciseRecord(workspace: Workspace, probe: ProgressProbe): Promise<void> {
+	const baseline = workspace.read();
+	const view = workspace.view();
+	workspace.verify(baseline.snapshot.documents);
+	selectAfterFirstBreak(view);
+	typePrefix(view, 'B ');
+	const expected = withPrefix(baseline.snapshot.documents, 'B ');
+	workspace.verify(expected);
+	const recording = await probe.measure('record', workspace.record);
+	const result = workspace.read();
+	if (workspace.view() !== view || !view.editable) {
+		throw new Error('Record did not unlock the original editor.');
+	}
+	if (recording.capReached) {
+		if (
+			result.active !== baseline.active ||
+			result.revisions.length !== baseline.revisions.length
+		) {
+			throw new Error('A capped Record wrote a revision.');
+		}
+		return;
+	}
+	workspace.verify(expected);
+	const revision = result.revisions.find(({ id }) => id === result.active);
+	if (
+		result.saved !== baseline.saved ||
+		revision?.parent !== baseline.active ||
+		result.revisions.length !== baseline.revisions.length + 1 ||
+		!Number.isFinite(recording.nativeMs) ||
+		recording.paginationSteps === 0
+	) {
+		throw new Error('Record did not retain the expected revision.');
+	}
+	const documents = result.snapshot.documents;
+	if (
+		documents.length !== expected.length ||
+		!documents.every((body, index) => decodeChapter(body).eq(decodeChapter(expected[index])))
+	) {
+		throw new Error('The revision receipt did not contain the exact edited draft.');
+	}
+}
+
 export async function runWorkspaceScaling(
 	chapters: number,
 	workspace: Workspace,
 	probe: ProgressProbe,
 	cooperativeOpen = false,
+	recordMode?: 'sync' | 'cooperative',
 ): Promise<void> {
-	const strategy = `git-workspace-scale-${cooperativeOpen ? 'cooperative-' : ''}${chapters}`;
+	const mode = recordMode ? `record-${recordMode}-` : cooperativeOpen ? 'cooperative-' : '';
+	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	let corpus;
 	let error: string | undefined;
 	try {
@@ -213,6 +258,9 @@ export async function runWorkspaceScaling(
 				if (!view.editable || !Number.isFinite(opening.longestStepMs)) {
 					throw new Error('Cooperative open did not verify and unlock the editor.');
 				}
+				if (recordMode) {
+					await exerciseRecord(workspace, probe);
+				}
 			} else {
 				await exercise(workspace, probe);
 			}
@@ -226,10 +274,11 @@ export async function runWorkspaceScaling(
 			strategy,
 			chapters,
 			cooperativeOpen,
+			recordMode,
 			corpus,
 			phases: probe.phases,
 			cappedAt: capped?.action,
-			...(!capped && error && { error }),
+			...(error && (!capped || recordMode) && { error }),
 		},
 	});
 }

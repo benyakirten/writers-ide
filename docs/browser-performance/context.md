@@ -269,6 +269,28 @@ Three packaged **debug** pairs per size on macOS 27.0.1 with an Apple M2 Max and
 
 At eight chapters both modes completed the same 32 steps. Measured reflow took 24–26 ms synchronously and 24–25 ms cooperatively. The cooperative mode took longer to unlock, but animation callbacks did not have to wait through the full pass. At 16 chapters, the longest individual cooperative step was 2–3 ms. Native Git and snapshot work took 1.52–1.81 ms on that path. The cooperative 16-chapter runs peaked at 113.4–113.6 MiB of native app RSS. This excludes the separate WebKit content process and does not qualify the 8 GB target. The 16-chapter rows are not an equal-work speed comparison.
 
+### Compare synchronous and cooperative Record revision
+
+Use the same dedicated macOS bundle. With the desktop unlocked, run from the repository root:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --compare-workspace-record --debug --rounds 3
+```
+
+Omit `--debug` for a release bundle. The runner writes `workspace-record-comparison.json` and per-launch logs. Both paths open with cooperative pagination, then insert the same short text just after the first explicit break. The insertion is not part of the Record timing. Both paths lock the editor, run the same paginator with the same 128-step safety limit, and verify the authored draft and page breaks before invoking Git. The synchronous control drains the iterator in one pass. The cooperative mode uses the shared queue. The runner checks that completed pairs took the same number of paginator steps. Neither path saves the revision or switches branches.
+
+Wall time covers Record through unlocking the same editor and updating the controls. The fixture checks the exact recorded chapter bodies, the parent of the new revision, and the unchanged saved pointer. If reflow or verification fails before the write, the fixture restores the pre-Record draft and does not send a record request. Chromium and WebKit checks cover an injected measurement failure and a split heading that fails layout verification.
+
+Three packaged **debug** pairs per size on macOS 27.0.1 with an Apple M2 Max and 64 GiB RAM completed. Timings are ranges in milliseconds. Frame gaps measure animation callbacks, not physical input latency.
+
+| Chapters | Steps in each mode | Synchronous wall time | Cooperative wall time | Synchronous largest frame gap | Cooperative largest frame gap |
+| -------- | -----------------: | --------------------: | --------------------: | ----------------------------: | ----------------------------: |
+| 2        |                  8 |                 13–14 |                 23–29 |                         16–17 |                            17 |
+| 8        |                 32 |                 23–25 |                 49–51 |                         18–20 |                         19–20 |
+| 16       |                 64 |                    40 |                 81–84 |                         31–32 |                         17–20 |
+
+At 16 chapters, native Git and snapshot processing took 7.2–8.9 ms across both modes. Cooperative Record shortened the longest sampled frame gap at that size, but more than doubled the time before editing resumed. At 2 and 8 chapters, it did not show a frame-gap benefit. These results do not justify replacing synchronous Record for every draft. They also do not test recording on the 8 GB target or measure branch switching.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

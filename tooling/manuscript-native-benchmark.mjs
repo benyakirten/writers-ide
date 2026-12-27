@@ -201,30 +201,41 @@ function summarize(samples, strategies) {
 	return summary;
 }
 
-function runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen) {
+function runWorkspaceScaling(bundle, directory, rounds, environment, comparison) {
 	const sizes = [2, 8, 16];
 	const actions = ['open', 'type', 'scroll', 'outline-jump', 'record', 'switch-branch'];
 	const samples = [];
 	for (let round = 0; round < rounds; round++) {
 		for (let index = 0; index < sizes.length; index++) {
 			const chapters = sizes[(round + index) % sizes.length];
-			const modes = compareOpen ? (round % 2 === 0 ? [false, true] : [true, false]) : [false];
+			const modes = comparison ? (round % 2 === 0 ? [false, true] : [true, false]) : [false];
 			const pair = modes.map((cooperative) =>
-				runScalingSample(bundle, directory, round, chapters, cooperative, actions),
+				runScalingSample(bundle, directory, round, chapters, cooperative, actions, comparison),
 			);
-			if (compareOpen) {
+			if (comparison) {
 				verifyMatchedOpening(pair);
+				if (
+					comparison === 'record' &&
+					pair.every((sample) => !sample.cappedAt) &&
+					pair[0].phases[1].paginationSteps !== pair[1].phases[1].paginationSteps
+				) {
+					throw new Error(`Record modes did different pagination work for ${chapters} chapters.`);
+				}
 			}
 			samples.push(...pair);
 		}
 	}
-	const groups = [false, ...(compareOpen ? [true] : [])];
+	const groups = [false, ...(comparison ? [true] : [])];
 	const summary = groups.flatMap((cooperative) =>
 		sizes.flatMap((chapters) => {
 			const matching = samples.filter(
-				(sample) => sample.chapters === chapters && sample.cooperativeOpen === cooperative,
+				(sample) =>
+					sample.chapters === chapters &&
+					(comparison === 'record'
+						? (sample.recordMode === 'cooperative') === cooperative
+						: sample.cooperativeOpen === cooperative),
 			);
-			const measured = compareOpen ? ['open'] : actions;
+			const measured = comparison ? [comparison] : actions;
 			return measured.map((action) => {
 				const attempts = matching.flatMap((sample) =>
 					sample.phases.filter((phase) => phase.action === action),
@@ -237,7 +248,7 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen
 				};
 				return {
 					chapters,
-					...(compareOpen && { mode: cooperative ? 'cooperative' : 'synchronous' }),
+					...(comparison && { mode: cooperative ? 'cooperative' : 'synchronous' }),
 					action,
 					completed: attempts.length - capped - notRevealed,
 					capped,
@@ -247,7 +258,7 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen
 					frameGapMs: timing('frameGapMs'),
 					applySnapshotMs: timing('applySnapshotMs'),
 					reflowMs: timing('reflowMs'),
-					...(compareOpen && {
+					...(comparison && {
 						longestStepMs: timing('longestStepMs'),
 						steps: timing('paginationSteps'),
 					}),
@@ -257,8 +268,8 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen
 			});
 		}),
 	);
-	const reportFile = compareOpen
-		? 'workspace-open-comparison.json'
+	const reportFile = comparison
+		? `workspace-${comparison}-comparison.json`
 		: 'workspace-scaling-report.json';
 	writeFileSync(
 		join(directory, reportFile),
@@ -267,18 +278,22 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen
 	console.table(summary);
 }
 
-function runScalingSample(bundle, directory, round, chapters, cooperative, actions) {
-	const strategy = `git-workspace-scale-${cooperative ? 'cooperative-' : ''}${chapters}`;
+function runScalingSample(bundle, directory, round, chapters, cooperative, actions, comparison) {
+	const recordMode = comparison === 'record' ? (cooperative ? 'cooperative' : 'sync') : undefined;
+	const cooperativeOpen = cooperative || !!recordMode;
+	const mode = recordMode ? `record-${recordMode}-` : cooperative ? 'cooperative-' : '';
+	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	const log = join(directory, `${round + 1}-${strategy}.log`);
 	const result = launchForeground(bundle, strategy, log);
 	const report = parseReport(result, strategy, log);
 	const names = report.phases.map(({ action }) => action);
 	const capIndex = report.phases.findIndex(({ capReached }) => capReached);
-	const planned = cooperative ? ['open'] : actions;
+	const planned = recordMode ? ['open', 'record'] : cooperative ? ['open'] : actions;
 	const expected = capIndex < 0 ? planned : planned.slice(0, capIndex + 1);
 	if (
 		report.chapters !== chapters ||
-		report.cooperativeOpen !== cooperative ||
+		report.cooperativeOpen !== cooperativeOpen ||
+		report.recordMode !== recordMode ||
 		!report.corpus ||
 		names.join() !== expected.join() ||
 		report.cappedAt !== planned[capIndex]
@@ -317,6 +332,7 @@ function main() {
 			'restart-workspace-history': { type: 'boolean' },
 			'scale-workspace': { type: 'boolean' },
 			'compare-workspace-open': { type: 'boolean' },
+			'compare-workspace-record': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -331,10 +347,11 @@ function main() {
 		values['restart-workspace-history'],
 		values['scale-workspace'],
 		values['compare-workspace-open'],
+		values['compare-workspace-record'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, and --compare-workspace-open are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, --compare-workspace-open, and --compare-workspace-record are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -374,9 +391,13 @@ function main() {
 		cpu: cpus()[0]?.model,
 		ramBytes: totalmem(),
 	};
-	const compareOpen = values['compare-workspace-open'] === true;
-	if (values['scale-workspace'] || compareOpen) {
-		runWorkspaceScaling(bundle, directory, rounds, environment, compareOpen);
+	const comparison = values['compare-workspace-record']
+		? 'record'
+		: values['compare-workspace-open']
+			? 'open'
+			: undefined;
+	if (values['scale-workspace'] || comparison) {
+		runWorkspaceScaling(bundle, directory, rounds, environment, comparison);
 		return;
 	}
 	const workspaceRestart = values['restart-workspace-history'] === true;
