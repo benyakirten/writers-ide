@@ -139,6 +139,28 @@ This packaged workload runs the same 64-chapter edit twice per round. One run us
 
 The report separates synchronous ProseMirror work, draft readiness, and the time to the first two animation-frame callbacks after readiness. It also counts time inside synchronous ProseMirror view updates between readiness and the second callback. That count does not include browser layout, paint, or other JavaScript. Differences between the variants show the effect of turning off nearby page measurement in this fixture. They do not isolate every cause of a late frame. No scheduling or pagination behavior in the regular app changes.
 
+### Measure branching Undo with the original paginator
+
+Build the [separate macOS release bundle](#run-the-same-comparison-in-packaged-macos-webkit), then run from the repository root in a logged-in desktop session:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --branching-undo --rounds 10
+```
+
+Each launch creates an owned temporary bare Git repository with 64 generated chapters. The [WebView fixture](../../e2e/fixtures/word-processing/NativeBranchingUndoFixture.svelte) mounts only the first chapter with the original registered ProseMirror editor and its normal cooperative pagination queue. It uses fixed 680 × 500 CSS-pixel pages and a 620-pixel-high viewport. The [native workload](../../src-tauri/src/local_project/manuscript_benchmark/branching.rs) scripts two different heading edits in that chapter. It writes B from A, undoes to A, writes C from A, returns to B, and marks B saved. It then destroys the editor view and reopens the repository in the same process. The fixture checks that it opens at B, that it can revisit C, A, and B, and that the first explicit break, chapter text, first italic span, and model and browser selections survive every remount. The test restores a known text range; it does not implement a general selection bookmark or capture edits from the paginated view.
+
+The report records native Git time inside the Tauri command and the full invoke round trip, which includes that native time. Decode includes JSON parsing, validation, and building the initial page document. Mount measures replacing the editor view. Selection measures restoring the text range and focusing the view. The fixture samples readiness on animation frames. **Ready** is the first observed settled frame after the viewport observer has had a chance to run, with two more settled callbacks required to confirm it. The reported largest frame gap covers the measured action through that confirmation. The time after mount includes cooperative scheduling and waiting for frame callbacks. It is not the paginator's CPU time. None of the timings measures actual paint or input-event latency.
+
+Ten release launches on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1 gave these ranges in milliseconds:
+
+| Action             | Native Git | Invoke | Mounted with selection | Viewport target observed ready | Largest frame gap |
+| ------------------ | ---------: | -----: | ---------------------: | -----------------------------: | ----------------: |
+| Undo B → A         |  0.17–0.37 |    1–2 |                    4–6 |                          49–51 |             17–18 |
+| Close and reopen B |  0.79–0.96 |    2–3 |                    4–6 |                          49–51 |             17–19 |
+| Switch B → C       |  0.50–0.65 |    1–2 |                    4–5 |                          49–51 |                17 |
+
+Marking B saved took 2–3 ms including the bridge and returned no chapter. The viewport became ready later than the view mounted, but the frame callbacks continued during that wait. These are warm-cache results for one chapter. The [standalone native comparison](../persistence/git-backend-comparison.md#measure-branching-undo-with-git-objects) instead tests selective reads across many loaded chapters. Neither trial measures a cold restart, editing across chapters, real input latency, visible-file refresh, or performance on the 8 GB target. This workload runs only in the separate benchmark bundle. It does not change the app's editor or choose its history engine.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

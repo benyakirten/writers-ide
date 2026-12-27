@@ -61,6 +61,11 @@ switch (fixtureCase) {
 		});
 		break;
 	}
+	case 'native-branching-undo':
+		void import('./NativeBranchingUndoFixture.svelte').then(({ default: fixture }) => {
+			mount(fixture, { target });
+		});
+		break;
 	case 'native-bulk-manuscript': {
 		const count = params.get('chapters') === '32' ? 32 : 64;
 		const chapterAdd = params.get('workload') === 'chapter-add';

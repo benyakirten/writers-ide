@@ -16,6 +16,7 @@ const expectedCounts = {
 	'bulk-edit-64': [63, 0, 0, 0],
 	'bulk-edit-64-no-layout': [63, 0, 0, 0],
 	'chapter-add': [0, 1, 61, 1, 0],
+	'branching-undo': [1, 1, 1, 1, 1, 0, 1, 1, 1, 1],
 };
 
 function run(executable, strategy, index, directory) {
@@ -54,7 +55,19 @@ function range(values) {
 
 function editorTimingRanges(phases) {
 	const ranges = {};
-	for (const key of ['modelApplyMs', 'documentViewMs', 'otherViewMs', 'afterReadyViewMs']) {
+	for (const key of [
+		'modelApplyMs',
+		'documentViewMs',
+		'otherViewMs',
+		'afterReadyViewMs',
+		'decodeMs',
+		'mountMs',
+		'selectionMs',
+		'mountedMs',
+		'paginationMs',
+		'readyMs',
+		'maxFrameGapMs',
+	]) {
 		const values = phases.map((phase) => phase[key]);
 		const timings = values.filter(Number.isFinite);
 		if (timings.length > 0) {
@@ -83,7 +96,9 @@ function summarize(samples, strategies) {
 					? {}
 					: { secondFrameMs: range(phases.map((sample) => sample.secondFrameMs)) }),
 				invokeMs: range(phases.map((sample) => sample.invokeMs)),
-				nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)),
+				...(strategy === 'branching-undo'
+					? { nativeMs: range(phases.map((sample) => sample.nativeMs)) }
+					: { nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)) }),
 				...(includeEditorTimings ? editorTimingRanges(phases) : {}),
 			});
 		}
@@ -100,20 +115,30 @@ function main() {
 			'bulk-edit': { type: 'boolean' },
 			'chapter-add': { type: 'boolean' },
 			'compare-layout': { type: 'boolean' },
+			'branching-undo': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
 	});
-	const workloadFlags = [values['bulk-edit'], values['chapter-add'], values['compare-layout']];
+	const workloadFlags = [
+		values['bulk-edit'],
+		values['chapter-add'],
+		values['compare-layout'],
+		values['branching-undo'],
+	];
 	if (workloadFlags.filter(Boolean).length > 1) {
-		throw new Error('--bulk-edit, --chapter-add, and --compare-layout are mutually exclusive.');
+		throw new Error(
+			'--bulk-edit, --chapter-add, --compare-layout, and --branching-undo are mutually exclusive.',
+		);
 	}
 	const rounds = Number(values.rounds);
 	if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) {
 		throw new Error('--rounds must be between 1 and 12.');
 	}
 	let strategies = jumpStrategies;
-	if (values['chapter-add']) {
+	if (values['branching-undo']) {
+		strategies = ['branching-undo'];
+	} else if (values['chapter-add']) {
 		strategies = ['chapter-add'];
 	} else if (values['bulk-edit']) {
 		strategies = bulkEditStrategies;

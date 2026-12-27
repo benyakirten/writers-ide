@@ -17,6 +17,8 @@ use tokio::sync::Mutex;
 use super::{storage, work, Chapter, ChapterEdit, Project};
 use crate::startup_mode::MANUSCRIPT_PRODUCT;
 
+mod branching;
+
 const OPT_IN: &str = include_str!("../../tauri.manuscript-benchmark.conf.json");
 const LABEL: &str = "manuscript-benchmark";
 const STRATEGY_ENV: &str = "WIDE_MANUSCRIPT_BENCHMARK_STRATEGY";
@@ -89,6 +91,10 @@ impl Fixture {
 }
 
 fn generate_body(title: &str) -> Value {
+    generate_body_with_break(title, 12)
+}
+
+fn generate_body_with_break(title: &str, break_after: usize) -> Value {
     let mut content = Vec::with_capacity(PARAGRAPHS + 2);
     content.push(json!({
         "type": "heading",
@@ -104,15 +110,20 @@ fn generate_body(title: &str) -> Value {
                 { "type": "text", "text": format!(" {PASSAGE}") },
             ],
         }));
-        if paragraph == 12 {
+        if paragraph == break_after {
             content.push(json!({ "type": "pageEnd" }));
         }
     }
     json!({ "type": "doc", "content": content })
 }
 
+enum Workload {
+    Chapters(Box<Fixture>),
+    Branching(branching::History),
+}
+
 #[derive(Clone)]
-struct Session(Arc<Mutex<Option<Fixture>>>);
+struct Session(Arc<Mutex<Option<Workload>>>);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,8 +158,29 @@ async fn manuscript_benchmark_chapter(
         .try_lock_owned()
         .map_err(|_| "A benchmark chapter read is already in progress.")?;
     work(move || {
-        let fixture = guard.as_ref().ok_or("The benchmark has finished.")?;
+        let Some(Workload::Chapters(fixture)) = guard.as_ref() else {
+            return Err("No chapter benchmark is active.".into());
+        };
         fixture.chapter(index)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn manuscript_benchmark_branching(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    operation: branching::Operation,
+) -> Result<branching::Revision, String> {
+    check_label(window.label())?;
+    let mut guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark operation is already in progress.")?;
+    work(move || {
+        let Some(Workload::Branching(history)) = guard.as_mut() else {
+            return Err("No branching benchmark is active.".into());
+        };
+        history.run(operation)
     })
     .await
 }
@@ -197,11 +229,12 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("bulk-edit-64-no-layout") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&layout=off")
         }
+        Some("branching-undo") => Ok("index.html?case=native-branching-undo"),
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, or chapter-add."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, or branching-undo."
         )
         .into()),
     }
@@ -253,13 +286,18 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     check_config(&context)?;
     let input = std::env::var_os(STRATEGY_ENV);
     let path = window_path(input.as_deref())?;
-    let fixture = Fixture::create()?;
-    let session = Session(Arc::new(Mutex::new(Some(fixture))));
+    let workload = if input.as_deref() == Some(OsStr::new("branching-undo")) {
+        Workload::Branching(branching::History::create()?)
+    } else {
+        Workload::Chapters(Box::new(Fixture::create()?))
+    };
+    let session = Session(Arc::new(Mutex::new(Some(workload))));
     let app = tauri::Builder::default()
         .enable_macos_default_menu(false)
         .manage(session.clone())
         .invoke_handler(tauri::generate_handler![
             manuscript_benchmark_chapter,
+            manuscript_benchmark_branching,
             manuscript_benchmark_finish,
         ])
         .setup(move |app| {
@@ -327,6 +365,7 @@ mod tests {
             "bulk-edit-64&layout=off",
             "chapter-add&chapters=32",
             "chapter-add ",
+            "branching-undo&case=other",
         ] {
             assert!(window_path(Some(OsStr::new(value))).is_err());
         }
@@ -348,6 +387,10 @@ mod tests {
             (
                 "bulk-edit-64",
                 "tauri://localhost/index.html?case=native-bulk-manuscript&chapters=64",
+            ),
+            (
+                "branching-undo",
+                "tauri://localhost/index.html?case=native-branching-undo",
             ),
             (
                 "chapter-add",
