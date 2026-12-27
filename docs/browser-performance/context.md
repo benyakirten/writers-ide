@@ -161,6 +161,31 @@ Ten release launches on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1 gave th
 
 Marking B saved took 2–3 ms including the bridge and returned no chapter. The viewport became ready later than the view mounted, but the frame callbacks continued during that wait. These are warm-cache results for one chapter. The [standalone native comparison](../persistence/git-backend-comparison.md#measure-branching-undo-with-git-objects) instead tests selective reads across many loaded chapters. Neither trial measures a cold restart, editing across chapters, real input latency, visible-file refresh, or performance on the 8 GB target. This workload runs only in the separate benchmark bundle. It does not change the app's editor or choose its history engine.
 
+### Compare Git and SQLite for multi-chapter Undo
+
+Build the [separate macOS release bundle](#run-the-same-comparison-in-packaged-macos-webkit). Run from the repository root with the desktop unlocked and the benchmark window visible:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --compare-history --rounds 10
+```
+
+This workload runs the same [original editor fixture](#measure-branching-undo-with-the-original-paginator) against each store. It loads eight of 64 generated chapters. Revision B changes the first two; C changes the next two. Undo from B returns two changed bodies. Switching from B to C returns four. Reopen at B reloads all eight bodies. The frontend reuses the other decoded bodies during a switch, but remounts the editor in both cases. The paginator only needs to settle its current viewport target. The fixture checks all loaded headings and text, the first explicit break and italic span, and the restored selection. The runner starts a fresh foreground app through macOS Launch Services for each sample and alternates the store order. A directly launched background window may not receive animation frames even on an unlocked desktop.
+
+The report adds the time until a timer can deliver a synthetic key to the remounted editor. This checks that the editor handles an event. It does not measure physical input or paint. The report also includes the largest frame gap and the size of the retained stores. A browser test with mocked native replies verifies the fixture in Chromium and WebKit.
+
+Ten release pairs on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1 passed. These are ranges in milliseconds from the start of each action. Frame gap is the largest interval observed between callbacks within each sample.
+
+| Action and store           | Synthetic key handled | Viewport target observed ready | Largest frame gap |
+| -------------------------- | --------------------: | -----------------------------: | ----------------: |
+| Undo B → A, Git            |                  7–11 |                          50–51 |             17–18 |
+| Undo B → A, SQLite         |                  9–11 |                             50 |             17–18 |
+| Switch B → C, Git          |                  9–10 |                             50 |                17 |
+| Switch B → C, SQLite       |                  8–10 |                          48–50 |             17–18 |
+| Close and reopen B, Git    |                 11–12 |                          50–51 |             17–18 |
+| Close and reopen B, SQLite |                 15–23 |                             50 |             17–18 |
+
+The stores had similar Undo and switch timings through the editor. Git handled the synthetic key sooner after this warm reopen, but both reached viewport readiness at about the same time. The [storage-only results](../persistence/history-storage-comparison.md#matched-git-and-sqlite-branching-undo) separate native storage costs from the editor. Neither run measures physical input, cold startup, crash recovery, or the 8 GB hardware target.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

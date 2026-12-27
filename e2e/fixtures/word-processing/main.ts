@@ -61,11 +61,14 @@ switch (fixtureCase) {
 		});
 		break;
 	}
-	case 'native-branching-undo':
+	case 'native-branching-undo': {
+		const input = params.get('store');
+		const store = input === 'git' || input === 'sqlite' ? input : undefined;
 		void import('./NativeBranchingUndoFixture.svelte').then(({ default: fixture }) => {
-			mount(fixture, { target });
+			mount(fixture, { target, props: { store } });
 		});
 		break;
+	}
 	case 'native-bulk-manuscript': {
 		const count = params.get('chapters') === '32' ? 32 : 64;
 		const chapterAdd = params.get('workload') === 'chapter-add';

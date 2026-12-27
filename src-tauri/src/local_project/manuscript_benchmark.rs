@@ -18,6 +18,7 @@ use super::{storage, work, Chapter, ChapterEdit, Project};
 use crate::startup_mode::MANUSCRIPT_PRODUCT;
 
 mod branching;
+mod comparison;
 
 const OPT_IN: &str = include_str!("../../tauri.manuscript-benchmark.conf.json");
 const LABEL: &str = "manuscript-benchmark";
@@ -120,6 +121,7 @@ fn generate_body_with_break(title: &str, break_after: usize) -> Value {
 enum Workload {
     Chapters(Box<Fixture>),
     Branching(branching::History),
+    Comparison(comparison::Comparison),
 }
 
 #[derive(Clone)]
@@ -185,6 +187,43 @@ async fn manuscript_benchmark_branching(
     .await
 }
 
+#[tauri::command]
+async fn manuscript_benchmark_compare_history(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    operation: branching::Operation,
+) -> Result<comparison::Reply, String> {
+    check_label(window.label())?;
+    let mut guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark operation is already in progress.")?;
+    work(move || {
+        let Some(Workload::Comparison(history)) = guard.as_mut() else {
+            return Err("No history comparison is active.".into());
+        };
+        history.run(operation)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn manuscript_benchmark_history_footprint(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<comparison::Footprint, String> {
+    check_label(window.label())?;
+    let guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark operation is already in progress.")?;
+    work(move || {
+        let Some(Workload::Comparison(history)) = guard.as_ref() else {
+            return Err("No history comparison is active.".into());
+        };
+        history.footprint()
+    })
+    .await
+}
+
 fn format_report(report: &Value) -> Result<(String, i32), String> {
     let fields = report.as_object().ok_or("The report must be an object.")?;
     let json = serde_json::to_string(report).map_err(|error| error.to_string())?;
@@ -230,11 +269,13 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&layout=off")
         }
         Some("branching-undo") => Ok("index.html?case=native-branching-undo"),
+        Some("history-git") => Ok("index.html?case=native-branching-undo&store=git"),
+        Some("history-sqlite") => Ok("index.html?case=native-branching-undo&store=sqlite"),
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, or branching-undo."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, or history-sqlite."
         )
         .into()),
     }
@@ -286,10 +327,15 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     check_config(&context)?;
     let input = std::env::var_os(STRATEGY_ENV);
     let path = window_path(input.as_deref())?;
-    let workload = if input.as_deref() == Some(OsStr::new("branching-undo")) {
-        Workload::Branching(branching::History::create()?)
-    } else {
-        Workload::Chapters(Box::new(Fixture::create()?))
+    let workload = match input.as_deref().and_then(OsStr::to_str) {
+        Some("branching-undo") => Workload::Branching(branching::History::create()?),
+        Some("history-git") => {
+            Workload::Comparison(comparison::Comparison::create(comparison::Backend::Git)?)
+        }
+        Some("history-sqlite") => {
+            Workload::Comparison(comparison::Comparison::create(comparison::Backend::Sqlite)?)
+        }
+        _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
     let session = Session(Arc::new(Mutex::new(Some(workload))));
     let app = tauri::Builder::default()
@@ -298,6 +344,8 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         .invoke_handler(tauri::generate_handler![
             manuscript_benchmark_chapter,
             manuscript_benchmark_branching,
+            manuscript_benchmark_compare_history,
+            manuscript_benchmark_history_footprint,
             manuscript_benchmark_finish,
         ])
         .setup(move |app| {
@@ -388,6 +436,8 @@ mod tests {
                 "bulk-edit-64",
                 "tauri://localhost/index.html?case=native-bulk-manuscript&chapters=64",
             ),
+            ("history-git", "tauri://localhost/index.html?case=native-branching-undo&store=git"),
+            ("history-sqlite", "tauri://localhost/index.html?case=native-branching-undo&store=sqlite"),
             (
                 "branching-undo",
                 "tauri://localhost/index.html?case=native-branching-undo",

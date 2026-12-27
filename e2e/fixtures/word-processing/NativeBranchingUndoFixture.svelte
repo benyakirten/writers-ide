@@ -13,10 +13,28 @@
 	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
 	import { check } from './native-manuscript-reader';
 
-	const strategy = 'branching-undo';
+	const { store }: { store?: 'git' | 'sqlite' } = $props();
+	const strategy = $derived(store ? `history-${store}` : 'branching-undo');
+	const mountedChapters = $derived(store ? 8 : 1);
+	const pages = new Map<number, Node>();
 	const viewKey = 'branching-undo-chapter';
 	const selectedWord = 'lantern';
-	const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+	function frame(): Promise<number> {
+		return new Promise((resolve, reject) => {
+			const request = requestAnimationFrame((timestamp) => {
+				clearTimeout(timeout);
+				resolve(timestamp);
+			});
+			const timeout = window.setTimeout(() => {
+				cancelAnimationFrame(request);
+				reject(
+					new Error(
+						'No animation frame arrived. Run with the macOS desktop unlocked and the benchmark window visible.',
+					),
+				);
+			}, 2_000);
+		});
+	}
 	type Operation = 'open' | 'editB' | 'undo' | 'editC' | 'visitB' | 'save' | 'reopen' | 'visitC';
 	type Revision = {
 		commit: string;
@@ -24,6 +42,8 @@
 		document: string | null;
 		nativeMs: number;
 	};
+	type Update = { chapter: number; body: string };
+	type Comparison = Omit<Revision, 'document'> & { updates: Update[] };
 	let mount: HTMLDivElement;
 	let viewport: HTMLDivElement;
 	let disposeView: (() => void) | undefined;
@@ -55,7 +75,7 @@
 		);
 	}
 
-	function verifyView(view: EditorView, draft: Node, title: string): void {
+	function verifyView(view: EditorView, draft: Node, title: string, alternate: string): void {
 		const { doc, selection } = view.state;
 		const firstPage = doc.firstChild!;
 		const secondPage = doc.child(1);
@@ -67,6 +87,23 @@
 		);
 		check(view.dom.children.length === doc.childCount, 'The mounted pages do not match the model.');
 		check(doc.textContent === draft.textContent, 'Pagination changed the chapter text.');
+		if (store) {
+			const headings: string[] = [];
+			doc.descendants((node) => {
+				if (node.type.name === 'heading') {
+					headings.push(node.textContent);
+				}
+			});
+			const expected = Array.from({ length: mountedChapters }, (_, chapter) => {
+				const changed =
+					(alternate === 'B' && chapter < 2) || (alternate === 'C' && chapter >= 2 && chapter < 4);
+				return `Chapter ${chapter + 1}${changed ? ` ${alternate}` : ''}`;
+			});
+			check(
+				headings.join('|') === expected.join('|'),
+				'The loaded chapter headings do not match the restored revision.',
+			);
+		}
 		const selected = doc.textBetween(selection.from, selection.to);
 		check(selected === selectedWord, 'The restored model selection did not survive layout.');
 		check(
@@ -74,9 +111,55 @@
 			'The browser selection was not restored.',
 		);
 		check(
-			view.dom.querySelector('em')?.textContent === draft.child(1).child(1).text,
+			view.dom.querySelector('em')?.textContent === draft.firstChild?.child(1).child(1).text,
 			'The first italic span changed.',
 		);
+	}
+
+	async function fetchRevision(operation: Operation): Promise<Comparison> {
+		if (store) {
+			return invoke('manuscript_benchmark_compare_history', { operation });
+		}
+		const { document, ...revision } = await invoke<Revision>('manuscript_benchmark_branching', {
+			operation,
+		});
+		const updates = document === null ? [] : [{ chapter: 0, body: document }];
+		return { ...revision, updates };
+	}
+
+	function buildDocument(updates: Update[]): Node {
+		for (const { chapter, body } of updates) {
+			const draft = decodeChapter(body);
+			const { doc } = createPreviewState(draft);
+			pages.set(chapter, doc.firstChild!);
+		}
+		const loaded = Array.from({ length: mountedChapters }, (_, chapter) => {
+			const page = pages.get(chapter);
+			check(page, `Missing body for Chapter ${chapter + 1}.`);
+			return page;
+		});
+		const schema = loaded[0].type.schema;
+		return schema.topNodeType.createChecked(null, loaded);
+	}
+
+	async function probeInput(view: EditorView, started: number): Promise<number> {
+		let reachedEditor = false;
+		view.setProps({
+			handleKeyDown: (_, event) => {
+				if (event.key !== 'F9') {
+					return false;
+				}
+				reachedEditor = true;
+				return true;
+			},
+		});
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		view.dom.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'F9', bubbles: true, cancelable: true }),
+		);
+		const elapsedMs = performance.now() - started;
+		check(reachedEditor, 'The remounted editor did not handle the synthetic key.');
+		return elapsedMs;
 	}
 
 	async function phase(label: string, operation: Operation, title?: string) {
@@ -104,22 +187,21 @@
 		const started = performance.now();
 		if (operation === 'reopen') {
 			closeView();
+			pages.clear();
 		}
 		const beforeInvoke = performance.now();
-		const revision = await invoke<Revision>('manuscript_benchmark_branching', { operation });
+		const revision = await fetchRevision(operation);
 		const invokeMs = performance.now() - beforeInvoke;
 		if (!title) {
-			check(revision.document === null, 'Save must only publish the current revision.');
+			check(revision.updates.length === 0, 'Save must only publish the current revision.');
 			const elapsedMs = performance.now() - started;
 			return {
 				revision,
 				sample: { label, elapsedMs, invokeMs, nativeMs: revision.nativeMs, reads: 0 },
 			};
 		}
-		check(revision.document, 'Expected a generated chapter body.');
 		const beforeDecode = performance.now();
-		const draft = decodeChapter(revision.document);
-		const { doc } = createPreviewState(draft);
+		const doc = buildDocument(revision.updates);
 		const decodeMs = performance.now() - beforeDecode;
 		const beforeMount = performance.now();
 		closeView();
@@ -133,6 +215,7 @@
 		const selectionMs = performance.now() - beforeSelection;
 		const afterSelection = performance.now();
 		const mountedMs = afterSelection - started;
+		const inputProbeMs = store ? await probeInput(entry.view, started) : undefined;
 		let readyFrames = 0;
 		let readyAt = afterSelection;
 		// Give IntersectionObserver a frame to report the viewport for the new view.
@@ -153,7 +236,13 @@
 		const readyMs = readyAt - started;
 		const paginationMs = readyAt - afterSelection;
 		const maxFrameGapMs = frameGap();
-		verifyView(entry.view, draft, title);
+		const alternate = title.slice('Chapter 1 '.length);
+		const firstTitle = store && alternate === 'C' ? 'Chapter 1' : title;
+		verifyView(entry.view, doc, firstTitle, alternate);
+		const bodyBytes = revision.updates.reduce(
+			(total, { body }) => total + new TextEncoder().encode(body).length,
+			0,
+		);
 		return {
 			revision,
 			sample: {
@@ -162,7 +251,9 @@
 				mountedMs,
 				invokeMs,
 				nativeMs: revision.nativeMs,
-				reads: 1,
+				reads: revision.updates.length,
+				bodyBytes,
+				inputProbeMs,
 				decodeMs,
 				mountMs,
 				selectionMs,
@@ -210,8 +301,9 @@
 			const phases = [a, b, undo, c, back, save, reopen, revisitC, revisitA, revisitB].map(
 				({ sample }) => sample,
 			);
+			const footprint = store ? await invoke('manuscript_benchmark_history_footprint') : undefined;
 			await invoke('manuscript_benchmark_finish', {
-				report: { strategy, phases, userAgent: navigator.userAgent },
+				report: { strategy, phases, footprint, mountedChapters, userAgent: navigator.userAgent },
 			});
 		} catch (error) {
 			const detail = error instanceof Error ? error.message : String(error);

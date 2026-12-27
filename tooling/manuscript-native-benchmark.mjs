@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { arch, cpus, release, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,8 @@ import { parseArgs } from 'node:util';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jumpStrategies = ['contiguous', 'windowed'];
 const bulkEditStrategies = ['bulk-edit-32', 'bulk-edit-64'];
+const historyStrategies = ['history-git', 'history-sqlite'];
+const historyCounts = [8, 2, 2, 2, 4, 0, 8, 4, 2, 2];
 const prefix = 'manuscript-benchmark:';
 const expectedCounts = {
 	contiguous: [31, 0, 0],
@@ -17,17 +19,54 @@ const expectedCounts = {
 	'bulk-edit-64-no-layout': [63, 0, 0, 0],
 	'chapter-add': [0, 1, 61, 1, 0],
 	'branching-undo': [1, 1, 1, 1, 1, 0, 1, 1, 1, 1],
+	'history-git': historyCounts,
+	'history-sqlite': historyCounts,
 };
 
-function run(executable, strategy, index, directory) {
-	const result = spawnSync(executable, [], {
+function launchForeground(bundle, strategy, log) {
+	const stdout = `${log}.stdout`;
+	const stderr = `${log}.stderr`;
+	writeFileSync(stdout, '');
+	writeFileSync(stderr, '');
+	// A foreground launch lets WebKit deliver animation frames to the benchmark window.
+	const args = [
+		'-n',
+		'-W',
+		'--env',
+		`WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=${strategy}`,
+		'--stdout',
+		stdout,
+		'--stderr',
+		stderr,
+		'-a',
+		bundle,
+	];
+	const result = spawnSync('/usr/bin/open', args, { encoding: 'utf8', timeout: 45_000 });
+	const appOutput = readFileSync(stdout, 'utf8');
+	const appErrors = readFileSync(stderr, 'utf8');
+	return {
+		...result,
+		stdout: appOutput,
+		stderr: [appErrors, result.stderr].filter(Boolean).join('\n'),
+	};
+}
+
+function launchExecutable(bundle, strategy) {
+	const executable = join(bundle, 'Contents', 'MacOS', 'writers-ide');
+	return spawnSync(executable, [], {
 		cwd: root,
 		env: { ...process.env, WIDE_MANUSCRIPT_BENCHMARK_STRATEGY: strategy },
 		encoding: 'utf8',
 		timeout: 45_000,
 		maxBuffer: 1024 * 1024,
 	});
+}
+
+function run(bundle, strategy, index, directory) {
 	const log = join(directory, `${index}-${strategy}.log`);
+	const result = historyStrategies.includes(strategy)
+		? launchForeground(bundle, strategy, log)
+		: launchExecutable(bundle, strategy);
 	writeFileSync(
 		log,
 		[result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n'),
@@ -40,6 +79,10 @@ function run(executable, strategy, index, directory) {
 		throw new Error(`${strategy} did not produce exactly one report. See ${log}`);
 	}
 	const report = JSON.parse(lines[0].slice(prefix.length));
+	// Launch Services reports the launch status, not the child's exit code.
+	if (Object.hasOwn(report, 'error')) {
+		throw new Error(`${strategy} failed: ${report.error} See ${log}`);
+	}
 	const counts = report.phases?.map(({ reads }) => reads);
 	if (report.strategy !== strategy || counts?.join() !== expectedCounts[strategy].join()) {
 		throw new Error(`${strategy} returned an unexpected report. See ${log}`);
@@ -66,6 +109,7 @@ function editorTimingRanges(phases) {
 		'mountedMs',
 		'paginationMs',
 		'readyMs',
+		'inputProbeMs',
 		'maxFrameGapMs',
 	]) {
 		const values = phases.map((phase) => phase[key]);
@@ -96,7 +140,7 @@ function summarize(samples, strategies) {
 					? {}
 					: { secondFrameMs: range(phases.map((sample) => sample.secondFrameMs)) }),
 				invokeMs: range(phases.map((sample) => sample.invokeMs)),
-				...(strategy === 'branching-undo'
+				...(strategy === 'branching-undo' || historyStrategies.includes(strategy)
 					? { nativeMs: range(phases.map((sample) => sample.nativeMs)) }
 					: { nativeReadMs: range(phases.map((sample) => sample.nativeReadMs)) }),
 				...(includeEditorTimings ? editorTimingRanges(phases) : {}),
@@ -116,6 +160,7 @@ function main() {
 			'chapter-add': { type: 'boolean' },
 			'compare-layout': { type: 'boolean' },
 			'branching-undo': { type: 'boolean' },
+			'compare-history': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -125,10 +170,11 @@ function main() {
 		values['chapter-add'],
 		values['compare-layout'],
 		values['branching-undo'],
+		values['compare-history'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, and --branching-undo are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, and --compare-history are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -136,7 +182,9 @@ function main() {
 		throw new Error('--rounds must be between 1 and 12.');
 	}
 	let strategies = jumpStrategies;
-	if (values['branching-undo']) {
+	if (values['compare-history']) {
+		strategies = historyStrategies;
+	} else if (values['branching-undo']) {
 		strategies = ['branching-undo'];
 	} else if (values['chapter-add']) {
 		strategies = ['chapter-add'];
@@ -146,7 +194,7 @@ function main() {
 		strategies = ['bulk-edit-64', 'bulk-edit-64-no-layout'];
 	}
 	const profile = values.debug ? 'debug' : 'release';
-	const executable = join(
+	const bundle = join(
 		root,
 		'src-tauri',
 		'target',
@@ -154,9 +202,6 @@ function main() {
 		'bundle',
 		'macos',
 		'WIDE Manuscript Benchmark.app',
-		'Contents',
-		'MacOS',
-		'writers-ide',
 	);
 	const output = join(root, 'test-results');
 	mkdirSync(output, { recursive: true });
@@ -166,7 +211,7 @@ function main() {
 	for (let round = 0; round < rounds; round++) {
 		const order = round % 2 === 0 ? strategies : [...strategies].reverse();
 		for (const strategy of order) {
-			samples.push(run(executable, strategy, round + 1, directory));
+			samples.push(run(bundle, strategy, round + 1, directory));
 		}
 	}
 	if (values['compare-layout']) {
@@ -184,6 +229,23 @@ function main() {
 			);
 		}
 	}
+	if (values['compare-history']) {
+		const baseline = samples[0];
+		const equivalent = samples.every(
+			(sample) =>
+				sample.mountedChapters === 8 &&
+				sample.footprint?.priorRevisions === 60 &&
+				sample.footprint.retainedBytes > sample.footprint.seedBytes &&
+				sample.phases.every(
+					(phase, index) =>
+						phase.bodyBytes === baseline.phases[index].bodyBytes &&
+						(phase.reads === 0 || Number.isFinite(phase.inputProbeMs)),
+				),
+		);
+		if (!equivalent) {
+			throw new Error(`The stores did not run the same history workload. See ${directory}`);
+		}
+	}
 	const summary = summarize(samples, strategies);
 	const environment = {
 		profile,
@@ -197,6 +259,21 @@ function main() {
 		JSON.stringify({ environment, samples, summary }, null, 2),
 	);
 	console.table(summary);
+	if (values['compare-history']) {
+		console.table(
+			historyStrategies.map((strategy) => {
+				const matching = samples.filter((sample) => sample.strategy === strategy);
+				return {
+					strategy,
+					seedBytes: range(matching.map(({ footprint }) => footprint.seedBytes)),
+					retainedBytes: range(matching.map(({ footprint }) => footprint.retainedBytes)),
+					growthBytes: range(
+						matching.map(({ footprint }) => footprint.retainedBytes - footprint.seedBytes),
+					),
+				};
+			}),
+		);
+	}
 }
 
 try {
