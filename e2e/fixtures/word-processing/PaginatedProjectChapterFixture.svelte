@@ -25,6 +25,7 @@
 		prepareSingleHeadingHistory,
 	} from './layout-marker-transactions';
 	import { createMarkedPageProvenance } from './marked-page-provenance';
+	import GitTrialRevisionTree from './GitTrialRevisionTree.svelte';
 
 	const {
 		marked = false,
@@ -810,20 +811,13 @@
 		<p data-testid="git-trial-current">
 			Current: {trial.active.slice(0, 8)} · Saved: {trial.saved.slice(0, 8)}
 		</p>
-		<ul aria-label="Retained revisions">
-			{#each trial.revisions as revision (revision.id)}
-				<li>
-					<button
-						disabled={trialBusy || revision.id === trial.active}
-						onclick={() => runTrial('visit', revision.id)}
-					>
-						{revision.title} ({revision.id.slice(0, 8)}){revision.id === trial.saved
-							? ' — saved'
-							: ''}
-					</button>
-				</li>
-			{/each}
-		</ul>
+		<GitTrialRevisionTree
+			revisions={trial.revisions}
+			active={trial.active}
+			saved={trial.saved}
+			busy={trialBusy}
+			onVisit={(revision) => void runTrial('visit', revision)}
+		/>
 	{/if}
 	{#if trialError || layoutFault}<p role="alert">{trialError || layoutFault}</p>{/if}
 {:else}

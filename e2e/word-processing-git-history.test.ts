@@ -136,14 +136,28 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 	await title.fill('Outline C');
 	await record.click();
 	await expect(pointer).toHaveText('Current: cccc3333 · Saved: aaaa1111');
-	await revisions.getByRole('button', { name: /Outline B/ }).click();
+	const alternatives = revisions.getByRole('list', {
+		name: 'Continues from First chapter (aaaa1111)',
+	});
+	const branchB = alternatives.getByRole('button', { name: /Outline B/ });
+	const branchC = alternatives.getByRole('button', { name: /Outline C/ });
+	await expect(revisions.getByText('2 continuations')).toBeVisible();
+	await expect(alternatives.locator(':scope > li')).toHaveCount(2);
+	await expect(branchC).toHaveAttribute('aria-current', 'true');
+	await expect(page.getByText('Recording now continues from Outline C (cccc3333).')).toBeVisible();
+	await branchB.click();
 	await expect(title).toHaveValue('Outline B');
 	await expect(chapter).toContainText('Y');
 	await first.click();
 	await expect(chapter).toContainText('X');
 	await save.click();
 	await expect(pointer).toHaveText('Current: bbbb2222 · Saved: bbbb2222');
-	await revisions.getByRole('button', { name: /Outline C/ }).click();
+	await branchC.click();
+	await expect(branchC).toHaveAttribute('aria-current', 'true');
+	await expect(
+		alternatives.locator('[data-revision="bbbb2222"]').getByText('Saved', { exact: true }),
+	).toBeVisible();
+	await expect(branchB).not.toHaveAttribute('aria-current');
 	await expect(chapter).not.toContainText('X');
 	await second.click();
 	await expect(chapter).toContainText('Z');
@@ -155,6 +169,8 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 	await expect(chapter).toContainText('X');
 	await expect(chapter.locator('em')).toHaveText('After the explicit break.');
 	await expect(revisions.getByRole('button')).toHaveCount(3);
+	await expect(alternatives.locator(':scope > li')).toHaveCount(2);
+	await expect(branchB).toHaveAttribute('aria-current', 'true');
 	await revisions.getByRole('button', { name: /First chapter/ }).click();
 	await expect(title).toHaveValue('First chapter');
 	await revisions.getByRole('button', { name: /Outline C/ }).click();
