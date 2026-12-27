@@ -9,6 +9,11 @@ export type ScalingMetrics = {
 	invokeMs?: number;
 	nativeMs?: number;
 	applySnapshotMs?: number;
+	inspectMs?: number;
+	inspectNativeMs?: number;
+	confirmMs?: number;
+	confirmNativeMs?: number;
+	stageMs?: number;
 	reflowMs: number;
 	longestStepMs?: number;
 	paginationSteps: number;
@@ -31,7 +36,8 @@ type Workspace = {
 	read(): CommitHistorySnapshot & {
 		snapshot: { outline: { id: string; title: string }[]; documents: string[] };
 	};
-	verify(documents: string[]): void;
+	verify(documents: string[], allowRefusal?: boolean): void;
+	verifyGraph(history: CommitHistorySnapshot): Promise<void>;
 	fault(): string;
 };
 
@@ -218,14 +224,67 @@ async function exerciseRecord(workspace: Workspace, probe: ProgressProbe): Promi
 	}
 }
 
+async function exerciseStagedSwitch(workspace: Workspace, probe: ProgressProbe): Promise<void> {
+	const baseline = workspace.read();
+	const b = baseline.revisions.find(({ id }) => id === baseline.active);
+	const c = baseline.revisions.find(({ title }) => title === 'Generated branch C');
+	const original = baseline.snapshot.documents;
+	if (
+		!b ||
+		!c ||
+		b.title !== 'Generated branch B' ||
+		!b.parent ||
+		b.parent !== c.parent ||
+		b.id !== baseline.saved ||
+		c.id === b.id ||
+		!original[0].includes(`B ${firstTail}`)
+	) {
+		throw new Error('Expected saved B and a retained sibling C in the switch benchmark.');
+	}
+	const oldView = workspace.view();
+	const switching = await probe.measure('switch-branch', () => workspace.visit(c.id));
+	const next = workspace.read();
+	const view = workspace.view();
+	const capped = switching.capReached;
+	const target = capped ? b.id : c.id;
+	if (
+		!view.editable ||
+		next.active !== target ||
+		next.saved !== b.id ||
+		(view === oldView) !== capped ||
+		!Number.isFinite(switching.inspectNativeMs) ||
+		Number.isFinite(switching.confirmNativeMs) === capped
+	) {
+		throw new Error('The staged switch did not leave the expected verified revision editable.');
+	}
+	const expected = capped
+		? original
+		: [original[0].replace(`B ${firstTail}`, `C ${firstTail}`), ...original.slice(1)];
+	workspace.verify(expected, capped);
+	await workspace.verifyGraph(next);
+	const status = await invoke<CommitHistorySnapshot>('manuscript_history_trial', {
+		request: { kind: 'status' },
+	});
+	if (status.active !== target || status.saved !== b.id) {
+		throw new Error('The native current or saved revision disagreed with the editor.');
+	}
+}
+
 export async function runWorkspaceScaling(
 	chapters: number,
 	workspace: Workspace,
 	probe: ProgressProbe,
 	cooperativeOpen = false,
 	recordMode?: 'sync' | 'cooperative',
+	stagedSwitch = false,
 ): Promise<void> {
-	const mode = recordMode ? `record-${recordMode}-` : cooperativeOpen ? 'cooperative-' : '';
+	const mode = stagedSwitch
+		? 'staged-switch-'
+		: recordMode
+			? `record-${recordMode}-`
+			: cooperativeOpen
+				? 'cooperative-'
+				: '';
 	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	let corpus;
 	let error: string | undefined;
@@ -258,7 +317,9 @@ export async function runWorkspaceScaling(
 				if (!view.editable || !Number.isFinite(opening.longestStepMs)) {
 					throw new Error('Cooperative open did not verify and unlock the editor.');
 				}
-				if (recordMode) {
+				if (stagedSwitch) {
+					await exerciseStagedSwitch(workspace, probe);
+				} else if (recordMode) {
 					await exerciseRecord(workspace, probe);
 				}
 			} else {
@@ -278,7 +339,7 @@ export async function runWorkspaceScaling(
 			corpus,
 			phases: probe.phases,
 			cappedAt: capped?.action,
-			...(error && (!capped || recordMode) && { error }),
+			...(error && (!capped || recordMode || stagedSwitch) && { error }),
 		},
 	});
 }

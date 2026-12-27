@@ -204,15 +204,17 @@ function summarize(samples, strategies) {
 function runWorkspaceScaling(bundle, directory, rounds, environment, comparison) {
 	const sizes = [2, 8, 16];
 	const actions = ['open', 'type', 'scroll', 'outline-jump', 'record', 'switch-branch'];
+	const stagedSwitch = comparison === 'staged-switch';
+	const paired = !!comparison && !stagedSwitch;
 	const samples = [];
 	for (let round = 0; round < rounds; round++) {
 		for (let index = 0; index < sizes.length; index++) {
 			const chapters = sizes[(round + index) % sizes.length];
-			const modes = comparison ? (round % 2 === 0 ? [false, true] : [true, false]) : [false];
+			const modes = paired ? (round % 2 === 0 ? [false, true] : [true, false]) : [false];
 			const pair = modes.map((cooperative) =>
 				runScalingSample(bundle, directory, round, chapters, cooperative, actions, comparison),
 			);
-			if (comparison) {
+			if (paired) {
 				verifyMatchedOpening(pair);
 				if (
 					comparison === 'record' &&
@@ -225,7 +227,7 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 			samples.push(...pair);
 		}
 	}
-	const groups = [false, ...(comparison ? [true] : [])];
+	const groups = paired ? [false, true] : [false];
 	const summary = groups.flatMap((cooperative) =>
 		sizes.flatMap((chapters) => {
 			const matching = samples.filter(
@@ -233,9 +235,9 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 					sample.chapters === chapters &&
 					(comparison === 'record'
 						? (sample.recordMode === 'cooperative') === cooperative
-						: sample.cooperativeOpen === cooperative),
+						: stagedSwitch || sample.cooperativeOpen === cooperative),
 			);
-			const measured = comparison ? [comparison] : actions;
+			const measured = comparison ? [stagedSwitch ? 'switch-branch' : comparison] : actions;
 			return measured.map((action) => {
 				const attempts = matching.flatMap((sample) =>
 					sample.phases.filter((phase) => phase.action === action),
@@ -248,7 +250,7 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 				};
 				return {
 					chapters,
-					...(comparison && { mode: cooperative ? 'cooperative' : 'synchronous' }),
+					...(paired && { mode: cooperative ? 'cooperative' : 'synchronous' }),
 					action,
 					completed: attempts.length - capped - notRevealed,
 					capped,
@@ -256,14 +258,22 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 					skipped: rounds - attempts.length,
 					actionMs: timing('actionMs'),
 					frameGapMs: timing('frameGapMs'),
-					applySnapshotMs: timing('applySnapshotMs'),
 					reflowMs: timing('reflowMs'),
-					...(comparison && {
-						longestStepMs: timing('longestStepMs'),
-						steps: timing('paginationSteps'),
-					}),
-					invokeMs: timing('invokeMs'),
-					nativeMs: timing('nativeMs'),
+					...(stagedSwitch
+						? {
+								stageMs: timing('stageMs'),
+								inspectMs: timing('inspectMs'),
+								inspectNativeMs: timing('inspectNativeMs'),
+								confirmMs: timing('confirmMs'),
+								confirmNativeMs: timing('confirmNativeMs'),
+							}
+						: {
+								applySnapshotMs: timing('applySnapshotMs'),
+								invokeMs: timing('invokeMs'),
+								nativeMs: timing('nativeMs'),
+							}),
+					...(comparison && { steps: timing('paginationSteps') }),
+					...(paired && { longestStepMs: timing('longestStepMs') }),
 				};
 			});
 		}),
@@ -280,15 +290,28 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 
 function runScalingSample(bundle, directory, round, chapters, cooperative, actions, comparison) {
 	const recordMode = comparison === 'record' ? (cooperative ? 'cooperative' : 'sync') : undefined;
-	const cooperativeOpen = cooperative || !!recordMode;
-	const mode = recordMode ? `record-${recordMode}-` : cooperative ? 'cooperative-' : '';
+	const stagedSwitch = comparison === 'staged-switch';
+	const cooperativeOpen = stagedSwitch || cooperative || !!recordMode;
+	const mode = stagedSwitch
+		? 'staged-switch-'
+		: recordMode
+			? `record-${recordMode}-`
+			: cooperative
+				? 'cooperative-'
+				: '';
 	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	const log = join(directory, `${round + 1}-${strategy}.log`);
 	const result = launchForeground(bundle, strategy, log);
 	const report = parseReport(result, strategy, log);
 	const names = report.phases.map(({ action }) => action);
 	const capIndex = report.phases.findIndex(({ capReached }) => capReached);
-	const planned = recordMode ? ['open', 'record'] : cooperative ? ['open'] : actions;
+	const planned = stagedSwitch
+		? ['open', 'switch-branch']
+		: recordMode
+			? ['open', 'record']
+			: cooperative
+				? ['open']
+				: actions;
 	const expected = capIndex < 0 ? planned : planned.slice(0, capIndex + 1);
 	if (
 		report.chapters !== chapters ||
@@ -296,7 +319,8 @@ function runScalingSample(bundle, directory, round, chapters, cooperative, actio
 		report.recordMode !== recordMode ||
 		!report.corpus ||
 		names.join() !== expected.join() ||
-		report.cappedAt !== planned[capIndex]
+		report.cappedAt !== planned[capIndex] ||
+		(stagedSwitch && report.cappedAt === 'open')
 	) {
 		throw new Error(`${strategy} returned incomplete scaling data. See ${log}`);
 	}
@@ -333,6 +357,7 @@ function main() {
 			'scale-workspace': { type: 'boolean' },
 			'compare-workspace-open': { type: 'boolean' },
 			'compare-workspace-record': { type: 'boolean' },
+			'benchmark-staged-switch': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -348,10 +373,11 @@ function main() {
 		values['scale-workspace'],
 		values['compare-workspace-open'],
 		values['compare-workspace-record'],
+		values['benchmark-staged-switch'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, --compare-workspace-open, and --compare-workspace-record are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, --compare-workspace-open, --compare-workspace-record, and --benchmark-staged-switch are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -391,11 +417,13 @@ function main() {
 		cpu: cpus()[0]?.model,
 		ramBytes: totalmem(),
 	};
-	const comparison = values['compare-workspace-record']
-		? 'record'
-		: values['compare-workspace-open']
-			? 'open'
-			: undefined;
+	const comparison = values['benchmark-staged-switch']
+		? 'staged-switch'
+		: values['compare-workspace-record']
+			? 'record'
+			: values['compare-workspace-open']
+				? 'open'
+				: undefined;
 	if (values['scale-workspace'] || comparison) {
 		runWorkspaceScaling(bundle, directory, rounds, environment, comparison);
 		return;

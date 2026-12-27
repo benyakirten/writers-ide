@@ -197,7 +197,7 @@ pnpm tauri build --debug --config src-tauri/tauri.manuscript-benchmark.conf.json
 node tooling/manuscript-native-benchmark.mjs --scale-workspace --debug --rounds 3
 ```
 
-Omit `--debug` from both commands for a release run. Each launch creates and removes its own temporary Git repository. It does not open a user project or change the default editor. The generated manuscripts contain 2, 8, or 16 chapters, each with a heading, three paragraphs, and one explicit page break. The benchmark mounts every chapter in one ProseMirror view with fixed 250 × 230 CSS-pixel pages. It retains the synchronous layout passes and 40-step limit so its samples remain comparable. The [interactive continuous trial](../persistence/authored-project-history.md#try-the-continuous-paginated-draft) does not run those passes during Record or Save.
+Omit `--debug` from both commands for a release run. Each launch creates and removes its own temporary Git repository. It does not open a user project or change the default editor. The generated manuscripts contain 2, 8, or 16 chapters, each with a heading, three paragraphs, and one explicit page break. The benchmark mounts every chapter in one ProseMirror view with fixed 250 × 230 CSS-pixel pages. It retains the synchronous layout passes and 40-step limit so its samples remain comparable. The [interactive continuous trial](../persistence/authored-project-history.md#try-the-continuous-paginated-draft) does not run those passes during Record or Save. Its revision switches also verify the target before making it current. This benchmark retains its original switch path. The [staged switch benchmark](#measure-staged-branch-switching) measures the interactive switch separately.
 
 The runner writes `workspace-scaling-report.json` and per-launch logs in the printed `test-results/` directory. It measures opening a seeded snapshot after the workspace and fonts are ready, a synthetic `beforeinput` insertion just after the first explicit page break, a programmatic half-viewport scroll, and a click on the last chapter in the outline. It then measures **Record revision** and the switch from revision C to B through **Commit History**. B and C are alternate edits from the same base. The fixture checks the first explicit break in the laid-out editor, the expected chapter bodies, and the retained branch links. The click must select the target in the same view. The report checks separately whether that caret is visible. A capped open reports its partial counts and skips later actions.
 
@@ -290,6 +290,34 @@ Three packaged **debug** pairs per size on macOS 27.0.1 with an Apple M2 Max and
 | 16       |                 64 |                    40 |                 81–84 |                         31–32 |                         17–20 |
 
 At 16 chapters, native Git and snapshot processing took 7.2–8.9 ms across both modes. Cooperative Record shortened the longest sampled frame gap at that size, but more than doubled the time before editing resumed. At 2 and 8 chapters, it did not show a frame-gap benefit. These results compare two ways of scheduling the same layout pass. They do not measure the [interactive Record path](../persistence/authored-project-history.md#try-the-continuous-paginated-draft), which avoids reflow during recording. They also do not test recording on the 8 GB target or measure branch switching.
+
+### Measure staged branch switching
+
+Build the same dedicated macOS bundle. Run with the desktop unlocked and the benchmark window visible:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --benchmark-staged-switch --debug --rounds 3
+```
+
+Omit `--debug` for a release bundle. The runner writes `workspace-staged-switch-comparison.json` and per-launch logs. Each launch seeds a private repository with sibling revisions B and C from a shared base. B starts current and saved. The benchmark opens B cooperatively so that loading does not use up the synchronous trial limit before the test begins. The measured action selects C in **Commit History** and runs the interactive staged switch with its existing 40-step limit. C differs from B in the outline title and a short prefix just after the first explicit break. The fixture checks the complete visible chapter bodies, the graph labels and native state after the action. A capped attempt must leave B editable in the same view.
+
+Three packaged **debug** launches per size on an Apple M2 Max with macOS 27.0.1 and 64 GiB RAM gave these ranges in milliseconds. The wall time ends once the editor can accept edits again and its controls have updated. In a capped run it is the time until B is editable again, not the time to open C. Frame gaps are intervals between animation callbacks, not physical input latency.
+
+| Chapters | Outcome                  | Wall time | Largest frame gap | Target staging | Pagination within staging | Steps |
+| -------- | ------------------------ | --------: | ----------------: | -------------: | ------------------------: | ----: |
+| 2        | C opened                 |     11–12 |             17–22 |              4 |                       2–3 |     8 |
+| 8        | C opened                 |     29–30 |             24–26 |             19 |                        17 |    32 |
+| 16       | C refused at cap; B kept |     61–63 |             63–65 |          53–55 |                     51–53 |    40 |
+
+Staging includes building the target document, mounting a hidden editor, paginating, and verifying the result if the pass finishes. Each bridge round trip includes the native Git and snapshot work in that request. The timings overlap and should not be added together.
+
+| Chapters | Inspect round trip | Inspect native | Confirm round trip | Confirm native |
+| -------- | -----------------: | -------------: | -----------------: | -------------: |
+| 2        |                2–3 |      1.20–1.36 |                  2 |      1.01–1.14 |
+| 8        |                3–4 |      1.48–1.74 |                  3 |      1.39–1.45 |
+| 16       |                4–5 |      2.53–2.70 |           Not sent |       Not sent |
+
+Target pagination took more time than the two native requests combined at eight chapters. At 16 chapters, pagination dominated the failed attempt. The benchmark therefore supports testing cooperative target layout before optimizing Git reads. Scheduling work across frames does not by itself raise the step limit or shorten the time until the editor unlocks. Peak native app RSS was 113–114 MiB across these launches. It excludes the WebKit content process and does not qualify the 8 GB target.
 
 ## Benchmark lifecycle
 

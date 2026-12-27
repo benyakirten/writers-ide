@@ -44,6 +44,8 @@ The [cooperative Record comparison](context.md#compare-synchronous-and-cooperati
 
 The interactive continuous trial now records and marks revisions saved without paginating. The benchmark modes retain their earlier Record paths for comparison, so these timings do not measure the interactive path. Browser tests verify exact authored output without heading measurement. Three packaged debug restart rounds passed with the new write path.
 
+The [packaged staged-switch benchmark](context.md#measure-staged-branch-switching) separates the read, target layout, and confirmation phases of switching from B to C. Three debug launches per size completed at two and eight chapters. At eight chapters the action took 29–30 ms, including 17 ms of target pagination and about 3 ms of native snapshot work across both requests. The 16-chapter launches hit the existing 40-step cap without confirming. They left B current, saved, and editable. The native suite passed 16 tests with two ignored. The Git history browser suite passed 49 cases with one intentional skip. Type checking, scoped lint and formatting, and packaged Open, Record, and restart smoke runs passed.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

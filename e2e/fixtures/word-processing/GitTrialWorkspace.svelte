@@ -32,6 +32,7 @@
 		scalingChapters,
 		cooperativeOpen = false,
 		recordMode,
+		stagedSwitch = false,
 	}: {
 		check?: boolean;
 		contiguous?: boolean;
@@ -39,6 +40,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
+		stagedSwitch?: boolean;
 	} = $props();
 	const automated = $derived(check || restartPhase !== undefined || scalingChapters !== undefined);
 	let workbench = $state<HTMLDivElement>();
@@ -257,6 +259,7 @@
 							{scalingChapters}
 							{cooperativeOpen}
 							{recordMode}
+							{stagedSwitch}
 							scalingJump={scalingChapters ? clickOutlineChapter : undefined}
 							restartGraph={restartPhase || scalingChapters ? restartGraph : undefined}
 						/>

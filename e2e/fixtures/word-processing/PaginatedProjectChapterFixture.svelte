@@ -66,6 +66,7 @@
 		scalingChapters,
 		cooperativeOpen = false,
 		recordMode,
+		stagedSwitch = false,
 		scalingJump,
 		inWorkspace = false,
 	}: {
@@ -81,6 +82,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
+		stagedSwitch?: boolean;
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -121,7 +123,9 @@
 	let width = $state(500);
 	let mount: HTMLDivElement;
 	let viewport: HTMLDivElement;
+	let stageMount = $state<HTMLDivElement>();
 	let disposeView: (() => void) | undefined;
+	let discardStage: (() => void) | undefined;
 	let report = $state('');
 	let source = $state('');
 	let captured = $state('');
@@ -135,8 +139,12 @@
 			(contiguous && (restartPhase !== undefined || scalingChapters !== undefined)),
 	);
 	const scalingProbe = new ProgressProbe();
-	const benchmarkLifetime = new AbortController();
+	const fixtureLifetime = new AbortController();
 	const benchmarkStepLimit = 128;
+	const trialStepLimit = 40;
+	const verifiedWorkspace = $derived(
+		inWorkspace && contiguous && copyMode && (scalingChapters === undefined || stagedSwitch),
+	);
 	type GitTrialState = {
 		active: string;
 		saved: string;
@@ -146,7 +154,9 @@
 		nativeMs?: number;
 		revisions: CommitHistoryRevision[];
 	};
-	type GitAction = 'status' | 'record' | 'undo' | 'visit' | 'save' | 'reopen';
+	type RevisionSwitch = 'undo' | 'visit' | 'reopen';
+	type GitAction = 'status' | 'record' | 'save' | RevisionSwitch;
+	type StagedRevision = { expected: Node; view: EditorView; dispose: () => void };
 	let trial = $state<GitTrialState>();
 	let trialTitle = $state('');
 	let trialBusy = $state(false);
@@ -290,7 +300,7 @@
 		try {
 			for (const _ of markedLayout.paginateRange(id, view, 0)) {
 				steps++;
-				if (steps >= 40) {
+				if (steps >= trialStepLimit) {
 					if (metrics) {
 						metrics.capReached = true;
 					}
@@ -1031,14 +1041,14 @@
 			return;
 		}
 		trialError = '';
+		if (verifiedWorkspace && trial && (kind === 'visit' || kind === 'undo' || kind === 'reopen')) {
+			await switchVerifiedRevision(trial, kind, target);
+			return;
+		}
 		let lockedView: EditorView | undefined;
 		const benchmarkRecord = kind === 'record' ? recordMode : undefined;
 		// Keep the historical layout measurements on their dedicated paths.
-		const authoredWrite =
-			contiguous &&
-			copyMode &&
-			scalingChapters === undefined &&
-			(kind === 'record' || kind === 'save');
+		const authoredWrite = verifiedWorkspace && (kind === 'record' || kind === 'save');
 		try {
 			const base = trial?.active;
 			let request: object = { kind, base, ...(target ? { target } : {}) };
@@ -1056,7 +1066,7 @@
 					lockTrialInput(view);
 					await captureBenchmarkRecord(view, benchmarkRecord === 'cooperative');
 					if (
-						benchmarkLifetime.signal.aborted ||
+						fixtureLifetime.signal.aborted ||
 						view.isDestroyed ||
 						Editors.get(id)?.view !== view
 					) {
@@ -1132,6 +1142,188 @@
 		}
 	}
 
+	class UnconfirmedRevision extends Error {
+		constructor() {
+			super(
+				'Could not confirm the current revision. Quit and reopen the trial before editing again.',
+			);
+		}
+	}
+
+	async function switchVerifiedRevision(
+		base: GitTrialState,
+		kind: RevisionSwitch,
+		requested?: string,
+	): Promise<void> {
+		const view = Editors.get(id)?.view;
+		const target = kind === 'undo' ? base.parent : kind === 'reopen' ? base.saved : requested;
+		let mayUnlock = true;
+		let locked = false;
+		try {
+			if (!view || !target) {
+				throw new Error('There is no revision to restore.');
+			}
+			requireCapturableDraft(view);
+			const sourceDoc = view.state.doc;
+			const candidate = verifyCopyCandidate(sourceDoc);
+			const chapters = captureManuscriptBodies(encodeMarkedContent(candidate));
+			if (!draftMatches(base.snapshot, chapters)) {
+				throw new Error('Record the current edits before saving or changing revisions.');
+			}
+			trialBusy = true;
+			lockTrialInput(view);
+			locked = true;
+			const preview = await invokeStagedSwitch('inspectVisit', base.active, target);
+			if (fixtureLifetime.signal.aborted) {
+				return;
+			}
+			if (preview.active !== target) {
+				throw new Error('The preview did not return the requested revision.');
+			}
+			const metrics = scalingProbe.metrics;
+			const stageStart = metrics ? performance.now() : 0;
+			let staged: StagedRevision;
+			try {
+				staged = stageRevision(preview.snapshot, metrics);
+			} finally {
+				if (metrics) {
+					metrics.stageMs = performance.now() - stageStart;
+				}
+			}
+			if (view.state.doc !== sourceDoc) {
+				throw new Error('The draft changed before the revision switch.');
+			}
+			const confirmed = await confirmRevision(base.active, target);
+			if (fixtureLifetime.signal.aborted) {
+				return;
+			}
+			// After confirmation the old draft is no longer the native current revision.
+			mayUnlock = false;
+			showStagedRevision(confirmed, staged);
+			mayUnlock = true;
+		} catch (error) {
+			if (error instanceof UnconfirmedRevision) {
+				mayUnlock = false;
+			}
+			trialError = error instanceof Error ? error.message : String(error);
+		} finally {
+			discardStage?.();
+			discardStage = undefined;
+			if (locked && mayUnlock && view && !view.isDestroyed && !fixtureLifetime.signal.aborted) {
+				installTrialInput(view);
+			}
+			trialBusy = !mayUnlock;
+		}
+	}
+
+	function stageRevision(
+		snapshot: GitTrialState['snapshot'],
+		metrics?: ScalingMetrics,
+	): StagedRevision {
+		const host = stageMount;
+		if (!host) {
+			throw new Error('The revision stage is not mounted.');
+		}
+		const initial = manuscriptDocument(snapshot.documents, snapshot.outline);
+		const expected = encodeCandidate(initial, snapshot.outline);
+		// Measure a real view, but keep it inert until the native switch is confirmed.
+		const dispose = createView(id, 'heading', initial, host, viewport);
+		discardStage = dispose;
+		const entry = Editors.getViews(id).find(({ view }) => view.dom.parentElement === host);
+		if (!entry) {
+			throw new Error('Could not stage the requested revision.');
+		}
+		const { view, viewId } = entry;
+		PageObserver.deregister(viewId);
+		lockTrialInput(view);
+		paginateStagedRevision(view, metrics);
+		if (!encodeCandidate(view.state.doc, snapshot.outline).eq(expected)) {
+			throw new Error('Pagination could not verify the requested revision.');
+		}
+		return { expected, view, dispose };
+	}
+
+	function paginateStagedRevision(view: EditorView, metrics?: ScalingMetrics): void {
+		const start = metrics ? performance.now() : 0;
+		let steps = 0;
+		try {
+			for (const _ of markedLayout.paginateRange(id, view, 0)) {
+				steps++;
+				if (steps >= trialStepLimit) {
+					if (metrics) {
+						metrics.capReached = true;
+					}
+					throw new Error('The requested revision exceeded the trial pagination limit.');
+				}
+			}
+		} finally {
+			if (metrics) {
+				metrics.paginationSteps = steps;
+				metrics.reflowMs = performance.now() - start;
+			}
+		}
+	}
+
+	async function invokeStagedSwitch(
+		kind: 'inspectVisit' | 'visit',
+		base: string,
+		target: string,
+	): Promise<GitTrialState> {
+		const metrics = scalingProbe.metrics;
+		const start = metrics ? performance.now() : 0;
+		const reply = await invoke<GitTrialState>('manuscript_history_trial', {
+			request: { kind, base, target },
+		});
+		if (metrics) {
+			const elapsed = performance.now() - start;
+			if (kind === 'inspectVisit') {
+				metrics.inspectMs = elapsed;
+				metrics.inspectNativeMs = reply.nativeMs;
+			} else {
+				metrics.confirmMs = elapsed;
+				metrics.confirmNativeMs = reply.nativeMs;
+			}
+		}
+		return reply;
+	}
+
+	async function confirmRevision(base: string, target: string): Promise<GitTrialState> {
+		try {
+			const confirmed = await invokeStagedSwitch('visit', base, target);
+			if (confirmed.active === target) {
+				return confirmed;
+			}
+			throw new Error('The native trial did not confirm the requested revision.');
+		} catch (failure) {
+			// A lost reply is not proof that the native checkout failed.
+			const status = await invoke<GitTrialState>('manuscript_history_trial', {
+				request: { kind: 'status' },
+			}).catch(() => undefined);
+			if (status?.active === target) {
+				return status;
+			}
+			if (status?.active === base) {
+				throw failure;
+			}
+			throw new UnconfirmedRevision();
+		}
+	}
+
+	function showStagedRevision(confirmed: GitTrialState, staged: StagedRevision): void {
+		const { view, expected, dispose } = staged;
+		disposeView?.();
+		mount.replaceChildren(view.dom);
+		disposeView = dispose;
+		discardStage = undefined;
+		loadTrial(confirmed, false);
+		viewport.scrollTop = 0;
+		copyExpected = expected;
+		copyAcceptedDoc = view.state.doc;
+		trialLayoutDoc = view.state.doc;
+		installTrialInput(view);
+		editorEvents.update({ id, event: { type: ProseMirrorEventBusEventType.SetActiveTab } });
+	}
+
 	async function captureBenchmarkRecord(view: EditorView, cooperative: boolean): Promise<void> {
 		const baseline = view.state;
 		verifyCopyCandidate(baseline.doc);
@@ -1145,11 +1337,7 @@
 			captureTrialBodies(view);
 			trialLayoutDoc = view.state.doc;
 		} catch (error) {
-			if (
-				!benchmarkLifetime.signal.aborted &&
-				!view.isDestroyed &&
-				Editors.get(id)?.view === view
-			) {
+			if (!fixtureLifetime.signal.aborted && !view.isDestroyed && Editors.get(id)?.view === view) {
 				restoreCompositionBaseline(view, baseline);
 				viewport.scrollTop = scrollTop;
 				viewport.scrollLeft = scrollLeft;
@@ -1194,11 +1382,11 @@
 		}
 	}
 
-	function manuscriptDocument(): Node {
+	function manuscriptDocument(documents = trialDrafts, outline = trialOutline): Node {
 		const blocks: Node[] = [];
-		for (const [index, body] of trialDrafts.entries()) {
+		for (const [index, body] of documents.entries()) {
 			if (index > 0) {
-				const nextId = trialOutline[index].id;
+				const nextId = outline[index].id;
 				blocks.push(markerSchema.nodes.chapterBoundary.create({ nextId }));
 			}
 			const page = createPreviewState(decodeChapter(body)).doc.firstChild!;
@@ -1286,7 +1474,7 @@
 	}
 
 	async function openCooperatively(): Promise<void> {
-		if (benchmarkLifetime.signal.aborted) {
+		if (fixtureLifetime.signal.aborted) {
 			throw new Error('Cooperative manuscript open was cancelled.');
 		}
 		copyExpected = undefined;
@@ -1311,7 +1499,7 @@
 			throw new Error('Locked pagination is only available in the scaling benchmark.');
 		}
 		if (!cooperative) {
-			for (const _ of paginateBenchmarkDraft(view, metrics, benchmarkLifetime.signal)) {
+			for (const _ of paginateBenchmarkDraft(view, metrics, fixtureLifetime.signal)) {
 				// Drain the same bounded iterator without yielding for the control run.
 			}
 			return;
@@ -1319,7 +1507,7 @@
 		const tasks = createTaskService({
 			queue: workQueue,
 			ownerId: id,
-			signal: benchmarkLifetime.signal,
+			signal: fixtureLifetime.signal,
 		});
 		try {
 			const job = tasks.cooperative({
@@ -1334,7 +1522,7 @@
 			}
 			if (
 				outcome.status !== 'completed' ||
-				benchmarkLifetime.signal.aborted ||
+				fixtureLifetime.signal.aborted ||
 				view.isDestroyed ||
 				view.editable ||
 				scalingView() !== view
@@ -1836,8 +2024,8 @@
 		return view;
 	}
 
-	function verifyScalingBodies(documents: string[]): void {
-		if (layoutFault || trialError) {
+	function verifyScalingBodies(documents: string[], allowRefusal = false): void {
+		if (layoutFault || (trialError && !allowRefusal)) {
 			throw new Error(layoutFault || trialError);
 		}
 		const view = scalingView();
@@ -1874,11 +2062,13 @@
 						return trial;
 					},
 					verify: verifyScalingBodies,
+					verifyGraph: restartGraph.verify,
 					fault: () => layoutFault || trialError,
 				},
 				scalingProbe,
 				cooperativeOpen,
 				recordMode,
+				stagedSwitch,
 			);
 			return;
 		}
@@ -1915,7 +2105,8 @@
 			? editorEvents.subscribe(acceptWorkspaceFormatting)
 			: undefined;
 		return () => {
-			benchmarkLifetime.abort();
+			fixtureLifetime.abort();
+			discardStage?.();
 			stop();
 			stopFormatting?.();
 			removeTab?.();
@@ -2027,6 +2218,9 @@
 		bind:this={viewport}
 	>
 		<div data-testid="git-editable-chapter" bind:this={mount}></div>
+		{#if verifiedWorkspace}
+			<div class="revision-stage" aria-hidden="true" inert bind:this={stageMount}></div>
+		{/if}
 		{#if nextChapterSource}
 			<div class="next-preview" aria-label="Next chapter preview">
 				<button disabled={trialBusy} onclick={() => selectTrialChapter(trialChapter + 1)}
@@ -2071,6 +2265,10 @@
 	.trial-main .viewport :global(.ProseMirror) {
 		padding: 0;
 		border: 0;
+	}
+	.revision-stage {
+		position: fixed;
+		visibility: hidden;
 	}
 	.next-preview :global(.prosemirror-page:not(:first-child)) {
 		display: none;

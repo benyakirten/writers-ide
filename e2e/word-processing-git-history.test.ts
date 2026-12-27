@@ -53,6 +53,20 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 		let current = initial;
 		let saved = initial;
 		let closeCount = 0;
+		function reply(revision: Revision) {
+			return Promise.resolve({
+				active: revision.id,
+				saved: saved.id,
+				nativeMs: 0,
+				parent: revision.parent,
+				snapshot: revision.snapshot,
+				revisions: Array.from(revisions.values(), ({ id, parent, snapshot }) => ({
+					id,
+					parent,
+					title: snapshot.title,
+				})),
+			});
+		}
 		function invoke(
 			command: string,
 			{ request = { kind: 'status' }, report }: { request?: Request; report?: unknown } = {},
@@ -100,8 +114,15 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 				case 'undo':
 					current = revisions.get(current.parent!)!;
 					break;
+				case 'inspectVisit':
+					return reply(revisions.get(request.target!)!);
 				case 'visit':
 					current = revisions.get(request.target!)!;
+					Reflect.set(window, 'trialLastVisit', current.id);
+					if (Reflect.get(window, 'trialLoseVisitReply')) {
+						Reflect.set(window, 'trialLoseVisitReply', false);
+						return Promise.reject(new Error('Injected lost visit reply'));
+					}
 					break;
 				case 'save':
 					saved = current;
@@ -112,18 +133,7 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 				default:
 					throw new Error(`Unexpected operation ${request.kind}`);
 			}
-			return Promise.resolve({
-				active: current.id,
-				saved: saved.id,
-				nativeMs: 0,
-				parent: current.parent,
-				snapshot: current.snapshot,
-				revisions: Array.from(revisions.values(), ({ id, parent, snapshot }) => ({
-					id,
-					parent,
-					title: snapshot.title,
-				})),
-			});
+			return reply(current);
 		}
 		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
 	}, snapshot);
@@ -1092,6 +1102,78 @@ test('the Commit History graph keeps both forks after saving and reopening one',
 	await expect(graph.getByRole('listitem')).toHaveCount(3);
 	await expect(editor).toContainText('Keep draft. Branch B: Base text.');
 	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
+});
+
+test('a failed branch switch leaves the current draft and caret intact and can be retried', async ({
+	page,
+}) => {
+	await installBranchingHistory(page, {
+		...sample,
+		documents: [
+			clipboardChapter([clipboardParagraph('Base text.')]),
+			clipboardChapter([clipboardParagraph('Second chapter.')]),
+		],
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	const first = outline.getByRole('button', { name: 'Chapter 1' });
+	const graph = page.getByRole('region', { name: 'Commit History' });
+	const a = graph.locator('[data-revision="aaaa1111"]');
+	const b = graph.locator('[data-revision="bbbb2222"]');
+	const c = graph.locator('[data-revision="cccc3333"]');
+	const record = page.getByRole('button', { name: 'Record revision' });
+	await first.click();
+	await page.keyboard.insertText('Branch B. ');
+	await record.click();
+	await a.getByRole('button').click();
+	await expect(editor).toContainText('Base text.');
+	await first.click();
+	await page.keyboard.insertText('Branch C. ');
+	await record.click();
+	await b.getByRole('button').click();
+	await expect(editor).toContainText('Branch B. Base text.');
+	await page.getByRole('button', { name: 'Save revision' }).click();
+	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
+	await first.click();
+	await page.keyboard.press('ArrowRight');
+	const caret = () =>
+		page.evaluate(() => {
+			const selection = window.getSelection();
+			return [selection?.focusNode?.textContent, selection?.focusOffset];
+		});
+	await expect.poll(caret).toEqual(['Branch B. Base text.', 1]);
+	const mounted = await editor.elementHandle();
+	await page.evaluate(() => {
+		const original = HTMLElement.prototype.getBoundingClientRect;
+		let fail = true;
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			if (fail && this.matches('.revision-stage p') && this.textContent?.includes('Branch C.')) {
+				fail = false;
+				throw new Error('Injected target layout failure');
+			}
+			return original.call(this);
+		};
+	});
+	await c.getByRole('button').click();
+	await expect(page.getByRole('alert')).toHaveText('Injected target layout failure');
+	await expect(b.getByText('Current', { exact: true })).toBeVisible();
+	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
+	await expect(editor).toContainText('Branch B. Base text.');
+	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
+	expect(await page.evaluate(() => Reflect.get(window, 'trialLastVisit'))).toBe('bbbb2222');
+	await editor.focus();
+	await expect.poll(caret).toEqual(['Branch B. Base text.', 1]);
+
+	// If confirmation succeeds but the reply is lost, use the native status to finish the swap.
+	await page.evaluate(() => Reflect.set(window, 'trialLoseVisitReply', true));
+	await c.getByRole('button').click();
+	await expect(c.getByText('Current', { exact: true })).toBeVisible();
+	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
+	await expect(editor).toContainText('Branch C. Base text.');
+	await expect(editor).toHaveAttribute('contenteditable', 'true');
+	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 type ClipboardPayload = { html: string; text: string };

@@ -80,6 +80,10 @@ pub(super) enum Request {
     Undo {
         base: String,
     },
+    InspectVisit {
+        base: String,
+        target: String,
+    },
     Visit {
         base: String,
         target: String,
@@ -125,6 +129,31 @@ impl Trial {
     }
 
     pub(super) fn scaling(chapters: usize) -> Result<Self> {
+        Self::create_generated(&Self::scaling_snapshot(chapters)?)
+    }
+
+    pub(super) fn staged_switch(chapters: usize) -> Result<Self> {
+        let mut snapshot = Self::scaling_snapshot(chapters)?;
+        let mut trial = Self::create_generated(&snapshot)?;
+        let repo = Repository::open_bare(&trial.repository)?;
+        let base = trial.active;
+        let original = snapshot.documents[0].clone();
+        snapshot.title = "Generated branch B".into();
+        snapshot.documents[0] =
+            original.replacen("After the explicit break", "B After the explicit break", 1);
+        let b = prepare(&repo, Some(base), &snapshot)?;
+        retain(&repo, b)?;
+        snapshot.title = "Generated branch C".into();
+        snapshot.documents[0] =
+            original.replacen("After the explicit break", "C After the explicit break", 1);
+        let c = prepare(&repo, Some(base), &snapshot)?;
+        retain(&repo, c)?;
+        publish(&repo, b)?;
+        trial.active = b;
+        Ok(trial)
+    }
+
+    fn scaling_snapshot(chapters: usize) -> Result<Snapshot> {
         if !matches!(chapters, 2 | 8 | 16) {
             return Err("Unsupported continuous workspace benchmark size.".into());
         }
@@ -139,7 +168,7 @@ impl Trial {
                 paragraph(format!("After the explicit break in {}. {}", chapter.title, super::PASSAGE)),
             ]}).to_string()
         }).collect();
-        Self::create_generated(&Snapshot {
+        Ok(Snapshot {
             title: "Generated scaling manuscript".into(),
             outline,
             documents,
@@ -324,14 +353,13 @@ impl Trial {
                 }
                 active = commit.parent_id(0)?;
             }
+            Request::InspectVisit { base, target } => {
+                check_base(current, &base)?;
+                return state(&repo, retained_target(&repo, &target)?);
+            }
             Request::Visit { base, target } => {
                 check_base(current, &base)?;
-                let target = Oid::from_str(&target)?;
-                let retained = repo.refname_to_id(&format!("{RETAINED}/{target}"))?;
-                if retained != target {
-                    return Err("Only a retained trial revision can be restored.".into());
-                }
-                active = target;
+                active = retained_target(&repo, &target)?;
             }
             Request::Save { base } => {
                 check_base(current, &base)?;
@@ -342,9 +370,19 @@ impl Trial {
                 active = repo.refname_to_id(SAVED)?;
             }
         }
+        let next = state(&repo, active)?;
         self.active = active;
-        state(&repo, active)
+        Ok(next)
     }
+}
+
+fn retained_target(repo: &Repository, target: &str) -> Result<Oid> {
+    let target = Oid::from_str(target)?;
+    let retained = repo.refname_to_id(&format!("{RETAINED}/{target}"))?;
+    if retained != target {
+        return Err("Only a retained trial revision can be restored.".into());
+    }
+    Ok(target)
 }
 
 fn generated_outline() -> Vec<Chapter> {
@@ -602,6 +640,33 @@ mod tests {
     }
 
     #[test]
+    fn staged_switch_starts_at_saved_b_with_c_retained_as_a_sibling() {
+        for chapters in [2, 8, 16] {
+            let mut trial = Trial::staged_switch(chapters).unwrap();
+            let b = trial.run(Request::Status).unwrap();
+            assert_eq!(b.snapshot.documents.len(), chapters);
+            assert_eq!(b.active, b.saved);
+            let c = b
+                .revisions
+                .iter()
+                .find(|revision| revision.title == "Generated branch C")
+                .unwrap();
+            assert_eq!(c.parent, b.parent);
+            let preview = trial
+                .run(Request::InspectVisit {
+                    base: b.active,
+                    target: c.id.clone(),
+                })
+                .unwrap();
+            assert_eq!(
+                preview.snapshot.documents[0],
+                b.snapshot.documents[0].replacen("B After", "C After", 1)
+            );
+            assert_eq!(preview.snapshot.documents[1..], b.snapshot.documents[1..]);
+        }
+    }
+
+    #[test]
     fn closing_a_copy_drops_only_the_temporary_repository_and_allows_another_open() {
         use crate::local_project::{
             manuscript_benchmark::{close_history_copy, Workload},
@@ -788,6 +853,70 @@ mod tests {
         assert_eq!(reopened.snapshot, b.snapshot);
         assert_eq!(reopened.revisions.len(), 3);
         assert_eq!(reopened.parent, Some(a.active));
+    }
+
+    #[test]
+    fn inspecting_a_revision_keeps_current_and_saved_until_a_checked_visit() {
+        let mut trial = Trial::create().unwrap();
+        let a = trial.run(Request::Status).unwrap();
+        let b = record(&mut trial, &a.active, changed("Outline B", "B text")).unwrap();
+        trial
+            .run(Request::Save {
+                base: b.active.clone(),
+            })
+            .unwrap();
+        trial
+            .run(Request::Undo {
+                base: b.active.clone(),
+            })
+            .unwrap();
+        let c = record(&mut trial, &a.active, changed("Outline C", "C text")).unwrap();
+        trial
+            .run(Request::Visit {
+                base: c.active.clone(),
+                target: b.active.clone(),
+            })
+            .unwrap();
+
+        let preview = trial
+            .run(Request::InspectVisit {
+                base: b.active.clone(),
+                target: c.active.clone(),
+            })
+            .unwrap();
+        assert_eq!(preview.snapshot, c.snapshot);
+        assert_eq!(preview.saved, b.active);
+        let current = trial.run(Request::Status).unwrap();
+        assert_eq!(current.active, b.active);
+        assert_eq!(current.snapshot, b.snapshot);
+
+        assert!(trial
+            .run(Request::InspectVisit {
+                base: a.active.clone(),
+                target: c.active.clone()
+            })
+            .is_err());
+        assert!(trial
+            .run(Request::InspectVisit {
+                base: b.active.clone(),
+                target: "0".repeat(c.active.len())
+            })
+            .is_err());
+        assert!(trial
+            .run(Request::Visit {
+                base: a.active,
+                target: c.active.clone()
+            })
+            .is_err());
+        let switched = trial
+            .run(Request::Visit {
+                base: b.active.clone(),
+                target: c.active.clone(),
+            })
+            .unwrap();
+        assert_eq!(switched.active, c.active);
+        assert_eq!(switched.saved, b.active);
+        assert_eq!(switched.snapshot, preview.snapshot);
     }
 
     #[test]
