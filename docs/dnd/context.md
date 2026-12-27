@@ -71,7 +71,7 @@ The internal `Draggable`, `Droppable`, and `Sortable` wrappers pass reactive opt
 
 **Activation and targets.** Mouse dragging starts after six pixels of movement. Touch requires a 200 ms hold with eight pixels of tolerance. Keyboard dragging and relocation menus are also available.
 
-Persistent insertion slots reserve 28 px in docks and 16 px between items. Within 64 px of a target, its actual hit area grows proportionally by up to 12 px per side along its narrow axis. The hit area grows inside a stationary slot, without shifting layout. Horizontal item sizing reserves insertion space before distributing capacity units. The workbench clips target growth at viewport edges.
+The workbench reserves no edge insertion space at rest. During a drag, dock boundaries offer 28 px slots, except where the drop would keep a toolbar in the same position. This applies when dragging the whole toolbar or its only item. An item from a toolbar with multiple items can still use an adjacent slot to create a new toolbar. Within a toolbar, the 16 px spaces immediately before and after the dragged item do not activate as drop targets. The interior of the source bar also stays inactive if appending would leave the item in place. Dropping on an inactive position in the source bar cancels the drag instead of detaching the item. Within 64 px of a target, its hit area grows proportionally by up to 12 px per side along its narrow axis. Edge hit areas animate as they grow and shrink unless reduced motion is enabled. This growth does not move the slot or reflow the editor. Horizontal item sizing reserves insertion space before distributing capacity units. The workbench clips target growth at viewport edges.
 
 **Destination feedback.** Eligible destinations stay highlighted while dragging. Side/vertical docks use blue. Top/bottom horizontal docks use yellow. Floating-bar item targets use red. Color describes the destination, not the shape of the insertion strip.
 
@@ -79,7 +79,7 @@ The main workbench stays unhighlighted but still accepts floating drops. A red p
 
 **Preview and release text.** A high-contrast preview labels the source and follows the pointer beside the activator. It stays inside the viewport and includes an Escape hint. Its accent follows the destination. It is not another live feature component.
 
-Release text describes bar placement, item insertion or reordering, new-bar creation, floating movement, unchanged order, or cancellation. It includes the dock side and insertion position where applicable. It uses the same `canDrop()` check as commit. A polite live region, which lets assistive technology announce updates, exposes the same text for keyboard use.
+Release text describes bar placement, item insertion or reordering, new-bar creation, floating movement, or cancellation. It includes the dock side and insertion position where applicable. It uses the same `canDrop()` check as commit. A polite live region, which lets assistive technology announce updates, exposes the same text for keyboard use.
 
 **Tooltips.** Ordinary app tooltips are suppressed during a bar/item drag. The tooltip service uses reference-counted suppression leases. Each lease keeps suppression active until released. Activation dismisses open or pending tooltips and discards new requests. Drop, cancellation and editor teardown release the drag's lease. Discarded requests are not replayed. A fresh hover or focus resumes normal tooltips. This keeps tooltips from covering the release description.
 

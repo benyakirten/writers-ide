@@ -22,6 +22,13 @@ switch (fixtureCase) {
 	case 'authored-content':
 		mount(AuthoredContentFixture, { target });
 		break;
+	case 'git-history-workspace': {
+		const check = params.get('check') === '1';
+		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
+			mount(fixture, { target, props: { check } });
+		});
+		break;
+	}
 	case 'git-history-trial':
 	case 'paginated-project-chapter': {
 		const gitTrial = fixtureCase === 'git-history-trial';

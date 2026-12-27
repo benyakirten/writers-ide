@@ -33,7 +33,7 @@ export default defineConfig({
 	],
 	webServer: {
 		command:
-			'pnpm exec vite build --config e2e/fixtures/word-processing/vite.config.ts && pnpm exec vite preview --config e2e/fixtures/word-processing/vite.config.ts --host 127.0.0.1 --port 4177 --strictPort',
+			'pnpm build:locales && pnpm exec vite build --config e2e/fixtures/word-processing/vite.config.ts && pnpm exec vite preview --config e2e/fixtures/word-processing/vite.config.ts --host 127.0.0.1 --port 4177 --strictPort',
 		url: 'http://127.0.0.1:4177',
 		timeout: 120000,
 		reuseExistingServer: false,

@@ -114,6 +114,21 @@ To check the result, record the paste, undo it, select the paste revision, then 
 
 `git-history-copy-check` runs a packaged self-check with a generated project created through the regular WIDE storage writer. It verifies capture, outline changes, branch visits, and Save and reopen through the copy path. The interactive chooser is separate. Native tests also check that the source main ref, outline, and a visible chapter file with uncommitted changes are not modified.
 
+#### Try the copy in the workspace
+
+Build the same macOS benchmark bundle and launch this separate mode:
+
+```sh
+open -n --env WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=git-history-workspace \
+  -a "$PWD/src-tauri/target/release/bundle/macos/WIDE Manuscript Benchmark.app"
+```
+
+Choose a saved WIDE project to create a disposable copy. This mode uses the app's workspace shell, its normal dock targets, and the bundled Basic Menu and Project Outline. Use Project Outline to choose the chapter you want to edit. The next chapter's first page appears below as a read-only preview. Choose **Edit** above that preview to switch to it. If both pages fit, you do not need to scroll to see the next chapter. The trial does not support editing both at once or selecting across chapters. It uses fixed trial page dimensions and bounded passes through the original paginator, not the normal workspace pagination queue.
+
+Drag Basic Menu by its grip to move it. The editor remains mounted. Bold and italic text can be captured when the trial verifies the change. Formatting that the project format cannot represent still blocks recording. The history controls work as in the standalone copy mode. **Record revision** remains explicit, and **Save revision** only sets the saved point in the disposable copy. Closing the window deletes the copy. Neither the production Save command nor the original project is used for writes.
+
+`git-history-workspace-check` runs the packaged paste, Record, Undo, Save, and Reopen check inside this workspace against embedded Git. The browser checks also verify that the next chapter is visible at the top of the scroll area, an explicit break starts the next page, and dragging Basic Menu preserves the mounted editor and its draft. These checks are not a manual walkthrough with a user-selected project.
+
 ## Run the evidence
 
 From the repository root:

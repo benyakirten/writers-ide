@@ -4,7 +4,7 @@
   "build": {
     "beforeDevCommand": null,
     "devUrl": null,
-    "beforeBuildCommand": "pnpm exec vite build --config e2e/fixtures/word-processing/vite.config.ts",
+    "beforeBuildCommand": "pnpm build:locales && pnpm exec vite build --config e2e/fixtures/word-processing/vite.config.ts",
     "frontendDist": "../node_modules/.cache/word-processing-fixture",
     "features": ["manuscript-window-benchmark"]
   },

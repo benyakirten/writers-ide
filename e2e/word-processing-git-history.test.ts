@@ -181,7 +181,9 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 	await expect(pointer).toHaveText('Current: cccc3333 · Saved: bbbb2222');
 });
 
-test('cross-page rich-text paste records and reopens exact authored content', async ({ page }) => {
+test('workspace cross-page rich-text paste records and reopens exact authored content', async ({
+	page,
+}) => {
 	const first =
 		'First paragraph. ' + 'The lantern swung above the empty road. '.repeat(11).trimEnd();
 	const second = 'Second paragraph. The ferry returned.';
@@ -248,9 +250,9 @@ test('cross-page rich-text paste records and reopens exact authored content', as
 		}
 		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
 	}, source);
-	await page.goto('/?case=git-history-trial&copy=1');
+	await page.goto('/?case=git-history-workspace');
 	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
-	const editor = page.locator('.ProseMirror');
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
 	await expect(editor).toContainText('After the explicit break.');
 	const range = await editor.evaluate((element) => {
 		const paragraphs = [...element.querySelectorAll('p')];
@@ -325,6 +327,88 @@ test('cross-page rich-text paste records and reopens exact authored content', as
 	await expect(editor.locator('strong')).toHaveText('Harbor order');
 	await expect(editor.locator('em')).toHaveText('Keep the map');
 	await expect(editor).toContainText('After the explicit break.');
+});
+
+test('the trial workspace shows the next short chapter and keeps the draft through docking', async ({
+	page,
+}) => {
+	const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+	const source = {
+		...sample,
+		documents: [
+			JSON.stringify({ type: 'doc', content: [paragraph('Short opening chapter.')] }),
+			JSON.stringify({
+				type: 'doc',
+				content: [
+					paragraph('Second chapter starts here.'),
+					{ type: 'pageEnd' },
+					paragraph('After the explicit break.'),
+				],
+			}),
+		],
+	};
+	await page.addInitScript((snapshot) => {
+		function invoke(command: string) {
+			if (command !== 'manuscript_history_copy_project') {
+				throw new Error('Unexpected history write.');
+			}
+			return Promise.resolve({
+				active: 'seed',
+				saved: 'seed',
+				parent: null,
+				snapshot,
+				revisions: [{ id: 'seed', parent: null, title: snapshot.title }],
+			});
+		}
+		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
+	}, source);
+	await page.goto('/?case=git-history-workspace');
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	await expect(outline.getByText('No project loaded')).toBeVisible();
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const preview = page.getByLabel('Next chapter preview');
+	await expect(editor).toContainText('Short opening chapter.');
+	await expect(preview.getByText('Second chapter starts here.')).toBeInViewport();
+	expect(
+		await page.getByTestId('project-page-viewport').evaluate((element) => element.scrollTop),
+	).toBe(0);
+	await editor.getByText('Short opening chapter.').click();
+	await page.keyboard.insertText('Keep this draft. ');
+	await expect(editor).toContainText('Keep this draft.');
+	await editor.evaluate((element) => Reflect.set(window, 'trialDockEditor', element));
+	const top = page.locator('[data-dock="WINDOW_BLOCK_START"]');
+	const right = page.locator('[data-dock="INLINE_END"]');
+	const grip = top.getByRole('button', { name: 'Drag Basic Menu', exact: true });
+	const box = (await grip.boundingBox())!;
+	const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+	await page.mouse.move(start.x, start.y);
+	await page.mouse.down();
+	await page.mouse.move(start.x + 8, start.y + 8, { steps: 4 });
+	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
+	const target = (await right.locator('.dock-gap').boundingBox())!;
+	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
+	await page.mouse.up();
+	await expect(right.getByRole('button', { name: 'Drag Basic Menu', exact: true })).toBeVisible();
+	expect(
+		await editor.evaluate((element) => element === Reflect.get(window, 'trialDockEditor')),
+	).toBe(true);
+	await expect(editor).toContainText('Keep this draft.');
+	await editor.locator('p').click();
+	await page.keyboard.press('ControlOrMeta+a');
+	const bold = right.getByRole('button', { name: /add bold to text/i });
+	await expect(bold).toBeEnabled();
+	await bold.click({ delay: 100 });
+	await expect(editor.locator('strong')).toContainText('Keep this draft.');
+	await outline.getByRole('button', { name: 'Chapter 2' }).click({ delay: 100 });
+	await expect(editor).toContainText('Second chapter starts here.');
+	const pages = editor.locator('.prosemirror-page');
+	await expect(pages).toHaveCount(2);
+	await expect(pages.first()).toContainText('Second chapter starts here.');
+	await expect(pages.first().locator('.prosemirror-page-end')).toHaveCount(1);
+	await expect(pages.nth(1)).toContainText('After the explicit break.');
+	await outline.getByRole('button', { name: 'Chapter 1' }).click();
+	await expect(editor.locator('strong')).toContainText('Keep this draft.');
 });
 
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({

@@ -18,7 +18,7 @@
 		type Modifier,
 	} from '@dnd-kit-svelte/core';
 	import DockTarget from '$lib/dnd/DockTarget.svelte';
-	import { describeDrop, getDockColor } from '$lib/dnd/dock-feedback';
+	import { describeDrop, getDockColor, isSameItemPosition } from '$lib/dnd/dock-feedback';
 	import TooltipManager from '$lib/services/tooltip.svelte';
 	import TransferHandler, {
 		type DockDragSource,
@@ -122,34 +122,31 @@
 				(container) => source?.kind !== 'bar' || container.data?.target?.kind !== 'bar',
 			),
 		};
-		const hits = args.pointerCoordinates
-			? pointerWithin(candidates)
-			: pointerWithin({
-					...candidates,
-					pointerCoordinates: {
-						x: args.collisionRect.left + args.collisionRect.width / 2,
-						y: args.collisionRect.top + args.collisionRect.height / 2,
-					},
-				});
-		// Respect the visible surface before considering smaller insertion targets beneath it.
-		if (args.pointerCoordinates) {
-			const { x, y } = args.pointerCoordinates;
-			const topElement = document
-				.elementsFromPoint(x, y)
-				.find((element) => !element.closest('.drag-preview') && !!element.closest('.overlay'));
-			const surface = topElement?.closest('.floater, [data-dock], .overlay');
-			if (surface) {
-				const visibleHits = hits.filter((hit) => {
-					const container = candidates.droppableContainers.find((entry) => entry.id === hit.id);
-					return (
-						container?.data?.target?.kind === 'floating' ||
-						container?.node?.closest('.floater, [data-dock], .overlay') === surface
-					);
-				});
-				hits.splice(0, hits.length, ...visibleHits);
+		const pointerCoordinates = args.pointerCoordinates ?? {
+			x: args.collisionRect.left + args.collisionRect.width / 2,
+			y: args.collisionRect.top + args.collisionRect.height / 2,
+		};
+		const hits = pointerWithin({ ...candidates, pointerCoordinates });
+		const { x, y } = pointerCoordinates;
+		const topElement = document
+			.elementsFromPoint(x, y)
+			.find((element) => !element.closest('.drag-preview') && !!element.closest('.overlay'));
+		const surface = topElement?.closest('.floater, [data-dock], .overlay');
+		const surfaceBar = topElement?.closest<HTMLElement>('[data-dock-source-kind="bar"]');
+		const overSourceBar = source?.kind === 'item' && surfaceBar?.dataset.dockBarId === source.barId;
+		// The floating surface may geometrically overlap the source bar but is not a fallback there.
+		const visibleHits = hits.filter((hit) => {
+			const container = candidates.droppableContainers.find((entry) => entry.id === hit.id);
+			if (container?.data?.target?.kind === 'floating') {
+				return !overSourceBar;
 			}
-		}
-		return hits.sort((a, b) => {
+			return (
+				!args.pointerCoordinates ||
+				!surface ||
+				container?.node?.closest('.floater, [data-dock], .overlay') === surface
+			);
+		});
+		return visibleHits.sort((a, b) => {
 			const first = args.droppableRects.get(a.id);
 			const second = args.droppableRects.get(b.id);
 			return (
@@ -209,6 +206,29 @@
 			: HorizontalBarState.bars(location as HorizontalBarPosition);
 	}
 
+	function showDockGap(
+		location: HorizontalBarPosition | VerticalBarPosition,
+		index: number,
+	): boolean {
+		const source = active;
+		if (!source) {
+			return false;
+		}
+		if (source.location !== location) {
+			return true;
+		}
+		const sourceBar = TransferHandler.getBar(location, source.barId);
+		if (!sourceBar) {
+			return false;
+		}
+		if (source.kind === 'item' && sourceBar.data.ids.length > 1) {
+			return true;
+		}
+		// Both boundaries leave the toolbar in place once its source slot is removed.
+		const sourceIndex = barsAt(location).findIndex(({ id }) => id === source.barId);
+		return index !== sourceIndex && index !== sourceIndex + 1;
+	}
+
 	async function handleDragEnd(event: DragEndEvent) {
 		const source = active;
 		let target = event.over?.data?.target as DockDropTarget | undefined;
@@ -226,7 +246,11 @@
 		const location = target?.kind === 'floating' ? 'floating' : target?.location;
 		const previousBarIds = location ? barsAt(location).map((bar) => bar.id) : [];
 		const previousIds = new Set(previousBarIds);
-		const moved = !!source && !!target && TransferHandler.drop(source, target);
+		const moved =
+			!!source &&
+			!!target &&
+			!isSameItemPosition(source, target) &&
+			TransferHandler.drop(source, target);
 		announcement = moved
 			? 'Toolbar layout updated.'
 			: 'Move cancelled: the destination is unavailable or has insufficient capacity.';
@@ -256,16 +280,26 @@
 	}
 </script>
 
+{#snippet dockGap(
+	position: HorizontalBarPosition | VerticalBarPosition,
+	index: number,
+	vertical: boolean,
+)}
+	{#if showDockGap(position, index)}
+		<DockTarget
+			id={`gap-${position}-${index}`}
+			target={{ kind: 'dock', location: position, index }}
+			class="dock-gap"
+			style={vertical ? 'width: 28px; height: 100%;' : 'height: 28px; width: 100%;'}
+		/>
+	{/if}
+{/snippet}
+
 {#snippet horizontalDock(position: HorizontalBarPosition)}
 	{@const bars = HorizontalBarState.bars(position)}
 	<div class="horizontal-dock" data-dock={position}>
 		{#each bars as bar, index (bar.id)}
-			<DockTarget
-				id={`gap-${position}-${index}`}
-				target={{ kind: 'dock', location: position, index }}
-				class="dock-gap"
-				style="height: 28px; width: 100%;"
-			/>
+			{@render dockGap(position, index, false)}
 			<HorizontalBar
 				{bar}
 				{position}
@@ -274,12 +308,7 @@
 				canMoveForward={index !== bars.length - 1}
 			/>
 		{/each}
-		<DockTarget
-			id={`gap-${position}-${bars.length}`}
-			target={{ kind: 'dock', location: position, index: bars.length }}
-			class="dock-gap"
-			style="height: 28px; width: 100%;"
-		/>
+		{@render dockGap(position, bars.length, false)}
 	</div>
 {/snippet}
 
@@ -287,12 +316,7 @@
 	{@const bars = VerticalBarState.bars(position)}
 	<div class="vertical-dock" data-dock={position}>
 		{#each bars as bar, index (bar.id)}
-			<DockTarget
-				id={`gap-${position}-${index}`}
-				target={{ kind: 'dock', location: position, index }}
-				class="dock-gap"
-				style="width: 28px; height: 100%; flex-shrink: 0;"
-			/>
+			{@render dockGap(position, index, true)}
 			<VerticalBar
 				{bar}
 				{position}
@@ -301,12 +325,7 @@
 				canMoveForward={index !== bars.length - 1}
 			/>
 		{/each}
-		<DockTarget
-			id={`gap-${position}-${bars.length}`}
-			target={{ kind: 'dock', location: position, index: bars.length }}
-			class="dock-gap"
-			style="width: 28px; height: 100%; flex-shrink: 0;"
-		/>
+		{@render dockGap(position, bars.length, true)}
 	</div>
 {/snippet}
 
@@ -412,6 +431,11 @@
 	}
 	.horizontal-dock {
 		flex-shrink: 0;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.overlay :global(.dock-gap > .dock-hit) {
+			transition: inset 120ms ease-out;
+		}
 	}
 	.drag-preview {
 		box-sizing: border-box;

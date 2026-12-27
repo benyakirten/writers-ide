@@ -8,8 +8,15 @@
 		prepareAdjacentParagraphPaste,
 		projectSelectionToLayout,
 	} from './authored-project-history';
-	import { TextSelection } from 'prosemirror-state';
-	import type { EditorView } from 'prosemirror-view';
+	import { EditorState, TextSelection } from 'prosemirror-state';
+	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
+	import { EditorView } from 'prosemirror-view';
+	import TabState from '$lib/editor/state/tab-state.svelte';
+	import type {
+		OutlineAction,
+		ProjectOutlineSlot,
+	} from '$lib/editor/local-project/project-outline.svelte';
+	import type { DropdownMenuGroup } from '@writers-ide/components';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
@@ -39,6 +46,7 @@
 		chooseCopy = false,
 		checkCopy = false,
 		restartPhase,
+		outlineSlot,
 	}: {
 		marked?: boolean;
 		repair?: boolean;
@@ -47,6 +55,7 @@
 		chooseCopy?: boolean;
 		checkCopy?: boolean;
 		restartPhase?: 'write' | 'read';
+		outlineSlot?: ProjectOutlineSlot;
 	} = $props();
 	const provenance = createMarkedPageProvenance();
 	const markedLayout = new PageLayoutManager(provenance.hooks);
@@ -109,7 +118,53 @@
 	let trialError = $state('');
 	let trialLayoutDoc: Node | undefined;
 	let trialChapter = $state(0);
-	let trialDrafts: string[] = [];
+	let trialDrafts = $state<string[]>([]);
+	let previewMount = $state<HTMLDivElement>();
+	let previewError = $state('');
+	const nextChapterSource = $derived(outlineSlot ? trialDrafts[trialChapter + 1] : undefined);
+	const outlinePanel = $derived(outlineSlot?.panel);
+	const outlineMenu: DropdownMenuGroup[] = [
+		{
+			items: [
+				{
+					id: 'open-copy',
+					label: 'Choose saved WIDE project…',
+					onselect: () => void openProjectCopy(),
+				},
+			],
+		},
+	];
+
+	function outlineAction(action: OutlineAction): void {
+		if (action.kind === 'navigate') {
+			const index = trialOutline.findIndex(({ id }) => id === action.id);
+			selectTrialChapter(index);
+		}
+	}
+
+	$effect(() => {
+		const body = nextChapterSource;
+		if (!body || !previewMount) {
+			return;
+		}
+		const { doc } = createPreviewState(decodeChapter(body));
+		const markedDoc = markerSchema.nodeFromJSON(doc.toJSON());
+		const state = EditorState.create({ doc: markedDoc });
+		const preview = new EditorView(previewMount, { state, editable: () => false });
+		previewError = '';
+		try {
+			let steps = 0;
+			for (const _ of markedLayout.paginateRange(`${id}-preview`, preview, 0, 1)) {
+				steps++;
+				if (steps >= 8) {
+					throw new Error('Could not lay out the next chapter preview.');
+				}
+			}
+		} catch (error) {
+			previewError = error instanceof Error ? error.message : String(error);
+		}
+		return () => preview.destroy();
+	});
 	let trialOutline = $state<OutlineChapter[]>([]);
 	let copyExpected: Node | undefined;
 	let copyAcceptedDoc: Node | undefined;
@@ -518,6 +573,41 @@
 		}
 	}
 
+	function acceptWorkspaceFormatting(change: {
+		id: string;
+		event: ProseMirrorEventBusEvent;
+	}): void {
+		const { event } = change;
+		if (
+			!outlineSlot ||
+			change.id !== id ||
+			event.type !== ProseMirrorEventBusEventType.PreUpdate ||
+			trialBusy
+		) {
+			return;
+		}
+		const { tr } = event;
+		if (
+			tr.before !== copyAcceptedDoc ||
+			!tr.steps.length ||
+			!tr.steps.every(
+				(step) =>
+					(step instanceof AddMarkStep || step instanceof RemoveMarkStep) &&
+					(step.mark.type === markerSchema.marks.bold ||
+						step.mark.type === markerSchema.marks.italic),
+			)
+		) {
+			return;
+		}
+		try {
+			verifyCopyCandidate(tr.before);
+			copyExpected = encodeCandidate(tr.doc);
+			copyAcceptedDoc = tr.doc;
+		} catch {
+			// A formatting transaction we could not verify will fail the next capture.
+		}
+	}
+
 	function open(chapter: ChapterId, restored?: string): void {
 		disposeView?.();
 		current = chapter;
@@ -528,6 +618,14 @@
 		const { doc } = createPreviewState(draft);
 		const initial = marked ? markerSchema.nodeFromJSON(doc.toJSON()) : doc;
 		disposeView = createView(id, chapter, initial, mount, viewport);
+		if (outlineSlot) {
+			const entry = Editors.get(id);
+			if (entry) {
+				// This marked view uses the fixture's bounded passes, not the unmarked workspace queue.
+				PageObserver.deregister(entry.viewId);
+			}
+			editorEvents.update({ id, event: { type: ProseMirrorEventBusEventType.SetActiveTab } });
+		}
 		if (gitTrial) {
 			Editors.get(id)?.view.setProps({
 				handleDOMEvents: { beforeinput: copyMode ? copyBeforeInput : trialBeforeInput },
@@ -858,7 +956,11 @@
 	}
 
 	async function checkPackagedTrial(): Promise<void> {
-		const regularCheck = checkCopy ? 'git-history-copy-check' : 'git-history-trial-check';
+		const regularCheck = outlineSlot
+			? 'git-history-workspace-check'
+			: checkCopy
+				? 'git-history-copy-check'
+				: 'git-history-trial-check';
 		const strategy = restartPhase ? `git-history-restart-${restartPhase}` : regularCheck;
 		try {
 			if (restartPhase !== 'read') {
@@ -922,112 +1024,204 @@
 		} else {
 			open('first');
 		}
+		const removeTab = outlineSlot ? TabState.create('git-history-trial', id) : undefined;
 		const stop = editorEvents.subscribe(recordReflow);
+		const stopFormatting = outlineSlot
+			? editorEvents.subscribe(acceptWorkspaceFormatting)
+			: undefined;
 		return () => {
 			stop();
+			stopFormatting?.();
+			removeTab?.();
 			disposeView?.();
 		};
 	});
 </script>
 
-{#if gitTrial}
-	<h1>{copyMode ? 'Git project copy trial' : 'Git project history trial'}</h1>
-	<p>
-		Record one snapshot for chapter and outline changes. Save marks the current revision without
-		removing alternates.
-	</p>
-	{#if copyMode}<p>
-			Only the saved revision is copied. The original stays untouched. Closing the window deletes
-			the trial copy.
-		</p>{/if}
-	{#if chooseCopy && !trial}
-		<button disabled={trialBusy} onclick={openProjectCopy}>Choose saved WIDE project…</button>
+{#snippet outline()}
+	{#if outlinePanel}
+		{@const Panel = outlinePanel.component}
+		<aside aria-label="Project sidebar">
+			<Panel
+				projectLoaded={!!trial}
+				projectMenu={trial ? [] : outlineMenu}
+				chapters={trialOutline}
+				currentId={trialOutline[trialChapter]?.id}
+				locked={!trial || trialBusy}
+				organize={false}
+				onAction={outlineAction}
+			/>
+		</aside>
 	{/if}
-	<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
-	<nav aria-label="Chapter outline">
-		{#each trialOutline as chapter, index (chapter.id)}
-			<button
-				disabled={trialBusy || trialChapter === index}
-				onclick={() => selectTrialChapter(index)}>{chapter.title}</button
+{/snippet}
+
+{#snippet content()}
+	{#if gitTrial}
+		<div class="trial-controls">
+			<h1>{copyMode ? 'Git project copy trial' : 'Git project history trial'}</h1>
+			<p>
+				Record one snapshot for chapter and outline changes. Save marks the current revision without
+				removing alternates.
+			</p>
+			{#if copyMode}<p>
+					Only the saved revision is copied. The original stays untouched. Closing the window
+					deletes the trial copy.
+				</p>{/if}
+			{#if chooseCopy && !trial}
+				<button disabled={trialBusy} onclick={openProjectCopy}>Choose saved WIDE project…</button>
+			{/if}
+			<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
+			{#if !outlineSlot}
+				<nav aria-label="Chapter outline">
+					{#each trialOutline as chapter, index (chapter.id)}
+						<button
+							disabled={trialBusy || trialChapter === index}
+							onclick={() => selectTrialChapter(index)}>{chapter.title}</button
+						>
+					{/each}
+				</nav>
+			{/if}
+			{#if copyMode && trialOutline[trialChapter]}
+				<label
+					>Chapter title <input
+						bind:value={trialOutline[trialChapter].title}
+						disabled={trialBusy}
+					/></label
+				>
+				<button disabled={trialBusy || trialChapter === 0} onclick={() => moveTrialChapter(-1)}
+					>Move chapter up</button
+				>
+				<button
+					disabled={trialBusy || trialChapter === trialOutline.length - 1}
+					onclick={() => moveTrialChapter(1)}>Move chapter down</button
+				>
+			{/if}
+			<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
+				>Select across marked boundary</button
 			>
-		{/each}
-	</nav>
-	{#if copyMode && trialOutline[trialChapter]}
-		<label
-			>Chapter title <input
-				bind:value={trialOutline[trialChapter].title}
-				disabled={trialBusy}
-			/></label
-		>
-		<button disabled={trialBusy || trialChapter === 0} onclick={() => moveTrialChapter(-1)}
-			>Move chapter up</button
-		>
-		<button
-			disabled={trialBusy || trialChapter === trialOutline.length - 1}
-			onclick={() => moveTrialChapter(1)}>Move chapter down</button
-		>
-	{/if}
-	<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
-		>Select across marked boundary</button
-	>
-	<button disabled={!trial || trialBusy} onclick={() => runTrial('record')}>Record revision</button>
-	<button disabled={!trial?.parent || trialBusy} onclick={() => runTrial('undo')}
-		>Undo revision</button
-	>
-	<button disabled={!trial || trialBusy} onclick={() => runTrial('save')}>Save revision</button>
-	<button disabled={!trial || trialBusy} onclick={() => runTrial('reopen')}
-		>Reopen saved revision</button
-	>
-	{#if trial}
-		<p data-testid="git-trial-current">
-			Current: {trial.active.slice(0, 8)} · Saved: {trial.saved.slice(0, 8)}
-		</p>
-		<GitTrialRevisionTree
-			revisions={trial.revisions}
-			active={trial.active}
-			saved={trial.saved}
-			busy={trialBusy}
-			onVisit={(revision) => void runTrial('visit', revision)}
-		/>
-	{/if}
-	{#if trialError || layoutFault}<p role="alert">{trialError || layoutFault}</p>{/if}
-{:else}
-	{#if marked}
-		<button onclick={reflowMarkedChapter}>Reflow marked pages</button>
-		<button onclick={selectAcrossMarkedBoundary}>Select across marked boundary</button>
+			<button disabled={!trial || trialBusy} onclick={() => runTrial('record')}
+				>Record revision</button
+			>
+			<button disabled={!trial?.parent || trialBusy} onclick={() => runTrial('undo')}
+				>Undo revision</button
+			>
+			<button disabled={!trial || trialBusy} onclick={() => runTrial('save')}>Save revision</button>
+			<button disabled={!trial || trialBusy} onclick={() => runTrial('reopen')}
+				>Reopen saved revision</button
+			>
+			{#if trial}
+				<p data-testid="git-trial-current">
+					Current: {trial.active.slice(0, 8)} · Saved: {trial.saved.slice(0, 8)}
+				</p>
+				<GitTrialRevisionTree
+					revisions={trial.revisions}
+					active={trial.active}
+					saved={trial.saved}
+					busy={trialBusy}
+					onVisit={(revision) => void runTrial('visit', revision)}
+				/>
+			{/if}
+			{#if trialError || layoutFault}<p role="alert">{trialError || layoutFault}</p>{/if}
+		</div>
 	{:else}
-		<Paginator />
+		{#if marked}
+			<button onclick={reflowMarkedChapter}>Reflow marked pages</button>
+			<button onclick={selectAcrossMarkedBoundary}>Select across marked boundary</button>
+		{:else}
+			<Paginator />
+		{/if}
+		<button onclick={() => open('first')}>Open first chapter</button>
+		<button onclick={() => open('second')}>Open second chapter</button>
+		<button onclick={() => open('heading')}>Open long heading chapter</button>
+		<button onclick={() => open('many')}>Open long project chapter</button>
+		<button onclick={changePageWidth}>Change document page width</button>
+		<button onclick={() => history(undo)}>Undo chapter edit</button>
+		<button onclick={() => history(redo)}>Redo chapter edit</button>
+		<button onclick={centerParagraph}>Center paragraph</button>
+		<button onclick={inspect}>Inspect chapter pagination</button>
+		<button onclick={snapshot}>Capture candidate</button>
+		<output data-testid="project-page-source" hidden>{source}</output>
+		<output data-testid="project-page-state" hidden>{report}</output>
+		<output data-testid="project-page-capture" hidden>{captured}</output>
+		{#if refusal || layoutFault}<p role="alert">{refusal || layoutFault}</p>{/if}
 	{/if}
-	<button onclick={() => open('first')}>Open first chapter</button>
-	<button onclick={() => open('second')}>Open second chapter</button>
-	<button onclick={() => open('heading')}>Open long heading chapter</button>
-	<button onclick={() => open('many')}>Open long project chapter</button>
-	<button onclick={changePageWidth}>Change document page width</button>
-	<button onclick={() => history(undo)}>Undo chapter edit</button>
-	<button onclick={() => history(redo)}>Redo chapter edit</button>
-	<button onclick={centerParagraph}>Center paragraph</button>
-	<button onclick={inspect}>Inspect chapter pagination</button>
-	<button onclick={snapshot}>Capture candidate</button>
-	<output data-testid="project-page-source" hidden>{source}</output>
-	<output data-testid="project-page-state" hidden>{report}</output>
-	<output data-testid="project-page-capture" hidden>{captured}</output>
-	{#if refusal || layoutFault}<p role="alert">{refusal || layoutFault}</p>{/if}
+	<div
+		class="viewport"
+		data-testid="project-page-viewport"
+		style:--fixture-width={`${width}px`}
+		bind:this={viewport}
+	>
+		<div data-testid="git-editable-chapter" bind:this={mount}></div>
+		{#if nextChapterSource}
+			<div class="next-preview" aria-label="Next chapter preview">
+				<button disabled={trialBusy} onclick={() => selectTrialChapter(trialChapter + 1)}
+					>Edit {trialOutline[trialChapter + 1]?.title}</button
+				>
+				<div bind:this={previewMount}></div>
+				{#if previewError}<p role="alert">{previewError}</p>{/if}
+			</div>
+		{/if}
+	</div>
+{/snippet}
+
+{#if outlineSlot}
+	<section class="in-workspace">
+		{@render outline()}
+		<div class="trial-main">{@render content()}</div>
+	</section>
+{:else}
+	{@render content()}
 {/if}
-<div
-	class="viewport"
-	data-testid="project-page-viewport"
-	style:--fixture-width={`${width}px`}
-	bind:this={viewport}
->
-	<div bind:this={mount}></div>
-</div>
 
 <style>
+	.in-workspace {
+		display: flex;
+		flex: 1;
+		min-block-size: 0;
+		min-inline-size: 0;
+	}
+	.in-workspace aside {
+		inline-size: min(18rem, 31%);
+		flex: none;
+		overflow: auto;
+		border-inline-end: 1px solid hsl(var(--border));
+	}
+	.trial-main {
+		display: flex;
+		flex-direction: column;
+		min-block-size: 0;
+		min-inline-size: 0;
+		flex: 1;
+	}
+	.trial-main .trial-controls {
+		padding: 0.5rem;
+		max-block-size: min(30%, 8rem);
+		overflow: auto;
+	}
+	.trial-main .trial-controls h1,
+	.trial-main .trial-controls p {
+		margin-block: 0.25rem;
+	}
+	.trial-main .viewport {
+		flex: 1;
+		min-block-size: 0;
+		height: auto;
+		padding-inline: 0.5rem;
+	}
+	.trial-main .viewport :global(.ProseMirror) {
+		padding: 0;
+		border: 0;
+	}
+	.next-preview :global(.prosemirror-page:not(:first-child)) {
+		display: none;
+	}
 	.viewport {
 		height: 880px;
 		overflow: auto;
 	}
 	.viewport :global(.ProseMirror) {
+		/* Keep measured wrapping independent of fixture stylesheet load order. */
+		white-space: break-spaces;
 		font: 16px / 20px monospace;
 	}
 	.viewport :global(.prosemirror-page) {

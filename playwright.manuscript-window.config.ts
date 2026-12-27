@@ -20,7 +20,7 @@ export default defineConfig({
 		trace: 'retain-on-failure',
 	},
 	webServer: {
-		command: `pnpm exec vite build --config ${config} && pnpm exec vite preview --config ${config} --host 127.0.0.1 --port ${port} --strictPort`,
+		command: `pnpm build:locales && pnpm exec vite build --config ${config} && pnpm exec vite preview --config ${config} --host 127.0.0.1 --port ${port} --strictPort`,
 		url: baseURL,
 		timeout: 120_000,
 		reuseExistingServer: false,

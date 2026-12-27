@@ -323,13 +323,15 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("git-history-trial-check") => Ok("index.html?case=git-history-trial&check=1"),
         Some("git-history-copy") => Ok("index.html?case=git-history-trial&copy=1"),
         Some("git-history-copy-check") => Ok("index.html?case=git-history-trial&copyCheck=1"),
+        Some("git-history-workspace") => Ok("index.html?case=git-history-workspace"),
+        Some("git-history-workspace-check") => Ok("index.html?case=git-history-workspace&check=1"),
         Some("git-history-restart-write") => Ok("index.html?case=git-history-trial&restart=write"),
         Some("git-history-restart-read") => Ok("index.html?case=git-history-trial&restart=read"),
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-restart-write, or git-history-restart-read."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-check, git-history-restart-write, or git-history-restart-read."
         )
         .into()),
     }
@@ -392,8 +394,8 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         Some("git-history-trial" | "git-history-trial-check") => {
             Workload::HistoryTrial(history_trial::Trial::create()?)
         }
-        Some("git-history-copy") => Workload::HistoryCopyPending,
-        Some("git-history-copy-check") => {
+        Some("git-history-copy" | "git-history-workspace") => Workload::HistoryCopyPending,
+        Some("git-history-copy-check" | "git-history-workspace-check") => {
             Workload::HistoryTrial(history_trial::Trial::copy_check()?)
         }
         Some("git-history-restart-write") => {
@@ -523,6 +525,8 @@ mod tests {
             ("git-history-restart-read", "tauri://localhost/index.html?case=git-history-trial&restart=read"),
             ("git-history-copy", "tauri://localhost/index.html?case=git-history-trial&copy=1"),
             ("git-history-copy-check", "tauri://localhost/index.html?case=git-history-trial&copyCheck=1"),
+            ("git-history-workspace", "tauri://localhost/index.html?case=git-history-workspace"),
+            ("git-history-workspace-check", "tauri://localhost/index.html?case=git-history-workspace&check=1"),
             (
                 "git-history-trial-check",
                 "tauri://localhost/index.html?case=git-history-trial&check=1",

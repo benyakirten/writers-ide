@@ -377,15 +377,16 @@ test('retains the qualified toolbar placement through vertical docking, floating
 		const handle = page.getByRole('button', { name: 'Drag toolbar', exact: true });
 		await expect(handle).toBeVisible();
 		const start = await handle.boundingBox();
-		const end = await target.boundingBox();
 		expect(start).not.toBeNull();
-		expect(end).not.toBeNull();
 		const x = start!.x + start!.width / 2;
 		const y = start!.y + start!.height / 2;
 		await page.mouse.move(x, y);
 		await page.mouse.down();
 		await page.mouse.move(x + 8, y + 8, { steps: 4 });
 		await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
+		await expect(target).toBeVisible();
+		const end = await target.boundingBox();
+		expect(end).not.toBeNull();
 		await page.mouse.move(end!.x + end!.width / 2, end!.y + end!.height / 2, { steps: 20 });
 		await page.mouse.up();
 		await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);

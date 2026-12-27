@@ -337,9 +337,8 @@ test('moves File without remounting the editor and restores it if removed', asyn
 	const right = page.locator('[data-dock="INLINE_END"]');
 	const grip = top.getByRole('button', { name: 'Drag File', exact: true });
 	const source = await grip.boundingBox();
-	const target = await right.locator('.dock-gap').boundingBox();
-	if (!source || !target) {
-		throw new Error('Expected the File grip and empty side dock');
+	if (!source) {
+		throw new Error('Expected the File grip');
 	}
 	const x = source.x + source.width / 2;
 	const y = source.y + source.height / 2;
@@ -347,9 +346,17 @@ test('moves File without remounting the editor and restores it if removed', asyn
 	await page.mouse.down();
 	await page.mouse.move(x + 8, y + 8, { steps: 4 });
 	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
+	const gap = right.locator('.dock-gap');
+	await expect(gap).toBeVisible();
+	const target = await gap.boundingBox();
+	if (!target) {
+		throw new Error('Expected an active side dock gap');
+	}
 	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
 	await page.mouse.up();
 	await expect(right.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+	// The drag sensor suppresses document clicks for 50 ms after release.
+	await page.waitForTimeout(60);
 	await expect(projectName).toBeVisible();
 	await expect(editorNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
 	await editor.press('ControlOrMeta+z');
