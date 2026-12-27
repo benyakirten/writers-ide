@@ -75,6 +75,8 @@ Treat these as distinct actions while defining how they interact:
 
 A short pause after an edit can avoid saving for every keystroke. A maximum interval can request a save even if the writer never pauses. The automatic trigger requests the same save as the manual action. No timing, configurability or public plugin API is approved. The [standalone autosave trial](autosave-trial.md) tests timing, overlapping requests, and recovery with a generated project. The app's timing and settings remain open. A save does not clear undo or create a named checkpoint by itself.
 
+The [standalone Git branching Undo benchmark](git-backend-comparison.md#measure-branching-undo-with-git-objects) saves B after trying alternate C from the same starting revision A. It reopens at B and can still revisit all three. The retained alternates are separate from the saved pointer. The native storage timings justify testing this approach in a packaged editor. They do not select Git for project history or establish editor responsiveness.
+
 #### Snapshot and background work
 
 A save needs a **snapshot**: a stable view of one project revision. If a save starts and the writer then moves a chapter or undoes an edit, the running save must not accidentally pick up part of that newer state. It reports the revision it actually committed. Newer changes remain pending unless another save commits them. Completion must not switch the active branch, move focus or overwrite the live editor state.

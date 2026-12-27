@@ -78,6 +78,42 @@ cargo test --locked --manifest-path tooling/git-backend-trial/Cargo.toml \
   benchmark_visible_git_layout -- --ignored --nocapture
 ```
 
+## Measure branching Undo with Git objects
+
+This [standalone Rust benchmark](../../tooling/git-backend-trial/src/layout_benchmark/branch_history.rs) tests whether embedded Git can store alternate Undo paths without reading or copying the whole manuscript. It uses pinned `git2` 0.22.0 with vendored libgit2 in a temporary bare repository. A bare repository has no working copy of the chapter files.
+
+Each sample starts at revision A. It writes B by changing the first chapter, returns to A, and writes C by changing the last chapter. B and C have separate retained refs. A ref is a named pointer that keeps a commit and its ancestors reachable. The test returns to B and saves by moving a separate saved ref. It does not check out Git `HEAD`. It drops the repository handle and opens a new one. The saved ref opens B, and the test revisits C, A, and B without changing that ref. It also verifies that earlier forks remain reachable and that unchanged chapters keep their Git object IDs.
+
+### Branching Undo results
+
+Two local release runs on an Apple M2 Max with 64 GiB of RAM, macOS 27.0.1, and Rust 1.99.1. Each workload ran 51 fork scenarios per run and wrote two retained revisions per scenario. The first three workloads use the same generated novel, about 92,000 words. The last uses about 461,000 words. The edit changes only a heading, but the benchmark writes the full chapter JSON. The table shows the first run. All times are in milliseconds, as median / 95th percentile.
+
+| Workload               | Chapters already loaded / total | Earlier edits | Write and retain revision |    Undo B → A |  Mark B saved | Reopen catalog | Read first body |  Switch B → C |
+| ---------------------- | ------------------------------: | ------------: | ------------------------: | ------------: | ------------: | -------------: | --------------: | ------------: |
+| Novel, nearby chapters |                          4 / 64 |            60 |             2.721 / 2.983 | 0.063 / 0.073 | 0.479 / 0.600 |  0.260 / 0.354 |   0.113 / 0.134 | 0.197 / 0.238 |
+| Novel, all chapters    |                         64 / 64 |            60 |             2.848 / 3.353 | 0.069 / 0.096 | 0.516 / 0.680 |  0.271 / 0.339 |   0.117 / 0.135 | 0.208 / 0.243 |
+| Novel, deeper history  |                         64 / 64 |           600 |             2.695 / 3.026 | 0.067 / 0.079 | 0.490 / 0.578 |  0.269 / 0.366 |   0.116 / 0.132 | 0.207 / 0.245 |
+| Larger manuscript      |                       128 / 128 |           600 |             2.888 / 3.067 | 0.193 / 0.227 | 0.494 / 0.569 |  0.269 / 0.347 |   0.179 / 0.216 | 0.328 / 0.384 |
+
+In the second run, write and retain was 2.94–3.06 ms at p95 across workloads and B → C was 0.22–0.35 ms. Across both runs, the worst p95 was 3.35 ms to write and retain, 0.23 ms for Undo, and 0.38 ms for B → C, rounded to two decimal places. The novel did not show a consistent penalty from 600 instead of 60 earlier edits. These operations use known revision IDs, not a history listing or an ancestry walk.
+
+Undo and branch switching compare object IDs for already loaded chapters. B → A reads one changed body. B → C reads two because B and C edit different chapters. For B → C, the benchmark loads the starting bodies before timing the switch. These counts track body fetches, not physical disk reads. Reopen catalog includes opening a fresh repository handle and reading the saved manifest bytes. The first body read follows separately. Mark B saved measures updating the pointer to an already written revision, not the cost of a production Save.
+
+The novel's chapter JSON is about 14.4 kB per chapter. Loose repository files grew by about 4.0 kB per earlier edit and per retained fork edit. For the larger manuscript, each chapter is about 35.8 kB and growth is about 8.3–8.4 kB per edit. These are compressed file lengths, not allocated disk space. The generated prose is repetitive, so this is not a capacity estimate for real projects.
+
+**Conclusion:** Git remains a viable storage candidate for grouped Undo points. This is not evidence for committing every keystroke or selecting a production history engine. Reopen uses the same process and warm operating system caches. The test does not cover cold startup, visible-file and staging-index checks or refresh, packed history, crashes, or power loss. A packaged desktop trial should measure native bridge time, chapter decoding, editor mounting, selection restoration, repagination, and how long input and frame callbacks wait. Repeat on hardware closer to the project's 8 GB target before making a production choice.
+
+### Run the branching Undo benchmark
+
+Run from the repository root with Rust and the native C toolchain described in [Run the comparison](#run-the-comparison). These tests generate and remove their own repositories. They do not require Python, system Git, or a running app. The first command checks correctness on a small project. The second prints the timing and file growth results as CSV.
+
+```sh
+cargo test --locked --release --manifest-path tooling/git-backend-trial/Cargo.toml \
+  branching_history_keeps_both_alternates_after_save_and_selective_reopen
+cargo test --locked --release --manifest-path tooling/git-backend-trial/Cargo.toml \
+  benchmark_branching_undo_git_objects -- --ignored --nocapture --test-threads=1
+```
+
 ## Open the catalog before reading chapters
 
 Two [standalone native tests](../../tooling/git-backend-trial/src/layout_benchmark.rs) check a three-chapter project. Open pins the commit named by `main` and reads `project.json` from its tree. The test supplies a generated chapter path when it requests a body. The reader uses the pinned tree and does not read the visible chapter file. This tests the storage reads, not catalog parsing or an editor API.

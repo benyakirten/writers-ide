@@ -4,6 +4,8 @@ use git2::{Commit, FileMode, Oid, Repository, Signature, Tree};
 
 use super::{Backend, MANIFEST, Path, Result, fs, git2_backend::Adapter, refresh_file};
 
+mod branch_history;
+
 const CHAPTERS: &str = "chapters";
 const SAMPLES: usize = 7;
 
@@ -368,15 +370,19 @@ fn manifest(chapters: &[Chapter], revision: usize) -> Vec<u8> {
     catalog.into_bytes()
 }
 
-fn seed(root: &Path, chapters: &[Chapter], catalog: &[u8]) -> Result<Oid> {
-    let repo = Repository::open(root)?;
+fn seed_commit(repo: &Repository, chapters: &[Chapter], catalog: &[u8]) -> Result<Oid> {
     let mut directory = repo.treebuilder(None)?;
     for chapter in chapters {
         let blob = repo.blob(&chapter.bytes)?;
         directory.insert(&chapter.name, blob, FileMode::Blob.into())?;
     }
     let directory = directory.write()?;
-    let tip = commit(&repo, None, None, directory, catalog)?;
+    commit(repo, None, None, directory, catalog)
+}
+
+fn seed(root: &Path, chapters: &[Chapter], catalog: &[u8]) -> Result<Oid> {
+    let repo = Repository::open(root)?;
+    let tip = seed_commit(&repo, chapters, catalog)?;
     publish(root, None, tip)?;
     for chapter in chapters {
         refresh_file(root, chapter.path.to_str().unwrap(), &chapter.bytes)?;
@@ -385,20 +391,30 @@ fn seed(root: &Path, chapters: &[Chapter], catalog: &[u8]) -> Result<Oid> {
     Ok(tip)
 }
 
-fn save(root: &Path, base: Oid, chapter: &Chapter, body: &[u8], catalog: &[u8]) -> Result<Oid> {
-    let repo = Repository::open(root)?;
+fn prepare_chapter_commit(
+    repo: &Repository,
+    base: Oid,
+    chapter: &Chapter,
+    body: &[u8],
+    catalog: &[u8],
+) -> Result<Oid> {
     let parent = repo.find_commit(base)?;
     let root_tree = parent.tree()?;
     let chapter_tree = root_tree
         .get_name(CHAPTERS)
         .unwrap()
-        .to_object(&repo)?
+        .to_object(repo)?
         .peel_to_tree()?;
     let mut directory = repo.treebuilder(Some(&chapter_tree))?;
     let blob = repo.blob(body)?;
     directory.insert(&chapter.name, blob, FileMode::Blob.into())?;
     let directory = directory.write()?;
-    let tip = commit(&repo, Some(&parent), Some(&root_tree), directory, catalog)?;
+    commit(repo, Some(&parent), Some(&root_tree), directory, catalog)
+}
+
+fn save(root: &Path, base: Oid, chapter: &Chapter, body: &[u8], catalog: &[u8]) -> Result<Oid> {
+    let repo = Repository::open(root)?;
+    let tip = prepare_chapter_commit(&repo, base, chapter, body, catalog)?;
     publish(root, Some(base), tip)?;
     refresh_file(root, chapter.path.to_str().unwrap(), body)?;
     refresh_file(root, MANIFEST, catalog)?;
