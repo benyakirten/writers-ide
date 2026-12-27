@@ -13,6 +13,10 @@
 	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 	import { EditorView } from 'prosemirror-view';
 	import TabState from '$lib/editor/state/tab-state.svelte';
+	import type {
+		CommitHistoryRevision,
+		CommitHistorySnapshot,
+	} from '$lib/editor/local-project/commit-history';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
@@ -107,7 +111,7 @@
 		parent: string | null;
 		snapshot: { title: string; outline: OutlineChapter[]; documents: string[] };
 		processId: number;
-		revisions: { id: string; parent: string | null; title: string }[];
+		revisions: CommitHistoryRevision[];
 	};
 	type GitAction = 'status' | 'record' | 'undo' | 'visit' | 'save' | 'reopen';
 	let trial = $state<GitTrialState>();
@@ -130,6 +134,18 @@
 			chapters: trialOutline,
 			currentId: trialOutline[trialChapter]?.id,
 		};
+	}
+
+	export function commitHistory(): CommitHistorySnapshot | undefined {
+		if (!trial) {
+			return;
+		}
+		const { active, saved, revisions } = trial;
+		return { active, saved, revisions };
+	}
+
+	export function visitRevision(id: string): void {
+		void runTrial('visit', id);
 	}
 
 	export function draftHasFocus(): boolean {
@@ -1338,13 +1354,15 @@
 				<p data-testid="git-trial-current">
 					Current: {trial.active.slice(0, 8)} · Saved: {trial.saved.slice(0, 8)}
 				</p>
-				<GitTrialRevisionTree
-					revisions={trial.revisions}
-					active={trial.active}
-					saved={trial.saved}
-					busy={trialBusy}
-					onVisit={(revision) => void runTrial('visit', revision)}
-				/>
+				{#if !inWorkspace}
+					<GitTrialRevisionTree
+						revisions={trial.revisions}
+						active={trial.active}
+						saved={trial.saved}
+						busy={trialBusy}
+						onVisit={visitRevision}
+					/>
+				{/if}
 			{/if}
 			{#if trialError || layoutFault}<p role="alert">{trialError || layoutFault}</p>{/if}
 		</div>

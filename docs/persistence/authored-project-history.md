@@ -131,6 +131,17 @@ Use **Plugins** to disable or re-enable Project Outline while a copy is open. Th
 
 `git-history-workspace-check` runs the packaged paste, Record, Undo, Save, and Reopen check inside this workspace against embedded Git. The browser checks also verify that the next chapter is visible at the top of the scroll area, an explicit break starts the next page, and dragging Basic Menu preserves the mounted editor and its draft. These checks are not a manual walkthrough with a user-selected project.
 
+#### Use the Commit History graph
+
+In either workspace copy mode, **Commit History** appears on the right. Each dot is one retained revision. The lines connect revisions to their parents. Children appear above their parents. Independent branches use different columns. Each row shows a label and short commit ID. **Current** marks the editor's revision. **Saved** marks the revision that **Reopen saved revision** selects. The panel also names the parent of the next recording.
+
+1. Start at A. Make an edit and choose **Record revision** to create B.
+2. In the graph, select A. Make a different edit and record C. Both B and C should connect to A.
+3. Select B and choose **Save revision**. Visit C, then choose **Reopen saved revision**. The editor should return to B. A and C should still be selectable.
+4. Make an unrecorded edit and try visiting another revision. The workspace refuses the visit until you record the edit. Your current draft and saved pointer stay in place.
+
+Use **Plugins** to disable or re-enable Commit History independently of Project Outline. This hides or restores the panel without changing the trial copy, draft, or revision history. The graph shows only the copy's retained revisions, not the original project's prior history. Do not close the copy during this check. Closing deletes it and its revisions.
+
 #### Try the continuous paginated draft
 
 Use the same macOS benchmark bundle with `git-history-workspace-contiguous` instead of `git-history-workspace`. Choose a saved project with at least two chapters. Edit text in both chapters. Use **Project Outline** to jump between them in the same editor. Choose **Record revision** once. **Undo revision** restores both original bodies. Select the recorded revision to restore both edits.

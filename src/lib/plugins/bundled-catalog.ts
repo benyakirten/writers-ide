@@ -1,4 +1,7 @@
-import type { SveltePresentation } from '@writers-ide/plugins/svelte';
+import type { SvelteFrontendEntry, SveltePresentation } from '@writers-ide/plugins/svelte';
+import type { Component } from 'svelte';
+import type { CommitHistoryProps } from '../editor/local-project/commit-history';
+import type { ProjectPresentationSlot } from '../editor/local-project/presentation-slot.svelte';
 import { wordProcessingApi } from '@writers-ide/word-processing';
 import {
 	createInsertElementsFrontendEntry,
@@ -21,11 +24,18 @@ import {
 	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
 	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
 	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
+	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
+	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
 } from './bundled-identities';
 
 export type BundledCatalog = {
 	readonly catalog: PlanningCatalog;
 	readonly entries: readonly TrustedManifestEntry<SveltePresentation>[];
+};
+
+export type TrialCommitHistoryRegistration = {
+	slot: ProjectPresentationSlot<CommitHistoryProps>;
+	component: Component<CommitHistoryProps>;
 };
 
 type BundledRegistration = {
@@ -214,9 +224,10 @@ export function createBundledCatalog(
 	ownCleanup?: (cleanup: Promise<void>) => void,
 	outlineSlot = new ProjectOutlineSlot(),
 	elementsSlot = new InsertElementsSlot(),
+	trialCommitHistory?: TrialCommitHistoryRegistration,
 ): BundledCatalog {
 	const base = captureBundledCatalogStructure(descriptor);
-	const catalog = extendBundledSessionCatalog(base);
+	const catalog = extendBundledSessionCatalog(base, !!trialCommitHistory);
 	const entries = base.components.map((component) => createStaticEntry(component, ownCleanup));
 	const implementation = createProjectOutlineFrontendEntry(outlineSlot);
 	entries.push(
@@ -231,5 +242,20 @@ export function createBundledCatalog(
 			implementation: Object.freeze(createInsertElementsFrontendEntry(elementsSlot)),
 		}),
 	);
+	if (trialCommitHistory) {
+		const { slot, component } = trialCommitHistory;
+		const implementation: SvelteFrontendEntry = {
+			activate(context) {
+				context.own(slot.register(component));
+			},
+		};
+		entries.push(
+			Object.freeze({
+				...history,
+				entry: historyEntry,
+				implementation: Object.freeze(implementation),
+			}),
+		);
+	}
 	return Object.freeze({ catalog, entries: Object.freeze(entries) });
 }

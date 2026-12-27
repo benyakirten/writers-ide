@@ -7,6 +7,8 @@ import {
 	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
 	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
 	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
+	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
+	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
 } from './bundled-identities';
 
 const catalogs = new WeakSet<object>();
@@ -220,7 +222,10 @@ export function captureBundledPlanningCatalog(input: unknown): PlanningCatalog {
 }
 
 /** Append the fixed application-only registrations to a captured V1 static catalog. */
-export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
+export function extendBundledSessionCatalog(
+	base: unknown,
+	includeTrialHistory = false,
+): PlanningCatalog {
 	if (
 		!isBundledPlanningCatalog(base) ||
 		base.components.length !== 2 ||
@@ -234,7 +239,10 @@ export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
 		fail();
 	}
 
-	const registrations = [
+	const registrations: Pick<
+		ManifestRuntimeComponent,
+		'packageId' | 'componentId' | 'entry' | 'displayName' | 'description'
+	>[] = [
 		{
 			...outline,
 			entry: outlineEntry,
@@ -249,6 +257,14 @@ export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
 				'Set paragraphs and headings or insert explicit page breaks in the project editor.',
 		},
 	];
+	if (includeTrialHistory) {
+		registrations.push({
+			...history,
+			entry: historyEntry,
+			displayName: 'Commit History',
+			description: 'See and revisit retained revisions of the trial copy.',
+		});
+	}
 	const packages = registrations.map(({ packageId, displayName, description }) => ({
 		packageId,
 		displayName,
@@ -267,7 +283,10 @@ export function extendBundledSessionCatalog(base: unknown): PlanningCatalog {
 		commands: [],
 		dependencies: [],
 	}));
-	const identities = [outline, elements];
+	const identities = registrations.map(({ packageId, componentId }) => ({
+		packageId,
+		componentId,
+	}));
 	const resolutions = identities.map((identity) => ({
 		...identity,
 		blockers: [],

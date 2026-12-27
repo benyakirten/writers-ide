@@ -13,6 +13,8 @@ The session extends the fixed two-component catalog after validating it. The nat
 
 The opt-in [Git trial workspace](../persistence/authored-project-history.md#try-the-copy-in-the-workspace) now mounts Project Outline from the same bundled slot, beside the manuscript. The plugin requests navigation, Open, and Close through the workspace. The workspace keeps ownership of the editor and the disposable copy. No plugin API or catalog entry changed.
 
+The opt-in trial catalog also registers [Commit History](../persistence/authored-project-history.md#use-the-commit-history-graph). Its activation owns the right-side presentation only. It has no native capability and does not own revisions. Disabling the plugin removes the panel without discarding the draft or changing any revision. The regular catalog is unchanged. All 72 focused graph, catalog, and session unit tests passed. All 18 regular plugin manager browser cases passed in Chromium and WebKit.
+
 **Insert Elements.** The same browser session now owns a fourth, independently disableable toolbar. It requests edits from the mounted project editor through a private slot. The two project tools share the slot lifetime code. No native capability, public API, or native catalog entry was added. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for replacement behavior and validation.
 
 ## Merged PRs

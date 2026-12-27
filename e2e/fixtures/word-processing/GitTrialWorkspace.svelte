@@ -2,6 +2,8 @@
 	import { onMount } from 'svelte';
 	import { TooltipProvider, type DropdownMenuGroup } from '@writers-ide/components';
 	import type { OutlineAction } from '$lib/editor/local-project/project-outline.svelte';
+	import type { CommitHistoryProps } from '$lib/editor/local-project/commit-history';
+	import { ProjectPresentationSlot } from '$lib/editor/local-project/presentation-slot.svelte';
 	import Editor from '$lib/editor/Editor.svelte';
 	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
 	import HorizontalBars, {
@@ -16,6 +18,7 @@
 	} from '$lib/plugins/bundled-application-session';
 	import '../../../src/app.css';
 	import PaginatedProjectChapterFixture from './PaginatedProjectChapterFixture.svelte';
+	import GitTrialCommitHistory from './GitTrialCommitHistory.svelte';
 
 	const { check = false, contiguous = false }: { check?: boolean; contiguous?: boolean } = $props();
 	let lease = $state.raw<BundledSessionLease>();
@@ -29,6 +32,9 @@
 	let closeDialog: HTMLDialogElement;
 	const outlinePanel = $derived(lease?.session.outlineSlot.panel);
 	const navigation = $derived(manuscript?.projectNavigation());
+	const historySlot = new ProjectPresentationSlot<CommitHistoryProps>();
+	const historyPanel = $derived(historySlot.panel);
+	const history = $derived(manuscript?.commitHistory());
 	const projectMenu: DropdownMenuGroup[] = $derived([
 		{
 			items: [
@@ -52,6 +58,10 @@
 		if (action.kind === 'navigate') {
 			manuscript?.navigateToChapter(action.id);
 		}
+	}
+
+	function visitRevision(id: string): void {
+		manuscript?.visitRevision(id);
 	}
 
 	async function requestClose(): Promise<void> {
@@ -95,7 +105,9 @@
 
 	onMount(() => {
 		let disposed = false;
-		void acquireBundledApplicationSession()
+		void acquireBundledApplicationSession({
+			trialCommitHistory: { slot: historySlot, component: GitTrialCommitHistory },
+		})
 			.then(async (acquired) => {
 				if (disposed) {
 					await acquired.release();
@@ -151,6 +163,12 @@
 							checkTrial={check}
 							{contiguous}
 						/>
+						{#if historyPanel}
+							{@const Panel = historyPanel.component}
+							<aside class="history-pane" aria-label="History sidebar">
+								<Panel {history} busy={navigation?.busy ?? false} onVisit={visitRevision} />
+							</aside>
+						{/if}
 					</section>
 				{/snippet}
 			</Editor>
@@ -196,5 +214,10 @@
 		flex: none;
 		overflow: auto;
 		border-inline-end: 1px solid hsl(var(--border));
+	}
+	.trial-workspace .history-pane {
+		inline-size: min(17rem, 24%);
+		border-inline-end: 0;
+		border-inline-start: 1px solid hsl(var(--border));
 	}
 </style>

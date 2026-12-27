@@ -1,6 +1,6 @@
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { createApplicationComponentHost } from './application-component-host.svelte';
-import { createBundledCatalog } from './bundled-catalog';
+import { createBundledCatalog, type TrialCommitHistoryRegistration } from './bundled-catalog';
 import { InsertElementsSlot } from '../editor/local-project/insert-elements.svelte';
 import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
 import { BundledSessionSource } from './bundled-session-source';
@@ -18,6 +18,7 @@ function message(error: unknown): string {
 
 type Assembly = ReturnType<typeof createApplicationComponentHost>;
 type SessionOptions = {
+	trialCommitHistory?: TrialCommitHistoryRegistration;
 	createAssembly?: (
 		options: Parameters<EnablementCoreOptions<SveltePresentation>['createAssembly']>[0],
 	) => Assembly;
@@ -45,6 +46,7 @@ export class BundledApplicationSession {
 			(cleanup) => this.#ownCleanup(cleanup),
 			this.outlineSlot,
 			this.elementsSlot,
+			options.trialCommitHistory,
 		);
 		this.#source = new BundledSessionSource(catalog);
 		this.#coordinator = new EnablementCoreCoordinator({
@@ -222,9 +224,11 @@ export type BundledSessionLease = {
 };
 
 /** The lease remains held after failed cleanup. A replacement must not overlap it. */
-export function createBundledSessionOwner(create = () => new BundledApplicationSession()) {
+export function createBundledSessionOwner(
+	create = (options?: SessionOptions) => new BundledApplicationSession(options),
+) {
 	let current: { lease: BundledSessionLease; closing: Promise<void> | null } | null = null;
-	return async function acquire(): Promise<BundledSessionLease> {
+	return async function acquire(options?: SessionOptions): Promise<BundledSessionLease> {
 		if (current) {
 			if (!current.closing) {
 				throw new Error('The workspace already owns a plugin session');
@@ -235,7 +239,7 @@ export function createBundledSessionOwner(create = () => new BundledApplicationS
 		if (current) {
 			throw new Error('The workspace already owns a plugin session');
 		}
-		const session = create();
+		const session = create(options);
 		const record = {
 			lease: Object.freeze({ session, release }),
 			closing: null as Promise<void> | null,

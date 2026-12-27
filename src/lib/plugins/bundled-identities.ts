@@ -22,6 +22,13 @@ export const BUNDLED_INSERT_ELEMENTS_IDENTITY = Object.freeze({
 
 export const BUNDLED_INSERT_ELEMENTS_ENTRY = 'bundled-insert-elements';
 
+export const BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/commit-history',
+	componentId: 'history',
+});
+
+export const BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY = 'bundled-trial-commit-history';
+
 export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
 	'component:' +
 	JSON.stringify([

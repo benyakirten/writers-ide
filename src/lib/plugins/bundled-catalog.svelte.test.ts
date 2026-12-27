@@ -3,6 +3,8 @@ import { flushSync } from 'svelte';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { wordProcessingApi, type WordProcessingApi } from '@writers-ide/word-processing';
 import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
+import type { CommitHistoryProps } from '../editor/local-project/commit-history';
+import { ProjectPresentationSlot } from '../editor/local-project/presentation-slot.svelte';
 import { BarItemRegistry } from '../editor/state/bar-item-registry.svelte';
 import { TabStateRegistry } from '../editor/state/tab-state-registry.svelte';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
@@ -20,6 +22,7 @@ import {
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
 	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
+	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
 	BUNDLED_BASIC_MENU_PLACEMENT_ID as placement,
 } from './bundled-identities';
 
@@ -49,6 +52,25 @@ describe('static bundled catalog and frontend entries', () => {
 		expect(session.components.slice(0, 2)).toEqual(catalog.components);
 		expect(session.resolution.components.slice(0, 2)).toEqual(catalog.resolution.components);
 		expect(descriptor).toEqual(original);
+	});
+
+	it('adds only the fixed opt-in history registration without changing the regular catalog', () => {
+		const regular = createBundledCatalog();
+		const trial = createBundledCatalog(undefined, undefined, undefined, {
+			slot: new ProjectPresentationSlot<CommitHistoryProps>(),
+			component: () => ({}),
+		});
+		expect(regular.catalog.components).toHaveLength(4);
+		expect(trial.catalog.components.slice(0, 4)).toEqual(regular.catalog.components);
+		expect(trial.catalog.components.at(-1)).toMatchObject({
+			...history,
+			scope: 'application',
+			defaultEnabled: true,
+			permissions: [],
+			commands: [],
+			dependencies: [],
+		});
+		expect(trial.entries.at(-1)).toMatchObject(history);
 	});
 
 	it('validates identities rather than using descriptor array positions as roles', () => {

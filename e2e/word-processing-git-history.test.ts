@@ -616,15 +616,15 @@ for (const action of [
 	});
 }
 
-async function toggleTrialOutline(page: Page, enabled: boolean): Promise<void> {
+async function toggleTrialPlugin(page: Page, name: string, enabled: boolean): Promise<void> {
 	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
 	await launcher.click();
 	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
-	const label = enabled ? 'Enable Project Outline' : 'Disable Project Outline';
+	const label = `${enabled ? 'Enable' : 'Disable'} ${name}`;
 	await manager.getByRole('button', { name: label, exact: true }).click();
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
 	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
-	const article = manager.getByRole('article', { name: 'Project Outline', exact: true });
+	const article = manager.getByRole('article', { name, exact: true });
 	await expect(article.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
 	await manager.getByRole('button', { name: 'Close plugin manager' }).click();
 	await expect(manager).not.toBeVisible();
@@ -667,11 +667,11 @@ test('workspace Outline survives open and close, and its toggle preserves the ed
 	await outline.getByRole('button', { name: 'Chapter 1' }).click();
 	await page.keyboard.insertText('Unrecorded ');
 
-	await toggleTrialOutline(page, false);
+	await toggleTrialPlugin(page, 'Project Outline', false);
 	await expect(outline).toHaveCount(0);
 	await expect(editor).toContainText('Unrecorded First.');
 	await expect(pointer).toContainText('Current: bbbb2222');
-	await toggleTrialOutline(page, true);
+	await toggleTrialPlugin(page, 'Project Outline', true);
 	await expect(outline.getByRole('button', { name: 'Chapter 1' })).toHaveAttribute(
 		'aria-current',
 		'true',
@@ -710,6 +710,80 @@ test('workspace Outline survives open and close, and its toggle preserves the ed
 	await expect(outline.getByText('No project loaded')).toBeVisible();
 	await expect(prompt).not.toBeVisible();
 	expect(await closeCount()).toBe(2);
+});
+
+test('the Commit History graph keeps both forks after saving and reopening one', async ({
+	page,
+}) => {
+	const paragraph = (text: string) =>
+		JSON.stringify({
+			type: 'doc',
+			content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+		});
+	await installBranchingHistory(page, {
+		...sample,
+		documents: [paragraph('Base text.'), paragraph('Second chapter.')],
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	const graph = page.getByRole('region', { name: 'Commit History', exact: true });
+	await expect(graph.getByText('No project loaded')).toBeVisible();
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	const title = page.getByRole('textbox', { name: 'Outline title' });
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const record = page.getByRole('button', { name: 'Record revision' });
+	const a = graph.locator('[data-revision="aaaa1111"]');
+	const b = graph.locator('[data-revision="bbbb2222"]');
+	const c = graph.locator('[data-revision="cccc3333"]');
+	async function recordBranch(label: string) {
+		await title.fill(label);
+		await outline.getByRole('button', { name: 'Chapter 1' }).click();
+		await page.keyboard.insertText(`${label}: `);
+		await record.click();
+	}
+	await expect(a.getByText('Current', { exact: true })).toBeVisible();
+	await recordBranch('Branch B');
+	await expect(b.getByText('Current', { exact: true })).toBeVisible();
+	await expect(a.getByText('Saved', { exact: true })).toBeVisible();
+	await a.getByRole('button').click();
+	await expect(editor).toContainText('Base text.');
+	await expect(editor).not.toContainText('Branch B');
+	await recordBranch('Branch C');
+	await expect(c.getByText('Current', { exact: true })).toBeVisible();
+	await expect(b).toHaveAttribute('data-parent-revision', 'aaaa1111');
+	await expect(c).toHaveAttribute('data-parent-revision', 'aaaa1111');
+	await expect(graph.getByText('Next revision continues from Branch C (cccc3333).')).toBeVisible();
+	await expect(graph.locator('svg path').first()).toBeAttached();
+
+	await b.getByRole('button').click();
+	await expect(editor).toContainText('Branch B: Base text.');
+	await page.getByRole('button', { name: 'Save revision' }).click();
+	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
+	await c.getByRole('button').click();
+	await expect(editor).toContainText('Branch C: Base text.');
+	await expect(c.getByText('Current', { exact: true })).toBeVisible();
+	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Reopen saved revision' }).click();
+	await expect(b.getByText('Current', { exact: true })).toBeVisible();
+	await expect(graph.getByRole('listitem')).toHaveCount(3);
+	await expect(a.getByRole('button')).toBeEnabled();
+	await expect(c.getByRole('button')).toBeEnabled();
+
+	await outline.getByRole('button', { name: 'Chapter 1' }).click();
+	await page.keyboard.insertText('Keep draft. ');
+	await c.getByRole('button').focus();
+	await page.keyboard.press('Enter');
+	await expect(page.getByRole('alert')).toContainText('Record the current edits');
+	await expect(editor).toContainText('Keep draft. Branch B: Base text.');
+	await expect(b.getByText('Current', { exact: true })).toBeVisible();
+	await expect(b.getByText('Saved', { exact: true })).toBeVisible();
+	const mounted = await editor.elementHandle();
+	await toggleTrialPlugin(page, 'Commit History', false);
+	await expect(graph).toHaveCount(0);
+	await toggleTrialPlugin(page, 'Commit History', true);
+	await expect(graph.getByRole('listitem')).toHaveCount(3);
+	await expect(editor).toContainText('Keep draft. Branch B: Base text.');
+	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
 });
 
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
