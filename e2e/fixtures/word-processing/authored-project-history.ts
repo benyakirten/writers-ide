@@ -162,24 +162,13 @@ export class AuthoredProjectHistory {
 	}
 
 	pasteAcrossAdjacentParagraphs(layout: Node, selection: AuthoredSelection, slice: Slice): void {
-		if (slice.openStart !== 1 || slice.openEnd !== 1 || slice.content.childCount !== 2) {
-			throw new RangeError('Expected a paste slice with two open paragraphs');
-		}
-		slice.content.forEach((block) => {
-			const { layoutIn, layoutOut, layoutFiller, peer } = block.attrs;
-			if (
-				block.type !== markerSchema.nodes.paragraph ||
-				layoutIn != null ||
-				layoutOut != null ||
-				layoutFiller ||
-				peer
-			) {
-				throw new RangeError('Expected authored paragraphs without layout markers');
-			}
-		});
-		const state = this.#replacementState(layout, selection, true);
-		const tr = state.tr.replaceSelection(slice);
-		this.#recordReplacement(state, tr, this.#current.notes);
+		const { state, transaction } = prepareAdjacentParagraphPaste(
+			this.#current.doc,
+			layout,
+			selection,
+			slice,
+		);
+		this.#recordReplacement(state, transaction, this.#current.notes);
 	}
 
 	replaceAndAddNote(
@@ -247,41 +236,13 @@ export class AuthoredProjectHistory {
 		if (text.length === 0) {
 			throw new RangeError('Expected nonempty replacement text');
 		}
-		const state = this.#replacementState(layout, selection, adjacentParagraphs);
+		const state = replacementState(this.#current.doc, layout, selection, adjacentParagraphs);
 		const tr = state.tr.insertText(text);
 		if (note) {
 			const link = markerSchema.marks.link.create({ href: `#${note.id}` });
 			tr.addMark(state.selection.from, tr.selection.head, link);
 		}
 		this.#recordReplacement(state, tr, nextNotes);
-	}
-
-	#replacementState(
-		layout: Node,
-		selection: AuthoredSelection,
-		adjacentParagraphs = false,
-	): EditorState {
-		const { doc } = this.#current;
-		const fragments = mapTextFragments(layout, doc);
-		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
-		const head = locateLayoutEndpoint(fragments, selection.head);
-		const blockDistance = Math.abs(anchor.blockIndex - head.blockIndex);
-		const expectedDistance = adjacentParagraphs ? 1 : 0;
-		if (anchor.pageIndex === head.pageIndex || blockDistance !== expectedDistance) {
-			throw new RangeError(
-				adjacentParagraphs
-					? 'Expected a selection across pages in two adjacent logical paragraphs'
-					: 'Expected a selection across pages in one logical paragraph',
-			);
-		}
-
-		const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
-		const headPos = head.authoredStart + (selection.head - head.layoutStart);
-		if (anchorPos === headPos) {
-			throw new RangeError('The layout selection contains no authored content');
-		}
-		const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
-		return EditorState.create({ doc, selection: authoredSelection });
 	}
 
 	#recordReplacement(state: EditorState, tr: Transaction, nextNotes: readonly ProjectNote[]): void {
@@ -308,4 +269,57 @@ export class AuthoredProjectHistory {
 		this.#redo.length = 0;
 		this.#current = after;
 	}
+}
+
+function replacementState(
+	doc: Node,
+	layout: Node,
+	selection: AuthoredSelection,
+	adjacentParagraphs = false,
+): EditorState {
+	const fragments = mapTextFragments(layout, doc);
+	const anchor = locateLayoutEndpoint(fragments, selection.anchor);
+	const head = locateLayoutEndpoint(fragments, selection.head);
+	const blockDistance = Math.abs(anchor.blockIndex - head.blockIndex);
+	const expectedDistance = adjacentParagraphs ? 1 : 0;
+	if (anchor.pageIndex === head.pageIndex || blockDistance !== expectedDistance) {
+		throw new RangeError(
+			adjacentParagraphs
+				? 'Expected a selection across pages in two adjacent logical paragraphs'
+				: 'Expected a selection across pages in one logical paragraph',
+		);
+	}
+	const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
+	const headPos = head.authoredStart + (selection.head - head.layoutStart);
+	if (anchorPos === headPos) {
+		throw new RangeError('The layout selection contains no authored content');
+	}
+	const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
+	return EditorState.create({ doc, selection: authoredSelection });
+}
+
+export function prepareAdjacentParagraphPaste(
+	doc: Node,
+	layout: Node,
+	selection: AuthoredSelection,
+	slice: Slice,
+) {
+	if (slice.openStart !== 1 || slice.openEnd !== 1 || slice.content.childCount !== 2) {
+		throw new RangeError('Expected a paste slice with two open paragraphs');
+	}
+	slice.content.forEach((block) => {
+		const { layoutIn, layoutOut, layoutFiller, peer } = block.attrs;
+		if (
+			block.type !== markerSchema.nodes.paragraph ||
+			layoutIn != null ||
+			layoutOut != null ||
+			layoutFiller ||
+			peer
+		) {
+			throw new RangeError('Expected authored paragraphs without layout markers');
+		}
+	});
+	const state = replacementState(doc, layout, selection, true);
+	const transaction = state.tr.replaceSelection(slice);
+	return { state, transaction };
 }

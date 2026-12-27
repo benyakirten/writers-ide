@@ -81,6 +81,8 @@ The marked candidate applies the parsed slice to the paginated view. The authore
 
 The sample supplies explicit paragraph alignment. In an exploratory run, an unstyled HTML paragraph parsed with an empty alignment value, which the paragraph schema does not accept as valid. The fixture did not change that parser. The comparison covers these two styled paragraphs, not arbitrary clipboard HTML, paste across more blocks, composition, or paste from a native application.
 
+The [Git project copy trial](authored-project-history.md#paste-two-formatted-paragraphs-across-a-page-boundary) uses the same authored range mapping with the original paginator. It verifies the capture after reflow and records the paste as a Git snapshot, not a ProseMirror history operation.
+
 ### Authored editor and paginated preview
 
 The [incremental desktop trial](project-session-design.md#incremental-desktop-mode) already accepts ordinary edits in an unpaginated ProseMirror view and commits them to SQLite. The [Close observation trial](project-session-design.md#input-settlement-evidence) also shows that a real input method can put provisional text into ProseMirror before the writer confirms it. These outcomes leave two separate questions. What model should saving read? When is input ready to save? A choice about the model does not resolve input settlement.

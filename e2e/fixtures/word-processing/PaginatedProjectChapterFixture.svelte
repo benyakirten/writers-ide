@@ -3,7 +3,11 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import 'prosemirror-view/style/prosemirror.css';
 	import { undo, redo, undoDepth } from 'prosemirror-history';
-	import type { Node } from 'prosemirror-model';
+	import { Fragment, Slice, type Node } from 'prosemirror-model';
+	import {
+		prepareAdjacentParagraphPaste,
+		projectSelectionToLayout,
+	} from './authored-project-history';
 	import { TextSelection } from 'prosemirror-state';
 	import type { EditorView } from 'prosemirror-view';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
@@ -257,6 +261,96 @@
 		return true;
 	}
 
+	function copyPaste(view: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
+		trialError = '';
+		try {
+			const { doc, selection } = view.state;
+			const browser = view.dom.ownerDocument.getSelection();
+			if (
+				trialBusy ||
+				view.composing ||
+				!(selection instanceof TextSelection) ||
+				selection.empty ||
+				browser?.rangeCount !== 1 ||
+				!browser.anchorNode ||
+				!browser.focusNode ||
+				!view.dom.contains(browser.anchorNode) ||
+				!view.dom.contains(browser.focusNode) ||
+				view.posAtDOM(browser.anchorNode, browser.anchorOffset) !== selection.anchor ||
+				view.posAtDOM(browser.focusNode, browser.focusOffset) !== selection.head
+			) {
+				throw new Error('Select the text again before pasting. The draft was left in place.');
+			}
+			verifyCopyCandidate(doc);
+			const authored = markerSchema.nodeFromJSON(createPreviewState(copyExpected!).doc.toJSON());
+			const supported = copyPasteSlice(slice);
+			const { transaction } = prepareAdjacentParagraphPaste(authored, doc, selection, supported);
+			const expected = encodeCandidate(transaction.doc);
+			view.dispatch(
+				view.state.tr
+					.replaceWith(0, doc.content.size, transaction.doc.content)
+					.setMeta('addToHistory', false),
+			);
+			reflowMarkedChapter();
+			if (!encodeCandidate(view.state.doc).eq(expected)) {
+				throw new Error(
+					'Reflow changed the verified paste. The draft was left in place and no revision was written.',
+				);
+			}
+			const caret = projectSelectionToLayout(
+				view.state.doc,
+				transaction.doc,
+				transaction.selection,
+			);
+			const restored = TextSelection.create(view.state.doc, caret.anchor, caret.head);
+			view.dispatch(view.state.tr.setSelection(restored).scrollIntoView());
+			copyExpected = expected;
+			copyAcceptedDoc = view.state.doc;
+			trialLayoutDoc = view.state.doc;
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+		return true;
+	}
+
+	function copyPasteSlice(slice: Slice): Slice {
+		if (slice.openStart !== 1 || slice.openEnd !== 1 || slice.content.childCount !== 2) {
+			throw new Error('Expected a paste slice with two open paragraphs.');
+		}
+		const paragraphs: Node[] = [];
+		slice.content.forEach((block) => {
+			const { align, indent, layoutIn, layoutOut, layoutFiller, peer } = block.attrs;
+			if (
+				block.type !== markerSchema.nodes.paragraph ||
+				!block.textContent ||
+				block.marks.length ||
+				(indent !== 0 && indent !== 1) ||
+				(align !== '' && align !== 'left' && align !== 'start') ||
+				layoutIn != null ||
+				layoutOut != null ||
+				layoutFiller ||
+				peer
+			) {
+				throw new Error('Paste two left-aligned paragraphs with plain, bold, or italic text.');
+			}
+			block.forEach((inline) => {
+				if (
+					!inline.isText ||
+					inline.marks.some(
+						({ type }) => type !== markerSchema.marks.bold && type !== markerSchema.marks.italic,
+					)
+				) {
+					throw new Error(
+						'This trial only accepts plain, bold, or italic text in pasted paragraphs.',
+					);
+				}
+			});
+			// These open edges join the surrounding text. Use the project format's default paragraph style.
+			paragraphs.push(markerSchema.nodes.paragraph.createChecked(null, block.content));
+		});
+		return new Slice(Fragment.fromArray(paragraphs), 1, 1);
+	}
+
 	function verifyCopyCandidate(doc: Node): void {
 		if (!copyExpected || doc !== copyAcceptedDoc || !encodeCandidate(doc).eq(copyExpected)) {
 			throw new Error(
@@ -438,7 +532,7 @@
 			Editors.get(id)?.view.setProps({
 				handleDOMEvents: { beforeinput: copyMode ? copyBeforeInput : trialBeforeInput },
 				handleKeyDown: trialHistoryKey,
-				handlePaste: () => true,
+				handlePaste: copyMode ? copyPaste : () => true,
 				handleDrop: () => true,
 			});
 		} else if (marked && repair && chapter === 'heading') {
@@ -689,6 +783,80 @@
 		}
 	}
 
+	async function checkPackagedPaste(): Promise<void> {
+		const chapter = 2;
+		selectTrialChapter(chapter);
+		const baseline = requireTrial();
+		const view = Editors.get(id)?.view;
+		const paragraphs = Array.from(view?.dom.querySelectorAll('p') ?? []);
+		const first = paragraphs.find((node) => node.textContent?.startsWith('First paragraph.'));
+		const second = paragraphs.find((node) => node.textContent?.startsWith('Second paragraph.'));
+		if (
+			!view ||
+			!first?.firstChild ||
+			!second?.firstChild ||
+			first.parentElement === second.parentElement
+		) {
+			throw new Error('Expected the paste check to start with paragraphs on different pages.');
+		}
+		view.focus();
+		const anchor = view.posAtDOM(second.firstChild, 18);
+		const head = view.posAtDOM(first.firstChild, 17);
+		view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)));
+		view.pasteHTML(
+			'<p><strong>Harbor order</strong> stays.</p><p><em>Keep the map</em> nearby.</p>',
+		);
+		requireTrial();
+		await runTrial('record');
+		const pasted = requireTrial();
+		const document = decodeChapter(pasted.snapshot.documents[chapter]);
+		const expected = decodeChapter(
+			JSON.stringify({
+				type: 'doc',
+				content: [
+					{
+						type: 'paragraph',
+						content: [
+							{ type: 'text', text: 'First paragraph. ' },
+							{ type: 'text', text: 'Harbor order', marks: [{ type: 'bold' }] },
+							{ type: 'text', text: ' stays.' },
+						],
+					},
+					{
+						type: 'paragraph',
+						content: [
+							{ type: 'text', text: 'Keep the map', marks: [{ type: 'italic' }] },
+							{ type: 'text', text: ' nearby.The ferry returned.' },
+						],
+					},
+					{ type: 'pageEnd' },
+					{ type: 'paragraph', content: [{ type: 'text', text: 'After the explicit break.' }] },
+				],
+			}),
+		);
+		if (!document.eq(expected) || pasted.parent !== baseline.active) {
+			throw new Error('The recorded paste did not match the expected authored chapter.');
+		}
+		await runTrial('undo');
+		if (requireTrial().snapshot.documents[chapter] !== baseline.snapshot.documents[chapter]) {
+			throw new Error('Undo did not restore the pre-paste chapter.');
+		}
+		await runTrial('visit', pasted.active);
+		await runTrial('save');
+		await runTrial('visit', baseline.active);
+		await runTrial('reopen');
+		const reopened = requireTrial();
+		const reopenedView = Editors.get(id)?.view;
+		if (
+			reopened.active !== pasted.active ||
+			reopened.revisions.length !== 4 ||
+			!reopenedView ||
+			!encodeCandidate(reopenedView.state.doc).eq(expected)
+		) {
+			throw new Error('Reopen did not restore the verified paste and retained revisions.');
+		}
+	}
+
 	async function checkPackagedTrial(): Promise<void> {
 		const regularCheck = checkCopy ? 'git-history-copy-check' : 'git-history-trial-check';
 		const strategy = restartPhase ? `git-history-restart-${restartPhase}` : regularCheck;
@@ -701,6 +869,9 @@
 			}
 			if (restartPhase !== 'write') {
 				await verifyReopen();
+			}
+			if (checkCopy) {
+				await checkPackagedPaste();
 			}
 			const { active, saved, processId, revisions } = requireTrial();
 			await invoke('manuscript_benchmark_finish', {

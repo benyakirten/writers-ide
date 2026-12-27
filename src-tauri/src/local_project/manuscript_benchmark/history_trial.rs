@@ -157,8 +157,23 @@ impl Trial {
         let mut project = Project::create(source.path(), project_title)?;
         let initial = project.summary();
         let mut chapters = initial.chapters;
-        let generated = generated_snapshot();
+        let mut generated = generated_snapshot();
         chapters.push(generated.outline[1].clone());
+        chapters.push(Chapter {
+            id: format!("{:032x}", 3),
+            title: "Paste chapter".into(),
+        });
+        let first = "First paragraph. ".to_owned()
+            + "The lantern swung above the empty road. "
+                .repeat(11)
+                .trim_end();
+        let paste_body = json!({"type":"doc","content":[
+            {"type":"paragraph","content":[{"type":"text","text":first}]},
+            {"type":"paragraph","content":[{"type":"text","text":"Second paragraph. The ferry returned."}]},
+            {"type":"pageEnd"},
+            {"type":"paragraph","content":[{"type":"text","text":"After the explicit break."}]}
+        ]});
+        generated.documents.push(paste_body.to_string());
         let edits = chapters
             .iter()
             .zip(generated.documents)

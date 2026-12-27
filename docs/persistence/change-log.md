@@ -100,6 +100,8 @@ All 46 Projects cases, 94 app smoke cases, and 186 word-processing cases passed 
 
 **Git trial branch display.** The [retained revisions tree](authored-project-history.md#git-snapshot-prototype) groups alternate revisions under their shared parent. It labels the current and saved revisions separately and shows where the next recording starts. The Chromium and WebKit tests verify that both alternatives remain under their parent after switching, saving, and reopening. Snapshot and Save behavior are unchanged.
 
+**Verified cross-page paste.** The [saved-project copy trial](authored-project-history.md#paste-two-formatted-paragraphs-across-a-page-boundary) accepts two plain, bold, or italic HTML paragraphs over a verified selection in two adjacent authored paragraphs on different pages. It applies the paste before rebuilding the paginated view. It refuses unsupported input without replacing the draft, and it blocks recording if reflow does not preserve the expected chapter. The packaged macOS self-check recorded the paste, undid it, selected the paste revision, saved it, and reopened the exact authored chapter with formatting and the explicit break intact. Chromium and WebKit also verify exact capture and refusal. Neither check uses the system clipboard. Production editing and Save are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

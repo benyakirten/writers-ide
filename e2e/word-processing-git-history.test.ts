@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
 
+const pasteHtml =
+	'<p style="text-align:left"><strong>Harbor order</strong> stays.</p><p style="text-align:left"><em>Keep the map</em> nearby.</p>';
+
 function chapterBody(place: string, tail: string): string {
 	return JSON.stringify({
 		type: 'doc',
@@ -176,6 +179,152 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 	await revisions.getByRole('button', { name: /Outline C/ }).click();
 	await expect(title).toHaveValue('Outline C');
 	await expect(pointer).toHaveText('Current: cccc3333 · Saved: bbbb2222');
+});
+
+test('cross-page rich-text paste records and reopens exact authored content', async ({ page }) => {
+	const first =
+		'First paragraph. ' + 'The lantern swung above the empty road. '.repeat(11).trimEnd();
+	const second = 'Second paragraph. The ferry returned.';
+	const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+	const original = {
+		type: 'doc',
+		content: [
+			paragraph(first),
+			paragraph(second),
+			{ type: 'pageEnd' },
+			paragraph('After the explicit break.'),
+		],
+	};
+	const source = {
+		title: 'Paste project',
+		outline: [sample.outline[0]],
+		documents: [JSON.stringify(original)],
+	};
+	await page.addInitScript((source) => {
+		let active = 'original';
+		let saved = active;
+		const snapshots = new Map([[active, source]]);
+		type Request = { kind: string; base: string; target?: string } & typeof source;
+		function invoke(command: string, args?: { request: Request }) {
+			const request = args?.request;
+			if (command === 'manuscript_history_trial' && request?.base === active) {
+				switch (request.kind) {
+					case 'record': {
+						const { title, outline, documents } = request;
+						active = 'paste';
+						snapshots.set(active, { title, outline, documents });
+						Reflect.set(window, 'recordedPaste', JSON.parse(documents[0]));
+						break;
+					}
+					case 'undo':
+						active = 'original';
+						break;
+					case 'visit':
+						active = request.target!;
+						break;
+					case 'save':
+						saved = active;
+						break;
+					case 'reopen':
+						active = saved;
+						break;
+					default:
+						throw new Error('Unexpected history action');
+				}
+			} else if (command !== 'manuscript_history_copy_project') {
+				throw new Error('Unexpected native command');
+			}
+			return Promise.resolve({
+				active,
+				saved,
+				parent: active === 'original' ? null : 'original',
+				snapshot: snapshots.get(active),
+				revisions: Array.from(snapshots, ([id, { title }]) => ({
+					id,
+					title,
+					parent: id === 'original' ? null : 'original',
+				})),
+			});
+		}
+		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
+	}, source);
+	await page.goto('/?case=git-history-trial&copy=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.locator('.ProseMirror');
+	await expect(editor).toContainText('After the explicit break.');
+	const range = await editor.evaluate((element) => {
+		const paragraphs = [...element.querySelectorAll('p')];
+		const start = paragraphs.find((entry) => entry.textContent?.startsWith('First paragraph.'));
+		const end = paragraphs.find((entry) => entry.textContent?.startsWith('Second paragraph.'));
+		if (
+			!(element instanceof HTMLElement) ||
+			!start?.firstChild ||
+			!end?.firstChild ||
+			start.parentElement === end.parentElement
+		) {
+			throw new Error('Expected paragraphs on different pages');
+		}
+		element.focus();
+		window.getSelection()!.setBaseAndExtent(end.firstChild, 18, start.firstChild, 17);
+		return window.getSelection()!.toString();
+	});
+	expect(range).toContain('Second paragraph.');
+	await page.evaluate(
+		() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+	);
+	async function paste(html: string) {
+		await editor.evaluate((element, markup) => {
+			const data = new DataTransfer();
+			data.setData('text/html', markup);
+			element.dispatchEvent(
+				new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+			);
+		}, html);
+	}
+	const record = page.getByRole('button', { name: 'Record revision' });
+	await paste('<p style="text-align:left">Only one paragraph</p>');
+	await expect(page.getByRole('alert')).toContainText('two open paragraphs');
+	await expect(editor).not.toContainText('Only one paragraph');
+	await record.click();
+	expect(await page.evaluate(() => Reflect.get(window, 'recordedPaste'))).toBeUndefined();
+	await paste(pasteHtml);
+	await expect(editor.locator('strong')).toHaveText('Harbor order');
+	await expect(editor.locator('em')).toHaveText('Keep the map');
+	await record.click();
+	const captured = await page.evaluate(() => Reflect.get(window, 'recordedPaste'));
+	const text = (value: string) => ({ type: 'text', text: value });
+	expect(captured).toEqual({
+		type: 'doc',
+		content: [
+			{
+				type: 'paragraph',
+				content: [
+					text(first.slice(0, 17)),
+					{ ...text('Harbor order'), marks: [{ type: 'bold' }] },
+					text(' stays.'),
+				],
+			},
+			{
+				type: 'paragraph',
+				content: [
+					{ ...text('Keep the map'), marks: [{ type: 'italic' }] },
+					text(' nearby.' + second.slice(18)),
+				],
+			},
+			{ type: 'pageEnd' },
+			paragraph('After the explicit break.'),
+		],
+	});
+	await page.getByRole('button', { name: 'Undo revision' }).click();
+	await expect(editor).not.toContainText('Harbor order');
+	await expect(editor).toContainText('The ferry returned.');
+	await page.getByRole('button', { name: /Paste project \(paste\)/ }).click();
+	await page.getByRole('button', { name: 'Save revision' }).click();
+	await page.getByRole('button', { name: /Paste project \(original\)/ }).click();
+	await page.getByRole('button', { name: 'Reopen saved revision' }).click();
+	await expect(editor.locator('strong')).toHaveText('Harbor order');
+	await expect(editor.locator('em')).toHaveText('Keep the map');
+	await expect(editor).toContainText('After the explicit break.');
 });
 
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
