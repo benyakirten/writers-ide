@@ -99,12 +99,13 @@ function parseReport(result, strategy, log) {
 	return report;
 }
 
-function runRestart(bundle, round, logDirectory) {
+function runRestart(bundle, round, logDirectory, workspace) {
 	const temporary = mkdtempSync('/private/tmp/wide-git-history-restart-');
 	const token = basename(temporary);
 	try {
+		const strategyPrefix = workspace ? 'git-history-workspace-restart' : 'git-history-restart';
 		const [writer, reader] = ['write', 'read'].map((phase) => {
-			const strategy = `git-history-restart-${phase}`;
+			const strategy = `${strategyPrefix}-${phase}`;
 			const log = join(logDirectory, `${round}-${strategy}.log`);
 			const result = launchForeground(bundle, strategy, log, [
 				`WIDE_HISTORY_RESTART_TOKEN=${token}`,
@@ -123,6 +124,7 @@ function runRestart(bundle, round, logDirectory) {
 			written.length === 3 &&
 			written.join() === reopened.join();
 		if (
+			(workspace && (writer.graphVerified !== true || reader.graphVerified !== true)) ||
 			!differentProcesses ||
 			!sameHistory ||
 			writer.active === writer.saved ||
@@ -211,6 +213,7 @@ function main() {
 			'branching-undo': { type: 'boolean' },
 			'compare-history': { type: 'boolean' },
 			'restart-history': { type: 'boolean' },
+			'restart-workspace-history': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -222,10 +225,11 @@ function main() {
 		values['branching-undo'],
 		values['compare-history'],
 		values['restart-history'],
+		values['restart-workspace-history'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, and --restart-history are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, and --restart-workspace-history are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -258,16 +262,17 @@ function main() {
 	mkdirSync(output, { recursive: true });
 	const directory = mkdtempSync(join(output, 'manuscript-native-'));
 	console.log(`Benchmark output: ${directory}`);
-	if (values['restart-history']) {
+	const workspaceRestart = values['restart-workspace-history'] === true;
+	if (values['restart-history'] || workspaceRestart) {
 		const samples = Array.from({ length: rounds }, (_, round) =>
-			runRestart(bundle, round + 1, directory),
+			runRestart(bundle, round + 1, directory, workspaceRestart),
 		);
 		writeFileSync(
 			join(directory, 'restart-report.json'),
 			JSON.stringify({ profile, samples }, null, 2),
 		);
 		console.log(
-			`${rounds} restart checks passed: the new app process opened at B and revisited A, C, and B.`,
+			`${rounds} restart checks passed: the new app process opened at B and revisited A, C, and B${workspaceRestart ? ' through Commit History' : ''}.`,
 		);
 		return;
 	}

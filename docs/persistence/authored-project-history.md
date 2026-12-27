@@ -87,6 +87,18 @@ For each round the runner creates a private temporary directory. It launches the
 
 No project path is accepted from the WebView. The native trial only reopens a marked repository in the runner's private temporary directory. The regular app cannot use these commands. Use `git-history-trial-check` in place of `git-history-trial` in the `open` command for a self-check that reopens within a single process. The browser test separately uses real keyboard input with mocked native commands. Native tests stop a child process after preparing, retaining, or saving a revision. Neither the restart check nor those controlled exits simulate arbitrary crashes or power loss.
 
+#### Repeat the restart through the continuous workspace
+
+Use the same benchmark bundle and run this from the repository root:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --restart-workspace-history --rounds 3
+```
+
+Add `--debug` if you built the debug bundle. This check uses the continuous paginated editor and the docked **Commit History** graph. The first process records B and C from A. It saves at B and exits from C. The second process opens at B. It checks that both edited chapter bodies, the renamed chapter, formatting, and explicit breaks survived. It verifies the graph's parent links and **Current** and **Saved** labels, then selects A, C, and B through the graph.
+
+The runner compares the retained IDs and requires distinct process IDs. It writes the reports and per-process logs under `test-results/manuscript-native-*`. Each round uses a new generated repository. The runner removes it when the round ends. No project picker is used and no existing manuscript is touched. This is a normal process-exit check, not a crash recovery test. Interactive copies are still deleted when they close.
+
 ### Try history on a copy of a saved WIDE project
 
 Build the [separate macOS release bundle](../browser-performance/context.md#run-the-same-comparison-in-packaged-macos-webkit). Run from the repository root in a logged-in macOS desktop session:

@@ -1,3 +1,12 @@
+<script module lang="ts">
+	import type { CommitHistorySnapshot } from '$lib/editor/local-project/commit-history';
+
+	export interface RestartGraphProbe {
+		verify(history: CommitHistorySnapshot): Promise<void>;
+		visit(id: string): Promise<void>;
+	}
+</script>
+
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
@@ -15,10 +24,7 @@
 	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 	import { EditorView } from 'prosemirror-view';
 	import TabState from '$lib/editor/state/tab-state.svelte';
-	import type {
-		CommitHistoryRevision,
-		CommitHistorySnapshot,
-	} from '$lib/editor/local-project/commit-history';
+	import type { CommitHistoryRevision } from '$lib/editor/local-project/commit-history';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
@@ -49,6 +55,7 @@
 		checkCopy = false,
 		contiguous = false,
 		restartPhase,
+		restartGraph,
 		inWorkspace = false,
 	}: {
 		marked?: boolean;
@@ -59,6 +66,7 @@
 		checkCopy?: boolean;
 		contiguous?: boolean;
 		restartPhase?: 'write' | 'read';
+		restartGraph?: RestartGraphProbe;
 		inWorkspace?: boolean;
 	} = $props();
 	const provenance = createMarkedPageProvenance();
@@ -106,7 +114,7 @@
 	let layoutFault = $state('');
 	let editedMarkedHeading = false;
 	type OutlineChapter = { id: string; title: string };
-	const copyMode = $derived(chooseCopy || checkCopy);
+	const copyMode = $derived(chooseCopy || checkCopy || (contiguous && restartPhase !== undefined));
 	type GitTrialState = {
 		active: string;
 		saved: string;
@@ -146,8 +154,8 @@
 		return { active, saved, revisions };
 	}
 
-	export function visitRevision(id: string): void {
-		void runTrial('visit', id);
+	export function visitRevision(id: string): Promise<void> {
+		return runTrial('visit', id);
 	}
 
 	export function draftHasFocus(): boolean {
@@ -1282,9 +1290,16 @@
 		selectTrialChapter(chapter);
 		requireTrial();
 		const view = Editors.get(id)?.view;
-		selectAcrossMarkedBoundary();
-		if (!view || view.state.selection.empty) {
-			throw new Error('Expected a selection across a marked heading boundary.');
+		if (!contiguous) {
+			selectAcrossMarkedBoundary();
+		}
+		if (
+			!view ||
+			(contiguous
+				? view.state.selection.$head.parent.type !== markerSchema.nodes.heading
+				: view.state.selection.empty)
+		) {
+			throw new Error('Expected a selection in the generated heading.');
 		}
 		view.dom.dispatchEvent(
 			new InputEvent('beforeinput', {
@@ -1296,8 +1311,47 @@
 		);
 	}
 
+	function verifyContinuousChapters(
+		snapshot: GitTrialState['snapshot'],
+		expected: [string, string],
+	): void {
+		const view = Editors.get(id)?.view;
+		if (
+			!view ||
+			!view.dom.isConnected ||
+			mount.querySelectorAll('.ProseMirror[contenteditable="true"]').length !== 1
+		) {
+			throw new Error('Expected both chapters to be in one mounted editable view.');
+		}
+		const document = encodeCandidate(view.state.doc);
+		const chapters = captureManuscriptBodies(encodeMarkedContent(document));
+		if (chapters.length !== expected.length) {
+			throw new Error('The continuous editor did not restore both generated chapters.');
+		}
+		const headings = [longText, longText.replaceAll('empty road', 'empty quay')];
+		const tails = ['After the explicit break.', 'Chapter two after the explicit break.'];
+		for (const [index, body] of chapters.entries()) {
+			const wanted = decodeChapter(
+				encodeBody([
+					heading(expected[index] + headings[index]),
+					{ type: 'pageEnd' },
+					paragraph(tails[index], 'italic'),
+				]),
+			);
+			if (!body.eq(wanted) || !body.eq(decodeChapter(snapshot.documents[index]))) {
+				throw new Error(
+					`The continuous editor did not restore the exact body of Chapter ${index + 1}.`,
+				);
+			}
+		}
+	}
+
 	function verifyMountedChapters(expected: [string, string]): void {
 		const snapshot = requireTrial().snapshot;
+		if (contiguous) {
+			verifyContinuousChapters(snapshot, expected);
+			return;
+		}
 		for (const chapter of [0, 1] as const) {
 			selectTrialChapter(chapter);
 			requireTrial();
@@ -1320,12 +1374,26 @@
 		}
 	}
 
+	async function visitCheckRevision(id: string): Promise<void> {
+		if (!restartGraph) {
+			await runTrial('visit', id);
+			return;
+		}
+		await restartGraph.verify(requireTrial());
+		await restartGraph.visit(id);
+		const current = requireTrial();
+		if (current.active !== id) {
+			throw new Error('The graph did not open the selected revision.');
+		}
+		await restartGraph.verify(current);
+	}
+
 	async function prepareBranches(): Promise<void> {
 		const a = requireTrial();
 		replaceTrialSelection(0, 'X');
 		replaceTrialSelection(1, 'Y');
 		trialTitle = 'Outline B';
-		if (checkCopy) {
+		if (checkCopy || restartGraph) {
 			trialOutline[1].title = 'Renamed chapter in B';
 		}
 		await runTrial('record');
@@ -1349,9 +1417,9 @@
 		if (c.parent !== a.active || c.active === b.active) {
 			throw new Error('C must be a separate child of A.');
 		}
-		await runTrial('visit', b.active);
+		await visitCheckRevision(b.active);
 		await runTrial('save');
-		await runTrial('visit', c.active);
+		await visitCheckRevision(c.active);
 		const state = requireTrial();
 		if (state.saved !== b.active || state.active !== c.active) {
 			throw new Error('Visiting C moved the saved pointer away from B.');
@@ -1377,14 +1445,14 @@
 			throw new Error('Open did not restore saved B with both retained paths to A.');
 		}
 		verifyMountedChapters(['X', 'Y']);
-		if (checkCopy && state.snapshot.outline[1].title !== 'Renamed chapter in B') {
+		if ((checkCopy || restartGraph) && state.snapshot.outline[1].title !== 'Renamed chapter in B') {
 			throw new Error('Save and reopen did not restore the copied outline title.');
 		}
-		await runTrial('visit', a.id);
+		await visitCheckRevision(a.id);
 		verifyMountedChapters(['', '']);
-		await runTrial('visit', c.id);
+		await visitCheckRevision(c.id);
 		verifyMountedChapters(checkCopy ? ['Z', ''] : ['', 'Z']);
-		await runTrial('visit', b.id);
+		await visitCheckRevision(b.id);
 		verifyMountedChapters(['X', 'Y']);
 		if (requireTrial().saved !== b.id) {
 			throw new Error('Visiting retained revisions changed the saved pointer.');
@@ -1471,7 +1539,8 @@
 			: checkCopy
 				? 'git-history-copy-check'
 				: 'git-history-trial-check';
-		const strategy = restartPhase ? `git-history-restart-${restartPhase}` : regularCheck;
+		const restartPrefix = inWorkspace ? 'git-history-workspace-restart' : 'git-history-restart';
+		const strategy = restartPhase ? `${restartPrefix}-${restartPhase}` : regularCheck;
 		try {
 			if (restartPhase !== 'read') {
 				await prepareBranches();
@@ -1493,6 +1562,7 @@
 					saved,
 					processId,
 					retainedRevisions: revisions.map(({ id }) => id),
+					...(restartGraph && { graphVerified: true }),
 				},
 			});
 		} catch (error) {

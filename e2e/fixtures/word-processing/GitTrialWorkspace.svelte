@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { TooltipProvider, type DropdownMenuGroup } from '@writers-ide/components';
 	import type { OutlineAction } from '$lib/editor/local-project/project-outline.svelte';
 	import type { CommitHistoryAccess } from '$lib/editor/local-project/commit-history';
@@ -20,10 +20,19 @@
 		type BundledSessionLease,
 	} from '$lib/plugins/bundled-application-session';
 	import '../../../src/app.css';
-	import PaginatedProjectChapterFixture from './PaginatedProjectChapterFixture.svelte';
+	import PaginatedProjectChapterFixture, {
+		type RestartGraphProbe,
+	} from './PaginatedProjectChapterFixture.svelte';
 	import GitTrialCommitHistory from './GitTrialCommitHistory.svelte';
 
-	const { check = false, contiguous = false }: { check?: boolean; contiguous?: boolean } = $props();
+	const {
+		check = false,
+		contiguous = false,
+		restartPhase,
+	}: { check?: boolean; contiguous?: boolean; restartPhase?: 'write' | 'read' } = $props();
+	const automated = $derived(check || restartPhase !== undefined);
+	let workbench = $state<HTMLDivElement>();
+	const checkedVisits = new Map<string, Promise<void>>();
 	let lease = $state.raw<BundledSessionLease>();
 	let startupError = $state('');
 	let manager: HTMLDialogElement;
@@ -37,7 +46,12 @@
 	const navigation = $derived(manuscript?.projectNavigation());
 	const historyAccess: CommitHistoryAccess = {
 		read: () => ({ history: manuscript?.commitHistory(), busy: navigation?.busy ?? false }),
-		visit: (id) => manuscript?.visitRevision(id),
+		visit: (id) => {
+			const pending = manuscript?.visitRevision(id);
+			if (restartPhase && pending) {
+				checkedVisits.set(id, pending);
+			}
+		},
 	};
 	const projectMenu: DropdownMenuGroup[] = $derived([
 		{
@@ -45,18 +59,72 @@
 				{
 					id: 'open-project',
 					label: 'Open Project…',
-					disabled: check || !navigation || navigation.busy || navigation.loaded,
+					disabled: automated || !navigation || navigation.busy || navigation.loaded,
 					onselect: () => void manuscript?.openProjectCopy(),
 				},
 				{
 					id: 'close-project',
 					label: 'Close Project',
-					disabled: check || !navigation?.loaded || navigation.busy,
+					disabled: automated || !navigation?.loaded || navigation.busy,
 					onselect: () => void requestClose(),
 				},
 			],
 		},
 	]);
+
+	function historyRegion(): HTMLElement {
+		const region = workbench?.querySelector<HTMLElement>('section[aria-label="Commit History"]');
+		if (!region) {
+			throw new Error('The Commit History toolbar was not mounted.');
+		}
+		return region;
+	}
+
+	const restartGraph: RestartGraphProbe = {
+		async verify({ revisions, active, saved }) {
+			await tick();
+			const region = historyRegion();
+			const rows = region.querySelectorAll<HTMLElement>('[data-revision]');
+			if (rows.length !== revisions.length) {
+				throw new Error('The graph did not render every retained revision.');
+			}
+			for (const revision of revisions) {
+				const row = region.querySelector<HTMLElement>(
+					`[data-revision="${CSS.escape(revision.id)}"]`,
+				);
+				const badges = [...(row?.querySelectorAll('.badge') ?? [])].map(
+					(badge) => badge.textContent,
+				);
+				if (
+					!row ||
+					(row.dataset.parentRevision ?? null) !== revision.parent ||
+					badges.includes('Current') !== (revision.id === active) ||
+					badges.includes('Saved') !== (revision.id === saved) ||
+					!row.querySelector('svg path')
+				) {
+					throw new Error(
+						`The graph did not render the expected links and labels for ${revision.title}.`,
+					);
+				}
+			}
+		},
+		async visit(id) {
+			const button = historyRegion().querySelector<HTMLButtonElement>(
+				`[data-revision="${CSS.escape(id)}"] button`,
+			);
+			if (!button || button.getAttribute('aria-disabled') === 'true') {
+				throw new Error('The retained revision could not be selected in the graph.');
+			}
+			checkedVisits.delete(id);
+			button.click();
+			const pending = checkedVisits.get(id);
+			if (!pending) {
+				throw new Error('Selecting a graph row did not request a revision visit.');
+			}
+			checkedVisits.delete(id);
+			await pending;
+		},
+	};
 
 	function onOutlineAction(action: OutlineAction): void {
 		if (action.kind === 'navigate') {
@@ -136,7 +204,7 @@
 {#if startupError}
 	<p role="alert">{startupError}</p>
 {:else if lease}
-	<div class="workbench">
+	<div class="workbench" bind:this={workbench}>
 		<TooltipProvider manager={TooltipManager} renderPointer={false}>
 			<Editor onplugins={openManager}>
 				{#snippet projectWorkspace()}
@@ -161,10 +229,12 @@
 							marked
 							repair
 							gitTrial
-							chooseCopy={!check}
+							chooseCopy={!automated}
 							checkCopy={check}
-							checkTrial={check}
+							checkTrial={automated}
 							{contiguous}
+							{restartPhase}
+							restartGraph={restartPhase ? restartGraph : undefined}
 						/>
 					</section>
 				{/snippet}

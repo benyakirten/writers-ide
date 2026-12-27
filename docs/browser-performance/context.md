@@ -186,7 +186,7 @@ Ten release pairs on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1 passed. Th
 
 The stores had similar Undo and switch timings through the editor. Git handled the synthetic key sooner after this warm reopen, but both reached viewport readiness at about the same time. The [storage-only results](../persistence/history-storage-comparison.md#matched-git-and-sqlite-branching-undo) separate native storage costs from the editor. Neither run measures physical input, cold startup, crash recovery, or the 8 GB hardware target.
 
-For a correctness check rather than a timing benchmark, use the same bundle with [`--restart-history`](../persistence/authored-project-history.md#verify-a-full-app-restart). It verifies that a new app process can restore both chapters and revisit alternate revisions.
+For a correctness check rather than a timing benchmark, use the same bundle with [`--restart-history`](../persistence/authored-project-history.md#verify-a-full-app-restart). It verifies that a new app process can restore both chapters and revisit alternate revisions. Use [`--restart-workspace-history`](../persistence/authored-project-history.md#repeat-the-restart-through-the-continuous-workspace) to run the same branching sequence in the continuous workspace and select revisions through Commit History. Neither check measures timing.
 
 ## Benchmark lifecycle
 

@@ -24,10 +24,14 @@ switch (fixtureCase) {
 		break;
 	case 'git-history-workspace': {
 		const check = params.get('check') === '1';
+		const contiguous = !check && params.get('contiguous') === '1';
+		const restart = params.get('restart');
+		const restartPhase =
+			contiguous && (restart === 'write' || restart === 'read') ? restart : undefined;
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
-				props: { check, contiguous: !check && params.get('contiguous') === '1' },
+				props: { check, contiguous, restartPhase },
 			});
 		});
 		break;
