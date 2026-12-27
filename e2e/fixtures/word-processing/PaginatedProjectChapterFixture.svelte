@@ -31,7 +31,14 @@
 		repair = false,
 		gitTrial = false,
 		checkTrial = false,
-	}: { marked?: boolean; repair?: boolean; gitTrial?: boolean; checkTrial?: boolean } = $props();
+		restartPhase,
+	}: {
+		marked?: boolean;
+		repair?: boolean;
+		gitTrial?: boolean;
+		checkTrial?: boolean;
+		restartPhase?: 'write' | 'read';
+	} = $props();
 	const provenance = createMarkedPageProvenance();
 	const markedLayout = new PageLayoutManager(provenance.hooks);
 
@@ -76,11 +83,14 @@
 	let refusal = $state('');
 	let layoutFault = $state('');
 	let editedMarkedHeading = false;
+	type TrialChapter = 0 | 1;
+	type TrialDocuments = [string, string];
 	type GitTrialState = {
 		active: string;
 		saved: string;
 		parent: string | null;
-		snapshot: { title: string; document: string };
+		snapshot: { title: string; documents: TrialDocuments };
+		processId: number;
 		revisions: { id: string; parent: string | null; title: string }[];
 	};
 	type GitAction = 'status' | 'record' | 'undo' | 'visit' | 'save' | 'reopen';
@@ -89,6 +99,8 @@
 	let trialBusy = $state(false);
 	let trialError = $state('');
 	let trialLayoutDoc: Node | undefined;
+	let trialChapter = $state<TrialChapter>(0);
+	let trialDrafts: TrialDocuments | undefined;
 
 	type ParagraphCounts = { nonempty: number; blank: number };
 	type ReflowChange = { type: string; before: ParagraphCounts; after: ParagraphCounts };
@@ -207,6 +219,33 @@
 		return true;
 	}
 
+	function captureTrialChapter(view: EditorView): void {
+		if (view.composing || !trialDrafts) {
+			throw new Error('Finish editing before changing revisions or chapters.');
+		}
+		if (view.state.doc !== trialLayoutDoc) {
+			reflowMarkedChapter();
+			trialLayoutDoc = view.state.doc;
+		}
+		const body = encodeCandidate(view.state.doc);
+		trialDrafts[trialChapter] = JSON.stringify(body.toJSON());
+	}
+
+	function selectTrialChapter(chapter: TrialChapter): void {
+		const view = Editors.get(id)?.view;
+		if (chapter === trialChapter || !trialDrafts || !view || trialBusy) {
+			return;
+		}
+		trialError = '';
+		try {
+			captureTrialChapter(view);
+			trialChapter = chapter;
+			open('heading', trialDrafts[chapter]);
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
 	async function runTrial(kind: GitAction, target?: string): Promise<void> {
 		if (trialBusy || (kind !== 'status' && !trial)) {
 			return;
@@ -218,21 +257,20 @@
 			let request: object = { kind, base, ...(target ? { target } : {}) };
 			if (trial) {
 				const view = Editors.get(id)?.view;
-				if (!view || view.composing) {
-					throw new Error('Finish editing before changing revisions.');
+				if (!view || !trialDrafts) {
+					throw new Error('Expected an open chapter and project draft.');
 				}
-				if (view.state.doc !== trialLayoutDoc) {
-					reflowMarkedChapter();
-					trialLayoutDoc = view.state.doc;
-				}
-				const body = encodeCandidate(view.state.doc);
+				captureTrialChapter(view);
 				const unchanged =
-					trialTitle === trial.snapshot.title && body.eq(decodeChapter(trial.snapshot.document));
+					trialTitle === trial.snapshot.title &&
+					trialDrafts.every((body, chapter) =>
+						decodeChapter(body).eq(decodeChapter(trial!.snapshot.documents[chapter])),
+					);
 				if (kind === 'record') {
 					if (unchanged) {
 						return;
 					}
-					request = { kind, base, title: trialTitle, document: JSON.stringify(body.toJSON()) };
+					request = { kind, base, title: trialTitle, documents: [...trialDrafts] };
 				} else if (!unchanged) {
 					throw new Error('Record the current edits before saving or changing revisions.');
 				}
@@ -243,8 +281,9 @@
 			const next = await invoke<GitTrialState>('manuscript_history_trial', { request });
 			trial = next;
 			trialTitle = next.snapshot.title;
+			trialDrafts = [...next.snapshot.documents];
 			if (kind !== 'record' && kind !== 'save') {
-				open('heading', next.snapshot.document);
+				open('heading', trialDrafts[trialChapter]);
 			}
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
@@ -404,75 +443,132 @@
 		return trial;
 	}
 
-	async function checkPackagedTrial(): Promise<void> {
-		const strategy = 'git-history-trial-check';
-		try {
-			const a = requireTrial();
+	function replaceTrialSelection(chapter: TrialChapter, text: string): void {
+		selectTrialChapter(chapter);
+		requireTrial();
+		const view = Editors.get(id)?.view;
+		selectAcrossMarkedBoundary();
+		if (!view || view.state.selection.empty) {
+			throw new Error('Expected a selection across a marked heading boundary.');
+		}
+		view.dom.dispatchEvent(
+			new InputEvent('beforeinput', {
+				inputType: 'insertText',
+				data: text,
+				bubbles: true,
+				cancelable: true,
+			}),
+		);
+	}
+
+	function verifyMountedChapters(expected: [string, string]): void {
+		const snapshot = requireTrial().snapshot;
+		for (const chapter of [0, 1] as const) {
+			selectTrialChapter(chapter);
+			requireTrial();
 			const view = Editors.get(id)?.view;
-			selectAcrossMarkedBoundary();
-			if (!view || view.state.selection.empty) {
-				throw new Error('Expected a selection across a marked heading boundary.');
+			if (!view) {
+				throw new Error('The restored chapter was not mounted.');
 			}
-			view.dom.dispatchEvent(
-				new InputEvent('beforeinput', {
-					inputType: 'insertText',
-					data: 'X',
-					bubbles: true,
-					cancelable: true,
-				}),
-			);
-			trialTitle = 'Outline B';
-			await runTrial('record');
-			const b = requireTrial();
-			const chapter = decodeChapter(b.snapshot.document);
+			const body = encodeCandidate(view.state.doc);
+			const heading = body.firstChild?.textContent ?? '';
+			const edits = heading.match(/[XYZ]/g)?.join('') ?? '';
 			if (
-				!chapter.firstChild?.textContent.includes('X') ||
-				chapter.child(1).type.name !== 'pageEnd' ||
-				b.parent !== a.active
+				edits !== expected[chapter] ||
+				body.child(1).type.name !== 'pageEnd' ||
+				!body.eq(decodeChapter(snapshot.documents[chapter]))
 			) {
 				throw new Error(
-					'The captured chapter did not preserve the replacement and explicit break.',
+					`Chapter ${chapter + 1} did not restore the expected edit and explicit break.`,
 				);
 			}
-			await runTrial('undo');
-			if (requireTrial().active !== a.active || trialTitle !== a.snapshot.title) {
-				throw new Error('Undo did not restore the original outline and chapter together.');
+		}
+	}
+
+	async function prepareBranches(): Promise<void> {
+		const a = requireTrial();
+		replaceTrialSelection(0, 'X');
+		replaceTrialSelection(1, 'Y');
+		trialTitle = 'Outline B';
+		await runTrial('record');
+		const b = requireTrial();
+		if (b.parent !== a.active) {
+			throw new Error('B must be one revision of both changes.');
+		}
+		verifyMountedChapters(['X', 'Y']);
+		await runTrial('undo');
+		if (requireTrial().active !== a.active || trialTitle !== a.snapshot.title) {
+			throw new Error('Undo did not restore the original outline and chapters together.');
+		}
+		verifyMountedChapters(['', '']);
+		replaceTrialSelection(1, 'Z');
+		trialTitle = 'Outline C';
+		await runTrial('record');
+		const c = requireTrial();
+		if (c.parent !== a.active || c.active === b.active) {
+			throw new Error('C must be a separate child of A.');
+		}
+		await runTrial('visit', b.active);
+		await runTrial('save');
+		await runTrial('visit', c.active);
+		const state = requireTrial();
+		if (state.saved !== b.active || state.active !== c.active) {
+			throw new Error('Visiting C moved the saved pointer away from B.');
+		}
+	}
+
+	async function verifyReopen(): Promise<void> {
+		const state = requireTrial();
+		const a = state.revisions.find(({ title }) => title === 'First chapter');
+		const b = state.revisions.find(({ title }) => title === 'Outline B');
+		const c = state.revisions.find(({ title }) => title === 'Outline C');
+		if (
+			!a ||
+			!b ||
+			!c ||
+			a.parent !== null ||
+			b.parent !== a.id ||
+			c.parent !== a.id ||
+			state.active !== b.id ||
+			state.saved !== b.id ||
+			state.revisions.length !== 3
+		) {
+			throw new Error('Open did not restore saved B with both retained paths to A.');
+		}
+		verifyMountedChapters(['X', 'Y']);
+		await runTrial('visit', a.id);
+		verifyMountedChapters(['', '']);
+		await runTrial('visit', c.id);
+		verifyMountedChapters(['', 'Z']);
+		await runTrial('visit', b.id);
+		verifyMountedChapters(['X', 'Y']);
+		if (requireTrial().saved !== b.id) {
+			throw new Error('Visiting retained revisions changed the saved pointer.');
+		}
+	}
+
+	async function checkPackagedTrial(): Promise<void> {
+		const strategy = restartPhase
+			? `git-history-restart-${restartPhase}`
+			: 'git-history-trial-check';
+		try {
+			if (restartPhase !== 'read') {
+				await prepareBranches();
 			}
-			trialTitle = 'Outline C';
-			await runTrial('record');
-			const c = requireTrial();
-			if (c.parent !== a.active || c.active === b.active) {
-				throw new Error('C must be a separate child of A.');
+			if (!restartPhase) {
+				await runTrial('reopen');
 			}
-			await runTrial('visit', b.active);
-			await runTrial('save');
-			await runTrial('visit', c.active);
-			await runTrial('reopen');
-			const reopened = requireTrial();
-			if (
-				reopened.active !== b.active ||
-				reopened.saved !== b.active ||
-				reopened.snapshot.document !== b.snapshot.document
-			) {
-				throw new Error('Reopen did not restore saved B.');
+			if (restartPhase !== 'write') {
+				await verifyReopen();
 			}
-			for (const revision of [a, c, b]) {
-				await runTrial('visit', revision.active);
-				const restored = requireTrial();
-				if (
-					restored.active !== revision.active ||
-					restored.snapshot.title !== revision.snapshot.title ||
-					restored.snapshot.document !== revision.snapshot.document ||
-					restored.saved !== b.active
-				) {
-					throw new Error('Visiting a retained revision changed its saved pointer or snapshot.');
-				}
-			}
+			const { active, saved, processId, revisions } = requireTrial();
 			await invoke('manuscript_benchmark_finish', {
 				report: {
 					strategy,
-					retainedRevisions: reopened.revisions.length,
-					reopenedAtSavedRevision: true,
+					active,
+					saved,
+					processId,
+					retainedRevisions: revisions.map(({ id }) => id),
 				},
 			});
 		} catch (error) {
@@ -522,10 +618,16 @@
 {#if gitTrial}
 	<h1>Git project history trial</h1>
 	<p>
-		Record a snapshot after typing or changing the outline title. Save marks the current revision
-		without removing alternates. Closing the window removes this sample.
+		Record one snapshot for changes to either chapter or the outline title. Save marks the current
+		revision without removing alternates. This is a disposable generated project.
 	</p>
 	<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
+	<button disabled={!trial || trialBusy || trialChapter === 0} onclick={() => selectTrialChapter(0)}
+		>Chapter 1</button
+	>
+	<button disabled={!trial || trialBusy || trialChapter === 1} onclick={() => selectTrialChapter(1)}
+		>Chapter 2</button
+	>
 	<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
 		>Select across marked boundary</button
 	>

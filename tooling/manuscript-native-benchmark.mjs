@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, cpus, release, totalmem } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -23,7 +23,7 @@ const expectedCounts = {
 	'history-sqlite': historyCounts,
 };
 
-function launchForeground(bundle, strategy, log) {
+function launchForeground(bundle, strategy, log, extraEnv = []) {
 	const stdout = `${log}.stdout`;
 	const stderr = `${log}.stderr`;
 	writeFileSync(stdout, '');
@@ -34,6 +34,7 @@ function launchForeground(bundle, strategy, log) {
 		'-W',
 		'--env',
 		`WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=${strategy}`,
+		...extraEnv.flatMap((entry) => ['--env', entry]),
 		'--stdout',
 		stdout,
 		'--stderr',
@@ -67,6 +68,15 @@ function run(bundle, strategy, index, directory) {
 	const result = historyStrategies.includes(strategy)
 		? launchForeground(bundle, strategy, log)
 		: launchExecutable(bundle, strategy);
+	const report = parseReport(result, strategy, log);
+	const counts = report.phases?.map(({ reads }) => reads);
+	if (counts?.join() !== expectedCounts[strategy].join()) {
+		throw new Error(`${strategy} returned unexpected chapter reads. See ${log}`);
+	}
+	return report;
+}
+
+function parseReport(result, strategy, log) {
 	writeFileSync(
 		log,
 		[result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n'),
@@ -83,11 +93,50 @@ function run(bundle, strategy, index, directory) {
 	if (Object.hasOwn(report, 'error')) {
 		throw new Error(`${strategy} failed: ${report.error} See ${log}`);
 	}
-	const counts = report.phases?.map(({ reads }) => reads);
-	if (report.strategy !== strategy || counts?.join() !== expectedCounts[strategy].join()) {
+	if (report.strategy !== strategy) {
 		throw new Error(`${strategy} returned an unexpected report. See ${log}`);
 	}
 	return report;
+}
+
+function runRestart(bundle, round, logDirectory) {
+	const temporary = mkdtempSync('/private/tmp/wide-git-history-restart-');
+	const token = basename(temporary);
+	try {
+		const [writer, reader] = ['write', 'read'].map((phase) => {
+			const strategy = `git-history-restart-${phase}`;
+			const log = join(logDirectory, `${round}-${strategy}.log`);
+			const result = launchForeground(bundle, strategy, log, [
+				`WIDE_HISTORY_RESTART_TOKEN=${token}`,
+			]);
+			return parseReport(result, strategy, log);
+		});
+		const written = writer.retainedRevisions;
+		const reopened = reader.retainedRevisions;
+		const differentProcesses =
+			Number.isInteger(writer.processId) &&
+			Number.isInteger(reader.processId) &&
+			writer.processId !== reader.processId;
+		const sameHistory =
+			Array.isArray(written) &&
+			Array.isArray(reopened) &&
+			written.length === 3 &&
+			written.join() === reopened.join();
+		if (
+			!differentProcesses ||
+			!sameHistory ||
+			writer.active === writer.saved ||
+			reader.active !== writer.saved ||
+			reader.saved !== writer.saved
+		) {
+			throw new Error(
+				`Round ${round} did not reopen the same saved revision and branches in a new app process.`,
+			);
+		}
+		return { writer, reader };
+	} finally {
+		rmSync(temporary, { recursive: true, force: true });
+	}
 }
 
 function range(values) {
@@ -161,6 +210,7 @@ function main() {
 			'compare-layout': { type: 'boolean' },
 			'branching-undo': { type: 'boolean' },
 			'compare-history': { type: 'boolean' },
+			'restart-history': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -171,10 +221,11 @@ function main() {
 		values['compare-layout'],
 		values['branching-undo'],
 		values['compare-history'],
+		values['restart-history'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, and --compare-history are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, and --restart-history are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -207,6 +258,19 @@ function main() {
 	mkdirSync(output, { recursive: true });
 	const directory = mkdtempSync(join(output, 'manuscript-native-'));
 	console.log(`Benchmark output: ${directory}`);
+	if (values['restart-history']) {
+		const samples = Array.from({ length: rounds }, (_, round) =>
+			runRestart(bundle, round + 1, directory),
+		);
+		writeFileSync(
+			join(directory, 'restart-report.json'),
+			JSON.stringify({ profile, samples }, null, 2),
+		);
+		console.log(
+			`${rounds} restart checks passed: the new app process opened at B and revisited A, C, and B.`,
+		);
+		return;
+	}
 	const samples = [];
 	for (let round = 0; round < rounds; round++) {
 		const order = round % 2 === 0 ? strategies : [...strategies].reverse();

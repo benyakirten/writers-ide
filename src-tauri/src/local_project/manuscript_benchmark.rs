@@ -294,11 +294,13 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("history-sqlite") => Ok("index.html?case=native-branching-undo&store=sqlite"),
         Some("git-history-trial") => Ok("index.html?case=git-history-trial"),
         Some("git-history-trial-check") => Ok("index.html?case=git-history-trial&check=1"),
+        Some("git-history-restart-write") => Ok("index.html?case=git-history-trial&restart=write"),
+        Some("git-history-restart-read") => Ok("index.html?case=git-history-trial&restart=read"),
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, or git-history-trial-check."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-restart-write, or git-history-restart-read."
         )
         .into()),
     }
@@ -360,6 +362,12 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         }
         Some("git-history-trial" | "git-history-trial-check") => {
             Workload::HistoryTrial(history_trial::Trial::create()?)
+        }
+        Some("git-history-restart-write") => {
+            Workload::HistoryTrial(history_trial::Trial::restart_run(true)?)
+        }
+        Some("git-history-restart-read") => {
+            Workload::HistoryTrial(history_trial::Trial::restart_run(false)?)
         }
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
@@ -467,6 +475,8 @@ mod tests {
             ),
             ("history-git", "tauri://localhost/index.html?case=native-branching-undo&store=git"),
             ("history-sqlite", "tauri://localhost/index.html?case=native-branching-undo&store=sqlite"),
+            ("git-history-restart-write", "tauri://localhost/index.html?case=git-history-trial&restart=write"),
+            ("git-history-restart-read", "tauri://localhost/index.html?case=git-history-trial&restart=read"),
             (
                 "git-history-trial-check",
                 "tauri://localhost/index.html?case=git-history-trial&check=1",

@@ -55,11 +55,11 @@ Reuse without a whole-document comparison is still open. The [end-to-end project
 
 ## Git snapshot prototype
 
-The opt-in macOS prototype uses one generated chapter in the original marked paginated editor. It stores the authored chapter and its outline title in one Git commit. A revision can contain both changes or just one. History restores the whole snapshot without looking up an edit type or running a special inverse action. Layout pages and fragment markers are rebuilt, not stored. The temporary repository uses embedded Git and has no working tree. It does not open real projects.
+The opt-in macOS prototype loads two generated chapters, one at a time, in the original marked paginated editor. It stores both authored chapter bodies and the outline title in one Git commit. Editing either chapter or renaming the outline uses the same kind of revision. History restores the whole snapshot without looking up an edit type or running a special inverse action. Layout pages and fragment markers are rebuilt, not stored. The temporary repository uses embedded Git and has no working tree. It does not open real projects.
 
-**Record revision** captures the chapter and outline title together. **Undo revision** restores the parent commit. The **Retained revisions** list can restore any recorded point without marking it saved. **Save revision** marks the selected point for the next reopen. It does not remove alternates. **Reopen saved revision** reads that pointer from a fresh repository handle and remounts the editor. Moving the current revision does not change which one was saved. Record an edit first if you want to keep it. Save and navigation refuse when unrecorded edits are present or when the encoder cannot verify the capture.
+Use **Chapter 1** and **Chapter 2** to switch between chapter drafts without recording a revision. **Record revision** captures both bodies and the outline title together. **Undo revision** restores the parent commit. The **Retained revisions** list can restore any recorded point without marking it saved. **Save revision** marks the selected point for the next reopen. It does not remove alternates. **Reopen saved revision** reads that pointer from a fresh repository handle and remounts the editor. Moving the current revision does not change which one was saved. Record an edit first if you want to keep it. Save and navigation refuse when unrecorded edits are present or when the encoder cannot verify the capture.
 
-The prototype tests ordinary text insertion and one verified replacement across a split heading. It reuses the [bounded heading repair](pagination-provenance-design.md#cross-page-heading-replacement-probe) before capture. It does not replay ProseMirror Undo to restore a commit, so it does not need to repair that heading for Undo or a branch switch. It does not qualify paste, input method composition, cross-chapter edits, or general formatting. It restores the chapter text and title, not the exact caret or selection. Each window owns a disposable repository. Closing the window removes it; **Reopen saved revision** tests reopening within that window, not resuming a later app launch. This prototype does not change the regular editor, production Save, or the project format.
+The prototype tests ordinary text insertion and one verified replacement across a split heading. It reuses the [bounded heading repair](pagination-provenance-design.md#cross-page-heading-replacement-probe) before capture. It does not replay ProseMirror Undo to restore a commit, so it does not need to repair that heading for Undo or a branch switch. It does not qualify paste, input method composition, cross-chapter edits, or general formatting. It restores chapter text and the outline title, not the exact caret or selection. The interactive trial owns a disposable repository and removes it when its window closes. The separate restart check keeps its generated repository between two app processes and removes it when the runner finishes. Neither mode changes the regular editor, production Save, or the project format.
 
 ### Try the prototype
 
@@ -70,12 +70,22 @@ open -n --env WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=git-history-trial \
   -a "$PWD/src-tauri/target/release/bundle/macos/WIDE Manuscript Benchmark.app"
 ```
 
-1. Choose **Select across marked boundary** and type a short replacement. Change **Outline title** to `Outline B`, then choose **Record revision**.
-2. Choose **Undo revision**. The original text and outline title return. Change the outline title to `Outline C`, then choose **Record revision**.
+1. In **Chapter 1**, choose **Select across marked boundary** and type a short replacement. Switch to **Chapter 2** and do the same. Change **Outline title** to `Outline B`, then choose **Record revision** once.
+2. Choose **Undo revision**. Both chapters and the outline title return to their original state. Make a different edit in Chapter 2, change the outline title to `Outline C`, then choose **Record revision**.
 3. Pick `Outline B` from **Retained revisions**. Choose **Save revision**, then visit `Outline C`.
 4. Choose **Reopen saved revision**. B returns, and all three revisions remain listed.
 
-Use `git-history-trial-check` instead of `git-history-trial` to run a self-check in the packaged bundle. It sends a synthetic replacement through the editor, exercises the same controls and native Git commands, prints a `manuscript-benchmark:` result, and exits. To capture that result from Launch Services, add `-W --stdout "$PWD/test-results/git-history-trial-check.log"` to `open` after creating `test-results/`. The browser test separately uses real keyboard input with mocked native commands. Native tests stop a child process after preparing, retaining, or saving a revision, then inspect the repository from a new handle. These controlled stops do not simulate arbitrary crashes or power loss.
+### Verify a full app restart
+
+Build the same release bundle, then run this from the repository root with the desktop unlocked:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --restart-history --rounds 3
+```
+
+For each round the runner creates a private temporary directory. It launches the first app process, which applies synthetic text replacements through the paginated editor in both chapters. The app records B, undoes to A, and records a different edit as C. It returns to B, saves, visits C without saving, and quits. A second app process opens the same generated repository. It must start at B with both edits, then revisit A, C, and B. The check verifies the rendered chapter bodies, explicit breaks, and unchanged saved pointer. The runner compares the revision IDs and requires different process IDs. It writes a `restart-report.json` under `test-results/manuscript-native-*` before reporting success.
+
+No project path is accepted from the WebView. The native trial only reopens a marked repository in the runner's private temporary directory. The regular app cannot use these commands. Use `git-history-trial-check` in place of `git-history-trial` in the `open` command for a self-check that reopens within a single process. The browser test separately uses real keyboard input with mocked native commands. Native tests stop a child process after preparing, retaining, or saving a revision. Neither the restart check nor those controlled exits simulate arbitrary crashes or power loss.
 
 ## Run the evidence
 

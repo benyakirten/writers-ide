@@ -59,7 +59,7 @@ Open `/?case=paginated-project-chapter&markers=1&repair=1`. Choose **Change docu
 
 ## Git snapshot history prototype
 
-Use the [packaged macOS trial](../../../docs/persistence/authored-project-history.md#git-snapshot-prototype) to record a chapter edit and an outline title in one Git snapshot. This mode reuses the marked chapter fixture above. It needs the packaged native bridge and does not run against real project folders. `pnpm test:word-processing e2e/word-processing-git-history.test.ts` tests the browser controls and keyboard replacement with mocked native commands.
+Use the [packaged macOS trial](../../../docs/persistence/authored-project-history.md#git-snapshot-prototype) to record changes to two chapter drafts and an outline title in one Git snapshot. This mode reuses the marked chapter fixture above. It needs the packaged native bridge and does not run against real project folders. `pnpm test:word-processing e2e/word-processing-git-history.test.ts` tests the browser controls and keyboard replacement with mocked native commands.
 
 ## Layout marker experiment
 

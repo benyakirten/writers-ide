@@ -34,6 +34,8 @@ The [packaged branching Undo workload](context.md#measure-branching-undo-with-th
 
 The [matched Git and SQLite workload](context.md#compare-git-and-sqlite-for-multi-chapter-undo) uses the same paginator, eight mounted chapters, and a four-body switch. It measures a synthetic key callback alongside layout and frame timings. The runner launches the release bundle in the foreground through Launch Services so WebKit can deliver animation frames. All ten packaged release pairs passed. During B → C, the synthetic key reached the editor in 9–10 ms for Git and 8–10 ms for SQLite. Viewport readiness took 50 ms and 48–50 ms. The largest frame gap stayed within 18 ms for both stores. The existing packaged jump workload also passed. All 214 word-processing browser cases passed, including the new fixture with mocked native replies in Chromium and WebKit. Type checking, scoped lint, and Clippy passed. The separate matched native benchmark verified identical body bytes, both retained alternates, and reopen at B. It isolates native storage time from the packaged timings. No regular app code or permissions changed.
 
+The same bundled runner now offers an opt-in [Git history restart check](../persistence/authored-project-history.md#verify-a-full-app-restart). Three release runs passed with two separate app processes per run. The check verifies restored chapter data and revision reachability. It does not publish a timing result or change the performance workloads.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

@@ -1,3 +1,9 @@
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
 use git2::{FileMode, Oid, Repository, Signature};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -8,7 +14,11 @@ use crate::local_project::storage::{validate_trial_document, Result};
 const SAVED: &str = "refs/wide/saved";
 const RETAINED: &str = "refs/wide/revisions";
 const OUTLINE: &str = "outline-title";
-const BODY: &str = "chapter.json";
+const BODIES: [&str; 2] = ["chapter-1.json", "chapter-2.json"];
+const RUN_PREFIX: &str = "wide-git-history-restart-";
+const RUN_ENV: &str = "WIDE_HISTORY_RESTART_TOKEN";
+const RUN_MARKER: &str = "generated-history-trial";
+const RUN_MARKER_BYTES: &[u8] = b"Writer's IDE generated history restart trial v1\n";
 const MAX_REVISIONS: usize = 64;
 const MAX_BODY_BYTES: usize = 128 * 1024;
 
@@ -16,7 +26,7 @@ const MAX_BODY_BYTES: usize = 128 * 1024;
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     title: String,
-    document: String,
+    documents: [String; 2],
 }
 
 impl Snapshot {
@@ -24,11 +34,17 @@ impl Snapshot {
         if self.title.trim().is_empty()
             || self.title.len() > 256
             || self.title.chars().any(char::is_control)
-            || self.document.len() > MAX_BODY_BYTES
+            || self
+                .documents
+                .iter()
+                .any(|body| body.len() > MAX_BODY_BYTES)
         {
-            return Err("Use a nonempty outline title and a small generated chapter.".into());
+            return Err("Use a nonempty outline title and two small generated chapters.".into());
         }
-        validate_trial_document(self.document.as_bytes())
+        for body in &self.documents {
+            validate_trial_document(body.as_bytes())?;
+        }
+        Ok(())
     }
 }
 
@@ -39,7 +55,7 @@ pub(super) enum Request {
     Record {
         base: String,
         title: String,
-        document: String,
+        documents: [String; 2],
     },
     Undo {
         base: String,
@@ -63,6 +79,8 @@ pub(super) struct State {
     parent: Option<String>,
     snapshot: Snapshot,
     revisions: Vec<Revision>,
+    #[serde(rename = "processId")]
+    process_id: u32,
 }
 
 #[derive(Serialize)]
@@ -73,7 +91,8 @@ struct Revision {
 }
 
 pub(super) struct Trial {
-    directory: TempDir,
+    repository: PathBuf,
+    _directory: Option<TempDir>,
     active: Oid,
 }
 
@@ -82,25 +101,69 @@ impl Trial {
         let directory = tempfile::Builder::new()
             .prefix("wide-git-history-trial-")
             .tempdir_in("/private/tmp")?;
-        let repo = Repository::init_bare(directory.path())?;
-        let heading = "The lantern swung above the empty road. ".repeat(11);
-        let document = json!({"type":"doc", "content":[
-            {"type":"heading", "attrs":{"level":2}, "content":[{"type":"text", "text":heading.trim_end()}]},
-            {"type":"pageEnd"},
-            {"type":"paragraph", "content":[{"type":"text", "marks":[{"type":"italic"}], "text":"After the explicit break."}]}
-        ]});
-        let snapshot = Snapshot {
-            title: "First chapter".into(),
-            document: document.to_string(),
+        let repository = directory.path().to_owned();
+        let active = seed(&repository)?;
+        Ok(Self {
+            repository,
+            _directory: Some(directory),
+            active,
+        })
+    }
+
+    pub(super) fn restart_run(create: bool) -> Result<Self> {
+        let token = std::env::var(RUN_ENV)?;
+        Self::open_restart(&token, create)
+    }
+
+    fn open_restart(token: &str, create: bool) -> Result<Self> {
+        let suffix = token
+            .strip_prefix(RUN_PREFIX)
+            .ok_or("Invalid generated history run token.")?;
+        if suffix.len() != 6 || !suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Err("Invalid generated history run token.".into());
+        }
+        let root = Path::new("/private/tmp").join(token);
+        let info = fs::symlink_metadata(&root)?;
+        if !info.is_dir()
+            || info.permissions().mode() & 0o777 != 0o700
+            || root.canonicalize()? != root
+        {
+            return Err("Expected a real, private generated history directory.".into());
+        }
+        let marker = root.join(RUN_MARKER);
+        let repository = root.join("history.git");
+        let active = if create {
+            if fs::read_dir(&root)?.next().is_some() {
+                return Err("The generated run directory must be empty before seeding.".into());
+            }
+            let active = seed(&repository)?;
+            fs::write(marker, RUN_MARKER_BYTES)?;
+            active
+        } else {
+            let marker_info = fs::symlink_metadata(&marker)?;
+            if !marker_info.is_file()
+                || marker_info.len() != RUN_MARKER_BYTES.len() as u64
+                || fs::read(marker)? != RUN_MARKER_BYTES
+                || repository.canonicalize()? != repository
+            {
+                return Err("Refusing to reopen an unmarked generated history repository.".into());
+            }
+            let repo = Repository::open_bare(&repository)?;
+            let saved = repo.refname_to_id(SAVED)?;
+            if repo.refname_to_id(&format!("{RETAINED}/{saved}"))? != saved {
+                return Err("The saved trial revision is not retained.".into());
+            }
+            saved
         };
-        let active = prepare(&repo, None, &snapshot)?;
-        retain(&repo, active)?;
-        publish(&repo, active)?;
-        Ok(Self { directory, active })
+        Ok(Self {
+            repository,
+            _directory: None,
+            active,
+        })
     }
 
     pub(super) fn run(&mut self, request: Request) -> Result<State> {
-        let repo = Repository::open_bare(self.directory.path())?;
+        let repo = Repository::open_bare(&self.repository)?;
         let current = self.active;
         let mut active = current;
         match request {
@@ -108,15 +171,13 @@ impl Trial {
             Request::Record {
                 base,
                 title,
-                document,
+                documents,
             } => {
                 check_base(current, &base)?;
-                let snapshot = Snapshot { title, document };
+                let snapshot = Snapshot { title, documents };
                 snapshot.validate()?;
                 let previous = read_snapshot(&repo, active)?;
-                let old_body: serde_json::Value = serde_json::from_str(&previous.document)?;
-                let new_body: serde_json::Value = serde_json::from_str(&snapshot.document)?;
-                if previous.title != snapshot.title || old_body != new_body {
+                if !same_snapshot(&previous, &snapshot)? {
                     if repo.references_glob(&format!("{RETAINED}/*"))?.count() >= MAX_REVISIONS {
                         return Err("This disposable trial has reached its revision limit.".into());
                     }
@@ -155,6 +216,43 @@ impl Trial {
     }
 }
 
+fn seed(path: &Path) -> Result<Oid> {
+    let repo = Repository::init_bare(path)?;
+    let documents = [
+        ("The lantern swung above the empty road. ", "After the explicit break."),
+        ("The lantern swung above the empty quay. ", "Chapter two after the explicit break."),
+    ].map(|(phrase, tail)| {
+        let heading = phrase.repeat(11);
+        json!({"type":"doc", "content":[
+            {"type":"heading", "attrs":{"level":2}, "content":[{"type":"text", "text":heading.trim_end()}]},
+            {"type":"pageEnd"},
+            {"type":"paragraph", "content":[{"type":"text", "marks":[{"type":"italic"}], "text":tail}]}
+        ]}).to_string()
+    });
+    let snapshot = Snapshot {
+        title: "First chapter".into(),
+        documents,
+    };
+    let active = prepare(&repo, None, &snapshot)?;
+    retain(&repo, active)?;
+    publish(&repo, active)?;
+    Ok(active)
+}
+
+fn same_snapshot(left: &Snapshot, right: &Snapshot) -> Result<bool> {
+    if left.title != right.title {
+        return Ok(false);
+    }
+    for (left, right) in left.documents.iter().zip(&right.documents) {
+        let before: serde_json::Value = serde_json::from_str(left)?;
+        let after: serde_json::Value = serde_json::from_str(right)?;
+        if before != after {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn check_base(active: Oid, base: &str) -> Result<()> {
     if active != Oid::from_str(base)? {
         return Err("The trial revision changed. Read its current state before retrying.".into());
@@ -166,9 +264,11 @@ fn prepare(repo: &Repository, parent: Option<Oid>, snapshot: &Snapshot) -> Resul
     snapshot.validate()?;
     let mut builder = repo.treebuilder(None)?;
     let title = repo.blob(snapshot.title.as_bytes())?;
-    let chapter = repo.blob(snapshot.document.as_bytes())?;
     builder.insert(OUTLINE, title, FileMode::Blob.into())?;
-    builder.insert(BODY, chapter, FileMode::Blob.into())?;
+    for (name, body) in BODIES.into_iter().zip(&snapshot.documents) {
+        let chapter = repo.blob(body.as_bytes())?;
+        builder.insert(name, chapter, FileMode::Blob.into())?;
+    }
     let tree = repo.find_tree(builder.write()?)?;
     let signature = Signature::now("WIDE history trial", "trial@example.invalid")?;
     let parent = parent.map(|id| repo.find_commit(id)).transpose()?;
@@ -210,7 +310,10 @@ fn read_snapshot(repo: &Repository, id: Oid) -> Result<Snapshot> {
     let tree = repo.find_commit(id)?.tree()?;
     Ok(Snapshot {
         title: read_file(repo, &tree, OUTLINE)?,
-        document: read_file(repo, &tree, BODY)?,
+        documents: [
+            read_file(repo, &tree, BODIES[0])?,
+            read_file(repo, &tree, BODIES[1])?,
+        ],
     })
 }
 
@@ -243,6 +346,7 @@ fn state(repo: &Repository, active: Oid) -> Result<State> {
         parent,
         snapshot,
         revisions,
+        process_id: std::process::id(),
     })
 }
 
@@ -256,7 +360,7 @@ mod tests {
         let doc = json!({"type":"doc", "content":[{"type":"paragraph", "content":[{"type":"text", "text":text}]}]});
         Snapshot {
             title: title.into(),
-            document: doc.to_string(),
+            documents: [doc.to_string(), doc.to_string()],
         }
     }
 
@@ -264,7 +368,7 @@ mod tests {
         trial.run(Request::Record {
             base: base.into(),
             title: snapshot.title,
-            document: snapshot.document,
+            documents: snapshot.documents,
         })
     }
 
@@ -312,12 +416,43 @@ mod tests {
     }
 
     #[test]
+    fn restart_requires_a_private_runner_directory_and_preserves_it_across_sessions() {
+        assert!(Trial::open_restart("../real-project", false).is_err());
+        let directory = tempfile::Builder::new()
+            .prefix(RUN_PREFIX)
+            .tempdir_in("/private/tmp")
+            .unwrap();
+        let token = directory.path().file_name().unwrap().to_str().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Trial::open_restart(token, true).is_err());
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(Trial::open_restart(token, false).is_err());
+        let mut writer = Trial::open_restart(token, true).unwrap();
+        let a = writer.run(Request::Status).unwrap();
+        let b = record(&mut writer, &a.active, changed("Outline B", "B text")).unwrap();
+        let saved = writer
+            .run(Request::Save {
+                base: b.active.clone(),
+            })
+            .unwrap();
+        assert_eq!(saved.saved, b.active);
+        drop(writer);
+        assert!(Trial::open_restart(token, true).is_err());
+        let mut reader = Trial::open_restart(token, false).unwrap();
+        let reopened = reader.run(Request::Status).unwrap();
+        assert_eq!(reopened.active, b.active);
+        assert_eq!(reopened.snapshot.documents, b.snapshot.documents);
+        drop(reader);
+        assert!(directory.path().join("history.git").exists());
+    }
+
+    #[test]
     fn rejects_invalid_and_skips_unchanged_snapshots() {
         let mut trial = Trial::create().unwrap();
         let a = trial.run(Request::Status).unwrap();
         let invalid = Snapshot {
             title: "Broken".into(),
-            document: "{bad".into(),
+            documents: [a.snapshot.documents[0].clone(), "{bad".into()],
         };
         assert!(record(&mut trial, &a.active, invalid).is_err());
         let same = record(&mut trial, &a.active, a.snapshot).unwrap();
@@ -355,7 +490,7 @@ mod tests {
             ("saved", 2, true),
         ] {
             let trial = Trial::create().unwrap();
-            let path = trial.directory.path();
+            let path = &trial.repository;
             let status = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "history_interruption_writer",

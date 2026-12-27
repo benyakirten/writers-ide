@@ -25,6 +25,8 @@ switch (fixtureCase) {
 	case 'git-history-trial':
 	case 'paginated-project-chapter': {
 		const gitTrial = fixtureCase === 'git-history-trial';
+		const restart = gitTrial ? params.get('restart') : null;
+		const restartPhase = restart === 'write' || restart === 'read' ? restart : undefined;
 		void import('./PaginatedProjectChapterFixture.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
@@ -32,7 +34,8 @@ switch (fixtureCase) {
 					marked: gitTrial || params.get('markers') === '1',
 					repair: gitTrial || params.get('repair') === '1',
 					gitTrial,
-					checkTrial: gitTrial && params.get('check') === '1',
+					checkTrial: gitTrial && (params.get('check') === '1' || restartPhase !== undefined),
+					restartPhase,
 				},
 			});
 		});
