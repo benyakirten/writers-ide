@@ -45,6 +45,7 @@
 		checkTrial = false,
 		chooseCopy = false,
 		checkCopy = false,
+		contiguous = false,
 		restartPhase,
 		outlineSlot,
 	}: {
@@ -54,6 +55,7 @@
 		checkTrial?: boolean;
 		chooseCopy?: boolean;
 		checkCopy?: boolean;
+		contiguous?: boolean;
 		restartPhase?: 'write' | 'read';
 		outlineSlot?: ProjectOutlineSlot;
 	} = $props();
@@ -121,7 +123,9 @@
 	let trialDrafts = $state<string[]>([]);
 	let previewMount = $state<HTMLDivElement>();
 	let previewError = $state('');
-	const nextChapterSource = $derived(outlineSlot ? trialDrafts[trialChapter + 1] : undefined);
+	const nextChapterSource = $derived(
+		outlineSlot && !contiguous ? trialDrafts[trialChapter + 1] : undefined,
+	);
 	const outlinePanel = $derived(outlineSlot?.panel);
 	const outlineMenu: DropdownMenuGroup[] = [
 		{
@@ -446,18 +450,55 @@
 			}
 			copyAcceptedDoc = view.state.doc;
 		}
+		if (contiguous) {
+			const chapters = captureManuscriptBodies(encodeMarkedContent(body));
+			trialDrafts = chapters.map((chapter, index) => {
+				const previous = trialDrafts[index];
+				return chapter.eq(decodeChapter(previous)) ? previous : JSON.stringify(chapter.toJSON());
+			});
+			return;
+		}
 		const previous = decodeChapter(trialDrafts[trialChapter]);
 		if (!body.eq(previous)) {
 			trialDrafts[trialChapter] = JSON.stringify(body.toJSON());
 		}
 	}
 
+	function jumpInManuscript(view: EditorView, chapter: number): void {
+		const nextId = trialOutline[chapter].id;
+		let currentId = trialOutline[0].id;
+		let position: number | undefined;
+		view.state.doc.descendants((node, offset) => {
+			if (position !== undefined) {
+				return false;
+			}
+			if (node.type === markerSchema.nodes.chapterBoundary) {
+				currentId = node.attrs.nextId;
+			}
+			if (currentId === nextId && node.isTextblock && !node.attrs.layoutFiller) {
+				position = offset + 1;
+			}
+			return !node.isTextblock;
+		});
+		if (position === undefined) {
+			return;
+		}
+		const selection = TextSelection.create(view.state.doc, position);
+		view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
+		trialChapter = chapter;
+		view.focus();
+	}
+
 	function selectTrialChapter(chapter: number): void {
 		const view = Editors.get(id)?.view;
-		if (chapter === trialChapter || !trialDrafts[chapter] || !view || trialBusy) {
+		if ((!contiguous && chapter === trialChapter) || !trialDrafts[chapter] || !view || trialBusy) {
 			return;
 		}
 		trialError = '';
+		if (contiguous) {
+			jumpInManuscript(view, chapter);
+			return;
+		}
 		try {
 			captureTrialChapter(view);
 			trialChapter = chapter;
@@ -608,6 +649,20 @@
 		}
 	}
 
+	function manuscriptDocument(): Node {
+		const blocks: Node[] = [];
+		for (const [index, body] of trialDrafts.entries()) {
+			if (index > 0) {
+				const nextId = trialOutline[index].id;
+				blocks.push(markerSchema.nodes.chapterBoundary.create({ nextId }));
+			}
+			const page = createPreviewState(decodeChapter(body)).doc.firstChild!;
+			page.forEach((block) => blocks.push(markerSchema.nodeFromJSON(block.toJSON())));
+		}
+		const page = markerSchema.nodes.page.createChecked({ index: 0 }, blocks);
+		return markerSchema.nodes.doc.createChecked(null, page);
+	}
+
 	function open(chapter: ChapterId, restored?: string): void {
 		disposeView?.();
 		current = chapter;
@@ -616,7 +671,11 @@
 		source = restored ?? captures.get(chapter) ?? bodies[chapter];
 		const draft = decodeChapter(source);
 		const { doc } = createPreviewState(draft);
-		const initial = marked ? markerSchema.nodeFromJSON(doc.toJSON()) : doc;
+		const initial = contiguous
+			? manuscriptDocument()
+			: marked
+				? markerSchema.nodeFromJSON(doc.toJSON())
+				: doc;
 		disposeView = createView(id, chapter, initial, mount, viewport);
 		if (outlineSlot) {
 			const entry = Editors.get(id);
@@ -630,7 +689,7 @@
 			Editors.get(id)?.view.setProps({
 				handleDOMEvents: { beforeinput: copyMode ? copyBeforeInput : trialBeforeInput },
 				handleKeyDown: trialHistoryKey,
-				handlePaste: copyMode ? copyPaste : () => true,
+				handlePaste: copyMode && !contiguous ? copyPaste : () => true,
 				handleDrop: () => true,
 			});
 		} else if (marked && repair && chapter === 'heading') {
@@ -644,7 +703,7 @@
 		if (gitTrial) {
 			trialLayoutDoc = Editors.get(id)?.view.state.doc;
 			if (copyMode) {
-				copyExpected = draft;
+				copyExpected = contiguous ? encodeCandidate(initial) : draft;
 				copyAcceptedDoc = trialLayoutDoc;
 			}
 		}
@@ -686,11 +745,48 @@
 		});
 	}
 
+	function captureManuscriptBodies(projected: string): Node[] {
+		const authored: { type: string; attrs?: { nextId?: string } }[] = JSON.parse(projected);
+		const bodies: Node[] = [];
+		let blocks: object[] = [];
+		for (const block of authored) {
+			if (block.type !== 'chapterBoundary') {
+				blocks.push(block);
+				continue;
+			}
+			if (block.attrs?.nextId !== trialOutline[bodies.length + 1]?.id) {
+				throw new Error('The trial cannot verify the chapter order. No revision was written.');
+			}
+			bodies.push(decodeVerifiedChapter(JSON.stringify(blocks)));
+			blocks = [];
+		}
+		bodies.push(decodeVerifiedChapter(JSON.stringify(blocks)));
+		if (bodies.length !== trialOutline.length) {
+			throw new Error(
+				'The trial cannot verify a changed chapter boundary. No revision was written.',
+			);
+		}
+		return bodies;
+	}
+
 	function encodeCandidate(doc: Node): Node {
 		if (layoutFault) {
 			throw new Error(layoutFault);
 		}
 		const projected = marked ? encodeMarkedContent(doc) : encodeAuthoredContent(doc);
+		if (!contiguous) {
+			return decodeVerifiedChapter(projected);
+		}
+		const blocks: unknown[] = JSON.parse(projected);
+		const candidate = markerSchema.nodeFromJSON({
+			type: 'doc',
+			content: [{ type: 'page', content: blocks }],
+		});
+		captureManuscriptBodies(projected);
+		return candidate;
+	}
+
+	function decodeVerifiedChapter(projected: string): Node {
 		const blocks: unknown = JSON.parse(projected);
 		const body = decodeChapter(JSON.stringify({ type: 'doc', content: blocks }));
 		const normalized = createPreviewState(body).doc;
@@ -1081,7 +1177,7 @@
 					{/each}
 				</nav>
 			{/if}
-			{#if copyMode && trialOutline[trialChapter]}
+			{#if copyMode && !contiguous && trialOutline[trialChapter]}
 				<label
 					>Chapter title <input
 						bind:value={trialOutline[trialChapter].title}
@@ -1096,9 +1192,11 @@
 					onclick={() => moveTrialChapter(1)}>Move chapter down</button
 				>
 			{/if}
-			<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
-				>Select across marked boundary</button
-			>
+			{#if !contiguous}
+				<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
+					>Select across marked boundary</button
+				>
+			{/if}
 			<button disabled={!trial || trialBusy} onclick={() => runTrial('record')}
 				>Record revision</button
 			>

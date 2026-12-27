@@ -25,7 +25,10 @@ switch (fixtureCase) {
 	case 'git-history-workspace': {
 		const check = params.get('check') === '1';
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
-			mount(fixture, { target, props: { check } });
+			mount(fixture, {
+				target,
+				props: { check, contiguous: !check && params.get('contiguous') === '1' },
+			});
 		});
 		break;
 	}

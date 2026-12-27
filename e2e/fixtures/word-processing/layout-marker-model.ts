@@ -23,10 +23,17 @@ const nodesWithParagraph = schema.spec.nodes.update('paragraph', {
 		layoutFiller: { default: false, validate: 'boolean' },
 	},
 });
-const nodes = nodesWithParagraph.update('heading', {
-	...heading.spec,
-	attrs: { ...heading.spec.attrs, ...boundaryAttrs },
-});
+const nodes = nodesWithParagraph
+	.update('heading', {
+		...heading.spec,
+		attrs: { ...heading.spec.attrs, ...boundaryAttrs },
+	})
+	.addToEnd('chapterBoundary', {
+		group: 'block',
+		selectable: false,
+		attrs: { nextId: { validate: 'string' } },
+		toDOM: () => ['hr', { 'data-trial-chapter-boundary': '', 'aria-label': 'Chapter boundary' }],
+	});
 
 export const markerSchema = new Schema({ ...schema.spec, nodes });
 

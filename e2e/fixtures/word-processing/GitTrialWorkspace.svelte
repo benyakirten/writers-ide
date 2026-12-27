@@ -16,7 +16,7 @@
 	import '../../../src/app.css';
 	import PaginatedProjectChapterFixture from './PaginatedProjectChapterFixture.svelte';
 
-	const { check = false }: { check?: boolean } = $props();
+	const { check = false, contiguous = false }: { check?: boolean; contiguous?: boolean } = $props();
 	let lease = $state.raw<BundledSessionLease>();
 	let startupError = $state('');
 	let manager: HTMLDialogElement;
@@ -66,6 +66,7 @@
 						chooseCopy={!check}
 						checkCopy={check}
 						checkTrial={check}
+						{contiguous}
 						outlineSlot={lease?.session.outlineSlot}
 					/>
 				{/snippet}

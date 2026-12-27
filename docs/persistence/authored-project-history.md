@@ -129,6 +129,12 @@ Drag Basic Menu by its grip to move it. The editor remains mounted. Bold and ita
 
 `git-history-workspace-check` runs the packaged paste, Record, Undo, Save, and Reopen check inside this workspace against embedded Git. The browser checks also verify that the next chapter is visible at the top of the scroll area, an explicit break starts the next page, and dragging Basic Menu preserves the mounted editor and its draft. These checks are not a manual walkthrough with a user-selected project.
 
+#### Try the continuous paginated draft
+
+Use the same macOS benchmark bundle with `git-history-workspace-contiguous` instead of `git-history-workspace`. Choose a saved project with at least two chapters. Edit text in both chapters. Use **Project Outline** to jump between them in the same editor. Choose **Record revision** once. **Undo revision** restores both original bodies. Select the recorded revision to restore both edits.
+
+This mode uses one editable view and the original paginator. It has no separate chapter preview. A divider identifies where the next chapter starts. It is not an explicit page break. Capture checks the chapter IDs and extracts the bodies without saving the dividers or automatic page breaks. The mode accepts the trial's verified text edits but does not yet support cross-chapter replacement, chapter merges, paste, or chapter reordering. It uses the same disposable copy and leaves the original project untouched. See the [remaining checks](manuscript-editor-plan.md#git-workspace-roadmap-and-remaining-checks).
+
 ## Run the evidence
 
 From the repository root:

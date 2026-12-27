@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const pasteHtml =
 	'<p style="text-align:left"><strong>Harbor order</strong> stays.</p><p style="text-align:left"><em>Keep the map</em> nearby.</p>';
@@ -38,9 +38,7 @@ const sample = {
 	],
 };
 
-test('recorded project snapshots restore real edits to two chapters and the outline together', async ({
-	page,
-}) => {
+async function installBranchingHistory(page: Page, snapshot = sample) {
 	await page.addInitScript((a) => {
 		type Snapshot = typeof a;
 		type Revision = { id: string; parent: string | null; snapshot: Snapshot };
@@ -49,8 +47,8 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 		const revisions = new Map([[initial.id, initial]]);
 		let current = initial;
 		let saved = initial;
-		function invoke(command: string, { request }: { request: Request }) {
-			if (command !== 'manuscript_history_trial') {
+		function invoke(command: string, { request = { kind: 'status' } }: { request?: Request } = {}) {
+			if (command !== 'manuscript_history_trial' && command !== 'manuscript_history_copy_project') {
 				throw new Error(`Unexpected command ${command}`);
 			}
 			if (request.kind !== 'status' && request.base !== current.id) {
@@ -67,6 +65,7 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 					const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
 					current = { id, parent: current.id, snapshot: { title, outline, documents } };
 					revisions.set(id, current);
+					Reflect.set(window, 'recordedTrialSnapshot', current.snapshot);
 					break;
 				}
 				case 'undo':
@@ -97,8 +96,13 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 			});
 		}
 		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
-	}, sample);
+	}, snapshot);
+}
 
+test('recorded project snapshots restore real edits to two chapters and the outline together', async ({
+	page,
+}) => {
+	await installBranchingHistory(page);
 	const title = page.getByRole('textbox', { name: 'Outline title' });
 	const chapter = page.locator('.ProseMirror');
 	const pointer = page.getByTestId('git-trial-current');
@@ -409,6 +413,87 @@ test('the trial workspace shows the next short chapter and keeps the draft throu
 	await expect(pages.nth(1)).toContainText('After the explicit break.');
 	await outline.getByRole('button', { name: 'Chapter 1' }).click();
 	await expect(editor.locator('strong')).toContainText('Keep this draft.');
+});
+
+async function textPoint(locator: Locator, fraction: number) {
+	return locator.evaluate((element, relativeX) => {
+		const range = document.createRange();
+		range.selectNodeContents(element);
+		const bounds = range.getBoundingClientRect();
+		return { x: bounds.left + bounds.width * relativeX, y: bounds.top + bounds.height / 2 };
+	}, fraction);
+}
+
+test('one paginated draft edits both chapters and records their exact bodies together', async ({
+	page,
+}) => {
+	const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+	const tail = {
+		type: 'paragraph',
+		content: [{ type: 'text', text: 'After the explicit break.', marks: [{ type: 'italic' }] }],
+	};
+	const pageEnd = { type: 'pageEnd' };
+	const body = (content: object[]) => JSON.stringify({ type: 'doc', content });
+	await installBranchingHistory(page, {
+		...sample,
+		documents: [
+			body([paragraph('Short opening.')]),
+			body([paragraph('Second chapter.'), pageEnd, tail]),
+		],
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const pages = editor.locator('.prosemirror-page');
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	await expect(editor).toHaveCount(1);
+	await expect(editor.getByText('Second chapter.')).toBeInViewport();
+	await expect(pages.first()).toContainText('Second chapter.');
+	await expect(pages.first().locator('.prosemirror-page-end')).toHaveCount(1);
+	await expect(pages.nth(1)).toContainText('After the explicit break.');
+	await expect(page.getByLabel('Next chapter preview')).toHaveCount(0);
+
+	const first = await textPoint(editor.getByText('Short opening.'), 0);
+	const second = await textPoint(editor.getByText('Second chapter.'), 0.8);
+	await page.mouse.move(first.x, first.y);
+	await page.mouse.down();
+	await page.mouse.move(second.x, second.y, { steps: 12 });
+	await page.mouse.up();
+	await expect
+		.poll(() => page.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/Short opening\.[\s\S]*Second/);
+
+	const pageWidth = (await pages.first().boundingBox())?.width;
+	await page.setViewportSize({ width: 1000, height: 720 });
+	await expect(pages).toHaveCount(2);
+	expect((await pages.first().boundingBox())?.width).toBe(pageWidth);
+
+	const mounted = await editor.elementHandle();
+	await outline.getByRole('button', { name: 'Chapter 2' }).click();
+	await outline.getByRole('button', { name: 'Chapter 1' }).click();
+	await page.keyboard.insertText('New ');
+	await outline.getByRole('button', { name: 'Chapter 2' }).click();
+	await page.keyboard.insertText('Changed ');
+	await expect(editor).toContainText('New Short opening.');
+	await expect(editor).toContainText('Changed Second chapter.');
+	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
+
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByTestId('git-trial-current')).toContainText('Current: bbbb2222');
+	const snapshot = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expect(snapshot.outline).toEqual(sample.outline);
+	expect(snapshot.documents.map((document: string) => JSON.parse(document))).toEqual([
+		JSON.parse(body([paragraph('New Short opening.')])),
+		JSON.parse(body([paragraph('Changed Second chapter.'), pageEnd, tail])),
+	]);
+
+	await page.getByRole('button', { name: 'Undo revision' }).click();
+	await expect(editor).not.toContainText('New Short opening.');
+	await expect(editor).not.toContainText('Changed Second chapter.');
+	await page.getByRole('button', { name: /bbbb2222/ }).click();
+	await expect(editor).toContainText('New Short opening.');
+	await expect(editor).toContainText('Changed Second chapter.');
+	await expect(pages.nth(1).locator('em')).toHaveText('After the explicit break.');
 });
 
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
