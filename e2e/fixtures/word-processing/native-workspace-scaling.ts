@@ -25,6 +25,7 @@ type Phase = ScalingMetrics & {
 	actionMs: number;
 	frameGapMs: number;
 	destinationVisible?: boolean;
+	targetPages?: number;
 };
 type Workspace = {
 	viewport: HTMLElement;
@@ -247,13 +248,14 @@ async function exerciseStagedSwitch(workspace: Workspace, probe: ProgressProbe):
 	const view = workspace.view();
 	const capped = switching.capReached;
 	const target = capped ? b.id : c.id;
+	const confirmed = Number.isFinite(switching.confirmNativeMs);
 	if (
 		!view.editable ||
 		next.active !== target ||
 		next.saved !== b.id ||
 		(view === oldView) !== capped ||
 		!Number.isFinite(switching.inspectNativeMs) ||
-		Number.isFinite(switching.confirmNativeMs) === capped
+		confirmed === capped
 	) {
 		throw new Error('The staged switch did not leave the expected verified revision editable.');
 	}
@@ -261,6 +263,9 @@ async function exerciseStagedSwitch(workspace: Workspace, probe: ProgressProbe):
 		? original
 		: [original[0].replace(`B ${firstTail}`, `C ${firstTail}`), ...original.slice(1)];
 	workspace.verify(expected, capped);
+	if (!capped) {
+		switching.targetPages = view.state.doc.childCount;
+	}
 	await workspace.verifyGraph(next);
 	const status = await invoke<CommitHistorySnapshot>('manuscript_history_trial', {
 		request: { kind: 'status' },
@@ -276,10 +281,10 @@ export async function runWorkspaceScaling(
 	probe: ProgressProbe,
 	cooperativeOpen = false,
 	recordMode?: 'sync' | 'cooperative',
-	stagedSwitch = false,
+	stagedSwitch?: 'sync' | 'cooperative',
 ): Promise<void> {
 	const mode = stagedSwitch
-		? 'staged-switch-'
+		? `staged-switch-${stagedSwitch === 'cooperative' ? 'cooperative-' : ''}`
 		: recordMode
 			? `record-${recordMode}-`
 			: cooperativeOpen
@@ -336,6 +341,7 @@ export async function runWorkspaceScaling(
 			chapters,
 			cooperativeOpen,
 			recordMode,
+			stagedSwitch,
 			corpus,
 			phases: probe.phases,
 			cappedAt: capped?.action,

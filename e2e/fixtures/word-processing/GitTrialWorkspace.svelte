@@ -32,7 +32,7 @@
 		scalingChapters,
 		cooperativeOpen = false,
 		recordMode,
-		stagedSwitch = false,
+		stagedSwitch,
 	}: {
 		check?: boolean;
 		contiguous?: boolean;
@@ -40,7 +40,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
-		stagedSwitch?: boolean;
+		stagedSwitch?: 'sync' | 'cooperative';
 	} = $props();
 	const automated = $derived(check || restartPhase !== undefined || scalingChapters !== undefined);
 	let workbench = $state<HTMLDivElement>();

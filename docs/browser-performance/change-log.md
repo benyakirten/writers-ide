@@ -46,6 +46,8 @@ The interactive continuous trial now records and marks revisions saved without p
 
 The [packaged staged-switch benchmark](context.md#measure-staged-branch-switching) separates the read, target layout, and confirmation phases of switching from B to C. Three debug launches per size completed at two and eight chapters. At eight chapters the action took 29–30 ms, including 17 ms of target pagination and about 3 ms of native snapshot work across both requests. The 16-chapter launches hit the existing 40-step cap without confirming. They left B current, saved, and editable. The native suite passed 16 tests with two ignored. The Git history browser suite passed 49 cases with one intentional skip. Type checking, scoped lint and formatting, and packaged Open, Record, and restart smoke runs passed.
 
+The staged-switch benchmark now pairs a synchronous pass with a pass on the shared queue. Both keep the same 40-step cap. Three packaged debug pairs per size verified the same outcome and work in both modes. At eight chapters, the longest frame gap fell from 26–28 ms to 17–18 ms, while editing resumed in 58–60 ms instead of 30–33 ms. At 16 chapters both modes refused C and kept B. Cooperative refusal had a shorter frame gap but took longer. The browser suite passed 51 cases with one intentional skip, including a check that B remains visible and locked during staging. The native suite passed 16 tests with two ignored. The interactive path is unchanged.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

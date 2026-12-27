@@ -33,10 +33,12 @@ switch (fixtureCase) {
 			scale === '2' || scale === '8' || scale === '16' ? Number(scale) : undefined;
 		const record = scalingChapters === undefined ? null : params.get('record');
 		const recordMode = record === 'sync' || record === 'cooperative' ? record : undefined;
-		const stagedSwitch = scalingChapters !== undefined && params.get('switch') === 'staged';
+		const switching = scalingChapters === undefined ? null : params.get('switch');
+		const stagedSwitch =
+			switching === 'cooperative' ? 'cooperative' : switching === 'staged' ? 'sync' : undefined;
 		const cooperativeOpen =
 			!!recordMode ||
-			stagedSwitch ||
+			!!stagedSwitch ||
 			(scalingChapters !== undefined && params.get('open') === 'cooperative');
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
 			mount(fixture, {

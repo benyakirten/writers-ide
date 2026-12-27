@@ -205,7 +205,7 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 	const sizes = [2, 8, 16];
 	const actions = ['open', 'type', 'scroll', 'outline-jump', 'record', 'switch-branch'];
 	const stagedSwitch = comparison === 'staged-switch';
-	const paired = !!comparison && !stagedSwitch;
+	const paired = !!comparison;
 	const samples = [];
 	for (let round = 0; round < rounds; round++) {
 		for (let index = 0; index < sizes.length; index++) {
@@ -216,6 +216,9 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 			);
 			if (paired) {
 				verifyMatchedOpening(pair);
+				if (stagedSwitch) {
+					verifyMatchedSwitch(pair);
+				}
 				if (
 					comparison === 'record' &&
 					pair.every((sample) => !sample.cappedAt) &&
@@ -235,7 +238,9 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 					sample.chapters === chapters &&
 					(comparison === 'record'
 						? (sample.recordMode === 'cooperative') === cooperative
-						: stagedSwitch || sample.cooperativeOpen === cooperative),
+						: stagedSwitch
+							? (sample.stagedSwitch === 'cooperative') === cooperative
+							: sample.cooperativeOpen === cooperative),
 			);
 			const measured = comparison ? [stagedSwitch ? 'switch-branch' : comparison] : actions;
 			return measured.map((action) => {
@@ -290,10 +295,11 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 
 function runScalingSample(bundle, directory, round, chapters, cooperative, actions, comparison) {
 	const recordMode = comparison === 'record' ? (cooperative ? 'cooperative' : 'sync') : undefined;
-	const stagedSwitch = comparison === 'staged-switch';
-	const cooperativeOpen = stagedSwitch || cooperative || !!recordMode;
+	const stagedSwitch =
+		comparison === 'staged-switch' ? (cooperative ? 'cooperative' : 'sync') : undefined;
+	const cooperativeOpen = !!stagedSwitch || cooperative || !!recordMode;
 	const mode = stagedSwitch
-		? 'staged-switch-'
+		? `staged-switch-${cooperative ? 'cooperative-' : ''}`
 		: recordMode
 			? `record-${recordMode}-`
 			: cooperative
@@ -317,6 +323,7 @@ function runScalingSample(bundle, directory, round, chapters, cooperative, actio
 		report.chapters !== chapters ||
 		report.cooperativeOpen !== cooperativeOpen ||
 		report.recordMode !== recordMode ||
+		report.stagedSwitch !== stagedSwitch ||
 		!report.corpus ||
 		names.join() !== expected.join() ||
 		report.cappedAt !== planned[capIndex] ||
@@ -338,6 +345,20 @@ function verifyMatchedOpening([first, second]) {
 				`The open strategies reported different ${key} for ${first.chapters} chapters.`,
 			);
 		}
+	}
+}
+
+function verifyMatchedSwitch([first, second]) {
+	const before = first.phases[1];
+	const after = second.phases[1];
+	if (
+		before.paginationSteps !== after.paginationSteps ||
+		before.capReached !== after.capReached ||
+		before.targetPages !== after.targetPages
+	) {
+		throw new Error(
+			`The staged-switch strategies did different pagination work for ${first.chapters} chapters.`,
+		);
 	}
 }
 

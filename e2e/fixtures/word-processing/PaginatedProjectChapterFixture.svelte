@@ -66,7 +66,7 @@
 		scalingChapters,
 		cooperativeOpen = false,
 		recordMode,
-		stagedSwitch = false,
+		stagedSwitch,
 		scalingJump,
 		inWorkspace = false,
 	}: {
@@ -82,7 +82,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
-		stagedSwitch?: boolean;
+		stagedSwitch?: 'sync' | 'cooperative';
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -143,7 +143,7 @@
 	const benchmarkStepLimit = 128;
 	const trialStepLimit = 40;
 	const verifiedWorkspace = $derived(
-		inWorkspace && contiguous && copyMode && (scalingChapters === undefined || stagedSwitch),
+		inWorkspace && contiguous && copyMode && (scalingChapters === undefined || !!stagedSwitch),
 	);
 	type GitTrialState = {
 		active: string;
@@ -1184,11 +1184,22 @@
 			const stageStart = metrics ? performance.now() : 0;
 			let staged: StagedRevision;
 			try {
-				staged = stageRevision(preview.snapshot, metrics);
+				staged = stageRevision(preview.snapshot);
+				if (stagedSwitch) {
+					await paginateLockedDraft(staged.view, stagedSwitch === 'cooperative', trialStepLimit);
+				} else {
+					paginateStagedRevision(staged.view);
+				}
+				if (!encodeCandidate(staged.view.state.doc, preview.snapshot.outline).eq(staged.expected)) {
+					throw new Error('Pagination could not verify the requested revision.');
+				}
 			} finally {
 				if (metrics) {
 					metrics.stageMs = performance.now() - stageStart;
 				}
+			}
+			if (fixtureLifetime.signal.aborted || view.isDestroyed) {
+				return;
 			}
 			if (view.state.doc !== sourceDoc) {
 				throw new Error('The draft changed before the revision switch.');
@@ -1216,10 +1227,7 @@
 		}
 	}
 
-	function stageRevision(
-		snapshot: GitTrialState['snapshot'],
-		metrics?: ScalingMetrics,
-	): StagedRevision {
+	function stageRevision(snapshot: GitTrialState['snapshot']): StagedRevision {
 		const host = stageMount;
 		if (!host) {
 			throw new Error('The revision stage is not mounted.');
@@ -1236,30 +1244,15 @@
 		const { view, viewId } = entry;
 		PageObserver.deregister(viewId);
 		lockTrialInput(view);
-		paginateStagedRevision(view, metrics);
-		if (!encodeCandidate(view.state.doc, snapshot.outline).eq(expected)) {
-			throw new Error('Pagination could not verify the requested revision.');
-		}
 		return { expected, view, dispose };
 	}
 
-	function paginateStagedRevision(view: EditorView, metrics?: ScalingMetrics): void {
-		const start = metrics ? performance.now() : 0;
+	function paginateStagedRevision(view: EditorView): void {
 		let steps = 0;
-		try {
-			for (const _ of markedLayout.paginateRange(id, view, 0)) {
-				steps++;
-				if (steps >= trialStepLimit) {
-					if (metrics) {
-						metrics.capReached = true;
-					}
-					throw new Error('The requested revision exceeded the trial pagination limit.');
-				}
-			}
-		} finally {
-			if (metrics) {
-				metrics.paginationSteps = steps;
-				metrics.reflowMs = performance.now() - start;
+		for (const _ of markedLayout.paginateRange(id, view, 0)) {
+			steps++;
+			if (steps >= trialStepLimit) {
+				throw new Error('The requested revision exceeded the trial pagination limit.');
 			}
 		}
 	}
@@ -1493,13 +1486,17 @@
 		installTrialInput(view);
 	}
 
-	async function paginateLockedDraft(view: EditorView, cooperative: boolean): Promise<void> {
+	async function paginateLockedDraft(
+		view: EditorView,
+		cooperative: boolean,
+		stepLimit = benchmarkStepLimit,
+	): Promise<void> {
 		const metrics = scalingProbe.metrics;
 		if (!metrics) {
 			throw new Error('Locked pagination is only available in the scaling benchmark.');
 		}
 		if (!cooperative) {
-			for (const _ of paginateBenchmarkDraft(view, metrics, fixtureLifetime.signal)) {
+			for (const _ of paginateBenchmarkDraft(view, metrics, fixtureLifetime.signal, stepLimit)) {
 				// Drain the same bounded iterator without yielding for the control run.
 			}
 			return;
@@ -1514,7 +1511,7 @@
 				key: 'benchmark-pagination',
 				label: 'Paginating generated manuscript',
 				priority: 'interactive',
-				create: ({ signal }) => paginateBenchmarkDraft(view, metrics, signal),
+				create: ({ signal }) => paginateBenchmarkDraft(view, metrics, signal, stepLimit),
 			});
 			const outcome = await job.result;
 			if (outcome.status === 'failed') {
@@ -1525,7 +1522,7 @@
 				fixtureLifetime.signal.aborted ||
 				view.isDestroyed ||
 				view.editable ||
-				scalingView() !== view
+				!Editors.getViews(id).some((entry) => entry.view === view)
 			) {
 				throw new Error('Cooperative manuscript pagination was cancelled.');
 			}
@@ -1534,7 +1531,12 @@
 		}
 	}
 
-	function* paginateBenchmarkDraft(view: EditorView, metrics: ScalingMetrics, signal: AbortSignal) {
+	function* paginateBenchmarkDraft(
+		view: EditorView,
+		metrics: ScalingMetrics,
+		signal: AbortSignal,
+		stepLimit: number,
+	) {
 		const pages = markedLayout.paginateRange(id, view, 0, undefined, signal);
 		let lastDoc = view.state.doc;
 		try {
@@ -1551,7 +1553,7 @@
 					return;
 				}
 				metrics.paginationSteps++;
-				if (metrics.paginationSteps >= benchmarkStepLimit) {
+				if (metrics.paginationSteps >= stepLimit) {
 					metrics.capReached = true;
 					throw new Error('Paginator exceeded the benchmark step limit.');
 				}

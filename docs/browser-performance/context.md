@@ -299,25 +299,19 @@ Build the same dedicated macOS bundle. Run with the desktop unlocked and the ben
 node tooling/manuscript-native-benchmark.mjs --benchmark-staged-switch --debug --rounds 3
 ```
 
-Omit `--debug` for a release bundle. The runner writes `workspace-staged-switch-comparison.json` and per-launch logs. Each launch seeds a private repository with sibling revisions B and C from a shared base. B starts current and saved. The benchmark opens B cooperatively so that loading does not use up the synchronous trial limit before the test begins. The measured action selects C in **Commit History** and runs the interactive staged switch with its existing 40-step limit. C differs from B in the outline title and a short prefix just after the first explicit break. The fixture checks the complete visible chapter bodies, the graph labels and native state after the action. A capped attempt must leave B editable in the same view.
+Omit `--debug` for a release bundle. The runner writes `workspace-staged-switch-comparison.json` and per-launch logs. Each launch seeds a private repository with sibling revisions B and C from a shared base. B starts current and saved. The benchmark opens B cooperatively so that loading does not use up the synchronous trial limit before the test begins. The measured action selects C in **Commit History**. Both modes use the same staged switch and the same 40-step limit. The synchronous control drains the target paginator in one pass. The cooperative mode advances it on the app's existing shared queue. The runner alternates which mode goes first. C differs from B in the outline title and a short prefix just after the first explicit break. The fixture checks the visible chapter bodies, graph labels, and native state. A capped attempt must leave B editable in the same view. A pair must agree on the outcome, the number of steps, and the number of target pages if the switch completes.
 
-Three packaged **debug** launches per size on an Apple M2 Max with macOS 27.0.1 and 64 GiB RAM gave these ranges in milliseconds. The wall time ends once the editor can accept edits again and its controls have updated. In a capped run it is the time until B is editable again, not the time to open C. Frame gaps are intervals between animation callbacks, not physical input latency.
+Three packaged **debug** pairs per size on an Apple M2 Max with macOS 27.0.1 and 64 GiB RAM gave these ranges in milliseconds. Wall time ends when the editor can accept edits again and its controls have updated. In capped runs it is the time until B is editable again, not the time to open C. Frame gaps are intervals between animation callbacks, not physical input latency.
 
-| Chapters | Outcome                  | Wall time | Largest frame gap | Target staging | Pagination within staging | Steps |
-| -------- | ------------------------ | --------: | ----------------: | -------------: | ------------------------: | ----: |
-| 2        | C opened                 |     11–12 |             17–22 |              4 |                       2–3 |     8 |
-| 8        | C opened                 |     29–30 |             24–26 |             19 |                        17 |    32 |
-| 16       | C refused at cap; B kept |     61–63 |             63–65 |          53–55 |                     51–53 |    40 |
+| Chapters | Outcome in both modes | Steps | Wall time, sync / cooperative | Largest frame gap, sync / cooperative | Paginator work, sync / cooperative |
+| -------- | --------------------- | ----: | ----------------------------: | ------------------------------------: | ---------------------------------: |
+| 2        | C opened              |     8 |                 12–13 / 20–30 |                         17–19 / 17–23 |                          2–3 / 2–3 |
+| 8        | C opened              |    32 |                 30–33 / 58–60 |                         26–28 / 17–18 |                      17–20 / 18–20 |
+| 16       | C refused; B kept     |    40 |               62–63 / 119–121 |                            64–66 / 17 |                      52–53 / 49–51 |
 
-Staging includes building the target document, mounting a hidden editor, paginating, and verifying the result if the pass finishes. Each bridge round trip includes the native Git and snapshot work in that request. The timings overlap and should not be added together.
+The report separates staging time from the time spent inside individual paginator calls. Staging includes building the target, mounting its hidden editor, any wait for the shared queue, the paginator calls, and verification if the pass finishes. At eight chapters the native inspect and confirm commands each took less than 2 ms. Their bridge round trips took 3–5 ms and 2–3 ms, respectively. Neither mode sent confirmation at 16 chapters.
 
-| Chapters | Inspect round trip | Inspect native | Confirm round trip | Confirm native |
-| -------- | -----------------: | -------------: | -----------------: | -------------: |
-| 2        |                2–3 |      1.20–1.36 |                  2 |      1.01–1.14 |
-| 8        |                3–4 |      1.48–1.74 |                  3 |      1.39–1.45 |
-| 16       |                4–5 |      2.53–2.70 |           Not sent |       Not sent |
-
-Target pagination took more time than the two native requests combined at eight chapters. At 16 chapters, pagination dominated the failed attempt. The benchmark therefore supports testing cooperative target layout before optimizing Git reads. Scheduling work across frames does not by itself raise the step limit or shorten the time until the editor unlocks. Peak native app RSS was 113–114 MiB across these launches. It excludes the WebKit content process and does not qualify the 8 GB target.
+Cooperative staging lowered the largest frame gap at eight chapters but delayed when the editor unlocked. At 16 chapters it made the pause shorter but took longer to refuse the switch. Neither result demonstrates that the trial can switch to a 16-chapter revision. The interactive switch remains synchronous. Peak native app RSS was 113–115 MiB. It excludes the WebKit content process and does not qualify the 8 GB target.
 
 ## Benchmark lifecycle
 

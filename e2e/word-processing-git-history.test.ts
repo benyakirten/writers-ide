@@ -38,105 +38,120 @@ const sample = {
 	],
 };
 
-async function installBranchingHistory(page: Page, snapshot = sample) {
-	await page.addInitScript((a) => {
-		type Snapshot = typeof a;
-		type Revision = { id: string; parent: string | null; snapshot: Snapshot };
-		type Request = {
-			kind: string;
-			base?: string;
-			target?: string;
-			retiredChapterIds?: string[];
-		} & Partial<Snapshot>;
-		const initial: Revision = { id: 'aaaa1111', parent: null, snapshot: a };
-		const revisions = new Map([[initial.id, initial]]);
-		let current = initial;
-		let saved = initial;
-		let closeCount = 0;
-		function reply(revision: Revision) {
-			return Promise.resolve({
-				active: revision.id,
-				saved: saved.id,
-				nativeMs: 0,
-				parent: revision.parent,
-				snapshot: revision.snapshot,
-				revisions: Array.from(revisions.values(), ({ id, parent, snapshot }) => ({
-					id,
-					parent,
-					title: snapshot.title,
-				})),
-			});
-		}
-		function invoke(
-			command: string,
-			{ request = { kind: 'status' }, report }: { request?: Request; report?: unknown } = {},
-		) {
-			if (command === 'manuscript_benchmark_finish') {
-				Reflect.set(window, 'trialBenchmarkReport', report);
-				return Promise.resolve();
+async function installBranchingHistory(
+	page: Page,
+	snapshot = sample,
+	branches?: { b: typeof sample; c: typeof sample },
+) {
+	await page.addInitScript(
+		({ a, branches }) => {
+			type Snapshot = typeof a;
+			type Revision = { id: string; parent: string | null; snapshot: Snapshot };
+			type Request = {
+				kind: string;
+				base?: string;
+				target?: string;
+				retiredChapterIds?: string[];
+			} & Partial<Snapshot>;
+			const initial: Revision = { id: 'aaaa1111', parent: null, snapshot: a };
+			const revisions = new Map([[initial.id, initial]]);
+			let current = initial;
+			if (branches) {
+				current = { id: 'bbbb2222', parent: initial.id, snapshot: branches.b };
+				revisions.set(current.id, current);
+				revisions.set('cccc3333', { id: 'cccc3333', parent: initial.id, snapshot: branches.c });
 			}
-			if (command === 'manuscript_history_close_copy') {
-				revisions.clear();
-				revisions.set(initial.id, initial);
-				current = initial;
-				saved = initial;
-				closeCount++;
-				Reflect.set(window, 'trialCloseCount', closeCount);
-				return Promise.resolve();
+			let saved = current;
+			let closeCount = 0;
+			function reply(revision: Revision) {
+				return Promise.resolve({
+					active: revision.id,
+					saved: saved.id,
+					nativeMs: 0,
+					parent: revision.parent,
+					snapshot: revision.snapshot,
+					revisions: Array.from(revisions.values(), ({ id, parent, snapshot }) => ({
+						id,
+						parent,
+						title: snapshot.title,
+					})),
+				});
 			}
-			if (command !== 'manuscript_history_trial' && command !== 'manuscript_history_copy_project') {
-				throw new Error(`Unexpected command ${command}`);
-			}
-			if (request.kind !== 'status' && request.base !== current.id) {
-				throw new Error('Stale trial operation');
-			}
-			switch (request.kind) {
-				case 'status':
-					break;
-				case 'record': {
-					const { title, outline, documents } = request;
-					if (!title || !outline?.length || documents?.length !== outline.length) {
-						throw new Error('Expected a complete project snapshot');
-					}
-					const editor = window.document.querySelector('.ProseMirror');
-					Reflect.set(
-						window,
-						'trialRecordWasLocked',
-						editor?.getAttribute('contenteditable') === 'false',
-					);
-					const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
-					current = { id, parent: current.id, snapshot: { title, outline, documents } };
-					revisions.set(id, current);
-					Reflect.set(window, 'recordedTrialSnapshot', current.snapshot);
-					Reflect.set(window, 'recordedRetiredChapters', request.retiredChapterIds);
-					break;
+			function invoke(
+				command: string,
+				{ request = { kind: 'status' }, report }: { request?: Request; report?: unknown } = {},
+			) {
+				if (command === 'manuscript_benchmark_finish') {
+					Reflect.set(window, 'trialBenchmarkReport', report);
+					return Promise.resolve();
 				}
-				case 'undo':
-					current = revisions.get(current.parent!)!;
-					break;
-				case 'inspectVisit':
-					return reply(revisions.get(request.target!)!);
-				case 'visit':
-					current = revisions.get(request.target!)!;
-					Reflect.set(window, 'trialLastVisit', current.id);
-					if (Reflect.get(window, 'trialLoseVisitReply')) {
-						Reflect.set(window, 'trialLoseVisitReply', false);
-						return Promise.reject(new Error('Injected lost visit reply'));
+				if (command === 'manuscript_history_close_copy') {
+					revisions.clear();
+					revisions.set(initial.id, initial);
+					current = initial;
+					saved = initial;
+					closeCount++;
+					Reflect.set(window, 'trialCloseCount', closeCount);
+					return Promise.resolve();
+				}
+				if (
+					command !== 'manuscript_history_trial' &&
+					command !== 'manuscript_history_copy_project'
+				) {
+					throw new Error(`Unexpected command ${command}`);
+				}
+				if (request.kind !== 'status' && request.base !== current.id) {
+					throw new Error('Stale trial operation');
+				}
+				switch (request.kind) {
+					case 'status':
+						break;
+					case 'record': {
+						const { title, outline, documents } = request;
+						if (!title || !outline?.length || documents?.length !== outline.length) {
+							throw new Error('Expected a complete project snapshot');
+						}
+						const editor = window.document.querySelector('.ProseMirror');
+						Reflect.set(
+							window,
+							'trialRecordWasLocked',
+							editor?.getAttribute('contenteditable') === 'false',
+						);
+						const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
+						current = { id, parent: current.id, snapshot: { title, outline, documents } };
+						revisions.set(id, current);
+						Reflect.set(window, 'recordedTrialSnapshot', current.snapshot);
+						Reflect.set(window, 'recordedRetiredChapters', request.retiredChapterIds);
+						break;
 					}
-					break;
-				case 'save':
-					saved = current;
-					break;
-				case 'reopen':
-					current = saved;
-					break;
-				default:
-					throw new Error(`Unexpected operation ${request.kind}`);
+					case 'undo':
+						current = revisions.get(current.parent!)!;
+						break;
+					case 'inspectVisit':
+						return reply(revisions.get(request.target!)!);
+					case 'visit':
+						current = revisions.get(request.target!)!;
+						Reflect.set(window, 'trialLastVisit', current.id);
+						if (Reflect.get(window, 'trialLoseVisitReply')) {
+							Reflect.set(window, 'trialLoseVisitReply', false);
+							return Promise.reject(new Error('Injected lost visit reply'));
+						}
+						break;
+					case 'save':
+						saved = current;
+						break;
+					case 'reopen':
+						current = saved;
+						break;
+					default:
+						throw new Error(`Unexpected operation ${request.kind}`);
+				}
+				return reply(current);
 			}
-			return reply(current);
-		}
-		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
-	}, snapshot);
+			Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
+		},
+		{ a: snapshot, branches },
+	);
 }
 
 test('recorded project snapshots restore real edits to two chapters and the outline together', async ({
@@ -1174,6 +1189,75 @@ test('a failed branch switch leaves the current draft and caret intact and can b
 	await expect(editor).toContainText('Branch C. Base text.');
 	await expect(editor).toHaveAttribute('contenteditable', 'true');
 	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('cooperative staging leaves the outgoing revision visible and locked until confirmation', async ({
+	page,
+}) => {
+	const tail = 'After the explicit break in Chapter 1.';
+	const base = {
+		...sample,
+		documents: [
+			clipboardChapter([
+				clipboardParagraph('First.'),
+				{ type: 'pageEnd' },
+				clipboardParagraph(tail),
+			]),
+			clipboardChapter([clipboardParagraph('Second.')]),
+		],
+	};
+	const branch = (label: 'B' | 'C') => ({
+		...base,
+		title: `Generated branch ${label}`,
+		documents: [base.documents[0].replace(tail, `${label} ${tail}`), base.documents[1]],
+	});
+	await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
+	await page.addInitScript(() => {
+		const watch = new MutationObserver(() => {
+			const staged = document.querySelector(
+				'.revision-stage .ProseMirror[contenteditable="false"]',
+			);
+			if (!staged) {
+				return;
+			}
+			watch.disconnect();
+			const source = document.querySelector('[data-testid="git-editable-chapter"] .ProseMirror');
+			const labels = document.querySelector('[data-testid="git-trial-current"]');
+			Reflect.set(window, 'stateDuringStage', {
+				locked: source?.getAttribute('contenteditable') === 'false',
+				source: source?.textContent,
+				target: staged.textContent,
+				labels: labels?.textContent,
+				confirmed: Reflect.has(window, 'trialLastVisit'),
+			});
+		});
+		watch.observe(document, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ['contenteditable'],
+		});
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1&scale=2&switch=cooperative');
+	await expect
+		.poll(() => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport')))
+		.toMatchObject({
+			strategy: 'git-workspace-scale-staged-switch-cooperative-2',
+			phases: [
+				{ action: 'open' },
+				{ action: 'switch-branch', capReached: false, confirmNativeMs: 0 },
+			],
+		});
+	expect(await page.evaluate(() => Reflect.get(window, 'stateDuringStage'))).toEqual({
+		locked: true,
+		source: expect.stringContaining(`B ${tail}`),
+		target: expect.stringContaining(`C ${tail}`),
+		labels: 'Current: bbbb2222 · Saved: bbbb2222',
+		confirmed: false,
+	});
+	await expect(page.getByTestId('git-trial-current')).toHaveText(
+		'Current: cccc3333 · Saved: bbbb2222',
+	);
 });
 
 type ClipboardPayload = { html: string; text: string };
