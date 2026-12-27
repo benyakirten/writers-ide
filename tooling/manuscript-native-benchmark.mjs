@@ -201,6 +201,66 @@ function summarize(samples, strategies) {
 	return summary;
 }
 
+function runWorkspaceScaling(bundle, directory, rounds, environment) {
+	const sizes = [2, 8, 16];
+	const actions = ['open', 'type', 'scroll', 'outline-jump', 'record', 'switch-branch'];
+	const samples = [];
+	for (let round = 0; round < rounds; round++) {
+		for (let index = 0; index < sizes.length; index++) {
+			const chapters = sizes[(round + index) % sizes.length];
+			const strategy = `git-workspace-scale-${chapters}`;
+			const log = join(directory, `${round + 1}-${strategy}.log`);
+			const result = launchForeground(bundle, strategy, log);
+			const report = parseReport(result, strategy, log);
+			const names = report.phases.map(({ action }) => action);
+			const capIndex = report.phases.findIndex(({ capReached }) => capReached);
+			const expected = capIndex < 0 ? actions : actions.slice(0, capIndex + 1);
+			if (
+				report.chapters !== chapters ||
+				!report.corpus ||
+				names.join() !== expected.join() ||
+				report.cappedAt !== actions[capIndex]
+			) {
+				throw new Error(`${strategy} returned incomplete scaling data. See ${log}`);
+			}
+			samples.push(report);
+		}
+	}
+	const summary = sizes.flatMap((chapters) => {
+		const matching = samples.filter((sample) => sample.chapters === chapters);
+		return actions.map((action) => {
+			const attempts = matching.flatMap((sample) =>
+				sample.phases.filter((phase) => phase.action === action),
+			);
+			const capped = attempts.filter((phase) => phase.capReached).length;
+			const notRevealed = attempts.filter((phase) => phase.destinationVisible === false).length;
+			const timing = (key) => {
+				const values = attempts.map((phase) => phase[key]).filter(Number.isFinite);
+				return values.length ? range(values) : undefined;
+			};
+			return {
+				chapters,
+				action,
+				completed: attempts.length - capped - notRevealed,
+				capped,
+				notRevealed,
+				skipped: rounds - attempts.length,
+				actionMs: timing('actionMs'),
+				frameGapMs: timing('frameGapMs'),
+				applySnapshotMs: timing('applySnapshotMs'),
+				reflowMs: timing('reflowMs'),
+				invokeMs: timing('invokeMs'),
+				nativeMs: timing('nativeMs'),
+			};
+		});
+	});
+	writeFileSync(
+		join(directory, 'workspace-scaling-report.json'),
+		JSON.stringify({ environment, samples, summary }, null, 2),
+	);
+	console.table(summary);
+}
+
 function main() {
 	if (process.platform !== 'darwin') {
 		throw new Error('The packaged manuscript benchmark requires macOS.');
@@ -214,6 +274,7 @@ function main() {
 			'compare-history': { type: 'boolean' },
 			'restart-history': { type: 'boolean' },
 			'restart-workspace-history': { type: 'boolean' },
+			'scale-workspace': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -226,10 +287,11 @@ function main() {
 		values['compare-history'],
 		values['restart-history'],
 		values['restart-workspace-history'],
+		values['scale-workspace'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, and --restart-workspace-history are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, and --scale-workspace are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -262,6 +324,17 @@ function main() {
 	mkdirSync(output, { recursive: true });
 	const directory = mkdtempSync(join(output, 'manuscript-native-'));
 	console.log(`Benchmark output: ${directory}`);
+	const environment = {
+		profile,
+		arch: arch(),
+		osRelease: release(),
+		cpu: cpus()[0]?.model,
+		ramBytes: totalmem(),
+	};
+	if (values['scale-workspace']) {
+		runWorkspaceScaling(bundle, directory, rounds, environment);
+		return;
+	}
 	const workspaceRestart = values['restart-workspace-history'] === true;
 	if (values['restart-history'] || workspaceRestart) {
 		const samples = Array.from({ length: rounds }, (_, round) =>
@@ -316,13 +389,6 @@ function main() {
 		}
 	}
 	const summary = summarize(samples, strategies);
-	const environment = {
-		profile,
-		arch: arch(),
-		osRelease: release(),
-		cpu: cpus()[0]?.model,
-		ramBytes: totalmem(),
-	};
 	writeFileSync(
 		join(directory, 'report.json'),
 		JSON.stringify({ environment, samples, summary }, null, 2),

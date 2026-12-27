@@ -512,6 +512,37 @@ test('one paginated draft edits both chapters and records their exact bodies tog
 	await expect(pages.nth(1).locator('em')).toHaveText('After the explicit break.');
 });
 
+test('the continuous outline reveals offscreen chapters in the same editor', async ({ page }) => {
+	await page.setViewportSize({ width: 1200, height: 540 });
+	await installBranchingHistory(page);
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const viewport = page.getByTestId('project-page-viewport');
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	const first = outline.getByRole('button', { name: 'Chapter 1' });
+	const second = outline.getByRole('button', { name: 'Chapter 2' });
+	const firstHeading = editor.getByRole('heading', { name: /empty road/ }).first();
+	const secondHeading = editor.getByRole('heading', { name: /empty quay/ }).first();
+	const mounted = await editor.elementHandle();
+	await expect(secondHeading).not.toBeInViewport();
+
+	await second.focus();
+	await expect(second).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(second).toHaveAttribute('aria-current', 'true');
+	await expect(editor).toBeFocused();
+	await expect(secondHeading).toBeInViewport();
+	await expect(firstHeading).not.toBeInViewport();
+
+	await first.click();
+	await expect(first).toHaveAttribute('aria-current', 'true');
+	await expect(editor).toBeFocused();
+	await expect(firstHeading).toBeInViewport();
+	expect(await viewport.evaluate((element) => element.scrollTop)).toBeLessThan(40);
+	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
+});
+
 for (const action of [
 	'replace',
 	'replace across pages',

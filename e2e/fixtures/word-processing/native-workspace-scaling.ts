@@ -1,0 +1,225 @@
+import { invoke } from '@tauri-apps/api/core';
+import { tick } from 'svelte';
+import { TextSelection } from 'prosemirror-state';
+import type { EditorView } from 'prosemirror-view';
+import type { CommitHistorySnapshot } from '$lib/editor/local-project/commit-history';
+
+export type ScalingMetrics = {
+	invokeMs?: number;
+	nativeMs?: number;
+	applySnapshotMs?: number;
+	reflowMs: number;
+	paginationSteps: number;
+	capReached: boolean;
+};
+
+type Phase = ScalingMetrics & {
+	action: string;
+	actionMs: number;
+	frameGapMs: number;
+	destinationVisible?: boolean;
+};
+type Workspace = {
+	viewport: HTMLElement;
+	open(): Promise<void>;
+	record(): Promise<void>;
+	visit(id: string): Promise<void>;
+	jump(id: string): void;
+	view(): EditorView;
+	read(): CommitHistorySnapshot & {
+		snapshot: { outline: { id: string; title: string }[]; documents: string[] };
+	};
+	verify(documents: string[]): void;
+	fault(): string;
+};
+
+function nextFrame(): Promise<number> {
+	return new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
+export class ProgressProbe {
+	metrics?: ScalingMetrics;
+	readonly phases: Phase[] = [];
+
+	async measure(action: string, run: () => void | Promise<void>): Promise<Phase> {
+		const metrics = { reflowMs: 0, paginationSteps: 0, capReached: false };
+		let previous = await nextFrame();
+		let frameGapMs = 0;
+		let handle: number;
+		const sample = (now: number): void => {
+			frameGapMs = Math.max(frameGapMs, now - previous);
+			previous = now;
+			handle = requestAnimationFrame(sample);
+		};
+		handle = requestAnimationFrame(sample);
+		this.metrics = metrics;
+		const start = performance.now();
+		try {
+			await run();
+			await tick();
+			const actionMs = performance.now() - start;
+			await nextFrame();
+			await nextFrame();
+			const phase = { action, actionMs, frameGapMs, ...metrics };
+			this.phases.push(phase);
+			return phase;
+		} finally {
+			cancelAnimationFrame(handle);
+			this.metrics = undefined;
+		}
+	}
+}
+
+const firstTail = 'After the explicit break in Chapter 1.';
+
+function selectAfterFirstBreak(view: EditorView): void {
+	let position: number | undefined;
+	view.state.doc.descendants((node, offset) => {
+		if (node.isTextblock && node.textContent.startsWith(firstTail)) {
+			position = offset + 1;
+		}
+		return position === undefined;
+	});
+	if (position === undefined) {
+		throw new Error('Cannot find the paragraph immediately after the first explicit break.');
+	}
+	const selection = TextSelection.create(view.state.doc, position);
+	const pageIndex = selection.$from.index(0);
+	const previousPage = pageIndex > 0 ? view.state.doc.child(pageIndex - 1) : null;
+	if (previousPage?.lastChild?.type.name !== 'pageEnd' || selection.$from.index(1) !== 0) {
+		throw new Error('The explicit break did not put the following paragraph on the next page.');
+	}
+	view.dispatch(view.state.tr.setSelection(selection));
+}
+
+function typePrefix(view: EditorView, text: string): void {
+	view.dom.dispatchEvent(
+		new InputEvent('beforeinput', {
+			data: text,
+			inputType: 'insertText',
+			bubbles: true,
+			cancelable: true,
+		}),
+	);
+	if (!view.state.selection.$from.parent.textContent.startsWith(`${text}${firstTail}`)) {
+		throw new Error('Synthetic input did not insert the expected text.');
+	}
+}
+
+function withPrefix(documents: string[], text: string): string[] {
+	return documents.map((body, index) =>
+		index === 0 ? body.replace(firstTail, `${text}${firstTail}`) : body,
+	);
+}
+
+function verifyJump(workspace: Workspace, view: EditorView, title: string): boolean {
+	const { from, $from } = view.state.selection;
+	if (workspace.view() !== view || $from.parent.textContent !== title) {
+		throw new Error(`The outline did not select ${title} in the same editor.`);
+	}
+	const caret = view.coordsAtPos(from);
+	const bounds = workspace.viewport.getBoundingClientRect();
+	return caret.top >= bounds.top && caret.bottom <= bounds.bottom;
+}
+
+async function exercise(workspace: Workspace, probe: ProgressProbe): Promise<void> {
+	const baseline = workspace.read();
+	const original = baseline.snapshot.documents;
+	workspace.verify(original);
+	const view = workspace.view();
+	selectAfterFirstBreak(view);
+	await probe.measure('type', () => typePrefix(view, 'B '));
+	const branchB = withPrefix(original, 'B ');
+	workspace.verify(branchB);
+
+	workspace.viewport.scrollTop = 0;
+	await probe.measure('scroll', () => {
+		const { viewport } = workspace;
+		viewport.scrollTop += Math.round(viewport.clientHeight / 2);
+	});
+	if (workspace.viewport.scrollTop <= 0) {
+		throw new Error('The manuscript viewport did not scroll.');
+	}
+	const destination = baseline.snapshot.outline.at(-1)!;
+	const jump = await probe.measure('outline-jump', () => workspace.jump(destination.id));
+	jump.destinationVisible = verifyJump(workspace, view, destination.title);
+
+	await probe.measure('record', workspace.record);
+	const b = workspace.read();
+	if (b.active === baseline.active || b.revisions.length !== 2) {
+		throw new Error('Recording did not create revision B.');
+	}
+	workspace.verify(branchB);
+	await workspace.visit(baseline.active);
+	workspace.verify(original);
+	const alternateView = workspace.view();
+	selectAfterFirstBreak(alternateView);
+	typePrefix(alternateView, 'C ');
+	await workspace.record();
+	const c = workspace.read();
+	const parentOf = (id: string) => c.revisions.find((revision) => revision.id === id)?.parent;
+	if (
+		c.active === b.active ||
+		c.revisions.length !== 3 ||
+		parentOf(c.active) !== baseline.active ||
+		parentOf(b.active) !== baseline.active
+	) {
+		throw new Error('Expected two alternative revisions from the same base.');
+	}
+	workspace.verify(withPrefix(original, 'C '));
+	await probe.measure('switch-branch', () => workspace.visit(b.active));
+	if (workspace.read().active !== b.active) {
+		throw new Error('The graph did not switch back to revision B.');
+	}
+	workspace.verify(branchB);
+}
+
+export async function runWorkspaceScaling(
+	chapters: number,
+	workspace: Workspace,
+	probe: ProgressProbe,
+): Promise<void> {
+	const strategy = `git-workspace-scale-${chapters}`;
+	let corpus;
+	let error: string | undefined;
+	try {
+		const opening = await probe.measure('open', workspace.open);
+		const { snapshot } = workspace.read();
+		const view = workspace.view();
+		if (
+			snapshot.documents.length !== chapters ||
+			snapshot.outline.length !== chapters ||
+			!Number.isFinite(opening.nativeMs)
+		) {
+			throw new Error('Expected the generated native scaling workload.');
+		}
+		const encoder = new TextEncoder();
+		const bytes = snapshot.documents.map((body) => encoder.encode(body).byteLength);
+		const page = view.dom.querySelector('.prosemirror-page')?.getBoundingClientRect();
+		corpus = {
+			bodyBytes: bytes.reduce((total, size) => total + size, 0),
+			pagesAfterOpen: view.state.doc.childCount,
+			editorElementsAfterOpen: view.dom.querySelectorAll('*').length,
+			pageWidth: page?.width,
+			pageHeight: page?.height,
+			viewportWidth: workspace.viewport.clientWidth,
+			viewportHeight: workspace.viewport.clientHeight,
+		};
+		if (!opening.capReached) {
+			await exercise(workspace, probe);
+		}
+	} catch (failure) {
+		error = workspace.fault() || String(failure);
+	}
+	const capped = probe.phases.find((phase) => phase.capReached);
+	await invoke('manuscript_benchmark_finish', {
+		report: {
+			strategy,
+			chapters,
+			corpus,
+			phases: probe.phases,
+			cappedAt: capped?.action,
+			...(!capped && error && { error }),
+		},
+	});
+}

@@ -101,6 +101,8 @@ pub(super) struct State {
     revisions: Vec<Revision>,
     #[serde(rename = "processId")]
     process_id: u32,
+    #[serde(rename = "nativeMs", skip_serializing_if = "Option::is_none")]
+    pub(super) native_ms: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -119,11 +121,38 @@ pub(super) struct Trial {
 
 impl Trial {
     pub(super) fn create() -> Result<Self> {
+        Self::create_generated(&generated_snapshot())
+    }
+
+    pub(super) fn scaling(chapters: usize) -> Result<Self> {
+        if !matches!(chapters, 2 | 8 | 16) {
+            return Err("Unsupported continuous workspace benchmark size.".into());
+        }
+        let outline = numbered_outline(chapters);
+        let documents = outline.iter().map(|chapter| {
+            let paragraph = |text| json!({"type":"paragraph", "content":[{"type":"text", "text":text}]});
+            json!({"type":"doc", "content":[
+                {"type":"heading", "attrs":{"level":2}, "content":[{"type":"text", "text":chapter.title}]},
+                paragraph(super::PASSAGE.repeat(2)),
+                paragraph(super::PASSAGE.repeat(2)),
+                {"type":"pageEnd"},
+                paragraph(format!("After the explicit break in {}. {}", chapter.title, super::PASSAGE)),
+            ]}).to_string()
+        }).collect();
+        Self::create_generated(&Snapshot {
+            title: "Generated scaling manuscript".into(),
+            outline,
+            documents,
+        })
+    }
+
+    fn create_generated(snapshot: &Snapshot) -> Result<Self> {
+        snapshot.validate()?;
         let directory = tempfile::Builder::new()
             .prefix("wide-git-history-trial-")
             .tempdir_in("/private/tmp")?;
         let repository = directory.path().to_owned();
-        let active = seed(&repository)?;
+        let active = seed_snapshot(&repository, snapshot)?;
         Ok(Self {
             repository,
             _directory: Some(directory),
@@ -319,7 +348,11 @@ impl Trial {
 }
 
 fn generated_outline() -> Vec<Chapter> {
-    (1..=2)
+    numbered_outline(2)
+}
+
+fn numbered_outline(chapters: usize) -> Vec<Chapter> {
+    (1..=chapters)
         .map(|index| Chapter {
             id: format!("{index:032x}"),
             title: format!("Chapter {index}"),
@@ -516,6 +549,7 @@ fn state(repo: &Repository, active: Oid) -> Result<State> {
         snapshot,
         revisions,
         process_id: std::process::id(),
+        native_ms: None,
     })
 }
 
@@ -542,6 +576,29 @@ mod tests {
             documents: snapshot.documents,
             retired_chapter_ids: Vec::new(),
         })
+    }
+
+    #[test]
+    fn scaling_seeds_bounded_manuscripts_with_one_explicit_break_per_chapter() {
+        for chapters in [2, 8, 16] {
+            let mut trial = Trial::scaling(chapters).unwrap();
+            let directory = trial.repository.clone();
+            let state = trial.run(Request::Status).unwrap();
+            assert_eq!(state.snapshot.outline.len(), chapters);
+            assert_eq!(state.snapshot.documents.len(), chapters);
+            state.snapshot.validate().unwrap();
+            for (index, body) in state.snapshot.documents.iter().enumerate() {
+                assert_eq!(body.matches("\"pageEnd\"").count(), 1);
+                assert!(body.contains(&format!(
+                    "After the explicit break in Chapter {}.",
+                    index + 1
+                )));
+            }
+            assert_eq!(state.active, state.saved);
+            drop(trial);
+            assert!(!directory.exists());
+        }
+        assert!(Trial::scaling(17).is_err());
     }
 
     #[test]

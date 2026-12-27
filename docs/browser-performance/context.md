@@ -188,6 +188,54 @@ The stores had similar Undo and switch timings through the editor. Git handled t
 
 For a correctness check rather than a timing benchmark, use the same bundle with [`--restart-history`](../persistence/authored-project-history.md#verify-a-full-app-restart). It verifies that a new app process can restore both chapters and revisit alternate revisions. Use [`--restart-workspace-history`](../persistence/authored-project-history.md#repeat-the-restart-through-the-continuous-workspace) to run the same branching sequence in the continuous workspace and select revisions through Commit History. Neither check measures timing.
 
+### Scale the continuous Git-history workspace
+
+Build the dedicated macOS bundle and run from the repository root with the desktop unlocked and the window visible:
+
+```sh
+pnpm tauri build --debug --config src-tauri/tauri.manuscript-benchmark.conf.json --bundles app
+node tooling/manuscript-native-benchmark.mjs --scale-workspace --debug --rounds 3
+```
+
+Omit `--debug` from both commands for a release run. Each launch creates and removes its own temporary Git repository. It does not open a user project or change the default editor. The generated manuscripts contain 2, 8, or 16 chapters, each with a heading, three paragraphs, and one explicit page break. The trial mounts every chapter in one ProseMirror view with fixed 250 × 230 CSS-pixel pages. It uses the original paginator with the trial's existing synchronous 40-step limit.
+
+The runner writes `workspace-scaling-report.json` and per-launch logs in the printed `test-results/` directory. It measures opening a seeded snapshot after the workspace and fonts are ready, a synthetic `beforeinput` insertion just after the first explicit page break, a programmatic half-viewport scroll, and a click on the last chapter in the outline. It then measures **Record revision** and the switch from revision C to B through **Commit History**. B and C are alternate edits from the same base. The fixture checks the first explicit break in the laid-out editor, the expected chapter bodies, and the retained branch links. The click must select the target in the same view. The report checks separately whether that caret is visible. A capped open reports its partial counts and skips later actions.
+
+**Wall time** includes the action and its Svelte update, but does not wait for paint. **Frame gap** is the longest interval between animation-frame callbacks during the action and up to two more callbacks. It helps identify pauses, but does not measure physical input, scroll smoothness, or paint latency. The **invoke** timing includes native work and the desktop bridge. **Native** measures Git and snapshot processing, including validation, inside the blocking task. It excludes the bridge, earlier repository seeding, and later response serialization. **Apply** measures applying the returned snapshot to the fixture, including mount and reflow when the action replaces the view. **Reflow** measures synchronous paginator passes. Record runs its reflow before invoking the desktop command, not while applying the response. These metrics overlap and should not be added together.
+
+Three packaged **debug** launches per size on an Apple M2 Max with 64 GiB RAM, macOS 27.0.1, and Node 24.6.0 gave these ranges in milliseconds. Each cell is wall time / largest sampled frame gap.
+
+| Action                       |    2 chapters |    8 chapters |            16 chapters |
+| ---------------------------- | ------------: | ------------: | ---------------------: |
+| Open                         | 17–19 / 18–21 | 38–39 / 40–41 | 67–70 / 69–72 (capped) |
+| Type just after a page break |     2 / 17–18 |     3 / 15–17 |                Not run |
+| Scroll                       |       <1 / 17 |      0–1 / 17 |                Not run |
+| Jump to last chapter         |   4–5 / 27–31 |   4–6 / 28–33 |                Not run |
+| Record revision              |    15–19 / 17 | 28–29 / 26–31 |                Not run |
+| Switch C → B                 |      7–9 / 17 |    26 / 27–28 |                Not run |
+
+WebKit's coarse clock rounded some short timings to zero. All six outline jumps brought the caret into view in the original editor. The verified insertion did not trigger a pagination pass. Record later checked and reflowed the edited draft. This typing result does not cover an edit that moves a page boundary.
+
+| Action          | Chapters |    Native | Invoke | Apply | Reflow |
+| --------------- | -------: | --------: | -----: | ----: | -----: |
+| Open            |        2 | 0.94–1.02 |      3 | 12–13 |    7–8 |
+| Open            |        8 | 1.17–1.19 |    3–4 | 32–33 |  25–26 |
+| Open, capped    |       16 | 1.60–1.87 |    3–4 | 60–64 |  53–56 |
+| Record revision |        2 | 4.40–5.67 |    6–8 |    <1 |    5–8 |
+| Record revision |        8 | 5.85–6.44 |    8–9 |   0–1 |  15–17 |
+| Switch C → B    |        2 | 0.99–1.31 |      3 |     4 |      3 |
+| Switch C → B    |        8 | 1.25–1.54 |    3–6 | 18–21 |  17–19 |
+
+| Chapters | Authored body JSON bytes | Pages / editor DOM elements after open |        Peak native app RSS (MiB) |
+| -------- | -----------------------: | -------------------------------------: | -------------------------------: |
+| 2        |                    1,864 |                                 8 / 23 |                      122.2–123.3 |
+| 8        |                    7,456 |                                32 / 95 |                      122.1–122.4 |
+| 16       |                   14,926 |     41 / 156 (partial, after 40 steps) | 113.3–113.8 (stopped after open) |
+
+Peak resident memory is for the native app process across its lifetime. It excludes the separate WebKit content process. The DOM counts include editor descendants only and are not a memory measurement. The 16-chapter process performed less work, so its lower peak does not show that a larger manuscript uses less memory. This run does not qualify the 8 GB target or measure cold startup. It is not the [64-chapter incremental Chromium benchmark](#manuscript-workspace-benchmark).
+
+Prioritize the synchronous pagination work before changing Git storage or making the trial the default. The 16-chapter runs stopped during open, so they give no evidence about editing or branch switching at that size. Repeat the measurement after an approved fix. Use larger, more varied manuscripts and measure WebKit process memory on the 8 GB target before drawing capacity conclusions.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

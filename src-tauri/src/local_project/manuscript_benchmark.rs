@@ -129,6 +129,7 @@ enum Workload {
     Branching(branching::History),
     Comparison(comparison::Comparison),
     HistoryTrial(history_trial::Trial),
+    HistoryScaling(history_trial::Trial),
     HistoryCopy {
         trial: history_trial::Trial,
         allow_merges: bool,
@@ -249,6 +250,12 @@ async fn manuscript_history_trial(
         .try_lock_owned()
         .map_err(|_| "A benchmark operation is already in progress.")?;
     work(move || match guard.as_mut() {
+        Some(Workload::HistoryScaling(trial)) => {
+            let start = Instant::now();
+            let mut state = trial.run(request)?;
+            state.native_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+            Ok(state)
+        }
         Some(Workload::HistoryTrial(trial) | Workload::HistoryCopy { trial, .. }) => {
             trial.run(request)
         }
@@ -325,10 +332,9 @@ fn format_report(report: &Value) -> Result<(String, i32), String> {
 fn manuscript_benchmark_finish(
     window: WebviewWindow,
     session: State<'_, Session>,
-    report: Value,
+    mut report: Value,
 ) -> Result<(), String> {
     check_label(window.label())?;
-    let (json, exit_code) = format_report(&report)?;
     let mut guard = session
         .0
         .try_lock()
@@ -336,6 +342,12 @@ fn manuscript_benchmark_finish(
     if guard.is_none() {
         return Err("The benchmark has already reported a result.".into());
     }
+    if let (Some(Workload::HistoryScaling(_)), Some(fields)) =
+        (guard.as_ref(), report.as_object_mut())
+    {
+        fields.insert("nativePeakRssBytes".into(), json!(native_peak_rss_bytes()));
+    }
+    let (json, exit_code) = format_report(&report)?;
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "manuscript-benchmark:{json}").map_err(|error| error.to_string())?;
     stdout.flush().map_err(|error| error.to_string())?;
@@ -344,6 +356,18 @@ fn manuscript_benchmark_finish(
     drop(guard);
     window.app_handle().exit(exit_code);
     Ok(())
+}
+
+fn native_peak_rss_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // On success getrusage initializes the output. macOS reports ru_maxrss in bytes.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0 {
+            return u64::try_from(unsafe { usage.assume_init() }.ru_maxrss).ok();
+        }
+    }
+    None
 }
 
 fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
@@ -366,6 +390,9 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("git-history-workspace-contiguous") => {
             Ok("index.html?case=git-history-workspace&contiguous=1")
         }
+        Some("git-workspace-scale-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2"),
+        Some("git-workspace-scale-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8"),
+        Some("git-workspace-scale-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16"),
         Some("git-history-workspace-check") => Ok("index.html?case=git-history-workspace&check=1"),
         Some("git-history-workspace-restart-write") => {
             Ok("index.html?case=git-history-workspace&contiguous=1&restart=write")
@@ -379,7 +406,7 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, or git-history-restart-read."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, git-workspace-scale-2, git-workspace-scale-8, or git-workspace-scale-16."
         )
         .into()),
     }
@@ -468,6 +495,15 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         }
         Some("git-history-restart-read" | "git-history-workspace-restart-read") => {
             Workload::HistoryTrial(history_trial::Trial::restart_run(false)?)
+        }
+        Some("git-workspace-scale-2") => {
+            Workload::HistoryScaling(history_trial::Trial::scaling(2)?)
+        }
+        Some("git-workspace-scale-8") => {
+            Workload::HistoryScaling(history_trial::Trial::scaling(8)?)
+        }
+        Some("git-workspace-scale-16") => {
+            Workload::HistoryScaling(history_trial::Trial::scaling(16)?)
         }
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
@@ -605,6 +641,9 @@ mod tests {
                 "tauri://localhost/index.html?case=git-history-workspace&contiguous=1",
             ),
             ("git-history-workspace-check", "tauri://localhost/index.html?case=git-history-workspace&check=1"),
+            ("git-workspace-scale-2", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=2"),
+            ("git-workspace-scale-8", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=8"),
+            ("git-workspace-scale-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16"),
             (
                 "git-history-workspace-restart-write",
                 "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&restart=write",

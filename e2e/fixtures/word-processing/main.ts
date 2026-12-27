@@ -28,10 +28,13 @@ switch (fixtureCase) {
 		const restart = params.get('restart');
 		const restartPhase =
 			contiguous && (restart === 'write' || restart === 'read') ? restart : undefined;
+		const scale = contiguous ? params.get('scale') : null;
+		const scalingChapters =
+			scale === '2' || scale === '8' || scale === '16' ? Number(scale) : undefined;
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
-				props: { check, contiguous, restartPhase },
+				props: { check, contiguous, restartPhase, scalingChapters },
 			});
 		});
 		break;

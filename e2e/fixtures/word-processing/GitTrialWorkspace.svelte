@@ -29,8 +29,14 @@
 		check = false,
 		contiguous = false,
 		restartPhase,
-	}: { check?: boolean; contiguous?: boolean; restartPhase?: 'write' | 'read' } = $props();
-	const automated = $derived(check || restartPhase !== undefined);
+		scalingChapters,
+	}: {
+		check?: boolean;
+		contiguous?: boolean;
+		restartPhase?: 'write' | 'read';
+		scalingChapters?: number;
+	} = $props();
+	const automated = $derived(check || restartPhase !== undefined || scalingChapters !== undefined);
 	let workbench = $state<HTMLDivElement>();
 	const checkedVisits = new Map<string, Promise<void>>();
 	let lease = $state.raw<BundledSessionLease>();
@@ -48,7 +54,7 @@
 		read: () => ({ history: manuscript?.commitHistory(), busy: navigation?.busy ?? false }),
 		visit: (id) => {
 			const pending = manuscript?.visitRevision(id);
-			if (restartPhase && pending) {
+			if ((restartPhase || scalingChapters) && pending) {
 				checkedVisits.set(id, pending);
 			}
 		},
@@ -125,6 +131,16 @@
 			await pending;
 		},
 	};
+
+	function clickOutlineChapter(id: string): void {
+		const button = workbench?.querySelector<HTMLButtonElement>(
+			`[aria-label="Project sidebar"] [data-chapter-id="${CSS.escape(id)}"] button`,
+		);
+		if (!button || button.disabled) {
+			throw new Error('The outline chapter could not be selected.');
+		}
+		button.click();
+	}
 
 	function onOutlineAction(action: OutlineAction): void {
 		if (action.kind === 'navigate') {
@@ -234,7 +250,9 @@
 							checkTrial={automated}
 							{contiguous}
 							{restartPhase}
-							restartGraph={restartPhase ? restartGraph : undefined}
+							{scalingChapters}
+							scalingJump={scalingChapters ? clickOutlineChapter : undefined}
+							restartGraph={restartPhase || scalingChapters ? restartGraph : undefined}
 						/>
 					</section>
 				{/snippet}

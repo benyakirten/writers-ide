@@ -45,6 +45,7 @@
 	} from './layout-marker-transactions';
 	import { createMarkedPageProvenance } from './marked-page-provenance';
 	import GitTrialRevisionTree from './GitTrialRevisionTree.svelte';
+	import { ProgressProbe, runWorkspaceScaling } from './native-workspace-scaling';
 
 	const {
 		marked = false,
@@ -56,6 +57,8 @@
 		contiguous = false,
 		restartPhase,
 		restartGraph,
+		scalingChapters,
+		scalingJump,
 		inWorkspace = false,
 	}: {
 		marked?: boolean;
@@ -67,6 +70,8 @@
 		contiguous?: boolean;
 		restartPhase?: 'write' | 'read';
 		restartGraph?: RestartGraphProbe;
+		scalingChapters?: number;
+		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
 	const provenance = createMarkedPageProvenance();
@@ -114,13 +119,19 @@
 	let layoutFault = $state('');
 	let editedMarkedHeading = false;
 	type OutlineChapter = { id: string; title: string };
-	const copyMode = $derived(chooseCopy || checkCopy || (contiguous && restartPhase !== undefined));
+	const copyMode = $derived(
+		chooseCopy ||
+			checkCopy ||
+			(contiguous && (restartPhase !== undefined || scalingChapters !== undefined)),
+	);
+	const scalingProbe = new ProgressProbe();
 	type GitTrialState = {
 		active: string;
 		saved: string;
 		parent: string | null;
 		snapshot: { title: string; outline: OutlineChapter[]; documents: string[] };
 		processId: number;
+		nativeMs?: number;
 		revisions: CommitHistoryRevision[];
 	};
 	type GitAction = 'status' | 'record' | 'undo' | 'visit' | 'save' | 'reopen';
@@ -261,16 +272,26 @@
 		if (!marked || !view || layoutFault) {
 			return;
 		}
+		const metrics = scalingProbe.metrics;
+		const start = metrics ? performance.now() : 0;
+		let steps = 0;
 		try {
-			let steps = 0;
 			for (const _ of markedLayout.paginateRange(id, view, 0)) {
 				steps++;
 				if (steps >= 40) {
+					if (metrics) {
+						metrics.capReached = true;
+					}
 					throw new Error('Marked paginator exceeded the fixture step limit');
 				}
 			}
 		} catch (error) {
 			layoutFault = error instanceof Error ? error.message : String(error);
+		} finally {
+			if (metrics) {
+				metrics.paginationSteps += steps;
+				metrics.reflowMs += performance.now() - start;
+			}
 		}
 	}
 
@@ -823,9 +844,10 @@
 			return;
 		}
 		const selection = TextSelection.create(view.state.doc, position);
+		// ProseMirror only scrolls to selections inside the focused editor DOM.
+		view.focus();
 		view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
 		trialChapter = chapter;
-		view.focus();
 	}
 
 	function selectTrialChapter(chapter: number): void {
@@ -1014,8 +1036,21 @@
 			}
 			trialBusy = true;
 			lockedView?.setProps({ editable: () => false });
+			const metrics = scalingProbe.metrics;
+			const start = metrics ? performance.now() : 0;
 			const next = await invoke<GitTrialState>('manuscript_history_trial', { request });
-			loadTrial(next, kind !== 'record' && kind !== 'save');
+			if (metrics) {
+				metrics.invokeMs = performance.now() - start;
+				metrics.nativeMs = next.nativeMs;
+			}
+			const applyStart = metrics ? performance.now() : 0;
+			try {
+				loadTrial(next, kind !== 'record' && kind !== 'save');
+			} finally {
+				if (metrics) {
+					metrics.applySnapshotMs = performance.now() - applyStart;
+				}
+			}
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -1571,10 +1606,56 @@
 		}
 	}
 
+	function scalingView(): EditorView {
+		const view = Editors.get(id)?.view;
+		if (!view) {
+			throw new Error('The scaling workspace did not mount an editor.');
+		}
+		return view;
+	}
+
+	function verifyScalingBodies(documents: string[]): void {
+		if (layoutFault || trialError) {
+			throw new Error(layoutFault || trialError);
+		}
+		const view = scalingView();
+		const bodies = captureManuscriptBodies(encodeMarkedContent(view.state.doc));
+		if (
+			bodies.length !== documents.length ||
+			!bodies.every((body, index) => body.eq(decodeChapter(documents[index])))
+		) {
+			throw new Error('The mounted editor does not match the expected chapter bodies.');
+		}
+	}
+
 	async function startTrial(): Promise<void> {
 		await tick();
 		await document.fonts.ready;
 		if (chooseCopy) {
+			return;
+		}
+		if (scalingChapters && scalingJump && restartGraph) {
+			await runWorkspaceScaling(
+				scalingChapters,
+				{
+					viewport,
+					open: () => runTrial('status'),
+					record: () => runTrial('record'),
+					visit: restartGraph.visit,
+					jump: scalingJump,
+					view: scalingView,
+					read: () => {
+						if (!trial) {
+							throw new Error(trialError || 'The benchmark did not receive a snapshot.');
+						}
+						// A capped layout still has a loaded snapshot for corpus reporting.
+						return trial;
+					},
+					verify: verifyScalingBodies,
+					fault: () => layoutFault || trialError,
+				},
+				scalingProbe,
+			);
 			return;
 		}
 		await runTrial('status');

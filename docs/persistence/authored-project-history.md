@@ -99,6 +99,8 @@ Add `--debug` if you built the debug bundle. This check uses the continuous pagi
 
 The runner compares the retained IDs and requires distinct process IDs. It writes the reports and per-process logs under `test-results/manuscript-native-*`. Each round uses a new generated repository. The runner removes it when the round ends. No project picker is used and no existing manuscript is touched. This is a normal process-exit check, not a crash recovery test. Interactive copies are still deleted when they close.
 
+For timing and scale rather than restart correctness, run the [continuous workspace benchmark](../browser-performance/context.md#scale-the-continuous-git-history-workspace) with the same bundle. It uses generated manuscripts and reports Git snapshot work separately from editor pagination.
+
 ### Try history on a copy of a saved WIDE project
 
 Build the [separate macOS release bundle](../browser-performance/context.md#run-the-same-comparison-in-packaged-macos-webkit). Run from the repository root in a logged-in macOS desktop session:
@@ -156,7 +158,7 @@ Use **Plugins** to disable or re-enable Commit History independently of Project 
 
 #### Try the continuous paginated draft
 
-Use the same macOS benchmark bundle with `git-history-workspace-contiguous` instead of `git-history-workspace`. Choose a saved project with at least two chapters. Edit text in both chapters. Use **Project Outline** to jump between them in the same editor. Choose **Record revision** once. **Undo revision** restores both original bodies. Select the recorded revision to restore both edits.
+Use the same macOS benchmark bundle with `git-history-workspace-contiguous` instead of `git-history-workspace`. Choose a saved project with at least two chapters. Edit text in both chapters. Use **Project Outline** to jump between them in the same editor. The outline focuses the editor and scrolls the new caret into view so you can resume typing. Choose **Record revision** once. **Undo revision** restores both original bodies. Select the recorded revision to restore both edits.
 
 This mode uses one editable view and the original paginator. A divider identifies where the next chapter starts. It is not an explicit page break. Capture checks the chapter IDs and extracts the bodies without saving the dividers or automatic page breaks. The original project stays untouched.
 
