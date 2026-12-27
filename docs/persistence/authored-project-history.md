@@ -161,6 +161,16 @@ Use **Cmd+C**, **Cmd+X**, and **Cmd+V** in the macOS benchmark. The **Edit** men
 
 The continuous trial accepts plain paragraphs and bold or italic text. It preserves explicit page breaks in supported rich clipboard content. It does not copy automatic page breaks or chapter dividers. It refuses unsupported clipboard blocks or marks rather than applying an unverified edit. The browser checks send clipboard events with test data. They do not exercise the macOS clipboard, keyboard shortcuts, or context menu.
 
+#### Try text composition in the continuous draft
+
+On macOS, switch to an input source that offers candidates, such as Japanese Romaji. Open a disposable project copy in the continuous workspace. Put the caret inside a displayed paragraph. You can also select text within that paragraph. Do not start with a selection across pages or chapter dividers.
+
+1. Compose a candidate and confirm it. Check that the text appears once. Choose **Record revision**, then **Undo revision**. Visit the new revision again and check that it restores the confirmed text once.
+2. Compose another candidate and cancel it with your input method's cancellation key. Check that the original text is unchanged. For an extra check, start by selecting a word. Canceling should keep the selected word.
+3. While a candidate is active, try **Record revision** or selecting an older revision. The trial blocks the action if composition has not finished. A mouse click may confirm or cancel the candidate before the command reaches the app. The trial does not queue a blocked action. Try it again after composition finishes.
+
+The trial verifies the final text against the selection at composition start before allowing it into a revision. An unsupported or unverified composition restores the earlier draft. The browser checks use synthetic composition events and Chromium's input driver. They do not use a macOS input source.
+
 ## Run the evidence
 
 From the repository root:

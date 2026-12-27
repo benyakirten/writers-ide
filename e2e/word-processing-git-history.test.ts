@@ -968,6 +968,171 @@ test('continuous clipboard cuts across one chapter divider and pastes plain text
 	await expect(editor).toContainText('Second.');
 });
 
+async function openCompositionCopy(page: Page): Promise<Locator> {
+	await installBranchingHistory(page, {
+		...sample,
+		documents: [
+			clipboardChapter([clipboardParagraph('First.')]),
+			clipboardChapter([clipboardParagraph('Second.')]),
+		],
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await expect(editor).toContainText('First.');
+	return editor;
+}
+
+async function simulatedCompositionText(
+	editor: Locator,
+	value: string,
+	baseline: string,
+	phase: 'update' | 'clear' | 'confirm' = 'update',
+) {
+	await editor.evaluate(
+		(element, { value, baseline, phase }) => {
+			const inputType =
+				phase === 'clear'
+					? 'deleteCompositionText'
+					: phase === 'confirm'
+						? 'insertFromComposition'
+						: 'insertCompositionText';
+			const init = { bubbles: true, inputType, data: value, isComposing: phase === 'update' };
+			const before = new InputEvent('beforeinput', { ...init, cancelable: true });
+			// Chromium does not expose the WebKit confirmation event name from its constructor.
+			if (before.inputType !== inputType) {
+				Object.defineProperty(before, 'inputType', { value: inputType });
+			}
+			if (!element.dispatchEvent(before)) {
+				throw new Error('The editor blocked the composition event.');
+			}
+			const text = element.querySelector('p')!.firstChild!;
+			text.textContent = value + baseline;
+			window.getSelection()!.collapse(text, value.length);
+			element.dispatchEvent(new InputEvent('input', init));
+		},
+		{ value, baseline, phase },
+	);
+}
+
+async function beginComposition(editor: Locator) {
+	await editor.evaluate((element) => {
+		element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+	});
+}
+
+async function endComposition(editor: Locator, text: string, record?: Locator) {
+	const button = await record?.elementHandle();
+	await editor.evaluate(
+		(element, { data, button }) => {
+			element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data }));
+			(button as HTMLButtonElement | undefined)?.click();
+		},
+		{ data: text, button },
+	);
+}
+
+test('continuous composition blocks revision changes, records confirmation once, and restores cancellation', async ({
+	page,
+}) => {
+	const editor = await openCompositionCopy(page);
+	const pointer = page.getByTestId('git-trial-current');
+	const record = page.getByRole('button', { name: 'Record revision' });
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	const composing = page.getByText('Text composition in progress.');
+	await page.getByRole('textbox', { name: 'Outline title' }).fill('Before input');
+	await record.click();
+	await expect(pointer).toContainText('Current: bbbb2222');
+	await outline.getByRole('button', { name: 'Chapter 1' }).click();
+	await beginComposition(editor);
+	await simulatedCompositionText(editor, 'にほ', 'First.');
+	await expect(composing).toBeVisible();
+	await expect(editor).toContainText('にほFirst.');
+	const visit = page.locator('[data-revision="aaaa1111"]').getByRole('button');
+	for (const action of [
+		record,
+		page.getByRole('button', { name: 'Save revision' }),
+		visit,
+		outline.getByRole('button', { name: 'Chapter 2' }),
+	]) {
+		// A real pointer click may confirm or cancel the candidate on blur.
+		await action.evaluate((button) => (button as HTMLButtonElement).click());
+		await expect(page.getByRole('alert')).toContainText('Finish composing text');
+		await expect(pointer).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
+	}
+	await simulatedCompositionText(editor, '', 'First.', 'clear');
+	await simulatedCompositionText(editor, '日本語', 'First.', 'confirm');
+	await endComposition(editor, '日本語', record);
+	await expect(composing).toHaveCount(0);
+	await expect(pointer).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
+	await expect(editor).toContainText('日本語First.');
+	await record.click();
+	await expect(pointer).toHaveText('Current: cccc3333 · Saved: aaaa1111');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expect(JSON.parse(capture.documents[0])).toEqual(
+		JSON.parse(clipboardChapter([clipboardParagraph('日本語First.')])),
+	);
+
+	await outline.getByRole('button', { name: 'Chapter 1' }).click();
+	await beginComposition(editor);
+	await simulatedCompositionText(editor, '取り消し', '日本語First.');
+	await expect(editor).toContainText('取り消し日本語First.');
+	await endComposition(editor, '');
+	await expect(composing).toHaveCount(0);
+	await expect(editor).not.toContainText('取り消し');
+	await beginComposition(editor);
+	await simulatedCompositionText(editor, '暫定', '日本語First.');
+	await endComposition(editor, '別');
+	await expect(page.getByRole('alert')).toContainText('could not verify the confirmed text');
+	await expect(editor).not.toContainText('暫定');
+	await page.getByRole('button', { name: 'Save revision' }).click();
+	await expect(pointer).toHaveText('Current: cccc3333 · Saved: cccc3333');
+	await visit.click();
+	await expect(editor).not.toContainText('日本語');
+	await page.getByRole('button', { name: 'Reopen saved revision' }).click();
+	await expect(editor).toContainText('日本語First.');
+	await expect(editor).not.toContainText('取り消し');
+});
+
+test('continuous composition accepts Chromium IME input without inserting it twice', async ({
+	page,
+	browserName,
+}) => {
+	test.skip(browserName !== 'chromium', 'Chromium DevTools input is only available in Chromium.');
+	const editor = await openCompositionCopy(page);
+	await page
+		.getByRole('navigation', { name: 'Project outline' })
+		.getByRole('button', { name: 'Chapter 1' })
+		.click();
+	const input = await page.context().newCDPSession(page);
+	await input.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 });
+	await expect(page.getByText('Text composition in progress.')).toBeVisible();
+	await expect(editor).toContainText('にほFirst.');
+	await input.send('Input.insertText', { text: '日本語' });
+	await expect(page.getByText('Text composition in progress.')).toHaveCount(0);
+	await expect(editor.locator('p').first()).toHaveText('日本語First.');
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByTestId('git-trial-current')).toContainText('Current: bbbb2222');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expect(JSON.parse(capture.documents[0])).toEqual(
+		JSON.parse(clipboardChapter([clipboardParagraph('日本語First.')])),
+	);
+
+	await page
+		.getByRole('navigation', { name: 'Project outline' })
+		.getByRole('button', { name: 'Chapter 1' })
+		.click();
+	for (let step = 0; step < 3; step++) {
+		await page.keyboard.press('Shift+ArrowRight');
+	}
+	await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe('日本語');
+	await input.send('Input.imeSetComposition', { text: '仮', selectionStart: 1, selectionEnd: 1 });
+	await expect(page.getByText('Text composition in progress.')).toBeVisible();
+	await input.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+	await expect(page.getByText('Text composition in progress.')).toHaveCount(0);
+	await expect(editor.locator('p').first()).toHaveText('日本語First.');
+});
+
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
 	page,
 }) => {

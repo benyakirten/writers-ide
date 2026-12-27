@@ -11,7 +11,7 @@
 		prepareChapterBoundaryEdit,
 		projectSelectionToLayout,
 	} from './authored-project-history';
-	import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
+	import { EditorState, Selection, TextSelection, type Transaction } from 'prosemirror-state';
 	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 	import { EditorView } from 'prosemirror-view';
 	import TabState from '$lib/editor/state/tab-state.svelte';
@@ -194,6 +194,14 @@
 	let trialOutline = $state<OutlineChapter[]>([]);
 	let copyExpected: Node | undefined;
 	let copyAcceptedDoc: Node | undefined;
+	type ManuscriptComposition = {
+		view: EditorView;
+		baseline: EditorState;
+		supported: boolean;
+		confirmed?: string;
+	};
+	let composition = $state.raw<ManuscriptComposition>();
+	let compositionTimer: number | undefined;
 
 	type ParagraphCounts = { nonempty: number; blank: number };
 	type ReflowChange = { type: string; before: ParagraphCounts; after: ParagraphCounts };
@@ -300,7 +308,111 @@
 		return true;
 	}
 
+	function clearManuscriptComposition(): void {
+		window.clearTimeout(compositionTimer);
+		compositionTimer = undefined;
+		composition = undefined;
+	}
+
+	function beginManuscriptComposition(view: EditorView): boolean {
+		if (composition?.confirmed !== undefined) {
+			settleManuscriptComposition(composition);
+		}
+		if (composition || trialBusy || !trial) {
+			return false;
+		}
+		const baseline = view.state;
+		const { selection } = baseline;
+		const from = selection.$from;
+		let supported = false;
+		if (
+			selection instanceof TextSelection &&
+			from.depth === 2 &&
+			from.parent.isTextblock &&
+			!from.parent.attrs.layoutFiller &&
+			from.sameParent(selection.$to)
+		) {
+			try {
+				verifyCopyCandidate(baseline.doc);
+				supported = true;
+			} catch {
+				// An unverified baseline cannot accept a composition edit.
+			}
+		}
+		composition = { view, baseline, supported };
+		trialError = '';
+		return false;
+	}
+
+	function finishManuscriptComposition(view: EditorView, event: CompositionEvent): boolean {
+		const pending = composition;
+		if (pending?.view === view) {
+			pending.confirmed = event.data;
+			window.clearTimeout(compositionTimer);
+			// ProseMirror can flush the final DOM changes after compositionend and runs cleanup after 20 ms.
+			compositionTimer = window.setTimeout(() => settleManuscriptComposition(pending), 40);
+		}
+		return false;
+	}
+
+	function restoreCompositionBaseline(view: EditorView, baseline: EditorState): void {
+		const wasVerified = copyAcceptedDoc === baseline.doc;
+		const transaction = view.state.tr.setMeta('addToHistory', false);
+		if (!view.state.doc.eq(baseline.doc)) {
+			transaction.replaceWith(0, transaction.doc.content.size, baseline.doc.content);
+		}
+		const selection = Selection.fromJSON(transaction.doc, baseline.selection.toJSON());
+		transaction.setSelection(selection).setStoredMarks(baseline.storedMarks);
+		view.dispatch(transaction);
+		if (wasVerified && view.state.doc.eq(baseline.doc)) {
+			copyAcceptedDoc = view.state.doc;
+		}
+	}
+
+	function settleManuscriptComposition(pending: ManuscriptComposition): void {
+		const { view, baseline, confirmed, supported } = pending;
+		if (composition !== pending || confirmed === undefined || view.isDestroyed || view.composing) {
+			return;
+		}
+		try {
+			if (!confirmed) {
+				// A canceled candidate must not remove the original selected text.
+				restoreCompositionBaseline(view, baseline);
+				trialError = '';
+				return;
+			}
+			if (!supported) {
+				throw new Error('Compose within a single displayed text block. The draft was restored.');
+			}
+			const authored = encodeCandidate(baseline.tr.insertText(confirmed).doc);
+			if (!encodeCandidate(view.state.doc).eq(authored)) {
+				throw new Error('The trial could not verify the confirmed text. The draft was restored.');
+			}
+			copyExpected = authored;
+			copyAcceptedDoc = view.state.doc;
+			trialError = '';
+		} catch (error) {
+			restoreCompositionBaseline(view, baseline);
+			trialError = error instanceof Error ? error.message : String(error);
+		} finally {
+			clearManuscriptComposition();
+		}
+	}
+
 	function copyBeforeInput(view: EditorView, event: InputEvent): boolean {
+		if (composition?.view === view) {
+			if (
+				event.isComposing ||
+				event.inputType === 'insertCompositionText' ||
+				event.inputType === 'deleteCompositionText' ||
+				event.inputType === 'insertFromComposition' ||
+				(event.inputType === 'insertText' && event.data === composition.confirmed)
+			) {
+				return false;
+			}
+			event.preventDefault();
+			return true;
+		}
 		event.preventDefault();
 		try {
 			if (
@@ -441,6 +553,7 @@
 		if (
 			trialBusy ||
 			view.composing ||
+			composition ||
 			!(selection instanceof TextSelection) ||
 			(needsRange && selection.empty) ||
 			browser?.rangeCount !== 1 ||
@@ -614,6 +727,9 @@
 	}
 
 	function trialHistoryKey(view: EditorView, event: KeyboardEvent): boolean {
+		if (contiguous && (event.isComposing || view.composing)) {
+			return false;
+		}
 		const shortcut = event.metaKey || event.ctrlKey;
 		const key = event.key.toLowerCase();
 		if (
@@ -621,6 +737,7 @@
 			!shortcut &&
 			!event.altKey &&
 			!event.shiftKey &&
+			!composition &&
 			!view.composing &&
 			(key === 'backspace' || key === 'delete')
 		) {
@@ -642,7 +759,10 @@
 	}
 
 	function captureTrialChapter(view: EditorView): void {
-		if (view.composing || !trialDrafts.length) {
+		if (composition || view.composing) {
+			throw new Error('Finish composing text before changing revisions or chapters.');
+		}
+		if (!trialDrafts.length) {
 			throw new Error('Finish editing before changing revisions or chapters.');
 		}
 		if (copyMode) {
@@ -703,6 +823,10 @@
 	function selectTrialChapter(chapter: number): void {
 		const view = Editors.get(id)?.view;
 		if ((!contiguous && chapter === trialChapter) || !trialDrafts[chapter] || !view || trialBusy) {
+			return;
+		}
+		if (composition || view.composing) {
+			trialError = 'Finish composing text before changing revisions or chapters.';
 			return;
 		}
 		trialError = '';
@@ -809,7 +933,7 @@
 			return;
 		}
 		const view = Editors.get(id)?.view;
-		if (view?.composing) {
+		if (composition || view?.composing) {
 			trialError = 'Finish composing text before closing the project copy.';
 			return;
 		}
@@ -903,6 +1027,7 @@
 			!inWorkspace ||
 			change.id !== id ||
 			event.type !== ProseMirrorEventBusEventType.PreUpdate ||
+			composition ||
 			trialBusy
 		) {
 			return;
@@ -944,6 +1069,7 @@
 	}
 
 	function open(chapter: ChapterId, restored?: string): void {
+		clearManuscriptComposition();
 		disposeView?.();
 		current = chapter;
 		editedMarkedHeading = false;
@@ -969,7 +1095,12 @@
 			Editors.get(id)?.view.setProps({
 				handleDOMEvents: {
 					beforeinput: copyMode ? copyBeforeInput : trialBeforeInput,
-					...(contiguous && { copy: copyOrCutManuscript, cut: copyOrCutManuscript }),
+					...(contiguous && {
+						copy: copyOrCutManuscript,
+						cut: copyOrCutManuscript,
+						compositionstart: beginManuscriptComposition,
+						compositionend: finishManuscriptComposition,
+					}),
 				},
 				handleKeyDown: trialHistoryKey,
 				handlePaste: contiguous ? pasteManuscript : copyMode ? copyPaste : () => true,
@@ -1412,6 +1543,7 @@
 			stop();
 			stopFormatting?.();
 			removeTab?.();
+			clearManuscriptComposition();
 			disposeView?.();
 		};
 	});
@@ -1487,6 +1619,7 @@
 					/>
 				{/if}
 			{/if}
+			{#if composition}<p role="status">Text composition in progress.</p>{/if}
 			{#if trialError || layoutFault}<p role="alert">{trialError || layoutFault}</p>{/if}
 		</div>
 	{:else}
