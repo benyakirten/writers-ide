@@ -114,6 +114,22 @@ function blockToJSON({ head, tails }: AuthoredBlock): BlockJSON {
 	return json;
 }
 
+function firstContentIndex(page: Node): number {
+	let index = 0;
+	while (index < page.childCount && page.child(index).eq(untouchedFiller)) {
+		index++;
+	}
+	return index;
+}
+
+function lastContentIndex(page: Node): number {
+	let index = page.childCount - 1;
+	while (index >= 0 && page.child(index).eq(untouchedFiller)) {
+		index--;
+	}
+	return index;
+}
+
 // This reads a known instrumented snapshot. It cannot detect splits that were never marked.
 export function encodeMarkedContent(doc: Node): string {
 	if (doc.type !== markerNodes.doc || doc.marks.length > 0) {
@@ -122,13 +138,16 @@ export function encodeMarkedContent(doc: Node): string {
 	doc.check();
 	const blocks: AuthoredBlock[] = [];
 	const seen = new Set<string>();
+	let previous: Node | null = null;
 	for (let pageIndex = 0; pageIndex < doc.childCount; pageIndex++) {
 		const page = doc.child(pageIndex);
 		if (page.type !== markerNodes.page || page.marks.length > 0) {
 			throw new Error('Expected an unmarked page from markerSchema');
 		}
-		const previous = doc.maybeChild(pageIndex - 1)?.lastChild;
-		const next = doc.maybeChild(pageIndex + 1)?.firstChild;
+		const first = firstContentIndex(page);
+		const last = lastContentIndex(page);
+		const nextPage = doc.maybeChild(pageIndex + 1);
+		const next = nextPage?.maybeChild(firstContentIndex(nextPage));
 		for (let blockIndex = 0; blockIndex < page.childCount; blockIndex++) {
 			const block = page.child(blockIndex);
 			checkAuthoredBlock(block);
@@ -143,10 +162,7 @@ export function encodeMarkedContent(doc: Node): string {
 			if (block.type === markerNodes.paragraph && block.attrs.peer !== (incoming !== null)) {
 				throw new Error('Paragraph peer must agree with its incoming layout token');
 			}
-			if (
-				outgoing !== null &&
-				(blockIndex !== page.childCount - 1 || next?.attrs.layoutIn !== outgoing)
-			) {
+			if (outgoing !== null && (blockIndex !== last || next?.attrs.layoutIn !== outgoing)) {
 				throw new Error('Outgoing layout token has no match at the next direct page boundary');
 			}
 			if (incoming === null) {
@@ -154,7 +170,7 @@ export function encodeMarkedContent(doc: Node): string {
 				continue;
 			}
 			const entry = blocks.at(-1);
-			if (blockIndex !== 0 || !previous || previous.attrs.layoutOut !== incoming || !entry) {
+			if (blockIndex !== first || !previous || previous.attrs.layoutOut !== incoming || !entry) {
 				throw new Error('Incoming layout token has no match at the previous direct page boundary');
 			}
 			if (seen.has(incoming)) {
@@ -165,6 +181,7 @@ export function encodeMarkedContent(doc: Node): string {
 			entry.tails ??= [];
 			entry.tails.push(block);
 		}
+		previous = last >= 0 ? page.child(last) : null;
 	}
 	// The baseline decoder requires a nonempty authored page. Do not invent an authored blank.
 	if (blocks.length === 0) {

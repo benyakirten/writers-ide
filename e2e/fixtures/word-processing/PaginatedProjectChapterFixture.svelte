@@ -3,10 +3,13 @@
 	import 'prosemirror-view/style/prosemirror.css';
 	import { undo, redo, undoDepth } from 'prosemirror-history';
 	import type { Node } from 'prosemirror-model';
+	import { TextSelection } from 'prosemirror-state';
+	import type { EditorView } from 'prosemirror-view';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
 	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
+	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
 	import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 	import { createView } from '$lib/editor/prosemirror/view/editor';
 	import { PAGINATION_TRANSACTION_META_KEY } from '$lib/editor/prosemirror/view/constants';
@@ -15,6 +18,16 @@
 		type ProseMirrorEventBusEvent,
 	} from '$lib/editor/state/event-bus.svelte';
 	import { decodeAuthoredContent, encodeAuthoredContent } from './authored-content-probe';
+	import { encodeMarkedContent, markerSchema } from './layout-marker-model';
+	import {
+		prepareJoinedHeadingEdit,
+		prepareSingleHeadingHistory,
+	} from './layout-marker-transactions';
+	import { createMarkedPageProvenance } from './marked-page-provenance';
+
+	const { marked = false, repair = false }: { marked?: boolean; repair?: boolean } = $props();
+	const provenance = createMarkedPageProvenance();
+	const markedLayout = new PageLayoutManager(provenance.hooks);
 
 	const id = 'paginated-project-chapter-probe';
 	const longText = 'The lantern swung above the empty road. '.repeat(11).trimEnd();
@@ -55,6 +68,8 @@
 	let source = $state('');
 	let captured = $state('');
 	let refusal = $state('');
+	let layoutFault = $state('');
+	let editedMarkedHeading = false;
 
 	type ParagraphCounts = { nonempty: number; blank: number };
 	type ReflowChange = { type: string; before: ParagraphCounts; after: ParagraphCounts };
@@ -101,24 +116,78 @@
 		}
 	}
 
+	function reflowMarkedChapter(): void {
+		const view = Editors.get(id)?.view;
+		if (!marked || !view || layoutFault) {
+			return;
+		}
+		try {
+			let steps = 0;
+			for (const _ of markedLayout.paginateRange(id, view, 0)) {
+				steps++;
+				if (steps >= 40) {
+					throw new Error('Marked paginator exceeded the fixture step limit');
+				}
+			}
+		} catch (error) {
+			layoutFault = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	function replaceJoinedHeading(view: EditorView, event: InputEvent): boolean {
+		const text = event.data;
+		if (
+			!event.cancelable ||
+			event.inputType !== 'insertText' ||
+			!text ||
+			event.isComposing ||
+			view.composing
+		) {
+			return false;
+		}
+		const state = view.state;
+		const layout = prepareJoinedHeadingEdit(state, text);
+		if (!layout) {
+			return false;
+		}
+		event.preventDefault();
+		view.dispatch(layout);
+		if (view.state !== state) {
+			view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+			editedMarkedHeading = true;
+		}
+		return true;
+	}
+
 	function open(chapter: ChapterId): void {
 		disposeView?.();
 		current = chapter;
+		editedMarkedHeading = false;
 		reflowChanges = undefined;
 		source = captures.get(chapter) ?? bodies[chapter];
 		const draft = decodeChapter(source);
 		const { doc } = createPreviewState(draft);
-		disposeView = createView(id, chapter, doc, mount, viewport);
+		const initial = marked ? markerSchema.nodeFromJSON(doc.toJSON()) : doc;
+		disposeView = createView(id, chapter, initial, mount, viewport);
+		if (marked && repair && chapter === 'heading') {
+			Editors.get(id)?.view.setProps({ handleDOMEvents: { beforeinput: replaceJoinedHeading } });
+		}
 		viewport.scrollTop = 0;
 		report = '';
 		refusal = '';
+		layoutFault = '';
+		reflowMarkedChapter();
 	}
 
 	async function changePageWidth(): Promise<void> {
-		reflowChanges ??= [];
 		width = width === 500 ? 250 : 500;
 		await tick();
-		PageObserver.invalidateAll();
+		if (marked) {
+			reflowMarkedChapter();
+		} else {
+			reflowChanges ??= [];
+			PageObserver.invalidateAll();
+		}
 	}
 
 	function inspect(): void {
@@ -134,10 +203,11 @@
 			observer.paginatedTo >= PageObserver.target(observer) &&
 			!PageQueue.jobs.some((job) => job.viewId === entry.viewId);
 		report = JSON.stringify({
-			settled,
+			settled: marked ? !layoutFault : settled,
 			pages: doc.childCount,
 			viewedPage: observer?.viewedPage,
-			paginatedTo: observer?.paginatedTo,
+			paginatedTo: marked ? doc.childCount : observer?.paginatedTo,
+			markers: marked ? provenance.counts : undefined,
 			undoDepth: undoDepth(state),
 			pageWidth: width,
 			document: doc.toJSON(),
@@ -153,7 +223,12 @@
 		captured = '';
 		refusal = '';
 		try {
-			const projected = encodeAuthoredContent(entry.view.state.doc);
+			if (layoutFault) {
+				throw new Error(layoutFault);
+			}
+			const projected = marked
+				? encodeMarkedContent(entry.view.state.doc)
+				: encodeAuthoredContent(entry.view.state.doc);
 			const blocks: unknown = JSON.parse(projected);
 			const body = decodeChapter(JSON.stringify({ type: 'doc', content: blocks }));
 			const normalized = createPreviewState(body).doc;
@@ -170,8 +245,45 @@
 
 	function history(command: typeof undo): void {
 		const view = Editors.get(id)?.view;
-		if (view) {
-			command(view.state, (tr) => view.dispatch(tr));
+		if (!view) {
+			return;
+		}
+		if (editedMarkedHeading && command(view.state)) {
+			try {
+				const layout = prepareSingleHeadingHistory(view.state);
+				if (layout.docChanged) {
+					view.dispatch(layout);
+				}
+			} catch (error) {
+				layoutFault = error instanceof Error ? error.message : String(error);
+				return;
+			}
+		}
+		command(view.state, (tr) => view.dispatch(tr));
+		reflowMarkedChapter();
+	}
+
+	function selectAcrossMarkedBoundary(): void {
+		const view = Editors.get(id)?.view;
+		if (!view || !marked) {
+			return;
+		}
+		let token: string | undefined;
+		let from: number | undefined;
+		let to: number | undefined;
+		view.state.doc.descendants((node, position) => {
+			if (!token && node.attrs.layoutOut) {
+				token = node.attrs.layoutOut;
+				from = position + node.nodeSize - 2;
+			} else if (token && node.attrs.layoutIn === token) {
+				to = position + 2;
+			}
+			return !node.isTextblock;
+		});
+		if (from !== undefined && to !== undefined) {
+			const selection = TextSelection.create(view.state.doc, from, to);
+			view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
+			view.focus();
 		}
 	}
 
@@ -199,7 +311,12 @@
 	});
 </script>
 
-<Paginator />
+{#if marked}
+	<button onclick={reflowMarkedChapter}>Reflow marked pages</button>
+	<button onclick={selectAcrossMarkedBoundary}>Select across marked boundary</button>
+{:else}
+	<Paginator />
+{/if}
 <button onclick={() => open('first')}>Open first chapter</button>
 <button onclick={() => open('second')}>Open second chapter</button>
 <button onclick={() => open('heading')}>Open long heading chapter</button>
@@ -213,7 +330,7 @@
 <output data-testid="project-page-source" hidden>{source}</output>
 <output data-testid="project-page-state" hidden>{report}</output>
 <output data-testid="project-page-capture" hidden>{captured}</output>
-{#if refusal}<p role="alert">{refusal}</p>{/if}
+{#if refusal || layoutFault}<p role="alert">{refusal || layoutFault}</p>{/if}
 <div
 	class="viewport"
 	data-testid="project-page-viewport"

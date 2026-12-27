@@ -145,6 +145,16 @@ describe('layout marker model', () => {
 		expect(decodeMarkedContent(encoded).firstChild?.firstChild?.eq(blank)).toBe(true);
 	});
 
+	it('accepts untouched filler at adjacent page edges but never skips an authored blank', () => {
+		const split = markedDoc(onPage(blank, head(), filler), onPage(filler, tail()));
+		const original = markedDoc(onPage(blank, prose('Head tail')));
+		expect(encodeMarkedContent(split)).toBe(baseline(original));
+		const withAuthoredBlank = markedDoc(onPage(head(), blank), onPage(tail()));
+		expect(() => encodeMarkedContent(withAuthoredBlank)).toThrow(/no match/);
+		const withLeadingBlank = markedDoc(onPage(head()), onPage(blank, tail()));
+		expect(() => encodeMarkedContent(withLeadingBlank)).toThrow(/no match/);
+	});
+
 	it('rejects an all-filler snapshot instead of inventing an authored blank', () => {
 		expect(() => encodeMarkedContent(markedDoc(onPage(filler)))).toThrow(/all-filler/);
 	});

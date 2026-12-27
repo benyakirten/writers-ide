@@ -83,6 +83,7 @@ type ChapterPagination = {
 	paginatedTo: number;
 	undoDepth: number;
 	pageWidth: number;
+	markers?: { blanks: number; splits: number; reunions: number };
 	document: unknown;
 	reflowChanges?: { type: string; before: { blank: number }; after: { blank: number } }[];
 };
@@ -300,4 +301,101 @@ test('an unmarked heading split still makes a page snapshot ambiguous in the ori
 	expect(authored.content).toHaveLength(1);
 	expect(projected.content.length).toBeGreaterThan(1);
 	expect(projected.content.every(({ type }: { type: string }) => type === 'heading')).toBe(true);
+});
+
+test('provenance in the original paginator preserves the project chapter after reflow, Undo and Redo', async ({
+	page,
+}) => {
+	await page.goto('/?case=paginated-project-chapter&markers=1');
+	const source = page.getByTestId('project-page-source');
+	await expect(source).not.toHaveText('');
+	const original = JSON.parse((await source.textContent())!);
+	const initial = await settleChapter(page, true);
+	expect(await chapterCapture(page)).toEqual(original);
+
+	const title = page.locator(chapterPages).first().getByRole('heading', { name: 'First chapter' });
+	await title.click({ position: { x: 200, y: 8 } });
+	await page.keyboard.insertText(' edited');
+	const edited = structuredClone(original);
+	edited.content[0].content[0].text = 'First chapter edited';
+
+	await probeButton(page, 'Change document page width').click();
+	const narrowed = await settleChapter(page, true);
+	expect(narrowed.pages).toBeGreaterThan(initial.pages);
+	expect(narrowed.markers?.splits).toBeGreaterThan(0);
+	expect(await chapterCapture(page)).toEqual(edited);
+	await probeButton(page, 'Change document page width').click();
+	const restored = await settleChapter(page, true);
+	expect(restored.markers?.blanks).toBeGreaterThan(0);
+	expect(restored.markers?.reunions).toBeGreaterThan(0);
+	expect(await chapterCapture(page)).toEqual(edited);
+
+	await probeButton(page, 'Undo chapter edit').click();
+	await settleChapter(page, true);
+	expect(await chapterCapture(page)).toEqual(original);
+	await probeButton(page, 'Redo chapter edit').click();
+	await settleChapter(page, true);
+	expect(await chapterCapture(page)).toEqual(edited);
+	await probeButton(page, 'Open first chapter').click();
+	await settleChapter(page, true);
+	await expect(page.locator(chapterPages).first().locator('.prosemirror-page-end')).toHaveCount(1);
+	expect(await chapterCapture(page)).toEqual(edited);
+});
+
+test('a marked heading split round-trips, but a replacement across its boundary is not safe to capture', async ({
+	page,
+}) => {
+	await page.goto('/?case=paginated-project-chapter&markers=1');
+	await probeButton(page, 'Change document page width').click();
+	await probeButton(page, 'Open long heading chapter').click();
+	const layout = await settleChapter(page, true);
+	expect(layout.pages).toBeGreaterThan(1);
+	expect(layout.markers?.splits).toBeGreaterThan(0);
+	const original = JSON.parse((await page.getByTestId('project-page-source').textContent())!);
+	expect(await chapterCapture(page)).toEqual(original);
+
+	await probeButton(page, 'Select across marked boundary').click();
+	await page.keyboard.insertText('X');
+	await expect(page.locator('.viewport .ProseMirror')).toContainText('X');
+	await probeButton(page, 'Capture candidate').click();
+	await expect(page.getByRole('alert')).toContainText('layout token');
+	await expect(page.getByTestId('project-page-capture')).toBeEmpty();
+	await expect(page.locator('.viewport .ProseMirror')).toContainText('X');
+
+	await probeButton(page, 'Undo chapter edit').click();
+	await settleChapter(page, true);
+	expect(await chapterCapture(page)).toEqual(original);
+});
+
+test('a heading replacement consumes the crossed marker in the real editor and survives reflow, Undo and Redo', async ({
+	page,
+}) => {
+	await page.goto('/?case=paginated-project-chapter&markers=1&repair=1');
+	await probeButton(page, 'Change document page width').click();
+	await probeButton(page, 'Open long heading chapter').click();
+	const layout = await settleChapter(page, true);
+	expect(layout.markers?.splits).toBeGreaterThan(1);
+	const authored = await chapterCapture(page);
+	const first = page.locator(chapterPages).getByRole('heading').first();
+	const split = (await first.textContent())!.length;
+	const edited = structuredClone(authored);
+	const originalText = authored.content[0].content[0].text;
+	edited.content[0].content[0].text = `${originalText.slice(0, split - 1)}X${originalText.slice(split + 1)}`;
+
+	await probeButton(page, 'Select across marked boundary').click();
+	await page.keyboard.insertText('X');
+	const changed = await settleChapter(page, true);
+	expect(changed.undoDepth).toBe(1);
+	expect(await chapterCapture(page)).toEqual(edited);
+	await probeButton(page, 'Reflow marked pages').click();
+	await settleChapter(page, true);
+	expect(await chapterCapture(page)).toEqual(edited);
+	await probeButton(page, 'Undo chapter edit').click();
+	const undone = await settleChapter(page, true);
+	expect(undone.undoDepth).toBe(0);
+	expect(await chapterCapture(page)).toEqual(authored);
+	await probeButton(page, 'Redo chapter edit').click();
+	const redone = await settleChapter(page, true);
+	expect(redone.undoDepth).toBe(1);
+	expect(await chapterCapture(page)).toEqual(edited);
 });

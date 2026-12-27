@@ -21,6 +21,8 @@ A **chapter boundary** is the editable division between two adjacent chapters. I
 
 For example, place the caret at the end of Chapter 1 just before the boundary with Chapter 2. Press **Delete**. Chapter 2's surviving text now follows Chapter 1's text, and the outline shows one chapter in place of the two. Undo once to restore the two chapters. The same rule applies whether the boundary appears at a page edge or within the visible page layout.
 
+**Deferred: Split Chapter at Caret.** A future command could move the text after the caret into a new chapter. This is separate from **Add Chapter**, which inserts a blank chapter after the current one. Splitting at the caret is outside the current project workflow.
+
 ## File menu and bundled tools
 
 On macOS, use **File** in the system menu bar. On Windows and Linux, including Ubuntu, **File** starts in a toolbar at the top left of the app window. The toolbar also appears on macOS if the app cannot connect to the system menu. Drag the toolbar by its grip to move it. If you remove or minimize it, select **Restore File Toolbar** in the main editor. Its position resets on launch. Moving it does not move the project header.
@@ -37,7 +39,7 @@ The default manuscript editor has no element-insertion toolbar. Saved and pasted
 
 **Approved direction.** Use the original paginated view for local projects. Keep the existing Basic Menu and toolbar docking. A short opening chapter should reveal the next chapter if it fits in the visible area, without asking the writer to scroll. Explicit page breaks should start a new rendered page. The default editor has not switched.
 
-Before switching, verify that saving after reflow and Undo preserves authored text, structure, formatting, and breaks. Also verify chapter navigation, selection across chapters, and the original formatting and docking controls. The [original editor probe](authored-content.md#project-chapters-in-the-original-editor) checks one chapter at a time and records the save blockers. It does not qualify the new project path. The page size, not the size of the window, controls reflow. An explicit page-size edit should be undoable before Undo reaches earlier text edits. This is an accepted direction, not current history behavior.
+Before switching, verify that saving after reflow and Undo preserves authored text, structure, formatting, and breaks. Also verify chapter navigation, selection across chapters, and the original formatting and docking controls. The [original editor probe](authored-content.md#project-chapters-in-the-original-editor) checks one chapter at a time and records the save blockers. It does not qualify the new project path. The [marked probe](pagination-provenance-design.md#markers-with-the-original-paginator) preserves the tested chapter through reflow and Undo. The [heading replacement probe](pagination-provenance-design.md#cross-page-heading-replacement-probe) also preserves one plain-text replacement across a verified heading split through Undo and Redo. Other cross-page replacements are not qualified by that probe. The page size, not the size of the window, controls reflow. An explicit page-size edit should be undoable before Undo reaches earlier text edits. This is an accepted direction, not current history behavior.
 
 ## Save authored content, not page layout
 

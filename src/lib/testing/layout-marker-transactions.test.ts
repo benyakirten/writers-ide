@@ -12,6 +12,8 @@ import {
 	insertLayoutFiller,
 	layoutMarkerUndoRepair,
 	promoteEditedFiller,
+	prepareJoinedHeadingEdit,
+	prepareSingleHeadingHistory,
 	reuniteMarkedBoundary,
 	splitMarkedBlock,
 } from '../../../e2e/fixtures/word-processing/layout-marker-transactions';
@@ -89,6 +91,82 @@ function promote(state: EditorState, tr: Transaction): EditorState {
 function expectFiller(state: EditorState, expected: boolean): void {
 	expect(state.selection.$head.parent.attrs.layoutFiller).toBe(expected);
 }
+
+describe('marked heading replacement', () => {
+	const title = (text: string, attrs?: Attrs) =>
+		heading.createChecked(attrs, markerSchema.text(text));
+
+	it('joins only the crossed pair without putting its page wrappers into text history', () => {
+		const start = createState(
+			onPage(title('ab', { layoutOut: 'first' })),
+			onPage(title('cd', { layoutIn: 'first', layoutOut: 'second' })),
+			onPage(title('ef', { layoutIn: 'second' })),
+		);
+		const from = pageBlockPos(start, 0) + 2;
+		const to = pageBlockPos(start, 1) + 2;
+		const selected = start.apply(start.tr.setSelection(TextSelection.create(start.doc, to, from)));
+		const layout = prepareJoinedHeadingEdit(selected, 'X');
+		expect(layout).toBeDefined();
+		const joined = selected.apply(layout!);
+		expect(joined.doc.child(0).lastChild?.attrs.layoutOut).toBe('second');
+		expect(joined.doc.child(1).firstChild?.attrs.layoutIn).toBe('second');
+		expect(joined.selection.anchor).toBeGreaterThan(joined.selection.head);
+		expect(encodeMarkedContent(joined.doc)).toBe(encodeMarkedContent(start.doc));
+		expect(undoDepth(joined)).toBe(0);
+
+		const changed = joined.apply(joined.tr.insertText('X'));
+		expect(authoredBlocks(changed).childCount).toBe(1);
+		expect(authoredBlocks(changed).textContent).toBe('aXdef');
+		expect(undoDepth(changed)).toBe(1);
+		const undone = run(changed, undo);
+		expect(encodeMarkedContent(undone.doc)).toBe(encodeMarkedContent(start.doc));
+		expect(run(undone, redo).doc.eq(changed.doc)).toBe(true);
+	});
+
+	it('coalesces a heading for history replay without promoting filler or changing its text', () => {
+		const filler = para('', { layoutFiller: true });
+		const state = createState(
+			onPage(title('ab', { layoutOut: 'first' }), filler),
+			onPage(filler, title('cd', { layoutIn: 'first' })),
+			onPage(filler),
+		);
+		const prepared = state.apply(prepareSingleHeadingHistory(state));
+		expect(prepared.doc.childCount).toBe(1);
+		expect(prepared.doc.firstChild?.childCount).toBe(1);
+		expect(encodeMarkedContent(prepared.doc)).toBe(encodeMarkedContent(state.doc));
+		expect(undoDepth(prepared)).toBe(0);
+	});
+
+	it('refuses to rearrange a history document containing another authored block', () => {
+		const state = createState(onPage(title('A heading'), para()));
+		expect(() => prepareSingleHeadingHistory(state)).toThrow(/one verified heading/);
+	});
+
+	it.each(['explicit break', 'unmatched pair', 'multiple boundaries', 'multiple lines'] as const)(
+		'leaves %s alone rather than inferring a join',
+		(kind) => {
+			const left = title('ab', { layoutOut: 'pair' });
+			const right = title('cd', { layoutIn: kind === 'unmatched pair' ? 'other' : 'pair' });
+			const leftPage =
+				kind === 'explicit break' ? onPage(left, pageEnd.createChecked()) : onPage(left);
+			const start =
+				kind === 'multiple boundaries'
+					? createState(
+							leftPage,
+							onPage(title('ef', { layoutIn: 'pair', layoutOut: 'next' })),
+							onPage(title('cd', { layoutIn: 'next' })),
+						)
+					: createState(leftPage, onPage(right));
+			const from = pageBlockPos(start, 0) + 2;
+			const to = pageBlockPos(start, start.doc.childCount - 1) + 2;
+			const selected = start.apply(
+				start.tr.setSelection(TextSelection.create(start.doc, from, to)),
+			);
+			const text = kind === 'multiple lines' ? 'X\nY' : 'X';
+			expect(prepareJoinedHeadingEdit(selected, text)).toBeUndefined();
+		},
+	);
+});
 
 describe('marked reflow transactions', () => {
 	it('maps a reversed selection through a heading chain and preserves neighboring headings and inline marks', () => {

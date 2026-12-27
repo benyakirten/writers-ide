@@ -24,7 +24,10 @@ switch (fixtureCase) {
 		break;
 	case 'paginated-project-chapter':
 		void import('./PaginatedProjectChapterFixture.svelte').then(({ default: fixture }) => {
-			mount(fixture, { target });
+			mount(fixture, {
+				target,
+				props: { marked: params.get('markers') === '1', repair: params.get('repair') === '1' },
+			});
 		});
 		break;
 	case 'layout-markers':

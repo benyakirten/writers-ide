@@ -115,6 +115,10 @@ The probe changes the document page width from 500 to 250 CSS pixels while leavi
 
 The probe also narrows the page and then restores the original width before undoing a text edit. The candidate already has the extra paragraph fragments and blank before Undo. The fixture traces accepted pagination transactions. It records the new blank when the paginator rejoins a split paragraph and leaves a placeholder to keep the next page valid. Undo restores the heading text but does not remove those extra blocks from the candidate. Making page-size changes undoable would restore the expected page size. It would not, by itself, recover the authored block boundaries lost during reflow.
 
+### Marked run with the original paginator
+
+The [marked variant](pagination-provenance-design.md#markers-with-the-original-paginator) tracks real paginator splits, reunions, and temporary blanks in the fixture. It preserves the chapter snapshot across the tested width round trip, Undo, Redo, and reopen. It does not make arbitrary edits safe to capture. An unhandled cross-page replacement still leaves unmatched markers and is refused. The [heading replacement probe](pagination-provenance-design.md#cross-page-heading-replacement-probe) tests a separate opt-in input path for one plain-text replacement across a verified split. The default project editor and production Save are unchanged.
+
 ## Run the evidence
 
 From the repository root:
