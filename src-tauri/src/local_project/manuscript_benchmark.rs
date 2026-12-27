@@ -124,7 +124,13 @@ enum Workload {
     Branching(branching::History),
     Comparison(comparison::Comparison),
     HistoryTrial(history_trial::Trial),
-    HistoryCopyPending { allow_merges: bool },
+    HistoryCopy {
+        trial: history_trial::Trial,
+        allow_merges: bool,
+    },
+    HistoryCopyPending {
+        allow_merges: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -237,11 +243,11 @@ async fn manuscript_history_trial(
     let mut guard = Arc::clone(&session.0)
         .try_lock_owned()
         .map_err(|_| "A benchmark operation is already in progress.")?;
-    work(move || {
-        let Some(Workload::HistoryTrial(trial)) = guard.as_mut() else {
-            return Err("No Git history trial is active.".into());
-        };
-        trial.run(request)
+    work(move || match guard.as_mut() {
+        Some(Workload::HistoryTrial(trial) | Workload::HistoryCopy { trial, .. }) => {
+            trial.run(request)
+        }
+        _ => Err("No Git history trial is active.".into()),
     })
     .await
 }
@@ -266,10 +272,38 @@ async fn manuscript_history_copy_project(
     work(move || {
         let mut trial = history_trial::Trial::copy_project(&folder, allow_merges)?;
         let snapshot = trial.run(history_trial::Request::Status)?;
-        *guard = Some(Workload::HistoryTrial(trial));
+        *guard = Some(Workload::HistoryCopy {
+            trial,
+            allow_merges,
+        });
         Ok(Some(snapshot))
     })
     .await
+}
+
+fn close_history_copy(workload: &mut Option<Workload>) -> storage::Result<()> {
+    match workload.as_ref() {
+        Some(Workload::HistoryCopy { allow_merges, .. }) => {
+            *workload = Some(Workload::HistoryCopyPending {
+                allow_merges: *allow_merges,
+            });
+            Ok(())
+        }
+        Some(Workload::HistoryCopyPending { .. }) => Ok(()),
+        _ => Err("Only a copy opened through the trial picker can be closed here.".into()),
+    }
+}
+
+#[tauri::command]
+async fn manuscript_history_close_copy(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<(), String> {
+    check_label(window.label())?;
+    let mut guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark operation is already in progress.")?;
+    work(move || close_history_copy(&mut guard)).await
 }
 
 fn format_report(report: &Value) -> Result<(String, i32), String> {
@@ -432,6 +466,7 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
             manuscript_benchmark_history_footprint,
             manuscript_history_trial,
             manuscript_history_copy_project,
+            manuscript_history_close_copy,
             manuscript_benchmark_finish,
         ])
         .setup(move |app| {
@@ -445,7 +480,9 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     if let Some(workload) = unfinished {
         if !matches!(
             workload,
-            Workload::HistoryTrial(_) | Workload::HistoryCopyPending { .. }
+            Workload::HistoryTrial(_)
+                | Workload::HistoryCopy { .. }
+                | Workload::HistoryCopyPending { .. }
         ) {
             return Err("The window closed without a benchmark report.".into());
         }

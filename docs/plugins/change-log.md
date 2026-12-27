@@ -11,6 +11,8 @@ Read [context.md](context.md) for the current design and terminology.
 
 The session extends the fixed two-component catalog after validating it. The native V1 descriptor, registry schema, planner and management transport are unchanged. The extension is not a general panel API or an external loading path. Choices remain session-only. The full unit pipeline passed on Node 26. The separate native V1 planner parity test matched 1,296 TypeScript reference cases. All 72 smoke cases and 182 word-processing cases passed across Chromium and WebKit. Type checking, scoped lint and formatting, and the macOS debug bundle build passed. The Projects browser cases mock the desktop bridge. The owner confirmed the [packaged macOS Outline walkthrough](../persistence/change-log.md#first-desktop-project-workflow).
 
+The opt-in [Git trial workspace](../persistence/authored-project-history.md#try-the-copy-in-the-workspace) now mounts Project Outline from the same bundled slot, beside the manuscript. The plugin requests navigation, Open, and Close through the workspace. The workspace keeps ownership of the editor and the disposable copy. No plugin API or catalog entry changed.
+
 **Insert Elements.** The same browser session now owns a fourth, independently disableable toolbar. It requests edits from the mounted project editor through a private slot. The two project tools share the slot lifetime code. No native capability, public API, or native catalog entry was added. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for replacement behavior and validation.
 
 ## Merged PRs

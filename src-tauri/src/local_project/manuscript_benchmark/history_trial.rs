@@ -545,6 +545,39 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_copy_drops_only_the_temporary_repository_and_allows_another_open() {
+        use crate::local_project::{
+            manuscript_benchmark::{close_history_copy, Workload},
+            storage::Project,
+        };
+
+        let root = tempfile::tempdir_in("/private/tmp").unwrap();
+        let original = Project::create(root.path(), "Original").unwrap();
+        let path = root.path().join("Original");
+        let commit = original.summary().commit;
+        let trial = Trial::copy_project(&path, true).unwrap();
+        let repository = trial.repository.clone();
+        let mut workload = Some(Workload::HistoryCopy {
+            trial,
+            allow_merges: true,
+        });
+        close_history_copy(&mut workload).unwrap();
+        assert!(!repository.exists());
+        assert!(matches!(
+            workload,
+            Some(Workload::HistoryCopyPending { allow_merges: true })
+        ));
+        close_history_copy(&mut workload).unwrap();
+        assert_eq!(original.summary().commit, commit);
+        assert!(Trial::copy_project(&path, true).is_ok());
+
+        let generated = Trial::create().unwrap();
+        let mut workload = Some(Workload::HistoryTrial(generated));
+        assert!(close_history_copy(&mut workload).is_err());
+        assert!(matches!(workload, Some(Workload::HistoryTrial(_))));
+    }
+
+    #[test]
     fn records_a_declared_merge_and_retains_the_previous_chapters() {
         let mut trial = Trial::create().unwrap();
         let original = trial.run(Request::Status).unwrap();

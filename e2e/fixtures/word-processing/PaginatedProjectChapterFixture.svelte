@@ -13,11 +13,6 @@
 	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 	import { EditorView } from 'prosemirror-view';
 	import TabState from '$lib/editor/state/tab-state.svelte';
-	import type {
-		OutlineAction,
-		ProjectOutlineSlot,
-	} from '$lib/editor/local-project/project-outline.svelte';
-	import type { DropdownMenuGroup } from '@writers-ide/components';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
@@ -48,7 +43,7 @@
 		checkCopy = false,
 		contiguous = false,
 		restartPhase,
-		outlineSlot,
+		inWorkspace = false,
 	}: {
 		marked?: boolean;
 		repair?: boolean;
@@ -58,7 +53,7 @@
 		checkCopy?: boolean;
 		contiguous?: boolean;
 		restartPhase?: 'write' | 'read';
-		outlineSlot?: ProjectOutlineSlot;
+		inWorkspace?: boolean;
 	} = $props();
 	const provenance = createMarkedPageProvenance();
 	const markedLayout = new PageLayoutManager(provenance.hooks);
@@ -125,26 +120,34 @@
 	let previewMount = $state<HTMLDivElement>();
 	let previewError = $state('');
 	const nextChapterSource = $derived(
-		outlineSlot && !contiguous ? trialDrafts[trialChapter + 1] : undefined,
+		inWorkspace && !contiguous ? trialDrafts[trialChapter + 1] : undefined,
 	);
-	const outlinePanel = $derived(outlineSlot?.panel);
-	const outlineMenu: DropdownMenuGroup[] = [
-		{
-			items: [
-				{
-					id: 'open-copy',
-					label: 'Choose saved WIDE project…',
-					onselect: () => void openProjectCopy(),
-				},
-			],
-		},
-	];
 
-	function outlineAction(action: OutlineAction): void {
-		if (action.kind === 'navigate') {
-			const index = trialOutline.findIndex(({ id }) => id === action.id);
-			selectTrialChapter(index);
+	export function projectNavigation() {
+		return {
+			loaded: !!trial,
+			busy: trialBusy,
+			chapters: trialOutline,
+			currentId: trialOutline[trialChapter]?.id,
+		};
+	}
+
+	export function draftHasFocus(): boolean {
+		return Editors.get(id)?.view.hasFocus() ?? false;
+	}
+
+	export function focusDraft(): boolean {
+		const view = Editors.get(id)?.view;
+		if (!view || trialBusy) {
+			return false;
 		}
+		view.focus();
+		return true;
+	}
+
+	export function navigateToChapter(chapterId: string): void {
+		const index = trialOutline.findIndex(({ id }) => id === chapterId);
+		selectTrialChapter(index);
 	}
 
 	$effect(() => {
@@ -414,12 +417,13 @@
 		return new Slice(Fragment.fromArray(paragraphs), 1, 1);
 	}
 
-	function verifyCopyCandidate(doc: Node): void {
-		if (!copyExpected || doc !== copyAcceptedDoc || !encodeCandidate(doc).eq(copyExpected)) {
-			throw new Error(
-				'The trial cannot verify the paginated chapter. The draft was left in place and no revision was written.',
-			);
+	function verifyCopyCandidate(doc: Node): Node {
+		if (copyExpected && doc === copyAcceptedDoc && encodeCandidate(doc).eq(copyExpected)) {
+			return copyExpected;
 		}
+		throw new Error(
+			'The trial cannot verify the paginated chapter. The draft was left in place and no revision was written.',
+		);
 	}
 
 	function editChapterBoundary(
@@ -612,8 +616,8 @@
 		}
 	}
 
-	async function openProjectCopy(): Promise<void> {
-		if (trialBusy || trial) {
+	export async function openProjectCopy(): Promise<void> {
+		if (!chooseCopy || trialBusy || trial) {
 			return;
 		}
 		trialBusy = true;
@@ -626,6 +630,78 @@
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
 		} finally {
+			trialBusy = false;
+		}
+	}
+
+	function draftMatches(
+		snapshot: GitTrialState['snapshot'],
+		bodies = trialDrafts.map(decodeChapter),
+	): boolean {
+		return (
+			trialTitle === snapshot.title &&
+			trialOutline.length === snapshot.outline.length &&
+			bodies.length === snapshot.documents.length &&
+			trialOutline.every(
+				({ id, title }, index) =>
+					id === snapshot.outline[index].id && title === snapshot.outline[index].title,
+			) &&
+			bodies.every((body, chapter) => body.eq(decodeChapter(snapshot.documents[chapter])))
+		);
+	}
+
+	function hasUnrecordedEdits(view: EditorView | undefined, currentTrial: GitTrialState): boolean {
+		if (!view) {
+			return true;
+		}
+		try {
+			const candidate = verifyCopyCandidate(view.state.doc);
+			if (contiguous) {
+				const bodies = captureManuscriptBodies(encodeMarkedContent(candidate));
+				return !draftMatches(currentTrial.snapshot, bodies);
+			}
+			const bodies = trialDrafts.map(decodeChapter);
+			bodies[trialChapter] = candidate;
+			return !draftMatches(currentTrial.snapshot, bodies);
+		} catch {
+			return true;
+		}
+	}
+
+	export async function closeProjectCopy(discard = false): Promise<'confirm' | undefined> {
+		if (!chooseCopy || trialBusy || !trial) {
+			return;
+		}
+		const view = Editors.get(id)?.view;
+		if (view?.composing) {
+			trialError = 'Finish composing text before closing the project copy.';
+			return;
+		}
+		if (!discard && (trial.active !== trial.saved || hasUnrecordedEdits(view, trial))) {
+			return 'confirm';
+		}
+		trialBusy = true;
+		trialError = '';
+		view?.setProps({ editable: () => false });
+		try {
+			await invoke('manuscript_history_close_copy');
+			disposeView?.();
+			disposeView = undefined;
+			trial = undefined;
+			trialTitle = '';
+			trialOutline = [];
+			trialDrafts = [];
+			trialChapter = 0;
+			trialLayoutDoc = undefined;
+			copyExpected = undefined;
+			copyAcceptedDoc = undefined;
+			layoutFault = '';
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		} finally {
+			if (view && !view.isDestroyed) {
+				view.setProps({ editable: () => true });
+			}
 			trialBusy = false;
 		}
 	}
@@ -646,16 +722,7 @@
 				}
 				captureTrialChapter(view);
 				const saved = trial.snapshot;
-				const unchanged =
-					trialTitle === saved.title &&
-					trialOutline.length === saved.outline.length &&
-					trialOutline.every(
-						({ id, title }, index) =>
-							id === saved.outline[index].id && title === saved.outline[index].title,
-					) &&
-					trialDrafts.every((body, chapter) =>
-						decodeChapter(body).eq(decodeChapter(saved.documents[chapter])),
-					);
+				const unchanged = draftMatches(saved);
 				if (kind === 'record') {
 					if (unchanged) {
 						return;
@@ -697,7 +764,7 @@
 	}): void {
 		const { event } = change;
 		if (
-			!outlineSlot ||
+			!inWorkspace ||
 			change.id !== id ||
 			event.type !== ProseMirrorEventBusEventType.PreUpdate ||
 			trialBusy
@@ -754,7 +821,7 @@
 				? markerSchema.nodeFromJSON(doc.toJSON())
 				: doc;
 		disposeView = createView(id, chapter, initial, mount, viewport);
-		if (outlineSlot) {
+		if (inWorkspace) {
 			const entry = Editors.get(id);
 			if (entry) {
 				// This marked view uses the fixture's bounded passes, not the unmarked workspace queue.
@@ -1129,7 +1196,7 @@
 	}
 
 	async function checkPackagedTrial(): Promise<void> {
-		const regularCheck = outlineSlot
+		const regularCheck = inWorkspace
 			? 'git-history-workspace-check'
 			: checkCopy
 				? 'git-history-copy-check'
@@ -1197,9 +1264,9 @@
 		} else {
 			open('first');
 		}
-		const removeTab = outlineSlot ? TabState.create('git-history-trial', id) : undefined;
+		const removeTab = inWorkspace ? TabState.create('git-history-trial', id) : undefined;
 		const stop = editorEvents.subscribe(recordReflow);
-		const stopFormatting = outlineSlot
+		const stopFormatting = inWorkspace
 			? editorEvents.subscribe(acceptWorkspaceFormatting)
 			: undefined;
 		return () => {
@@ -1210,23 +1277,6 @@
 		};
 	});
 </script>
-
-{#snippet outline()}
-	{#if outlinePanel}
-		{@const Panel = outlinePanel.component}
-		<aside aria-label="Project sidebar">
-			<Panel
-				projectLoaded={!!trial}
-				projectMenu={trial ? [] : outlineMenu}
-				chapters={trialOutline}
-				currentId={trialOutline[trialChapter]?.id}
-				locked={!trial || trialBusy}
-				organize={false}
-				onAction={outlineAction}
-			/>
-		</aside>
-	{/if}
-{/snippet}
 
 {#snippet content()}
 	{#if gitTrial}
@@ -1244,7 +1294,7 @@
 				<button disabled={trialBusy} onclick={openProjectCopy}>Choose saved WIDE project…</button>
 			{/if}
 			<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
-			{#if !outlineSlot}
+			{#if !inWorkspace}
 				<nav aria-label="Chapter outline">
 					{#each trialOutline as chapter, index (chapter.id)}
 						<button
@@ -1339,28 +1389,13 @@
 	</div>
 {/snippet}
 
-{#if outlineSlot}
-	<section class="in-workspace">
-		{@render outline()}
-		<div class="trial-main">{@render content()}</div>
-	</section>
+{#if inWorkspace}
+	<div class="trial-main">{@render content()}</div>
 {:else}
 	{@render content()}
 {/if}
 
 <style>
-	.in-workspace {
-		display: flex;
-		flex: 1;
-		min-block-size: 0;
-		min-inline-size: 0;
-	}
-	.in-workspace aside {
-		inline-size: min(18rem, 31%);
-		flex: none;
-		overflow: auto;
-		border-inline-end: 1px solid hsl(var(--border));
-	}
 	.trial-main {
 		display: flex;
 		flex-direction: column;

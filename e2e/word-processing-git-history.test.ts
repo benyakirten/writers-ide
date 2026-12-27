@@ -52,7 +52,17 @@ async function installBranchingHistory(page: Page, snapshot = sample) {
 		const revisions = new Map([[initial.id, initial]]);
 		let current = initial;
 		let saved = initial;
+		let closeCount = 0;
 		function invoke(command: string, { request = { kind: 'status' } }: { request?: Request } = {}) {
+			if (command === 'manuscript_history_close_copy') {
+				revisions.clear();
+				revisions.set(initial.id, initial);
+				current = initial;
+				saved = initial;
+				closeCount++;
+				Reflect.set(window, 'trialCloseCount', closeCount);
+				return Promise.resolve();
+			}
 			if (command !== 'manuscript_history_trial' && command !== 'manuscript_history_copy_project') {
 				throw new Error(`Unexpected command ${command}`);
 			}
@@ -544,6 +554,14 @@ for (const action of [
 		} else if (action === 'Delete') {
 			const edge = await textPoint(first, 1);
 			await page.mouse.click(edge.x + 3, edge.y);
+			await expect
+				.poll(() =>
+					page.evaluate(() => {
+						const selection = window.getSelection();
+						return [selection?.anchorNode?.textContent, selection?.anchorOffset];
+					}),
+				)
+				.toEqual(['First.', 'First.'.length]);
 			await page.keyboard.press(action);
 		} else {
 			const start = await textPoint(first, 0);
@@ -597,6 +615,102 @@ for (const action of [
 		await expect(editor.locator('.prosemirror-page').nth(1).locator('em')).toHaveText('Keep this.');
 	});
 }
+
+async function toggleTrialOutline(page: Page, enabled: boolean): Promise<void> {
+	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	await launcher.click();
+	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const label = enabled ? 'Enable Project Outline' : 'Disable Project Outline';
+	await manager.getByRole('button', { name: label, exact: true }).click();
+	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
+	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
+	const article = manager.getByRole('article', { name: 'Project Outline', exact: true });
+	await expect(article.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
+	await manager.getByRole('button', { name: 'Close plugin manager' }).click();
+	await expect(manager).not.toBeVisible();
+}
+
+test('workspace Outline survives open and close, and its toggle preserves the editor and history', async ({
+	page,
+}) => {
+	const paragraph = (text: string) =>
+		JSON.stringify({
+			type: 'doc',
+			content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+		});
+	await installBranchingHistory(page, {
+		...sample,
+		documents: [paragraph('First.'), paragraph('Second.')],
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const pointer = page.getByTestId('git-trial-current');
+	async function openProjectMenu() {
+		await outline.getByRole('button', { name: 'Project', exact: true }).click();
+		return page.getByRole('menu', { name: 'Project', exact: true });
+	}
+	await expect(outline.getByText('No project loaded')).toBeVisible();
+	const initialSidebar = await outline.elementHandle();
+	const emptyMenu = await openProjectMenu();
+	await expect(emptyMenu.getByRole('menuitem', { name: 'Close Project' })).toBeDisabled();
+	await emptyMenu.getByRole('menuitem', { name: 'Open Project…' }).click();
+	await expect(editor).toContainText('First.');
+	expect(await initialSidebar?.evaluate((element) => element.isConnected)).toBe(true);
+	const mounted = await editor.elementHandle();
+	await outline.getByRole('button', { name: 'Chapter 2' }).click();
+	await page.keyboard.insertText('Recorded ');
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(pointer).toContainText('Current: bbbb2222');
+	await page.getByRole('button', { name: 'Save revision' }).click();
+	await expect(pointer).toContainText('Saved: bbbb2222');
+	await outline.getByRole('button', { name: 'Chapter 1' }).click();
+	await page.keyboard.insertText('Unrecorded ');
+
+	await toggleTrialOutline(page, false);
+	await expect(outline).toHaveCount(0);
+	await expect(editor).toContainText('Unrecorded First.');
+	await expect(pointer).toContainText('Current: bbbb2222');
+	await toggleTrialOutline(page, true);
+	await expect(outline.getByRole('button', { name: 'Chapter 1' })).toHaveAttribute(
+		'aria-current',
+		'true',
+	);
+	await expect(page.getByRole('list', { name: 'Retained revisions' })).toContainText('aaaa1111');
+	await expect(editor).toBeFocused();
+	await page.keyboard.insertText('still here. ');
+	await expect(editor).toContainText('Unrecorded still here. First.');
+	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
+
+	const reopenedSidebar = await outline.elementHandle();
+	const loadedMenu = await openProjectMenu();
+	await expect(loadedMenu.getByRole('menuitem', { name: 'Open Project…' })).toBeDisabled();
+	await loadedMenu.getByRole('menuitem', { name: 'Close Project' }).click();
+	const prompt = page.getByRole('dialog', { name: 'Close with unsaved edits?' });
+	await expect(prompt).toBeVisible();
+	await prompt.getByRole('button', { name: 'Stay Open' }).click();
+	await expect(editor).toContainText('Unrecorded still here. First.');
+	const closeCount = () => page.evaluate(() => Reflect.get(window, 'trialCloseCount') ?? 0);
+	expect(await closeCount()).toBe(0);
+	const closeMenu = await openProjectMenu();
+	await closeMenu.getByRole('menuitem', { name: 'Close Project' }).click();
+	await prompt.getByRole('button', { name: 'Discard Unsaved Edits' }).click();
+	await expect(outline.getByText('No project loaded')).toBeVisible();
+	await expect(editor).toHaveCount(0);
+	await expect(pointer).toHaveCount(0);
+	expect(await closeCount()).toBe(1);
+	expect(await reopenedSidebar?.evaluate((element) => element.isConnected)).toBe(true);
+	const again = await openProjectMenu();
+	await again.getByRole('menuitem', { name: 'Open Project…' }).click();
+	await expect(editor).toContainText('First.');
+	await expect(editor).not.toContainText(/Unrecorded|Recorded/);
+	await expect(pointer).toContainText('Current: aaaa1111');
+	const cleanMenu = await openProjectMenu();
+	await cleanMenu.getByRole('menuitem', { name: 'Close Project' }).click();
+	await expect(outline.getByText('No project loaded')).toBeVisible();
+	await expect(prompt).not.toBeVisible();
+	expect(await closeCount()).toBe(2);
+});
 
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
 	page,
