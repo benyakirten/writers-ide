@@ -5,11 +5,13 @@
 	import { undo, redo, undoDepth } from 'prosemirror-history';
 	import { Fragment, Slice, type Node } from 'prosemirror-model';
 	import {
+		manuscriptClipboardRetirement,
+		manuscriptClipboardState,
 		prepareAdjacentParagraphPaste,
 		prepareChapterBoundaryEdit,
 		projectSelectionToLayout,
 	} from './authored-project-history';
-	import { EditorState, TextSelection } from 'prosemirror-state';
+	import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 	import { EditorView } from 'prosemirror-view';
 	import TabState from '$lib/editor/state/tab-state.svelte';
@@ -433,6 +435,113 @@
 		return new Slice(Fragment.fromArray(paragraphs), 1, 1);
 	}
 
+	function clipboardState(view: EditorView, needsRange: boolean): EditorState {
+		const { doc, selection } = view.state;
+		const browser = view.dom.ownerDocument.getSelection();
+		if (
+			trialBusy ||
+			view.composing ||
+			!(selection instanceof TextSelection) ||
+			(needsRange && selection.empty) ||
+			browser?.rangeCount !== 1 ||
+			!browser.anchorNode ||
+			!browser.focusNode ||
+			!view.dom.contains(browser.anchorNode) ||
+			!view.dom.contains(browser.focusNode) ||
+			view.posAtDOM(browser.anchorNode, browser.anchorOffset) !== selection.anchor ||
+			view.posAtDOM(browser.focusNode, browser.focusOffset) !== selection.head
+		) {
+			throw new Error(
+				'Select the text again before using the clipboard. The draft was left in place.',
+			);
+		}
+		const authored = verifyCopyCandidate(doc);
+		return manuscriptClipboardState(authored, doc, selection);
+	}
+
+	function manuscriptClipboardSlice(slice: Slice): Slice {
+		if (slice.openStart > 1 || slice.openEnd > 1) {
+			throw new Error('Use plain, bold, or italic paragraphs for this clipboard trial.');
+		}
+		const blocks: Node[] = [];
+		slice.content.forEach((block) => {
+			if (block.type === markerSchema.nodes.chapterBoundary) {
+				return;
+			}
+			if (block.type === markerSchema.nodes.pageEnd) {
+				blocks.push(block);
+				return;
+			}
+			if (
+				block.type !== markerSchema.nodes.paragraph ||
+				block.attrs.peer ||
+				block.attrs.layoutFiller ||
+				block.attrs.layoutIn ||
+				block.attrs.layoutOut
+			) {
+				throw new Error('Use plain, bold, or italic paragraphs for this clipboard trial.');
+			}
+			block.forEach((inline) => {
+				if (
+					!inline.isText ||
+					inline.marks.some(
+						({ type }) => type !== markerSchema.marks.bold && type !== markerSchema.marks.italic,
+					)
+				) {
+					throw new Error('Use plain, bold, or italic text for this clipboard trial.');
+				}
+			});
+			blocks.push(markerSchema.nodes.paragraph.createChecked(null, block.content));
+		});
+		if (blocks.length === 0) {
+			throw new Error('There is no supported text to transfer.');
+		}
+		return new Slice(Fragment.fromArray(blocks), slice.openStart, slice.openEnd);
+	}
+
+	function copyOrCutManuscript(view: EditorView, event: ClipboardEvent): boolean {
+		event.preventDefault();
+		trialError = '';
+		try {
+			const clipboard = event.clipboardData;
+			if (!clipboard) {
+				throw new Error('The system clipboard is unavailable.');
+			}
+			const state = clipboardState(view, true);
+			const { from, to } = state.selection;
+			// The authored page is a temporary wrapper, not part of the clipboard slice.
+			const selected = state.doc.firstChild!.slice(from - 1, to - 1, true);
+			const { dom, text } = view.serializeForClipboard(manuscriptClipboardSlice(selected));
+			const writeClipboard = () => {
+				clipboard.clearData();
+				clipboard.setData('text/html', dom.innerHTML);
+				clipboard.setData('text/plain', text);
+			};
+			if (event.type === 'cut') {
+				const retiredId = manuscriptClipboardRetirement(state);
+				applyManuscriptEdit(view, state.tr.deleteSelection(), retiredId, writeClipboard);
+			} else {
+				writeClipboard();
+			}
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+		return true;
+	}
+
+	function pasteManuscript(view: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
+		trialError = '';
+		try {
+			const state = clipboardState(view, false);
+			const retiredId = manuscriptClipboardRetirement(state);
+			const supported = manuscriptClipboardSlice(slice);
+			applyManuscriptEdit(view, state.tr.replaceSelection(supported), retiredId);
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+		return true;
+	}
+
 	function verifyCopyCandidate(doc: Node): Node {
 		if (copyExpected && doc === copyAcceptedDoc && encodeCandidate(doc).eq(copyExpected)) {
 			return copyExpected;
@@ -454,12 +563,21 @@
 		if (!prepared) {
 			return false;
 		}
-		const { retiredId, transaction } = prepared;
-		const retiredIndex = trialOutline.findIndex(({ id }) => id === retiredId);
-		if (retiredIndex < 1) {
+		applyManuscriptEdit(view, prepared.transaction, prepared.retiredId);
+		return true;
+	}
+
+	function applyManuscriptEdit(
+		view: EditorView,
+		transaction: Transaction,
+		retiredId?: string,
+		beforeDispatch?: () => void,
+	): void {
+		const retiredIndex = retiredId ? trialOutline.findIndex(({ id }) => id === retiredId) : -1;
+		if (retiredId && retiredIndex < 1) {
 			throw new Error('The trial cannot verify the retired chapter.');
 		}
-		const outline = trialOutline.filter(({ id }) => id !== retiredId);
+		const outline = retiredId ? trialOutline.filter(({ id }) => id !== retiredId) : trialOutline;
 		const expected = encodeCandidate(transaction.doc, outline);
 		const bodies = captureManuscriptBodies(encodeMarkedContent(expected), outline);
 		const drafts = outline.map(({ id }, index) => {
@@ -467,14 +585,15 @@
 			const body = trialDrafts[previous];
 			return bodies[index].eq(decodeChapter(body)) ? body : JSON.stringify(bodies[index].toJSON());
 		});
+		beforeDispatch?.();
 		view.dispatch(
 			view.state.tr
-				.replaceWith(0, doc.content.size, transaction.doc.content)
+				.replaceWith(0, view.state.doc.content.size, transaction.doc.content)
 				.setMeta('addToHistory', false),
 		);
 		reflowMarkedChapter();
 		if (!encodeCandidate(view.state.doc, outline).eq(expected)) {
-			throw new Error('Reflow changed the verified chapter merge. No revision was written.');
+			throw new Error('Reflow changed the verified manuscript edit. No revision was written.');
 		}
 		const { anchor, head } = projectSelectionToLayout(
 			view.state.doc,
@@ -485,12 +604,13 @@
 		view.dispatch(view.state.tr.setSelection(caret).scrollIntoView());
 		trialOutline = outline;
 		trialDrafts = drafts;
-		trialChapter = retiredIndex - 1;
+		if (retiredId) {
+			trialChapter = retiredIndex - 1;
+		}
 		copyExpected = expected;
 		copyAcceptedDoc = view.state.doc;
 		trialLayoutDoc = view.state.doc;
 		trialError = '';
-		return true;
 	}
 
 	function trialHistoryKey(view: EditorView, event: KeyboardEvent): boolean {
@@ -847,9 +967,12 @@
 		}
 		if (gitTrial) {
 			Editors.get(id)?.view.setProps({
-				handleDOMEvents: { beforeinput: copyMode ? copyBeforeInput : trialBeforeInput },
+				handleDOMEvents: {
+					beforeinput: copyMode ? copyBeforeInput : trialBeforeInput,
+					...(contiguous && { copy: copyOrCutManuscript, cut: copyOrCutManuscript }),
+				},
 				handleKeyDown: trialHistoryKey,
-				handlePaste: copyMode && !contiguous ? copyPaste : () => true,
+				handlePaste: contiguous ? pasteManuscript : copyMode ? copyPaste : () => true,
 				handleDrop: () => true,
 			});
 		} else if (marked && repair && chapter === 'heading') {

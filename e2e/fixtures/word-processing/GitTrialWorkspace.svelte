@@ -29,7 +29,7 @@
 	let manager: HTMLDialogElement;
 	let showManager = $state(false);
 	let launcher: HTMLButtonElement | undefined;
-	let editorFocusTrigger: HTMLButtonElement | undefined;
+	let editorFocusTrigger: HTMLButtonElement | null = null;
 	let restoreEditorFocus = false;
 	let manuscript = $state<ReturnType<typeof PaginatedProjectChapterFixture>>();
 	let closeDialog: HTMLDialogElement;
@@ -77,20 +77,20 @@
 
 	function rememberPointerFocus(event: PointerEvent): void {
 		const target = event.target;
-		editorFocusTrigger =
-			target instanceof Element && manuscript?.draftHasFocus()
-				? (target.closest('button') ?? undefined)
-				: undefined;
+		editorFocusTrigger = null;
+		if (target instanceof Element && manuscript?.draftHasFocus()) {
+			editorFocusTrigger = target.closest('button');
+		}
 	}
 
 	function forgetPointerFocus(): void {
-		editorFocusTrigger = undefined;
+		editorFocusTrigger = null;
 	}
 
 	function openManager(button: HTMLButtonElement): void {
 		launcher = button;
 		restoreEditorFocus = editorFocusTrigger === button;
-		editorFocusTrigger = undefined;
+		editorFocusTrigger = null;
 		showManager = true;
 		manager.showModal();
 	}

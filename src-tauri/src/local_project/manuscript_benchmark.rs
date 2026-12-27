@@ -7,6 +7,11 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
+use tauri::{
+    menu::{Menu, PredefinedMenuItem, Submenu},
+    AppHandle,
+};
 use tauri::{
     utils::config::AppConfig, webview::NewWindowResponse, App, Context, Manager, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, Wry,
@@ -374,6 +379,18 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn workspace_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
+    let quit = PredefinedMenuItem::quit(app, None)?;
+    let application = Submenu::with_items(app, MANUSCRIPT_PRODUCT, true, &[&quit])?;
+    let cut = PredefinedMenuItem::cut(app, None)?;
+    let copy = PredefinedMenuItem::copy(app, None)?;
+    let paste = PredefinedMenuItem::paste(app, None)?;
+    let select_all = PredefinedMenuItem::select_all(app, None)?;
+    let edit = Submenu::with_items(app, "Edit", true, &[&cut, &copy, &paste, &select_all])?;
+    Menu::with_items(app, &[&application, &edit])
+}
+
 fn create_window(app: &mut App<Wry>, path: &str) -> tauri::Result<WebviewWindow> {
     // WebviewUrl::App joins this with the built-in asset origin as a URL, not a filesystem path.
     let allowed_url = format!("tauri://localhost/{path}");
@@ -453,6 +470,12 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     let builder = tauri::Builder::default();
     let builder = if allow_copy_picker {
         builder.plugin(tauri_plugin_dialog::init())
+    } else {
+        builder
+    };
+    #[cfg(target_os = "macos")]
+    let builder = if path.starts_with("index.html?case=git-history-workspace") {
+        builder.menu(workspace_menu)
     } else {
         builder
     };

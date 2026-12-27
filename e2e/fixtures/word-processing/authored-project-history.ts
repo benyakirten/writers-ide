@@ -374,6 +374,41 @@ export function prepareChapterBoundaryEdit(
 	return { transaction, retiredId: dividers[0].attrs.nextId };
 }
 
+export function manuscriptClipboardState(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+): EditorState {
+	const fragments = mapTextFragments(layout, authored);
+	function project(pos: number): number {
+		const fragment = locateLayoutEndpoint(fragments, pos);
+		return fragment.authoredStart + pos - fragment.layoutStart;
+	}
+	const projected = TextSelection.create(
+		authored,
+		project(selection.anchor),
+		project(selection.head),
+	);
+	if (!selection.empty && projected.empty) {
+		throw new Error('The selection contains only page layout.');
+	}
+	return EditorState.create({ doc: authored, selection: projected });
+}
+
+export function manuscriptClipboardRetirement(state: EditorState): string | undefined {
+	const { from, to } = state.selection;
+	const retired: string[] = [];
+	state.doc.nodesBetween(from, to, (node) => {
+		if (node.type === markerSchema.nodes.chapterBoundary) {
+			retired.push(node.attrs.nextId);
+		}
+	});
+	if (retired.length > 1) {
+		throw new Error('Cut or paste across only one chapter divider at a time.');
+	}
+	return retired[0];
+}
+
 export function prepareAdjacentParagraphPaste(
 	doc: Node,
 	layout: Node,

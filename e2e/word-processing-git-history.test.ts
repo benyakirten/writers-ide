@@ -827,6 +827,147 @@ test('the Commit History graph keeps both forks after saving and reopening one',
 	expect(await mounted?.evaluate((element) => element.isConnected)).toBe(true);
 });
 
+type ClipboardPayload = { html: string; text: string };
+
+async function clipboardEvent(
+	editor: Locator,
+	kind: 'copy' | 'cut' | 'paste',
+	payload?: ClipboardPayload,
+) {
+	return editor.evaluate(
+		async (element, { kind, payload }) => {
+			// Let the browser deliver selectionchange before dispatching the clipboard event.
+			await new Promise<void>((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+			);
+			const clipboardData = new DataTransfer();
+			if (payload) {
+				clipboardData.setData('text/plain', payload.text);
+				clipboardData.setData('text/html', payload.html);
+			}
+			element.dispatchEvent(
+				new ClipboardEvent(kind, { bubbles: true, cancelable: true, clipboardData }),
+			);
+			return {
+				html: clipboardData.getData('text/html'),
+				text: clipboardData.getData('text/plain'),
+			};
+		},
+		{ kind, payload },
+	);
+}
+
+function clipboardParagraph(text: string) {
+	return { type: 'paragraph', content: [{ type: 'text', text }] };
+}
+
+function clipboardChapter(content: object[]): string {
+	return JSON.stringify({ type: 'doc', content });
+}
+
+test('continuous clipboard copies across automatic pages and records a formatted replacement', async ({
+	page,
+}) => {
+	const long = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+	const pageEnd = { type: 'pageEnd' };
+	const tail = clipboardParagraph('After the explicit break.');
+	const next = clipboardChapter([clipboardParagraph('Next chapter.')]);
+	const source = {
+		...sample,
+		documents: [clipboardChapter([clipboardParagraph(long), pageEnd, tail]), next],
+	};
+	await installBranchingHistory(page, source);
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await expect(editor.locator('p[data-peer="true"]').first()).toBeAttached();
+	await editor.focus();
+	const split = await editor.evaluate((element) => {
+		const first = element.querySelector('p')!.firstChild!;
+		const second = element.querySelector('p[data-peer="true"]')!.firstChild!;
+		const at = first.textContent!.length;
+		window.getSelection()!.setBaseAndExtent(second, 5, first, at - 5);
+		return at;
+	});
+	const copied = await clipboardEvent(editor, 'copy');
+	expect(copied.text).toBe(long.slice(split - 5, split + 5));
+	expect(copied.html).not.toContain('prosemirror-page');
+	await clipboardEvent(editor, 'paste', { text: 'Unsupported', html: '<h2>Unsupported</h2>' });
+	await expect(page.getByRole('alert')).toContainText('Use plain, bold, or italic paragraphs');
+	await expect(editor).not.toContainText('Unsupported');
+	await clipboardEvent(editor, 'paste', { text: 'PORT', html: '<p><strong>PORT</strong></p>' });
+	await expect(editor.locator('strong')).toHaveText('PORT');
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByTestId('git-trial-current')).toContainText('Current: bbbb2222');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expect(capture.outline).toEqual(sample.outline);
+	expect(JSON.parse(capture.documents[0])).toEqual({
+		type: 'doc',
+		content: [
+			{
+				type: 'paragraph',
+				content: [
+					{ type: 'text', text: long.slice(0, split - 5) },
+					{ type: 'text', text: 'PORT', marks: [{ type: 'bold' }] },
+					{ type: 'text', text: long.slice(split + 5) },
+				],
+			},
+			pageEnd,
+			tail,
+		],
+	});
+	expect(capture.documents[1]).toBe(next);
+	await page.getByRole('button', { name: 'Undo revision' }).click();
+	await expect(editor.locator('strong')).toHaveCount(0);
+	await page.getByRole('button', { name: /bbbb2222/ }).click();
+	await expect(editor.locator('strong')).toHaveText('PORT');
+});
+
+test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
+	page,
+}) => {
+	const pageEnd = { type: 'pageEnd' };
+	const tail = clipboardParagraph('After the explicit break.');
+	await installBranchingHistory(page, {
+		...sample,
+		documents: [
+			clipboardChapter([clipboardParagraph('First.')]),
+			clipboardChapter([clipboardParagraph('Second.'), pageEnd, tail]),
+		],
+	});
+	await page.goto('/?case=git-history-workspace&contiguous=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await expect(editor.getByText('Second.', { exact: true })).toBeVisible();
+	await editor.focus();
+	await editor.evaluate((element) => {
+		const [first, second] = element.querySelectorAll('p');
+		window
+			.getSelection()!
+			.setBaseAndExtent(first.firstChild!, 0, second.firstChild!, second.textContent!.length);
+	});
+	const cut = await clipboardEvent(editor, 'cut');
+	expect(cut.text).toBe('First.\n\nSecond.');
+	expect(cut.html).not.toContain('data-trial-chapter-boundary');
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
+	await expect(outline.getByRole('button', { name: 'Chapter 2' })).toHaveCount(0);
+	await expect(editor).not.toContainText('First.');
+	await clipboardEvent(editor, 'paste', { text: 'Replacement.', html: '' });
+	await expect(editor).toContainText('Replacement.');
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByTestId('git-trial-current')).toContainText('Current: bbbb2222');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expect(capture.outline).toEqual([sample.outline[0]]);
+	expect(JSON.parse(capture.documents[0])).toEqual({
+		type: 'doc',
+		content: [clipboardParagraph('Replacement.'), pageEnd, tail],
+	});
+	await page.getByRole('button', { name: 'Undo revision' }).click();
+	await expect(outline.getByRole('button', { name: 'Chapter 2' })).toBeVisible();
+	await expect(editor).toContainText('First.');
+	await expect(editor).toContainText('Second.');
+});
+
 test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
 	page,
 }) => {

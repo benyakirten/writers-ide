@@ -150,7 +150,16 @@ This mode uses one editable view and the original paginator. A divider identifie
 
 To merge two adjacent chapters, put the caret just after their divider and press **Backspace**. You can also put it just before the divider and press **Delete**. Both keep the two paragraphs in the preceding chapter. To replace a range instead, select from one paragraph into a paragraph in the next chapter, across one divider. Type plain text or press **Delete** to remove the selection. The outline updates when the edit succeeds. The trial keeps the preceding chapter's ID and title.
 
-Choose **Record revision** before saving or visiting another revision. **Undo revision** restores both chapters. Selecting the merge revision restores the merged chapter. **Save revision** and **Reopen saved revision** can verify this without closing the disposable copy. The native trial checks that the record omits exactly the chapter IDs declared as retired. It does not retire files in the original project. The continuous mode does not yet support paste, chapter reordering, or replacing a range across more than one divider. See the [remaining checks](manuscript-editor-plan.md#git-workspace-roadmap-and-remaining-checks).
+Choose **Record revision** before saving or visiting another revision. **Undo revision** restores both chapters. Selecting the merge revision restores the merged chapter. **Save revision** and **Reopen saved revision** can verify this without closing the disposable copy. The native trial checks that the record omits exactly the chapter IDs declared as retired. It does not retire files in the original project. The continuous mode does not yet support chapter reordering or replacing a range across more than one divider. See the [remaining checks](manuscript-editor-plan.md#git-workspace-roadmap-and-remaining-checks).
+
+#### Try the clipboard in the continuous draft
+
+Use **Cmd+C**, **Cmd+X**, and **Cmd+V** in the macOS benchmark. The **Edit** menu also offers **Copy**, **Cut**, **Paste**, and **Select All**. Editing commands use the focused WebView. The trial does not add a clipboard permission to any plugin.
+
+1. Select text within a paragraph that wraps across pages. Copy it and paste it into a paragraph. The automatic page break should not add a paragraph break to the pasted text.
+2. Select from one paragraph into a paragraph in the next chapter, across one divider. Cut the selection. The chapters merge, just as they do when you delete that selection. Paste at the caret. The text returns, but the chapter divider does not. **Record revision** captures the result. **Undo revision** restores the previous recorded chapters.
+
+The continuous trial accepts plain paragraphs and bold or italic text. It preserves explicit page breaks in supported rich clipboard content. It does not copy automatic page breaks or chapter dividers. It refuses unsupported clipboard blocks or marks rather than applying an unverified edit. The browser checks send clipboard events with test data. They do not exercise the macOS clipboard, keyboard shortcuts, or context menu.
 
 ## Run the evidence
 
