@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { invoke } from '@tauri-apps/api/core';
 	import 'prosemirror-view/style/prosemirror.css';
 	import { undo, redo, undoDepth } from 'prosemirror-history';
 	import type { Node } from 'prosemirror-model';
@@ -25,7 +26,12 @@
 	} from './layout-marker-transactions';
 	import { createMarkedPageProvenance } from './marked-page-provenance';
 
-	const { marked = false, repair = false }: { marked?: boolean; repair?: boolean } = $props();
+	const {
+		marked = false,
+		repair = false,
+		gitTrial = false,
+		checkTrial = false,
+	}: { marked?: boolean; repair?: boolean; gitTrial?: boolean; checkTrial?: boolean } = $props();
 	const provenance = createMarkedPageProvenance();
 	const markedLayout = new PageLayoutManager(provenance.hooks);
 
@@ -70,6 +76,19 @@
 	let refusal = $state('');
 	let layoutFault = $state('');
 	let editedMarkedHeading = false;
+	type GitTrialState = {
+		active: string;
+		saved: string;
+		parent: string | null;
+		snapshot: { title: string; document: string };
+		revisions: { id: string; parent: string | null; title: string }[];
+	};
+	type GitAction = 'status' | 'record' | 'undo' | 'visit' | 'save' | 'reopen';
+	let trial = $state<GitTrialState>();
+	let trialTitle = $state('');
+	let trialBusy = $state(false);
+	let trialError = $state('');
+	let trialLayoutDoc: Node | undefined;
 
 	type ParagraphCounts = { nonempty: number; blank: number };
 	type ReflowChange = { type: string; before: ParagraphCounts; after: ParagraphCounts };
@@ -159,17 +178,102 @@
 		return true;
 	}
 
-	function open(chapter: ChapterId): void {
+	function trialBeforeInput(view: EditorView, event: InputEvent): boolean {
+		if (replaceJoinedHeading(view, event)) {
+			return true;
+		}
+		const { $from: from, $to: to } = view.state.selection;
+		if (
+			event.inputType === 'insertText' &&
+			!event.isComposing &&
+			from.sameParent(to) &&
+			from.parent.isTextblock
+		) {
+			return false;
+		}
+		event.preventDefault();
+		return true;
+	}
+
+	function trialHistoryKey(_view: EditorView, event: KeyboardEvent): boolean {
+		const shortcut = event.metaKey || event.ctrlKey;
+		const key = event.key.toLowerCase();
+		if (!shortcut || (key !== 'z' && key !== 'y')) {
+			return false;
+		}
+		if (key === 'z' && !event.shiftKey && trial?.parent) {
+			void runTrial('undo');
+		}
+		return true;
+	}
+
+	async function runTrial(kind: GitAction, target?: string): Promise<void> {
+		if (trialBusy || (kind !== 'status' && !trial)) {
+			return;
+		}
+		trialError = '';
+		let lockedView: EditorView | undefined;
+		try {
+			const base = trial?.active;
+			let request: object = { kind, base, ...(target ? { target } : {}) };
+			if (trial) {
+				const view = Editors.get(id)?.view;
+				if (!view || view.composing) {
+					throw new Error('Finish editing before changing revisions.');
+				}
+				if (view.state.doc !== trialLayoutDoc) {
+					reflowMarkedChapter();
+					trialLayoutDoc = view.state.doc;
+				}
+				const body = encodeCandidate(view.state.doc);
+				const unchanged =
+					trialTitle === trial.snapshot.title && body.eq(decodeChapter(trial.snapshot.document));
+				if (kind === 'record') {
+					if (unchanged) {
+						return;
+					}
+					request = { kind, base, title: trialTitle, document: JSON.stringify(body.toJSON()) };
+				} else if (!unchanged) {
+					throw new Error('Record the current edits before saving or changing revisions.');
+				}
+				lockedView = view;
+			}
+			trialBusy = true;
+			lockedView?.setProps({ editable: () => false });
+			const next = await invoke<GitTrialState>('manuscript_history_trial', { request });
+			trial = next;
+			trialTitle = next.snapshot.title;
+			if (kind !== 'record' && kind !== 'save') {
+				open('heading', next.snapshot.document);
+			}
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		} finally {
+			if (lockedView && !lockedView.isDestroyed) {
+				lockedView.setProps({ editable: () => true });
+			}
+			trialBusy = false;
+		}
+	}
+
+	function open(chapter: ChapterId, restored?: string): void {
 		disposeView?.();
 		current = chapter;
 		editedMarkedHeading = false;
 		reflowChanges = undefined;
-		source = captures.get(chapter) ?? bodies[chapter];
+		source = restored ?? captures.get(chapter) ?? bodies[chapter];
 		const draft = decodeChapter(source);
 		const { doc } = createPreviewState(draft);
 		const initial = marked ? markerSchema.nodeFromJSON(doc.toJSON()) : doc;
 		disposeView = createView(id, chapter, initial, mount, viewport);
-		if (marked && repair && chapter === 'heading') {
+		if (gitTrial) {
+			Editors.get(id)?.view.setProps({
+				handleDOMEvents: { beforeinput: trialBeforeInput },
+				handleKeyDown: trialHistoryKey,
+				handlePaste: () => true,
+				handleDrop: () => true,
+			});
+		} else if (marked && repair && chapter === 'heading') {
 			Editors.get(id)?.view.setProps({ handleDOMEvents: { beforeinput: replaceJoinedHeading } });
 		}
 		viewport.scrollTop = 0;
@@ -177,6 +281,9 @@
 		refusal = '';
 		layoutFault = '';
 		reflowMarkedChapter();
+		if (gitTrial) {
+			trialLayoutDoc = Editors.get(id)?.view.state.doc;
+		}
 	}
 
 	async function changePageWidth(): Promise<void> {
@@ -215,6 +322,20 @@
 		});
 	}
 
+	function encodeCandidate(doc: Node): Node {
+		if (layoutFault) {
+			throw new Error(layoutFault);
+		}
+		const projected = marked ? encodeMarkedContent(doc) : encodeAuthoredContent(doc);
+		const blocks: unknown = JSON.parse(projected);
+		const body = decodeChapter(JSON.stringify({ type: 'doc', content: blocks }));
+		const normalized = createPreviewState(body).doc;
+		if (!normalized.eq(decodeAuthoredContent(projected))) {
+			throw new Error('The current project format cannot represent all of this formatting.');
+		}
+		return body;
+	}
+
 	function snapshot(): void {
 		const entry = Editors.get(id);
 		if (!entry) {
@@ -223,18 +344,7 @@
 		captured = '';
 		refusal = '';
 		try {
-			if (layoutFault) {
-				throw new Error(layoutFault);
-			}
-			const projected = marked
-				? encodeMarkedContent(entry.view.state.doc)
-				: encodeAuthoredContent(entry.view.state.doc);
-			const blocks: unknown = JSON.parse(projected);
-			const body = decodeChapter(JSON.stringify({ type: 'doc', content: blocks }));
-			const normalized = createPreviewState(body).doc;
-			if (!normalized.eq(decodeAuthoredContent(projected))) {
-				throw new Error('The current project format cannot represent all of this formatting.');
-			}
+			const body = encodeCandidate(entry.view.state.doc);
 			// This is a candidate from the fixture encoder, not a safe production Save path.
 			captured = JSON.stringify(body.toJSON());
 			captures.set(current, captured);
@@ -287,6 +397,99 @@
 		}
 	}
 
+	function requireTrial(): GitTrialState {
+		if (!trial || trialError || layoutFault) {
+			throw new Error(trialError || layoutFault || 'Git trial did not return a snapshot.');
+		}
+		return trial;
+	}
+
+	async function checkPackagedTrial(): Promise<void> {
+		const strategy = 'git-history-trial-check';
+		try {
+			const a = requireTrial();
+			const view = Editors.get(id)?.view;
+			selectAcrossMarkedBoundary();
+			if (!view || view.state.selection.empty) {
+				throw new Error('Expected a selection across a marked heading boundary.');
+			}
+			view.dom.dispatchEvent(
+				new InputEvent('beforeinput', {
+					inputType: 'insertText',
+					data: 'X',
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+			trialTitle = 'Outline B';
+			await runTrial('record');
+			const b = requireTrial();
+			const chapter = decodeChapter(b.snapshot.document);
+			if (
+				!chapter.firstChild?.textContent.includes('X') ||
+				chapter.child(1).type.name !== 'pageEnd' ||
+				b.parent !== a.active
+			) {
+				throw new Error(
+					'The captured chapter did not preserve the replacement and explicit break.',
+				);
+			}
+			await runTrial('undo');
+			if (requireTrial().active !== a.active || trialTitle !== a.snapshot.title) {
+				throw new Error('Undo did not restore the original outline and chapter together.');
+			}
+			trialTitle = 'Outline C';
+			await runTrial('record');
+			const c = requireTrial();
+			if (c.parent !== a.active || c.active === b.active) {
+				throw new Error('C must be a separate child of A.');
+			}
+			await runTrial('visit', b.active);
+			await runTrial('save');
+			await runTrial('visit', c.active);
+			await runTrial('reopen');
+			const reopened = requireTrial();
+			if (
+				reopened.active !== b.active ||
+				reopened.saved !== b.active ||
+				reopened.snapshot.document !== b.snapshot.document
+			) {
+				throw new Error('Reopen did not restore saved B.');
+			}
+			for (const revision of [a, c, b]) {
+				await runTrial('visit', revision.active);
+				const restored = requireTrial();
+				if (
+					restored.active !== revision.active ||
+					restored.snapshot.title !== revision.snapshot.title ||
+					restored.snapshot.document !== revision.snapshot.document ||
+					restored.saved !== b.active
+				) {
+					throw new Error('Visiting a retained revision changed its saved pointer or snapshot.');
+				}
+			}
+			await invoke('manuscript_benchmark_finish', {
+				report: {
+					strategy,
+					retainedRevisions: reopened.revisions.length,
+					reopenedAtSavedRevision: true,
+				},
+			});
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			await invoke('manuscript_benchmark_finish', { report: { strategy, error: detail } });
+		}
+	}
+
+	async function startTrial(): Promise<void> {
+		await tick();
+		await document.fonts.ready;
+		await runTrial('status');
+		if (checkTrial) {
+			await checkPackagedTrial();
+		}
+	}
+
 	function centerParagraph(): void {
 		const view = Editors.get(id)?.view;
 		if (!view) {
@@ -302,7 +505,12 @@
 	}
 
 	onMount(() => {
-		open('first');
+		if (gitTrial) {
+			width = 250;
+			void startTrial();
+		} else {
+			open('first');
+		}
 		const stop = editorEvents.subscribe(recordReflow);
 		return () => {
 			stop();
@@ -311,26 +519,66 @@
 	});
 </script>
 
-{#if marked}
-	<button onclick={reflowMarkedChapter}>Reflow marked pages</button>
-	<button onclick={selectAcrossMarkedBoundary}>Select across marked boundary</button>
+{#if gitTrial}
+	<h1>Git project history trial</h1>
+	<p>
+		Record a snapshot after typing or changing the outline title. Save marks the current revision
+		without removing alternates. Closing the window removes this sample.
+	</p>
+	<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
+	<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
+		>Select across marked boundary</button
+	>
+	<button disabled={!trial || trialBusy} onclick={() => runTrial('record')}>Record revision</button>
+	<button disabled={!trial?.parent || trialBusy} onclick={() => runTrial('undo')}
+		>Undo revision</button
+	>
+	<button disabled={!trial || trialBusy} onclick={() => runTrial('save')}>Save revision</button>
+	<button disabled={!trial || trialBusy} onclick={() => runTrial('reopen')}
+		>Reopen saved revision</button
+	>
+	{#if trial}
+		<p data-testid="git-trial-current">
+			Current: {trial.active.slice(0, 8)} · Saved: {trial.saved.slice(0, 8)}
+		</p>
+		<ul aria-label="Retained revisions">
+			{#each trial.revisions as revision (revision.id)}
+				<li>
+					<button
+						disabled={trialBusy || revision.id === trial.active}
+						onclick={() => runTrial('visit', revision.id)}
+					>
+						{revision.title} ({revision.id.slice(0, 8)}){revision.id === trial.saved
+							? ' — saved'
+							: ''}
+					</button>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+	{#if trialError || layoutFault}<p role="alert">{trialError || layoutFault}</p>{/if}
 {:else}
-	<Paginator />
+	{#if marked}
+		<button onclick={reflowMarkedChapter}>Reflow marked pages</button>
+		<button onclick={selectAcrossMarkedBoundary}>Select across marked boundary</button>
+	{:else}
+		<Paginator />
+	{/if}
+	<button onclick={() => open('first')}>Open first chapter</button>
+	<button onclick={() => open('second')}>Open second chapter</button>
+	<button onclick={() => open('heading')}>Open long heading chapter</button>
+	<button onclick={() => open('many')}>Open long project chapter</button>
+	<button onclick={changePageWidth}>Change document page width</button>
+	<button onclick={() => history(undo)}>Undo chapter edit</button>
+	<button onclick={() => history(redo)}>Redo chapter edit</button>
+	<button onclick={centerParagraph}>Center paragraph</button>
+	<button onclick={inspect}>Inspect chapter pagination</button>
+	<button onclick={snapshot}>Capture candidate</button>
+	<output data-testid="project-page-source" hidden>{source}</output>
+	<output data-testid="project-page-state" hidden>{report}</output>
+	<output data-testid="project-page-capture" hidden>{captured}</output>
+	{#if refusal || layoutFault}<p role="alert">{refusal || layoutFault}</p>{/if}
 {/if}
-<button onclick={() => open('first')}>Open first chapter</button>
-<button onclick={() => open('second')}>Open second chapter</button>
-<button onclick={() => open('heading')}>Open long heading chapter</button>
-<button onclick={() => open('many')}>Open long project chapter</button>
-<button onclick={changePageWidth}>Change document page width</button>
-<button onclick={() => history(undo)}>Undo chapter edit</button>
-<button onclick={() => history(redo)}>Redo chapter edit</button>
-<button onclick={centerParagraph}>Center paragraph</button>
-<button onclick={inspect}>Inspect chapter pagination</button>
-<button onclick={snapshot}>Capture candidate</button>
-<output data-testid="project-page-source" hidden>{source}</output>
-<output data-testid="project-page-state" hidden>{report}</output>
-<output data-testid="project-page-capture" hidden>{captured}</output>
-{#if refusal || layoutFault}<p role="alert">{refusal || layoutFault}</p>{/if}
 <div
 	class="viewport"
 	data-testid="project-page-viewport"

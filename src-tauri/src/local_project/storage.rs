@@ -25,6 +25,11 @@ use self::{
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[cfg(feature = "manuscript-window-benchmark")]
+pub(super) fn validate_trial_document(bytes: &[u8]) -> Result<()> {
+    format::validate_document(bytes)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Chapter {

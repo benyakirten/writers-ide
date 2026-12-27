@@ -10,6 +10,7 @@ export default defineConfig({
 		'word-processing-discard-fence.test.ts',
 		'word-processing-authored-content.test.ts',
 		'word-processing-history-comparison.test.ts',
+		'word-processing-git-history.test.ts',
 		'word-processing-authored-preview.test.ts',
 		'word-processing-layout-markers.test.ts',
 		'word-processing-authored-project-history.test.ts',

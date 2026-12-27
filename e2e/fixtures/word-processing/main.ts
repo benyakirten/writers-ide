@@ -22,14 +22,22 @@ switch (fixtureCase) {
 	case 'authored-content':
 		mount(AuthoredContentFixture, { target });
 		break;
-	case 'paginated-project-chapter':
+	case 'git-history-trial':
+	case 'paginated-project-chapter': {
+		const gitTrial = fixtureCase === 'git-history-trial';
 		void import('./PaginatedProjectChapterFixture.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
-				props: { marked: params.get('markers') === '1', repair: params.get('repair') === '1' },
+				props: {
+					marked: gitTrial || params.get('markers') === '1',
+					repair: gitTrial || params.get('repair') === '1',
+					gitTrial,
+					checkTrial: gitTrial && params.get('check') === '1',
+				},
 			});
 		});
 		break;
+	}
 	case 'layout-markers':
 		mount(LayoutMarkersFixture, { target });
 		break;

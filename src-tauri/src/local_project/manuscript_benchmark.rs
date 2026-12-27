@@ -19,6 +19,7 @@ use crate::startup_mode::MANUSCRIPT_PRODUCT;
 
 mod branching;
 mod comparison;
+mod history_trial;
 
 const OPT_IN: &str = include_str!("../../tauri.manuscript-benchmark.conf.json");
 const LABEL: &str = "manuscript-benchmark";
@@ -122,6 +123,7 @@ enum Workload {
     Chapters(Box<Fixture>),
     Branching(branching::History),
     Comparison(comparison::Comparison),
+    HistoryTrial(history_trial::Trial),
 }
 
 #[derive(Clone)]
@@ -224,6 +226,25 @@ async fn manuscript_benchmark_history_footprint(
     .await
 }
 
+#[tauri::command]
+async fn manuscript_history_trial(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    request: history_trial::Request,
+) -> Result<history_trial::State, String> {
+    check_label(window.label())?;
+    let mut guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark operation is already in progress.")?;
+    work(move || {
+        let Some(Workload::HistoryTrial(trial)) = guard.as_mut() else {
+            return Err("No Git history trial is active.".into());
+        };
+        trial.run(request)
+    })
+    .await
+}
+
 fn format_report(report: &Value) -> Result<(String, i32), String> {
     let fields = report.as_object().ok_or("The report must be an object.")?;
     let json = serde_json::to_string(report).map_err(|error| error.to_string())?;
@@ -271,11 +292,13 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("branching-undo") => Ok("index.html?case=native-branching-undo"),
         Some("history-git") => Ok("index.html?case=native-branching-undo&store=git"),
         Some("history-sqlite") => Ok("index.html?case=native-branching-undo&store=sqlite"),
+        Some("git-history-trial") => Ok("index.html?case=git-history-trial"),
+        Some("git-history-trial-check") => Ok("index.html?case=git-history-trial&check=1"),
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, or history-sqlite."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, or git-history-trial-check."
         )
         .into()),
     }
@@ -335,6 +358,9 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         Some("history-sqlite") => {
             Workload::Comparison(comparison::Comparison::create(comparison::Backend::Sqlite)?)
         }
+        Some("git-history-trial" | "git-history-trial-check") => {
+            Workload::HistoryTrial(history_trial::Trial::create()?)
+        }
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
     let session = Session(Arc::new(Mutex::new(Some(workload))));
@@ -346,6 +372,7 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
             manuscript_benchmark_branching,
             manuscript_benchmark_compare_history,
             manuscript_benchmark_history_footprint,
+            manuscript_history_trial,
             manuscript_benchmark_finish,
         ])
         .setup(move |app| {
@@ -356,8 +383,10 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     let exit_code = app.run_return(|_, _| {});
     // A manual close is not a successful benchmark. Wait for any admitted read before cleanup.
     let unfinished = session.0.blocking_lock().take();
-    if unfinished.is_some() {
-        return Err("The window closed without a benchmark report.".into());
+    if let Some(workload) = unfinished {
+        if !matches!(workload, Workload::HistoryTrial(_)) {
+            return Err("The window closed without a benchmark report.".into());
+        }
     }
     Ok(exit_code)
 }
@@ -438,6 +467,14 @@ mod tests {
             ),
             ("history-git", "tauri://localhost/index.html?case=native-branching-undo&store=git"),
             ("history-sqlite", "tauri://localhost/index.html?case=native-branching-undo&store=sqlite"),
+            (
+                "git-history-trial-check",
+                "tauri://localhost/index.html?case=git-history-trial&check=1",
+            ),
+            (
+                "git-history-trial",
+                "tauri://localhost/index.html?case=git-history-trial",
+            ),
             (
                 "branching-undo",
                 "tauri://localhost/index.html?case=native-branching-undo",

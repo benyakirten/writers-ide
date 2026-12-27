@@ -53,6 +53,30 @@ The pagination transaction count does not include the initial replacement of the
 
 Reuse without a whole-document comparison is still open. The [end-to-end project session fixture](project-session-design.md) uses the full projection to isolate editing, history and save ownership. Further reuse experiments can test several pages after an explicit break without assuming every automatic boundary is safe.
 
+## Git snapshot prototype
+
+The opt-in macOS prototype uses one generated chapter in the original marked paginated editor. It stores the authored chapter and its outline title in one Git commit. A revision can contain both changes or just one. History restores the whole snapshot without looking up an edit type or running a special inverse action. Layout pages and fragment markers are rebuilt, not stored. The temporary repository uses embedded Git and has no working tree. It does not open real projects.
+
+**Record revision** captures the chapter and outline title together. **Undo revision** restores the parent commit. The **Retained revisions** list can restore any recorded point without marking it saved. **Save revision** marks the selected point for the next reopen. It does not remove alternates. **Reopen saved revision** reads that pointer from a fresh repository handle and remounts the editor. Moving the current revision does not change which one was saved. Record an edit first if you want to keep it. Save and navigation refuse when unrecorded edits are present or when the encoder cannot verify the capture.
+
+The prototype tests ordinary text insertion and one verified replacement across a split heading. It reuses the [bounded heading repair](pagination-provenance-design.md#cross-page-heading-replacement-probe) before capture. It does not replay ProseMirror Undo to restore a commit, so it does not need to repair that heading for Undo or a branch switch. It does not qualify paste, input method composition, cross-chapter edits, or general formatting. It restores the chapter text and title, not the exact caret or selection. Each window owns a disposable repository. Closing the window removes it; **Reopen saved revision** tests reopening within that window, not resuming a later app launch. This prototype does not change the regular editor, production Save, or the project format.
+
+### Try the prototype
+
+From the repository root, build the [separate benchmark bundle](../browser-performance/context.md#run-the-same-comparison-in-packaged-macos-webkit), then open its foreground history trial. This command requires a logged-in macOS desktop:
+
+```sh
+open -n --env WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=git-history-trial \
+  -a "$PWD/src-tauri/target/release/bundle/macos/WIDE Manuscript Benchmark.app"
+```
+
+1. Choose **Select across marked boundary** and type a short replacement. Change **Outline title** to `Outline B`, then choose **Record revision**.
+2. Choose **Undo revision**. The original text and outline title return. Change the outline title to `Outline C`, then choose **Record revision**.
+3. Pick `Outline B` from **Retained revisions**. Choose **Save revision**, then visit `Outline C`.
+4. Choose **Reopen saved revision**. B returns, and all three revisions remain listed.
+
+Use `git-history-trial-check` instead of `git-history-trial` to run a self-check in the packaged bundle. It sends a synthetic replacement through the editor, exercises the same controls and native Git commands, prints a `manuscript-benchmark:` result, and exits. To capture that result from Launch Services, add `-W --stdout "$PWD/test-results/git-history-trial-check.log"` to `open` after creating `test-results/`. The browser test separately uses real keyboard input with mocked native commands. Native tests stop a child process after preparing, retaining, or saving a revision, then inspect the repository from a new handle. These controlled stops do not simulate arbitrary crashes or power loss.
+
 ## Run the evidence
 
 From the repository root:
