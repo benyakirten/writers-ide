@@ -31,12 +31,16 @@
 		repair = false,
 		gitTrial = false,
 		checkTrial = false,
+		chooseCopy = false,
+		checkCopy = false,
 		restartPhase,
 	}: {
 		marked?: boolean;
 		repair?: boolean;
 		gitTrial?: boolean;
 		checkTrial?: boolean;
+		chooseCopy?: boolean;
+		checkCopy?: boolean;
 		restartPhase?: 'write' | 'read';
 	} = $props();
 	const provenance = createMarkedPageProvenance();
@@ -83,13 +87,13 @@
 	let refusal = $state('');
 	let layoutFault = $state('');
 	let editedMarkedHeading = false;
-	type TrialChapter = 0 | 1;
-	type TrialDocuments = [string, string];
+	type OutlineChapter = { id: string; title: string };
+	const copyMode = $derived(chooseCopy || checkCopy);
 	type GitTrialState = {
 		active: string;
 		saved: string;
 		parent: string | null;
-		snapshot: { title: string; documents: TrialDocuments };
+		snapshot: { title: string; outline: OutlineChapter[]; documents: string[] };
 		processId: number;
 		revisions: { id: string; parent: string | null; title: string }[];
 	};
@@ -99,8 +103,11 @@
 	let trialBusy = $state(false);
 	let trialError = $state('');
 	let trialLayoutDoc: Node | undefined;
-	let trialChapter = $state<TrialChapter>(0);
-	let trialDrafts: TrialDocuments | undefined;
+	let trialChapter = $state(0);
+	let trialDrafts: string[] = [];
+	let trialOutline = $state<OutlineChapter[]>([]);
+	let copyExpected: Node | undefined;
+	let copyAcceptedDoc: Node | undefined;
 
 	type ParagraphCounts = { nonempty: number; blank: number };
 	type ReflowChange = { type: string; before: ParagraphCounts; after: ParagraphCounts };
@@ -207,11 +214,61 @@
 		return true;
 	}
 
+	function copyBeforeInput(view: EditorView, event: InputEvent): boolean {
+		event.preventDefault();
+		try {
+			if (
+				!event.cancelable ||
+				event.inputType !== 'insertText' ||
+				!event.data ||
+				event.isComposing ||
+				view.composing
+			) {
+				throw new Error(
+					'This copy trial accepts only plain-text insertion and verified heading replacements.',
+				);
+			}
+			const current = view.state;
+			verifyCopyCandidate(current.doc);
+			const layout = prepareJoinedHeadingEdit(current, event.data);
+			const { $from: from, $to: to } = current.selection;
+			if (!layout && (!from.sameParent(to) || !from.parent.isTextblock)) {
+				throw new Error(
+					'The copy trial cannot verify this selection. The draft was left in place.',
+				);
+			}
+			const editState = layout ? current.apply(layout) : current;
+			const edit = editState.tr.insertText(event.data);
+			const expected = encodeCandidate(edit.doc);
+			if (layout) {
+				view.dispatch(layout);
+			}
+			view.dispatch(view.state.tr.insertText(event.data).scrollIntoView());
+			if (!encodeCandidate(view.state.doc).eq(expected)) {
+				throw new Error('The editor changed the text unexpectedly. No revision was written.');
+			}
+			copyExpected = expected;
+			copyAcceptedDoc = view.state.doc;
+			trialError = '';
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+		return true;
+	}
+
+	function verifyCopyCandidate(doc: Node): void {
+		if (!copyExpected || doc !== copyAcceptedDoc || !encodeCandidate(doc).eq(copyExpected)) {
+			throw new Error(
+				'The trial cannot verify the paginated chapter. The draft was left in place and no revision was written.',
+			);
+		}
+	}
+
 	function trialHistoryKey(_view: EditorView, event: KeyboardEvent): boolean {
 		const shortcut = event.metaKey || event.ctrlKey;
 		const key = event.key.toLowerCase();
 		if (!shortcut || (key !== 'z' && key !== 'y')) {
-			return false;
+			return copyMode && (key === 'enter' || key === 'backspace' || key === 'delete');
 		}
 		if (key === 'z' && !event.shiftKey && trial?.parent) {
 			void runTrial('undo');
@@ -220,20 +277,34 @@
 	}
 
 	function captureTrialChapter(view: EditorView): void {
-		if (view.composing || !trialDrafts) {
+		if (view.composing || !trialDrafts.length) {
 			throw new Error('Finish editing before changing revisions or chapters.');
+		}
+		if (copyMode) {
+			verifyCopyCandidate(view.state.doc);
 		}
 		if (view.state.doc !== trialLayoutDoc) {
 			reflowMarkedChapter();
 			trialLayoutDoc = view.state.doc;
 		}
 		const body = encodeCandidate(view.state.doc);
-		trialDrafts[trialChapter] = JSON.stringify(body.toJSON());
+		if (copyMode) {
+			if (!copyExpected || !body.eq(copyExpected)) {
+				throw new Error(
+					'Reflow changed the verified chapter. The draft was left in place and no revision was written.',
+				);
+			}
+			copyAcceptedDoc = view.state.doc;
+		}
+		const previous = decodeChapter(trialDrafts[trialChapter]);
+		if (!body.eq(previous)) {
+			trialDrafts[trialChapter] = JSON.stringify(body.toJSON());
+		}
 	}
 
-	function selectTrialChapter(chapter: TrialChapter): void {
+	function selectTrialChapter(chapter: number): void {
 		const view = Editors.get(id)?.view;
-		if (chapter === trialChapter || !trialDrafts || !view || trialBusy) {
+		if (chapter === trialChapter || !trialDrafts[chapter] || !view || trialBusy) {
 			return;
 		}
 		trialError = '';
@@ -243,6 +314,57 @@
 			open('heading', trialDrafts[chapter]);
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	function moveTrialChapter(offset: -1 | 1): void {
+		const next = trialChapter + offset;
+		const view = Editors.get(id)?.view;
+		if (next < 0 || next >= trialOutline.length || !view || trialBusy) {
+			return;
+		}
+		try {
+			captureTrialChapter(view);
+			const current = trialChapter;
+			[trialOutline[current], trialOutline[next]] = [trialOutline[next], trialOutline[current]];
+			[trialDrafts[current], trialDrafts[next]] = [trialDrafts[next], trialDrafts[current]];
+			trialChapter = next;
+			trialError = '';
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	function loadTrial(next: GitTrialState, remount: boolean): void {
+		const previousId = trialOutline[trialChapter]?.id;
+		trial = next;
+		trialTitle = next.snapshot.title;
+		trialDrafts = [...next.snapshot.documents];
+		trialOutline = next.snapshot.outline.map((chapter) => ({ ...chapter }));
+		trialChapter = Math.max(
+			0,
+			trialOutline.findIndex(({ id }) => id === previousId),
+		);
+		if (remount) {
+			open('heading', trialDrafts[trialChapter]);
+		}
+	}
+
+	async function openProjectCopy(): Promise<void> {
+		if (trialBusy || trial) {
+			return;
+		}
+		trialBusy = true;
+		trialError = '';
+		try {
+			const next = await invoke<GitTrialState | null>('manuscript_history_copy_project');
+			if (next) {
+				loadTrial(next, true);
+			}
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		} finally {
+			trialBusy = false;
 		}
 	}
 
@@ -257,20 +379,31 @@
 			let request: object = { kind, base, ...(target ? { target } : {}) };
 			if (trial) {
 				const view = Editors.get(id)?.view;
-				if (!view || !trialDrafts) {
+				if (!view || !trialDrafts.length) {
 					throw new Error('Expected an open chapter and project draft.');
 				}
 				captureTrialChapter(view);
+				const saved = trial.snapshot;
 				const unchanged =
-					trialTitle === trial.snapshot.title &&
+					trialTitle === saved.title &&
+					trialOutline.every(
+						({ id, title }, index) =>
+							id === saved.outline[index].id && title === saved.outline[index].title,
+					) &&
 					trialDrafts.every((body, chapter) =>
-						decodeChapter(body).eq(decodeChapter(trial!.snapshot.documents[chapter])),
+						decodeChapter(body).eq(decodeChapter(saved.documents[chapter])),
 					);
 				if (kind === 'record') {
 					if (unchanged) {
 						return;
 					}
-					request = { kind, base, title: trialTitle, documents: [...trialDrafts] };
+					request = {
+						kind,
+						base,
+						title: trialTitle,
+						outline: trialOutline.map(({ id, title }) => ({ id, title })),
+						documents: [...trialDrafts],
+					};
 				} else if (!unchanged) {
 					throw new Error('Record the current edits before saving or changing revisions.');
 				}
@@ -279,12 +412,7 @@
 			trialBusy = true;
 			lockedView?.setProps({ editable: () => false });
 			const next = await invoke<GitTrialState>('manuscript_history_trial', { request });
-			trial = next;
-			trialTitle = next.snapshot.title;
-			trialDrafts = [...next.snapshot.documents];
-			if (kind !== 'record' && kind !== 'save') {
-				open('heading', trialDrafts[trialChapter]);
-			}
+			loadTrial(next, kind !== 'record' && kind !== 'save');
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -307,7 +435,7 @@
 		disposeView = createView(id, chapter, initial, mount, viewport);
 		if (gitTrial) {
 			Editors.get(id)?.view.setProps({
-				handleDOMEvents: { beforeinput: trialBeforeInput },
+				handleDOMEvents: { beforeinput: copyMode ? copyBeforeInput : trialBeforeInput },
 				handleKeyDown: trialHistoryKey,
 				handlePaste: () => true,
 				handleDrop: () => true,
@@ -322,6 +450,10 @@
 		reflowMarkedChapter();
 		if (gitTrial) {
 			trialLayoutDoc = Editors.get(id)?.view.state.doc;
+			if (copyMode) {
+				copyExpected = draft;
+				copyAcceptedDoc = trialLayoutDoc;
+			}
 		}
 	}
 
@@ -443,7 +575,7 @@
 		return trial;
 	}
 
-	function replaceTrialSelection(chapter: TrialChapter, text: string): void {
+	function replaceTrialSelection(chapter: number, text: string): void {
 		selectTrialChapter(chapter);
 		requireTrial();
 		const view = Editors.get(id)?.view;
@@ -490,6 +622,9 @@
 		replaceTrialSelection(0, 'X');
 		replaceTrialSelection(1, 'Y');
 		trialTitle = 'Outline B';
+		if (checkCopy) {
+			trialOutline[1].title = 'Renamed chapter in B';
+		}
 		await runTrial('record');
 		const b = requireTrial();
 		if (b.parent !== a.active) {
@@ -503,6 +638,9 @@
 		verifyMountedChapters(['', '']);
 		replaceTrialSelection(1, 'Z');
 		trialTitle = 'Outline C';
+		if (checkCopy) {
+			moveTrialChapter(-1);
+		}
 		await runTrial('record');
 		const c = requireTrial();
 		if (c.parent !== a.active || c.active === b.active) {
@@ -536,10 +674,13 @@
 			throw new Error('Open did not restore saved B with both retained paths to A.');
 		}
 		verifyMountedChapters(['X', 'Y']);
+		if (checkCopy && state.snapshot.outline[1].title !== 'Renamed chapter in B') {
+			throw new Error('Save and reopen did not restore the copied outline title.');
+		}
 		await runTrial('visit', a.id);
 		verifyMountedChapters(['', '']);
 		await runTrial('visit', c.id);
-		verifyMountedChapters(['', 'Z']);
+		verifyMountedChapters(checkCopy ? ['Z', ''] : ['', 'Z']);
 		await runTrial('visit', b.id);
 		verifyMountedChapters(['X', 'Y']);
 		if (requireTrial().saved !== b.id) {
@@ -548,9 +689,8 @@
 	}
 
 	async function checkPackagedTrial(): Promise<void> {
-		const strategy = restartPhase
-			? `git-history-restart-${restartPhase}`
-			: 'git-history-trial-check';
+		const regularCheck = checkCopy ? 'git-history-copy-check' : 'git-history-trial-check';
+		const strategy = restartPhase ? `git-history-restart-${restartPhase}` : regularCheck;
 		try {
 			if (restartPhase !== 'read') {
 				await prepareBranches();
@@ -580,6 +720,9 @@
 	async function startTrial(): Promise<void> {
 		await tick();
 		await document.fonts.ready;
+		if (chooseCopy) {
+			return;
+		}
 		await runTrial('status');
 		if (checkTrial) {
 			await checkPackagedTrial();
@@ -616,18 +759,42 @@
 </script>
 
 {#if gitTrial}
-	<h1>Git project history trial</h1>
+	<h1>{copyMode ? 'Git project copy trial' : 'Git project history trial'}</h1>
 	<p>
-		Record one snapshot for changes to either chapter or the outline title. Save marks the current
-		revision without removing alternates. This is a disposable generated project.
+		Record one snapshot for chapter and outline changes. Save marks the current revision without
+		removing alternates.
 	</p>
+	{#if copyMode}<p>
+			Only the saved revision is copied. The original stays untouched. Closing the window deletes
+			the trial copy.
+		</p>{/if}
+	{#if chooseCopy && !trial}
+		<button disabled={trialBusy} onclick={openProjectCopy}>Choose saved WIDE project…</button>
+	{/if}
 	<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
-	<button disabled={!trial || trialBusy || trialChapter === 0} onclick={() => selectTrialChapter(0)}
-		>Chapter 1</button
-	>
-	<button disabled={!trial || trialBusy || trialChapter === 1} onclick={() => selectTrialChapter(1)}
-		>Chapter 2</button
-	>
+	<nav aria-label="Chapter outline">
+		{#each trialOutline as chapter, index (chapter.id)}
+			<button
+				disabled={trialBusy || trialChapter === index}
+				onclick={() => selectTrialChapter(index)}>{chapter.title}</button
+			>
+		{/each}
+	</nav>
+	{#if copyMode && trialOutline[trialChapter]}
+		<label
+			>Chapter title <input
+				bind:value={trialOutline[trialChapter].title}
+				disabled={trialBusy}
+			/></label
+		>
+		<button disabled={trialBusy || trialChapter === 0} onclick={() => moveTrialChapter(-1)}
+			>Move chapter up</button
+		>
+		<button
+			disabled={trialBusy || trialChapter === trialOutline.length - 1}
+			onclick={() => moveTrialChapter(1)}>Move chapter down</button
+		>
+	{/if}
 	<button disabled={!trial || trialBusy} onclick={selectAcrossMarkedBoundary}
 		>Select across marked boundary</button
 	>

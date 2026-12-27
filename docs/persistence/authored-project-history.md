@@ -55,7 +55,7 @@ Reuse without a whole-document comparison is still open. The [end-to-end project
 
 ## Git snapshot prototype
 
-The opt-in macOS prototype loads two generated chapters, one at a time, in the original marked paginated editor. It stores both authored chapter bodies and the outline title in one Git commit. Editing either chapter or renaming the outline uses the same kind of revision. History restores the whole snapshot without looking up an edit type or running a special inverse action. Layout pages and fragment markers are rebuilt, not stored. The temporary repository uses embedded Git and has no working tree. It does not open real projects.
+The opt-in macOS prototype loads two generated chapters, one at a time, in the original marked paginated editor. It stores both authored chapter bodies and the outline title in one Git commit. Editing either chapter or renaming the outline uses the same kind of revision. History restores the whole snapshot without looking up an edit type or running a special inverse action. Layout pages and fragment markers are rebuilt, not stored. The temporary repository uses embedded Git and has no working tree. This generated mode does not open real projects. The [copy trial](#try-history-on-a-copy-of-a-saved-wide-project) below accepts saved WIDE projects without editing the original.
 
 Use **Chapter 1** and **Chapter 2** to switch between chapter drafts without recording a revision. **Record revision** captures both bodies and the outline title together. **Undo revision** restores the parent commit. The **Retained revisions** list can restore any recorded point without marking it saved. **Save revision** marks the selected point for the next reopen. It does not remove alternates. **Reopen saved revision** reads that pointer from a fresh repository handle and remounts the editor. Moving the current revision does not change which one was saved. Record an edit first if you want to keep it. Save and navigation refuse when unrecorded edits are present or when the encoder cannot verify the capture.
 
@@ -86,6 +86,25 @@ node tooling/manuscript-native-benchmark.mjs --restart-history --rounds 3
 For each round the runner creates a private temporary directory. It launches the first app process, which applies synthetic text replacements through the paginated editor in both chapters. The app records B, undoes to A, and records a different edit as C. It returns to B, saves, visits C without saving, and quits. A second app process opens the same generated repository. It must start at B with both edits, then revisit A, C, and B. The check verifies the rendered chapter bodies, explicit breaks, and unchanged saved pointer. The runner compares the revision IDs and requires different process IDs. It writes a `restart-report.json` under `test-results/manuscript-native-*` before reporting success.
 
 No project path is accepted from the WebView. The native trial only reopens a marked repository in the runner's private temporary directory. The regular app cannot use these commands. Use `git-history-trial-check` in place of `git-history-trial` in the `open` command for a self-check that reopens within a single process. The browser test separately uses real keyboard input with mocked native commands. Native tests stop a child process after preparing, retaining, or saving a revision. Neither the restart check nor those controlled exits simulate arbitrary crashes or power loss.
+
+### Try history on a copy of a saved WIDE project
+
+Build the [separate macOS release bundle](../browser-performance/context.md#run-the-same-comparison-in-packaged-macos-webkit). Run from the repository root in a logged-in macOS desktop session:
+
+```sh
+open -n --env WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=git-history-copy \
+  -a "$PWD/src-tauri/target/release/bundle/macos/WIDE Manuscript Benchmark.app"
+```
+
+1. Choose **Choose saved WIDE project…** and select a project folder created by the regular app. The native code reads the saved commit and creates a private temporary Git repository. It does not take the original's writer lease, copy visible uncommitted edits, or copy earlier revisions. The trial starts its own history with that saved snapshot.
+2. Choose a chapter from **Chapter outline** and type in its paginated editor. To try an outline change, edit **Chapter title** or move the selected chapter up or down. The copy preserves chapter identities across a move. Choose **Record revision** to capture the pending changes together.
+3. Choose **Undo revision** to restore the parent snapshot. Record a different edit, visit the previous revision from the list, and choose **Save revision**. **Reopen saved revision** returns to that point without removing the alternate.
+
+The trial supports up to 16 chapters, 128 KiB of JSON per chapter, and 512 KiB of chapter JSON in total. It accepts plain-text changes within a text block and the verified cross-page heading replacement. It does not qualify paste, text composition, general cross-page replacements, adding or deleting chapters, or cross-chapter editing. The original paginator still moves and splits blocks for display. Before recording, the trial compares the chapter recovered after reflow with the expected authored edit. It also refuses a document change outside the verified input path. A refusal leaves the draft visible and writes no revision. Unchanged chapter bodies keep their saved bytes, even when their outline positions change.
+
+**Save revision** only moves the saved pointer in the copy. It does not update the original or export visible project files. **Reopen saved revision** remounts the copy in the same window. Closing the window deletes the copy, including its saved revision. This trial does not replace the default project editor or Save.
+
+`git-history-copy-check` runs a packaged self-check with a generated project created through the regular WIDE storage writer. It verifies capture, outline changes, branch visits, and Save and reopen through the copy path. The interactive chooser is separate. Native tests also check that the source main ref, outline, and a visible chapter file with uncommitted changes are not modified.
 
 ## Run the evidence
 

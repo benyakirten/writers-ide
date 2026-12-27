@@ -14,7 +14,7 @@ use tauri::{
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
-use super::{storage, work, Chapter, ChapterEdit, Project};
+use super::{pick_folder, storage, work, Chapter, ChapterEdit, Project};
 use crate::startup_mode::MANUSCRIPT_PRODUCT;
 
 mod branching;
@@ -124,6 +124,7 @@ enum Workload {
     Branching(branching::History),
     Comparison(comparison::Comparison),
     HistoryTrial(history_trial::Trial),
+    HistoryCopyPending,
 }
 
 #[derive(Clone)]
@@ -245,6 +246,32 @@ async fn manuscript_history_trial(
     .await
 }
 
+#[tauri::command]
+async fn manuscript_history_copy_project(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<Option<history_trial::State>, String> {
+    check_label(window.label())?;
+    let guard = Arc::clone(&session.0)
+        .try_lock_owned()
+        .map_err(|_| "A benchmark operation is already in progress.")?;
+    if !matches!(guard.as_ref(), Some(Workload::HistoryCopyPending)) {
+        return Err("The project copy picker is only available before a copy is loaded.".into());
+    }
+    let (mut guard, folder) =
+        pick_folder(window, guard, "Choose a saved WIDE project to copy").await?;
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    work(move || {
+        let mut trial = history_trial::Trial::copy_project(&folder)?;
+        let snapshot = trial.run(history_trial::Request::Status)?;
+        *guard = Some(Workload::HistoryTrial(trial));
+        Ok(Some(snapshot))
+    })
+    .await
+}
+
 fn format_report(report: &Value) -> Result<(String, i32), String> {
     let fields = report.as_object().ok_or("The report must be an object.")?;
     let json = serde_json::to_string(report).map_err(|error| error.to_string())?;
@@ -294,13 +321,15 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("history-sqlite") => Ok("index.html?case=native-branching-undo&store=sqlite"),
         Some("git-history-trial") => Ok("index.html?case=git-history-trial"),
         Some("git-history-trial-check") => Ok("index.html?case=git-history-trial&check=1"),
+        Some("git-history-copy") => Ok("index.html?case=git-history-trial&copy=1"),
+        Some("git-history-copy-check") => Ok("index.html?case=git-history-trial&copyCheck=1"),
         Some("git-history-restart-write") => Ok("index.html?case=git-history-trial&restart=write"),
         Some("git-history-restart-read") => Ok("index.html?case=git-history-trial&restart=read"),
         Some("chapter-add") => {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-restart-write, or git-history-restart-read."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-restart-write, or git-history-restart-read."
         )
         .into()),
     }
@@ -363,6 +392,10 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         Some("git-history-trial" | "git-history-trial-check") => {
             Workload::HistoryTrial(history_trial::Trial::create()?)
         }
+        Some("git-history-copy") => Workload::HistoryCopyPending,
+        Some("git-history-copy-check") => {
+            Workload::HistoryTrial(history_trial::Trial::copy_check()?)
+        }
         Some("git-history-restart-write") => {
             Workload::HistoryTrial(history_trial::Trial::restart_run(true)?)
         }
@@ -371,8 +404,15 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         }
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
+    let allow_copy_picker = matches!(workload, Workload::HistoryCopyPending);
     let session = Session(Arc::new(Mutex::new(Some(workload))));
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    let builder = if allow_copy_picker {
+        builder.plugin(tauri_plugin_dialog::init())
+    } else {
+        builder
+    };
+    let app = builder
         .enable_macos_default_menu(false)
         .manage(session.clone())
         .invoke_handler(tauri::generate_handler![
@@ -381,6 +421,7 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
             manuscript_benchmark_compare_history,
             manuscript_benchmark_history_footprint,
             manuscript_history_trial,
+            manuscript_history_copy_project,
             manuscript_benchmark_finish,
         ])
         .setup(move |app| {
@@ -392,7 +433,10 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     // A manual close is not a successful benchmark. Wait for any admitted read before cleanup.
     let unfinished = session.0.blocking_lock().take();
     if let Some(workload) = unfinished {
-        if !matches!(workload, Workload::HistoryTrial(_)) {
+        if !matches!(
+            workload,
+            Workload::HistoryTrial(_) | Workload::HistoryCopyPending
+        ) {
             return Err("The window closed without a benchmark report.".into());
         }
     }
@@ -477,6 +521,8 @@ mod tests {
             ("history-sqlite", "tauri://localhost/index.html?case=native-branching-undo&store=sqlite"),
             ("git-history-restart-write", "tauri://localhost/index.html?case=git-history-trial&restart=write"),
             ("git-history-restart-read", "tauri://localhost/index.html?case=git-history-trial&restart=read"),
+            ("git-history-copy", "tauri://localhost/index.html?case=git-history-trial&copy=1"),
+            ("git-history-copy-check", "tauri://localhost/index.html?case=git-history-trial&copyCheck=1"),
             (
                 "git-history-trial-check",
                 "tauri://localhost/index.html?case=git-history-trial&check=1",

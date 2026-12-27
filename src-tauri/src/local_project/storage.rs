@@ -30,6 +30,80 @@ pub(super) fn validate_trial_document(bytes: &[u8]) -> Result<()> {
     format::validate_document(bytes)
 }
 
+#[cfg(feature = "manuscript-window-benchmark")]
+pub(super) fn validate_trial_outline(outline: &[Chapter]) -> Result<()> {
+    format::outline(outline)
+}
+
+#[cfg(feature = "manuscript-window-benchmark")]
+pub(super) struct TrialSource {
+    pub(super) title: String,
+    pub(super) outline: Vec<Chapter>,
+    pub(super) documents: Vec<String>,
+}
+
+#[cfg(feature = "manuscript-window-benchmark")]
+pub(super) fn read_trial_source(
+    folder: &Path,
+    max_chapters: usize,
+    max_body: usize,
+    max_total: usize,
+) -> Result<TrialSource> {
+    let root = disk::native_dir(folder)?;
+    let layout = Layout::open(&root)?;
+    let (commit, _, _) = layout.main()?;
+    let scratch = Scratch::new()?;
+    let snapshot = read_saved_snapshot(&layout, &scratch, commit)?;
+    if snapshot.manifest.chapters.len() > max_chapters {
+        return Err(
+            format!("The history copy trial supports up to {max_chapters} chapters.").into(),
+        );
+    }
+    let mut documents = Vec::new();
+    let mut remaining = max_total;
+    for chapter in &snapshot.manifest.chapters {
+        let oid = snapshot.files.chapters[&chapter.id];
+        let bytes = scratch.read(
+            &layout.objects,
+            oid,
+            ObjectType::Blob,
+            max_body.min(remaining),
+        )?;
+        format::validate_document(&bytes)?;
+        remaining -= bytes.len();
+        documents.push(String::from_utf8(bytes)?);
+    }
+    Ok(TrialSource {
+        title: snapshot.manifest.title,
+        outline: snapshot.manifest.chapters,
+        documents,
+    })
+}
+
+fn read_saved_snapshot(layout: &Layout, scratch: &Scratch, commit: Oid) -> Result<Snapshot> {
+    let files = Files::read(scratch, &layout.objects, commit)?;
+    let bytes = scratch.read(
+        &layout.objects,
+        files.manifest,
+        ObjectType::Blob,
+        MANIFEST_LIMIT,
+    )?;
+    let manifest = Manifest::decode(&bytes)?;
+    if files.chapters.len() != manifest.chapters.len()
+        || manifest
+            .chapters
+            .iter()
+            .any(|chapter| !files.chapters.contains_key(&chapter.id))
+    {
+        return Err("The saved manifest and chapter tree do not match.".into());
+    }
+    Ok(Snapshot {
+        commit,
+        manifest,
+        files,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Chapter {
@@ -110,33 +184,8 @@ impl Project {
         let writer = Writer::acquire(&layout.git)?;
         let (commit, _, _) = layout.main()?;
         let scratch = Scratch::new()?;
-        let files = Files::read(&scratch, &layout.objects, commit)?;
-        let bytes = scratch.read(
-            &layout.objects,
-            files.manifest,
-            ObjectType::Blob,
-            MANIFEST_LIMIT,
-        )?;
-        let manifest = Manifest::decode(&bytes)?;
-        if files.chapters.len() != manifest.chapters.len()
-            || manifest
-                .chapters
-                .iter()
-                .any(|chapter| !files.chapters.contains_key(&chapter.id))
-        {
-            return Err("The saved manifest and chapter tree do not match.".into());
-        }
-        let project = Self::session(
-            folder.to_owned(),
-            &root,
-            layout,
-            writer,
-            Snapshot {
-                commit,
-                manifest,
-                files,
-            },
-        )?;
+        let snapshot = read_saved_snapshot(&layout, &scratch, commit)?;
+        let project = Self::session(folder.to_owned(), &root, layout, writer, snapshot)?;
         let current = Layout::open(&project.root()?)?;
         project.require_layout(&current)?;
         project.require_main(&current, commit)?;

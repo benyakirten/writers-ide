@@ -25,6 +25,10 @@ function chapterBody(place: string, tail: string): string {
 
 const sample = {
 	title: 'First chapter',
+	outline: [
+		{ id: '1', title: 'Chapter 1' },
+		{ id: '2', title: 'Chapter 2' },
+	],
 	documents: [
 		chapterBody('road', 'After the explicit break.'),
 		chapterBody('quay', 'Chapter two after the explicit break.'),
@@ -53,12 +57,12 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 				case 'status':
 					break;
 				case 'record': {
-					const { title, documents } = request;
-					if (!title || documents?.length !== 2) {
+					const { title, outline, documents } = request;
+					if (!title || !outline || documents?.length !== 2) {
 						throw new Error('Expected a complete project snapshot');
 					}
 					const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
-					current = { id, parent: current.id, snapshot: { title, documents } };
+					current = { id, parent: current.id, snapshot: { title, outline, documents } };
 					revisions.set(id, current);
 					break;
 				}
@@ -156,4 +160,90 @@ test('recorded project snapshots restore real edits to two chapters and the outl
 	await revisions.getByRole('button', { name: /Outline C/ }).click();
 	await expect(title).toHaveValue('Outline C');
 	await expect(pointer).toHaveText('Current: cccc3333 · Saved: bbbb2222');
+});
+
+test('the project copy preserves chapter identities and refuses an unverified visible draft', async ({
+	page,
+}) => {
+	const source = {
+		title: 'Existing project',
+		outline: [...sample.outline, { id: '3', title: 'Chapter 3' }],
+		documents: [
+			...sample.documents,
+			chapterBody('yard', 'Third chapter after the explicit break.'),
+		],
+	};
+	await page.addInitScript((original) => {
+		let current = original;
+		let active = 'original';
+		const revisions = [{ id: active, parent: null as string | null, title: original.title }];
+		function state() {
+			return {
+				active,
+				saved: 'original',
+				parent: active === 'original' ? null : 'original',
+				snapshot: current,
+				revisions,
+			};
+		}
+		function invoke(
+			command: string,
+			args?: { request: { kind: string; base: string } & typeof original },
+		) {
+			if (command === 'manuscript_history_copy_project') {
+				return Promise.resolve(state());
+			}
+			const request = args?.request;
+			if (
+				command !== 'manuscript_history_trial' ||
+				request?.kind !== 'record' ||
+				request.base !== active
+			) {
+				throw new Error('Unexpected native command.');
+			}
+			Reflect.set(window, 'lastHistoryCopyCapture', request);
+			const { title, outline, documents } = request;
+			current = { title, outline, documents };
+			const parent = active;
+			active = 'snapshot';
+			revisions.push({ id: active, parent, title });
+			return Promise.resolve(state());
+		}
+		Reflect.set(window, '__TAURI_INTERNALS__', { invoke });
+	}, source);
+	await page.goto('/?case=git-history-trial&copy=1');
+	await page.getByRole('button', { name: 'Choose saved WIDE project…' }).click();
+	await expect(page.getByText('Current: original · Saved: original')).toBeVisible();
+	const editor = page.locator('.ProseMirror');
+	await page.getByRole('button', { name: 'Select across marked boundary' }).click();
+	await page.keyboard.insertText('X');
+	await expect(editor).toContainText('X');
+	await page.getByRole('textbox', { name: 'Chapter title' }).fill('Renamed');
+	await page.getByRole('button', { name: 'Move chapter down' }).click();
+	const record = page.getByRole('button', { name: 'Record revision' });
+	await record.click();
+	await expect(page.getByText('Current: snapshot · Saved: original')).toBeVisible();
+	const capture = await page.evaluate(() => Reflect.get(window, 'lastHistoryCopyCapture'));
+	expect(capture.outline).toEqual([
+		source.outline[1],
+		{ id: '1', title: 'Renamed' },
+		source.outline[2],
+	]);
+	expect(capture.documents[0]).toBe(source.documents[1]);
+	expect(capture.documents[1]).toContain('X');
+	expect(capture.documents[2]).toBe(source.documents[2]);
+
+	await editor
+		.getByRole('heading')
+		.first()
+		.evaluate((heading) => heading.append(' UNVERIFIED'));
+	await page.evaluate(
+		() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+	);
+	await record.click();
+	await expect(page.getByRole('alert')).toContainText(
+		'The draft was left in place and no revision was written.',
+	);
+	await expect(editor).toContainText('UNVERIFIED');
+	expect(await page.evaluate(() => Reflect.get(window, 'lastHistoryCopyCapture'))).toEqual(capture);
 });

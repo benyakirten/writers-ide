@@ -74,11 +74,11 @@ async fn work<T: Send + 'static>(
         .map_err(|error| error.to_string())
 }
 
-async fn pick_folder(
+async fn pick_folder<G: Send + 'static>(
     window: WebviewWindow,
-    guard: Access,
+    guard: G,
     title: &'static str,
-) -> Result<(Access, Option<PathBuf>), String> {
+) -> Result<(G, Option<PathBuf>), String> {
     let (send, receive) = oneshot::channel();
     let parent = window.clone();
     window

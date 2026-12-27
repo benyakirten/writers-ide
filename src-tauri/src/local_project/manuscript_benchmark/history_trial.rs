@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::local_project::storage::{validate_trial_document, Result};
+use crate::local_project::storage::{
+    read_trial_source, validate_trial_document, validate_trial_outline, Chapter, Result,
+};
 
 const SAVED: &str = "refs/wide/saved";
 const RETAINED: &str = "refs/wide/revisions";
-const OUTLINE: &str = "outline-title";
-const BODIES: [&str; 2] = ["chapter-1.json", "chapter-2.json"];
+const OUTLINE: &str = "outline.json";
+const MAX_CHAPTERS: usize = 16;
+const MAX_TOTAL_BYTES: usize = 512 * 1024;
 const RUN_PREFIX: &str = "wide-git-history-restart-";
 const RUN_ENV: &str = "WIDE_HISTORY_RESTART_TOKEN";
 const RUN_MARKER: &str = "generated-history-trial";
@@ -26,20 +29,34 @@ const MAX_BODY_BYTES: usize = 128 * 1024;
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     title: String,
-    documents: [String; 2],
+    outline: Vec<Chapter>,
+    documents: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Outline {
+    title: String,
+    chapters: Vec<Chapter>,
 }
 
 impl Snapshot {
     fn validate(&self) -> Result<()> {
         if self.title.trim().is_empty()
-            || self.title.len() > 256
+            || self.title.len() > 1024
+            || self.outline.len() > MAX_CHAPTERS
+            || self.documents.len() != self.outline.len()
             || self.title.chars().any(char::is_control)
             || self
                 .documents
                 .iter()
                 .any(|body| body.len() > MAX_BODY_BYTES)
         {
-            return Err("Use a nonempty outline title and two small generated chapters.".into());
+            return Err("The title or chapter count or size exceeds the trial limits.".into());
+        }
+        validate_trial_outline(&self.outline)?;
+        let total: usize = self.documents.iter().map(String::len).sum();
+        if total > MAX_TOTAL_BYTES {
+            return Err("The chapter bodies exceed the trial's total size limit.".into());
         }
         for body in &self.documents {
             validate_trial_document(body.as_bytes())?;
@@ -55,7 +72,8 @@ pub(super) enum Request {
     Record {
         base: String,
         title: String,
-        documents: [String; 2],
+        outline: Vec<Chapter>,
+        documents: Vec<String>,
     },
     Undo {
         base: String,
@@ -108,6 +126,56 @@ impl Trial {
             _directory: Some(directory),
             active,
         })
+    }
+
+    pub(super) fn copy_project(folder: &Path) -> Result<Self> {
+        let source = read_trial_source(folder, MAX_CHAPTERS, MAX_BODY_BYTES, MAX_TOTAL_BYTES)?;
+        let snapshot = Snapshot {
+            title: source.title,
+            outline: source.outline,
+            documents: source.documents,
+        };
+        let directory = tempfile::Builder::new()
+            .prefix("wide-git-history-copy-")
+            .tempdir_in("/private/tmp")?;
+        let repository = directory.path().to_owned();
+        let active = seed_snapshot(&repository, &snapshot)?;
+        Ok(Self {
+            repository,
+            _directory: Some(directory),
+            active,
+        })
+    }
+
+    pub(super) fn copy_check() -> Result<Self> {
+        use crate::local_project::storage::{ChapterEdit, Project};
+
+        let source = tempfile::Builder::new()
+            .prefix("wide-history-source-check-")
+            .tempdir_in("/private/tmp")?;
+        let project_title = "First chapter";
+        let mut project = Project::create(source.path(), project_title)?;
+        let initial = project.summary();
+        let mut chapters = initial.chapters;
+        let generated = generated_snapshot();
+        chapters.push(generated.outline[1].clone());
+        let edits = chapters
+            .iter()
+            .zip(generated.documents)
+            .map(|(chapter, document)| ChapterEdit {
+                id: chapter.id.clone(),
+                document,
+            })
+            .collect();
+        project.save(
+            "history copy smoke".into(),
+            initial.commit,
+            chapters,
+            edits,
+            &[],
+        )?;
+        // The read-only import must work even while the original writer owns its lease.
+        Self::copy_project(&source.path().join(project_title))
     }
 
     pub(super) fn restart_run(create: bool) -> Result<Self> {
@@ -171,13 +239,19 @@ impl Trial {
             Request::Record {
                 base,
                 title,
+                outline,
                 documents,
             } => {
                 check_base(current, &base)?;
-                let snapshot = Snapshot { title, documents };
+                let mut snapshot = Snapshot {
+                    title,
+                    outline,
+                    documents,
+                };
                 snapshot.validate()?;
                 let previous = read_snapshot(&repo, active)?;
-                if !same_snapshot(&previous, &snapshot)? {
+                reuse_unchanged_bodies(&previous, &mut snapshot)?;
+                if previous != snapshot {
                     if repo.references_glob(&format!("{RETAINED}/*"))?.count() >= MAX_REVISIONS {
                         return Err("This disposable trial has reached its revision limit.".into());
                     }
@@ -216,8 +290,20 @@ impl Trial {
     }
 }
 
+fn generated_outline() -> Vec<Chapter> {
+    (1..=2)
+        .map(|index| Chapter {
+            id: format!("{index:032x}"),
+            title: format!("Chapter {index}"),
+        })
+        .collect()
+}
+
 fn seed(path: &Path) -> Result<Oid> {
-    let repo = Repository::init_bare(path)?;
+    seed_snapshot(path, &generated_snapshot())
+}
+
+fn generated_snapshot() -> Snapshot {
     let documents = [
         ("The lantern swung above the empty road. ", "After the explicit break."),
         ("The lantern swung above the empty quay. ", "Chapter two after the explicit break."),
@@ -229,28 +315,42 @@ fn seed(path: &Path) -> Result<Oid> {
             {"type":"paragraph", "content":[{"type":"text", "marks":[{"type":"italic"}], "text":tail}]}
         ]}).to_string()
     });
-    let snapshot = Snapshot {
+    Snapshot {
         title: "First chapter".into(),
-        documents,
-    };
-    let active = prepare(&repo, None, &snapshot)?;
+        outline: generated_outline(),
+        documents: documents.into(),
+    }
+}
+
+fn seed_snapshot(path: &Path, snapshot: &Snapshot) -> Result<Oid> {
+    let repo = Repository::init_bare(path)?;
+    let active = prepare(&repo, None, snapshot)?;
     retain(&repo, active)?;
     publish(&repo, active)?;
     Ok(active)
 }
 
-fn same_snapshot(left: &Snapshot, right: &Snapshot) -> Result<bool> {
-    if left.title != right.title {
-        return Ok(false);
+fn reuse_unchanged_bodies(previous: &Snapshot, next: &mut Snapshot) -> Result<()> {
+    if previous.outline.len() != next.outline.len() {
+        return Err("The trial does not add or remove chapters.".into());
     }
-    for (left, right) in left.documents.iter().zip(&right.documents) {
-        let before: serde_json::Value = serde_json::from_str(left)?;
-        let after: serde_json::Value = serde_json::from_str(right)?;
-        if before != after {
-            return Ok(false);
+    for (chapter, document) in next.outline.iter().zip(&mut next.documents) {
+        let index = previous
+            .outline
+            .iter()
+            .position(|entry| entry.id == chapter.id)
+            .ok_or("The trial does not replace chapter IDs.")?;
+        let saved = &previous.documents[index];
+        if &*document == saved {
+            continue;
+        }
+        let before: serde_json::Value = serde_json::from_str(saved)?;
+        let after: serde_json::Value = serde_json::from_str(document)?;
+        if before == after {
+            document.clone_from(saved);
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 fn check_base(active: Oid, base: &str) -> Result<()> {
@@ -263,11 +363,16 @@ fn check_base(active: Oid, base: &str) -> Result<()> {
 fn prepare(repo: &Repository, parent: Option<Oid>, snapshot: &Snapshot) -> Result<Oid> {
     snapshot.validate()?;
     let mut builder = repo.treebuilder(None)?;
-    let title = repo.blob(snapshot.title.as_bytes())?;
-    builder.insert(OUTLINE, title, FileMode::Blob.into())?;
-    for (name, body) in BODIES.into_iter().zip(&snapshot.documents) {
-        let chapter = repo.blob(body.as_bytes())?;
-        builder.insert(name, chapter, FileMode::Blob.into())?;
+    let manifest = Outline {
+        title: snapshot.title.clone(),
+        chapters: snapshot.outline.clone(),
+    };
+    let outline = serde_json::to_vec(&manifest)?;
+    let blob = repo.blob(&outline)?;
+    builder.insert(OUTLINE, blob, FileMode::Blob.into())?;
+    for (chapter, body) in snapshot.outline.iter().zip(&snapshot.documents) {
+        let blob = repo.blob(body.as_bytes())?;
+        builder.insert(&chapter.id, blob, FileMode::Blob.into())?;
     }
     let tree = repo.find_tree(builder.write()?)?;
     let signature = Signature::now("WIDE history trial", "trial@example.invalid")?;
@@ -308,19 +413,28 @@ fn read_file(repo: &Repository, tree: &git2::Tree<'_>, name: &str) -> Result<Str
 
 fn read_snapshot(repo: &Repository, id: Oid) -> Result<Snapshot> {
     let tree = repo.find_commit(id)?.tree()?;
+    let outline = read_outline(repo, &tree)?;
+    let documents = outline
+        .chapters
+        .iter()
+        .map(|chapter| read_file(repo, &tree, &chapter.id))
+        .collect::<Result<_>>()?;
     Ok(Snapshot {
-        title: read_file(repo, &tree, OUTLINE)?,
-        documents: [
-            read_file(repo, &tree, BODIES[0])?,
-            read_file(repo, &tree, BODIES[1])?,
-        ],
+        title: outline.title,
+        outline: outline.chapters,
+        documents,
     })
+}
+
+fn read_outline(repo: &Repository, tree: &git2::Tree<'_>) -> Result<Outline> {
+    let json = read_file(repo, tree, OUTLINE)?;
+    Ok(serde_json::from_str(&json)?)
 }
 
 fn revision(repo: &Repository, id: Oid) -> Result<Revision> {
     let commit = repo.find_commit(id)?;
     let parent = commit.parent_ids().next().map(|id| id.to_string());
-    let title = read_file(repo, &commit.tree()?, OUTLINE)?;
+    let title = read_outline(repo, &commit.tree()?)?.title;
     Ok(Revision {
         id: id.to_string(),
         parent,
@@ -360,7 +474,8 @@ mod tests {
         let doc = json!({"type":"doc", "content":[{"type":"paragraph", "content":[{"type":"text", "text":text}]}]});
         Snapshot {
             title: title.into(),
-            documents: [doc.to_string(), doc.to_string()],
+            outline: generated_outline(),
+            documents: vec![doc.to_string(), doc.to_string()],
         }
     }
 
@@ -368,8 +483,76 @@ mod tests {
         trial.run(Request::Record {
             base: base.into(),
             title: snapshot.title,
+            outline: snapshot.outline,
             documents: snapshot.documents,
         })
+    }
+
+    #[test]
+    fn copy_reads_the_saved_commit_and_never_changes_the_original_project() {
+        use crate::local_project::storage::{ChapterEdit, Project};
+
+        let root = tempfile::tempdir_in("/private/tmp").unwrap();
+        assert!(Trial::copy_project(root.path()).is_err());
+        let mut original = Project::create(root.path(), "Original").unwrap();
+        let path = root.path().join("Original");
+        let initial = original.summary();
+        let mut outline = initial.chapters;
+        outline.extend((2..=3).map(|index| Chapter {
+            id: format!("{index:032x}"),
+            title: format!("Chapter {index}"),
+        }));
+        let edits: Vec<_> = outline
+            .iter()
+            .enumerate()
+            .map(|(index, chapter)| ChapterEdit {
+                id: chapter.id.clone(),
+                document: changed("Seed", &format!("Saved chapter {index}")).documents[0].clone(),
+            })
+            .collect();
+        original
+            .save(
+                "copy source seed".into(),
+                initial.commit,
+                outline.clone(),
+                edits,
+                &[],
+            )
+            .unwrap();
+        let main_path = path.join(".git/refs/heads/main");
+        let original_main = fs::read(&main_path).unwrap();
+        let original_outline = fs::read(path.join("project.json")).unwrap();
+        let visible = path
+            .join("chapters")
+            .join(format!("{}.json", outline[0].id));
+        let saved_text = original.chapter(&outline[0].id).unwrap();
+        fs::write(&visible, b"Uncommitted outside change").unwrap();
+
+        let mut copy = Trial::copy_project(&path).unwrap();
+        let a = copy.run(Request::Status).unwrap();
+        assert_eq!(a.snapshot.outline, outline);
+        assert_eq!(a.snapshot.documents[0], saved_text);
+        let mut changed = a.snapshot;
+        changed.outline.swap(1, 2);
+        changed.documents.swap(1, 2);
+        changed.outline[1].title = "Moved and renamed".into();
+        let unchanged_body = changed.documents[1].clone();
+        changed.documents[0] = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Only in the copy"}]}]}"#.into();
+        let b = record(&mut copy, &a.active, changed).unwrap();
+        assert_eq!(b.snapshot.outline[1].id, outline[2].id);
+        assert_eq!(b.snapshot.documents[1], unchanged_body);
+        copy.run(Request::Save { base: b.active }).unwrap();
+        assert_eq!(fs::read(&main_path).unwrap(), original_main);
+        assert_eq!(
+            fs::read(path.join("project.json")).unwrap(),
+            original_outline
+        );
+        assert_eq!(fs::read(&visible).unwrap(), b"Uncommitted outside change");
+        assert_eq!(original.chapter(&outline[0].id).unwrap(), saved_text);
+        let copy_path = copy.repository.clone();
+        drop(copy);
+        assert!(!copy_path.exists());
+        assert!(path.exists());
     }
 
     #[test]
@@ -452,7 +635,8 @@ mod tests {
         let a = trial.run(Request::Status).unwrap();
         let invalid = Snapshot {
             title: "Broken".into(),
-            documents: [a.snapshot.documents[0].clone(), "{bad".into()],
+            outline: generated_outline(),
+            documents: vec![a.snapshot.documents[0].clone(), "{bad".into()],
         };
         assert!(record(&mut trial, &a.active, invalid).is_err());
         let same = record(&mut trial, &a.active, a.snapshot).unwrap();
