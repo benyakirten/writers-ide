@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { Node } from 'prosemirror-model';
+	import type { Node, Slice } from 'prosemirror-model';
 	import { Plugin, PluginKey, type Transaction } from 'prosemirror-state';
+	import { closeHistory, isHistoryTransaction } from 'prosemirror-history';
 	import type { AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -15,9 +16,15 @@
 		appendPagedChapter,
 		chapterPaginationProvenance,
 		copyPagedSelection,
+		crossesPagedChapter,
+		hasPagedChapterStart,
+		joinAuthoredChapters,
+		mergeAtPagedChapterBoundary,
 		paginateChapterFrom,
+		preparePagedChapterCut,
 		readPagedChapter,
 		readPagedChapterWindow,
+		verifiesPagedChapterCutHistory,
 		repairConsumedContinuation,
 		type PagedChapterWindow,
 	} from './paged-chapter-model';
@@ -27,7 +34,7 @@
 		read: () => Promise<Node | null>;
 		canAdmit: () => boolean;
 		onLoaded: (doc: Node) => void;
-		onEdit: (doc: Node) => void;
+		onChange: (doc: Node | undefined) => void;
 	};
 
 	const {
@@ -54,6 +61,8 @@
 		const layout = new PageLayoutManager(chapterPaginationProvenance());
 		const neighborTarget = neighbor;
 		const admissionKey = new PluginKey('paged-chapter-admission');
+		const mergeKey = new PluginKey('paged-chapter-merge');
+		const cutProjections = new WeakMap<Transaction, Node>();
 		let verified = doc;
 		let nextVerified: Node | undefined;
 		let waiting: Node | undefined;
@@ -162,6 +171,31 @@
 			});
 		}
 
+		function mergeBoundary(view: EditorView, event: KeyboardEvent): boolean {
+			if (
+				!neighborTarget ||
+				!nextVerified ||
+				!neighborTarget.canAdmit() ||
+				composing ||
+				view.composing ||
+				event.altKey ||
+				event.ctrlKey ||
+				event.metaKey ||
+				event.shiftKey ||
+				event.repeat ||
+				(event.key !== 'Backspace' && event.key !== 'Delete')
+			) {
+				return false;
+			}
+			const direction = event.key === 'Backspace' ? 'backward' : 'forward';
+			const merge = mergeAtPagedChapterBoundary(view.state.tr, neighborTarget.id, direction);
+			if (!merge) {
+				return false;
+			}
+			view.dispatch(closeHistory(merge).setMeta(mergeKey, true));
+			return true;
+		}
+
 		function copyAcrossPages(view: EditorView, event: ClipboardEvent): boolean {
 			const clipboard = event.clipboardData;
 			if (!clipboard || view.composing) {
@@ -171,19 +205,63 @@
 			if (!slice) {
 				return false;
 			}
+			writeClipboard(view, clipboard, slice);
+			event.preventDefault();
+			return true;
+		}
+
+		function writeClipboard(view: EditorView, clipboard: DataTransfer, slice: Slice): void {
 			const { dom, text } = view.serializeForClipboard(slice);
 			clipboard.clearData();
 			clipboard.setData('text/html', dom.innerHTML);
 			clipboard.setData('text/plain', text);
+		}
+
+		function cutAcrossChapters(view: EditorView, event: ClipboardEvent): boolean {
+			if (
+				!neighborTarget ||
+				!nextVerified ||
+				!crossesPagedChapter(view.state.selection, neighborTarget.id)
+			) {
+				return false;
+			}
 			event.preventDefault();
+			const clipboard = event.clipboardData;
+			if (
+				!clipboard ||
+				!view.editable ||
+				!neighborTarget.canAdmit() ||
+				composing ||
+				view.composing
+			) {
+				return true;
+			}
+			const before = { first: verified, next: nextVerified };
+			let cut: ReturnType<typeof preparePagedChapterCut>;
+			try {
+				cut = preparePagedChapterCut(view.state.tr, neighborTarget.id, before);
+				if (cut) {
+					writeClipboard(view, clipboard, cut.slice);
+				}
+			} catch {
+				cut = undefined;
+			}
+			if (!cut) {
+				issue = 'This cut could not be verified. The chapters were not changed.';
+				return true;
+			}
+			cutProjections.set(cut.transaction, cut.expected);
+			view.dispatch(closeHistory(cut.transaction).setMeta('uiEvent', 'cut'));
 			return true;
 		}
 
 		const verification = new Plugin({
 			props: {
 				attributes: { role: 'textbox', 'aria-label': 'Paged chapter', 'aria-multiline': 'true' },
+				handleKeyDown: mergeBoundary,
 				handleDOMEvents: {
 					copy: copyAcrossPages,
+					cut: cutAcrossChapters,
 					compositionstart() {
 						cancelAnimationFrame(compositionFrame);
 						composing = true;
@@ -198,6 +276,9 @@
 			},
 			appendTransaction(transactions, _before, after) {
 				const [root] = transactions;
+				if (root && (root.getMeta(mergeKey) || cutProjections.has(root))) {
+					return closeHistory(after.tr);
+				}
 				const repair = root && historyRepairs.get(root);
 				if (!repair || after.doc !== root.doc) {
 					return;
@@ -218,9 +299,36 @@
 				const automatic = meta && meta.type !== PageLayoutMetaTransactionType.BreakPeering;
 				const admission = transaction.getMeta(admissionKey) as Node | undefined;
 				const nextId = nextVerified && neighborTarget?.id;
+				const deliberateMerge = transaction.getMeta(mergeKey) === true;
+				const cut = cutProjections.get(transaction);
+				const history = isHistoryTransaction(transaction);
+				let expectedNext = nextId;
+				if (admission) {
+					expectedNext = neighborTarget?.id;
+				} else if (deliberateMerge || cut) {
+					expectedNext = undefined;
+				} else if (history && neighborTarget && neighborStatus === 'ready') {
+					expectedNext = hasPagedChapterStart(transaction.doc, neighborTarget.id)
+						? neighborTarget.id
+						: undefined;
+				}
 				try {
-					const expectedNext = admission ? neighborTarget?.id : nextId;
 					const authored = readPagedChapterWindow(transaction.doc, expectedNext);
+					if (cut && !authored.first.eq(cut)) {
+						throw new Error('Cut changed content outside the verified range.');
+					}
+					if (deliberateMerge || (history && expectedNext !== nextId)) {
+						const before = projections.get(state.doc) ?? readPagedChapterWindow(state.doc, nextId);
+						const preservesBlocks = joinAuthoredChapters(before).eq(joinAuthoredChapters(authored));
+						const reversesCut =
+							!preservesBlocks &&
+							history &&
+							neighborTarget &&
+							verifiesPagedChapterCutHistory(transaction, neighborTarget.id, before, authored);
+						if (!preservesBlocks && !reversesCut) {
+							throw new Error('Moving a chapter boundary changed the authored blocks.');
+						}
+					}
 					if (automatic || admission) {
 						const before = projections.get(state.doc) ?? readPagedChapterWindow(state.doc, nextId);
 						const expectedBody = admission ?? before.next;
@@ -237,7 +345,8 @@
 					}
 					return true;
 				} catch {
-					const step = repairConsumedContinuation(transaction);
+					const step =
+						expectedNext === nextId ? repairConsumedContinuation(transaction) : undefined;
 					const candidate = step?.apply(transaction.doc).doc;
 					if (step && candidate) {
 						try {
@@ -266,14 +375,13 @@
 							verified = authored.first;
 							onEdit(authored.first);
 						}
-						if (
-							neighborTarget &&
-							authored?.next &&
-							nextVerified &&
-							!authored.next.eq(nextVerified)
-						) {
-							nextVerified = authored.next;
-							neighborTarget.onEdit(authored.next);
+						if (neighborTarget && authored && neighborStatus === 'ready') {
+							const previous = nextVerified;
+							const next = authored.next;
+							if (next ? !previous || !next.eq(previous) : !!previous) {
+								nextVerified = next;
+								neighborTarget.onChange(next);
+							}
 						}
 						checkNeighbor();
 					},

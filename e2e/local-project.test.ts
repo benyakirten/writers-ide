@@ -1457,10 +1457,6 @@ test('development pagination trial admits a held neighbor on a new page without 
 			window.getSelection()?.collapse(text, 0);
 		});
 	});
-	await page.keyboard.press('Backspace');
-	await expect(page.getByRole('alert')).toContainText('This edit could not be verified');
-	await expect(next).toContainText(adjacent);
-	await expect(first).toHaveText(`Edited ${opening}`);
 	await page.keyboard.insertText('Also edited. ');
 	await expect(next).toContainText(`Also edited. ${adjacent}`);
 	await chooseFile(page, 'Save Project');
@@ -1492,6 +1488,8 @@ test('development pagination trial admits a held neighbor on a new page without 
 	expect(copiedAcrossChapters.html).toContain('opening chapter.');
 	expect(copiedAcrossChapters.html).toContain('Also');
 	expect(copiedAcrossChapters.html).not.toMatch(/data-chapter-start|prosemirror-page/);
+	await page.keyboard.press('Backspace');
+	await expect(page.getByRole('alert')).toContainText('This edit could not be verified');
 	await expect(first).toHaveText(firstText);
 	await expect(next).toContainText(`Also edited. ${adjacent}`);
 	await placeCaretAtParagraphStart(editor, first.locator('p').first());
@@ -1526,6 +1524,140 @@ test('development pagination trial admits a held neighbor on a new page without 
 	const [, , redoneSave] = savedCaptures(calls);
 	expect(redoneSave.edits).toEqual([{ id: firstId, document: bodyWithText(pastedText) }]);
 });
+
+for (const action of ['deliberately merges', 'cuts across'] as const) {
+	test(`development pagination trial ${action} a chapter boundary and restores it with Undo`, async ({
+		page,
+	}, testInfo) => {
+		test.skip(
+			!testInfo.config.metadata.manuscriptPaginationTrial,
+			'Requires the development server',
+		);
+		let project = original;
+		const first = { type: 'paragraph', content: [{ type: 'text', text: 'First stays.' }] };
+		const second = {
+			type: 'paragraph',
+			content: [{ type: 'text', text: 'Second joins.', marks: [{ type: 'italic' }] }],
+		};
+		const body = (content: object[]) => JSON.stringify({ type: 'doc', content });
+
+		const bodies = new Map([
+			[firstId, body([first])],
+			[secondId, body([second, explicitBreak, tail])],
+		]);
+		const calls = await mockDesktop(
+			page,
+			({ command, args }) => {
+				switch (command) {
+					case 'local_project_open':
+						return project;
+					case 'local_project_chapter':
+						return bodies.get(String(args?.id));
+					case 'local_project_save': {
+						const capture = args as SaveArgs;
+						for (const { id, document } of capture.edits) {
+							bodies.set(id, document);
+						}
+						for (const id of capture.retiredChapterIds ?? []) {
+							bodies.delete(id);
+						}
+						project = { ...project, commit: receipt.commit, chapters: capture.chapters };
+						return receipt;
+					}
+					case 'local_project_close':
+						return;
+					default:
+						throw new Error(`Unexpected command: ${command}`);
+				}
+			},
+			{ pagedNeighborTrial: true },
+		);
+		await page.goto('/');
+		await chooseFile(page, 'Open Project…');
+		const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+		const { outline } = ui(page);
+		const next = editor.locator(`[data-chapter-start="${secondId}"]`);
+		const nextText = editor.getByText('Second joins.', { exact: true });
+		await expect(next).toBeAttached();
+		await editor.focus();
+		const cut = action === 'cuts across';
+		if (cut) {
+			await selectTextRange(editor, 'First stays.Second '.length, 'First '.length);
+			const clipboard = await collectClipboard(editor, 'cut');
+			expect(clipboard.text).toBe('stays.\n\nSecond ');
+			expect(clipboard.html).toContain('<em>Second </em>');
+			expect(clipboard.html).not.toMatch(/data-chapter-start|prosemirror-page/);
+		} else {
+			await placeCaretAtTextEnd(editor.getByText('First stays.', { exact: true }));
+			await page.keyboard.press('Delete');
+		}
+		await expect(next).toHaveCount(0);
+		await expect(outline.getByRole('listitem')).toHaveText(['First']);
+		const remaining = cut ? 'joins.' : 'Second joins.';
+		await expect(editor.locator('em')).toHaveText(remaining);
+		await page.keyboard.press('Meta+z');
+		await expect(next).toHaveAttribute('data-index', '1');
+		await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
+		await expect(next.locator('em')).toHaveText('Second joins.');
+		if (cut) {
+			await page.keyboard.press('Meta+y');
+		} else {
+			await placeCaretAtParagraphStart(editor, nextText);
+			await page.keyboard.press('Backspace');
+		}
+		await expect(next).toHaveCount(0);
+		await expect(outline.getByRole('listitem')).toHaveText(['First']);
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await chooseFile(page, 'Save Project');
+		await expect.poll(() => savedCaptures(calls).length).toBe(1);
+		const [merged] = savedCaptures(calls);
+		expect(merged.chapters).toEqual([original.chapters[0]]);
+		expect(merged.retiredChapterIds).toEqual([secondId]);
+		expect(merged.edits.map((edit) => edit.id)).toEqual([firstId]);
+		expect(JSON.parse(merged.edits[0].document)).toEqual({
+			type: 'doc',
+			content: cut
+				? [
+						{
+							type: 'paragraph',
+							content: [
+								{ type: 'text', text: 'First ' },
+								{ type: 'text', text: remaining, marks: [{ type: 'italic' }] },
+							],
+						},
+						explicitBreak,
+						tail,
+					]
+				: [first, second, explicitBreak, tail],
+		});
+		await editor.focus();
+		await page.keyboard.press('Meta+z');
+		await expect(next).toHaveAttribute('data-index', '1');
+		await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
+		await chooseFile(page, 'Save Project');
+		await expect.poll(() => savedCaptures(calls).length).toBe(2);
+		const [, restored] = savedCaptures(calls);
+		expect(restored.chapters).toEqual(original.chapters);
+		expect(restored.retiredChapterIds ?? []).toEqual([]);
+		expect(restored.edits.map(({ id, document }) => ({ id, body: JSON.parse(document) }))).toEqual([
+			{ id: firstId, body: { type: 'doc', content: [first] } },
+			{ id: secondId, body: { type: 'doc', content: [second, explicitBreak, tail] } },
+		]);
+		await editor.focus();
+		await page.keyboard.press('Meta+y');
+		await expect(next).toHaveCount(0);
+		await chooseFile(page, 'Save Project');
+		await expect.poll(() => savedCaptures(calls).length).toBe(3);
+		const [, , redone] = savedCaptures(calls);
+		expect(redone.edits).toEqual(merged.edits);
+		expect(redone.retiredChapterIds).toEqual([secondId]);
+		await chooseFile(page, 'Close Project');
+		await chooseFile(page, 'Open Project…');
+		await expect(editor.locator('em')).toHaveText(remaining);
+		await expect(editor.locator('.prosemirror-page-end')).toHaveCount(1);
+		await expect(outline.getByRole('listitem')).toHaveText(['First']);
+	});
+}
 
 test('development pagination trial ignores a late neighboring chapter after Close', async ({
 	page,

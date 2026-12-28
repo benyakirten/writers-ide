@@ -1,7 +1,7 @@
-import { Fragment, Schema, Slice, type Node } from 'prosemirror-model';
+import { Fragment, Schema, Slice, type Node, type ResolvedPos } from 'prosemirror-model';
 import { TextSelection, type Selection, type Transaction } from 'prosemirror-state';
 import { isHistoryTransaction } from 'prosemirror-history';
-import { AttrStep, ReplaceStep } from 'prosemirror-transform';
+import { AttrStep, ReplaceStep, canJoin } from 'prosemirror-transform';
 import { PROSEMIRROR_PAGE_CLASS } from '../prosemirror/view/constants';
 import { nodes } from '../prosemirror/view/nodes';
 import type { PageLayoutProvenance } from '../state/page-layout.svelte';
@@ -101,6 +101,163 @@ export function chapterPaginationProvenance(): PageLayoutProvenance {
 }
 
 export type PagedChapterWindow = { first: Node; next?: Node };
+
+export function joinAuthoredChapters({ first, next }: PagedChapterWindow): Node {
+	return next ? first.copy(first.content.append(next.content)) : first;
+}
+
+export function hasPagedChapterStart(doc: Node, id: string): boolean {
+	return doc.children.some((page) => page.attrs.chapterStart === id);
+}
+
+export function mergeAtPagedChapterBoundary(
+	transaction: Transaction,
+	id: string,
+	direction: 'backward' | 'forward',
+): Transaction | undefined {
+	const { doc, selection } = transaction;
+	if (!(selection instanceof TextSelection) || !selection.$cursor) {
+		return;
+	}
+	const cursor = selection.$cursor;
+	if (cursor.depth !== 2) {
+		return;
+	}
+	const pageIndex = cursor.index(0);
+	let boundary: number;
+	if (direction === 'backward') {
+		const chapterStart = cursor.node(1).attrs.chapterStart;
+		if (chapterStart !== id || cursor.index(1) !== 0 || cursor.parentOffset !== 0) {
+			return;
+		}
+		boundary = cursor.before(1);
+	} else {
+		const following = doc.maybeChild(pageIndex + 1);
+		const current = cursor.node(1);
+		if (
+			following?.attrs.chapterStart !== id ||
+			cursor.parent !== current.lastChild ||
+			cursor.parentOffset !== cursor.parent.content.size
+		) {
+			return;
+		}
+		boundary = cursor.after(1);
+	}
+	if (!canJoin(doc, boundary)) {
+		return;
+	}
+	// The inverse of the join retains the removed page wrapper and its chapter ID.
+	return transaction.join(boundary).scrollIntoView();
+}
+
+export function crossesPagedChapter(selection: Selection, id: string): boolean {
+	const { $from, $to } = selection;
+	for (let index = $from.index(0) + 1; index <= $to.index(0); index++) {
+		if ($from.doc.maybeChild(index)?.attrs.chapterStart === id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function authoredBlockIndex(endpoint: ResolvedPos): number {
+	let blocks = 0;
+	for (let index = 0; index <= endpoint.index(0); index++) {
+		const page = endpoint.doc.child(index);
+		if (page.attrs.chapterStart != null) {
+			blocks = 0;
+		}
+		const limit = index === endpoint.index(0) ? endpoint.index(1) : page.childCount;
+		for (let blockIndex = 0; blockIndex < limit; blockIndex++) {
+			const block = page.child(blockIndex);
+			if (!block.eq(filler) && block.attrs.layoutIn == null) {
+				blocks++;
+			}
+		}
+	}
+	return blocks;
+}
+
+function authoredChapterCut(selection: Selection, id: string, before: PagedChapterWindow) {
+	if (
+		!(selection instanceof TextSelection) ||
+		!before.next ||
+		!crossesPagedChapter(selection, id)
+	) {
+		return;
+	}
+	const { $from, $to } = selection;
+	for (const endpoint of [$from, $to]) {
+		const block = endpoint.parent;
+		if (
+			endpoint.depth !== 2 ||
+			block.type !== pagedChapterSchema.nodes.paragraph ||
+			block.attrs.layoutIn != null ||
+			block.attrs.layoutOut != null ||
+			block.attrs.layoutFiller
+		) {
+			return;
+		}
+	}
+	const leftIndex = authoredBlockIndex($from);
+	const rightIndex = authoredBlockIndex($to);
+	const left = before.first.child(leftIndex);
+	const right = before.next.child(rightIndex);
+	const prefix = left.content.cut(0, $from.parentOffset);
+	const suffix = right.content.cut($to.parentOffset);
+	const joined = left.copy(prefix.append(suffix));
+	const preceding = before.first.children.slice(0, leftIndex);
+	const following = before.next.children.slice(rightIndex + 1);
+	return before.first.copy(Fragment.fromArray([...preceding, joined, ...following]));
+}
+
+export function preparePagedChapterCut(
+	transaction: Transaction,
+	id: string,
+	before: PagedChapterWindow,
+) {
+	const { selection } = transaction;
+	const expected = authoredChapterCut(selection, id, before);
+	if (!expected) {
+		return;
+	}
+	const slice = copyPagedSelection(selection);
+	if (!slice) {
+		return;
+	}
+	const deletion = new ReplaceStep(selection.from, selection.to, Slice.empty);
+	const result = transaction.maybeStep(deletion);
+	if (!result.doc || !readPagedChapter(result.doc).eq(expected)) {
+		return;
+	}
+	return { transaction: transaction.scrollIntoView(), slice, expected };
+}
+
+export function verifiesPagedChapterCutHistory(
+	transaction: Transaction,
+	id: string,
+	before: PagedChapterWindow,
+	after: PagedChapterWindow,
+): boolean {
+	if (after.next) {
+		// Undo restores the original selection along with the chapter marker.
+		return authoredChapterCut(transaction.selection, id, after)?.eq(before.first) ?? false;
+	}
+	const steps = transaction.steps.filter(
+		(step) => !(step instanceof AttrStep && step.attr === 'index'),
+	);
+	const [step] = steps;
+	if (steps.length !== 1 || !(step instanceof ReplaceStep) || step.slice.size !== 0) {
+		return false;
+	}
+	const from = transaction.before.resolve(step.from);
+	const to = transaction.before.resolve(step.to);
+	if (!from.parent.inlineContent || !to.parent.inlineContent) {
+		return false;
+	}
+	const selection = new TextSelection(from, to);
+	return authoredChapterCut(selection, id, before)?.eq(after.first) ?? false;
+}
 
 export function readPagedChapterWindow(doc: Node, expectedNext?: string): PagedChapterWindow {
 	const first: Node[] = [];

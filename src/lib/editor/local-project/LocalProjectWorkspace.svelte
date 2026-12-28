@@ -475,10 +475,19 @@
 					admitManuscriptBody(next.id, doc);
 				}
 			},
-			onEdit(doc: Node) {
+			onChange(doc: Node | undefined) {
+				if (!canAdmit()) {
+					return;
+				}
+				if (!doc) {
+					chapters = chapters.filter(({ id }) => id !== next.id);
+					return;
+				}
 				const existing = drafts.get(next.id);
-				if (canAdmit() && existing) {
-					putDraft(next.id, { doc, saved: existing.saved });
+				putDraft(next.id, { doc, saved: existing?.saved ?? null });
+				if (!liveIds.has(next.id)) {
+					const left = chapters.findIndex((chapter) => chapter.id === id);
+					chapters = [...chapters.slice(0, left + 1), next, ...chapters.slice(left + 1)];
 				}
 			},
 		};
@@ -533,7 +542,9 @@
 			return;
 		}
 		const retired =
-			manuscript || incremental ? base.chapters.filter(({ id }) => !liveIds.has(id)) : [];
+			manuscript || incremental || pagedNeighborTrial
+				? base.chapters.filter(({ id }) => !liveIds.has(id))
+				: [];
 		const capture: SaveCapture = {
 			attempt: crypto.randomUUID(),
 			baseCommit: base.commit,

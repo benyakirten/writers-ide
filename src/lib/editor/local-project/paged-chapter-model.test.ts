@@ -7,8 +7,10 @@ import {
 	appendPagedChapter,
 	chapterPaginationProvenance,
 	copyPagedSelection,
+	mergeAtPagedChapterBoundary,
 	paginateChapterFrom,
 	pagedChapterSchema,
+	preparePagedChapterCut,
 	readPagedChapter,
 	readPagedChapterWindow,
 	repairConsumedContinuation,
@@ -71,7 +73,7 @@ describe('paged chapter projection', () => {
 		).toBe(true);
 	});
 
-	it('copies marked text through a page split and leaves a paragraph break between chapters', () => {
+	it('copies across a split endpoint and chapter boundary but refuses to cut that range', () => {
 		const first = paragraph.create(
 			{ layoutOut: 'same' },
 			pagedChapterSchema.text('abc', [bold.create()]),
@@ -93,6 +95,11 @@ describe('paged chapter projection', () => {
 		expect(firstBlock.attrs.layoutOut).toBeNull();
 		expect(firstBlock.firstChild?.marks.map(({ type }) => type.name)).toEqual(['bold']);
 		expect(secondBlock.firstChild?.marks.map(({ type }) => type.name)).toEqual(['italic']);
+		const state = EditorState.create({ doc: paged, selection });
+		const before = readPagedChapterWindow(paged, 'second');
+		const transaction = state.tr;
+		expect(preparePagedChapterCut(transaction, 'second', before)).toBeUndefined();
+		expect(transaction.docChanged).toBe(false);
 	});
 
 	it('refuses unmatched continuations and does not guess across pages', () => {
@@ -127,6 +134,31 @@ describe('paged chapter projection', () => {
 		expect(() => readPagedChapterWindow(removedBoundary.doc, 'second')).toThrow(
 			'Missing chapter boundary',
 		);
+	});
+
+	it('joins only the known adjacent chapter at a collapsed boundary', () => {
+		const first = paragraph.create(null, text('First'));
+		const second = paragraph.create(null, text('Second'));
+		const pages = [
+			page.createChecked(null, first),
+			page.createChecked({ chapterStart: 'second' }, second),
+		];
+		const paged = doc.createChecked(null, pages);
+		const end = 2 + first.content.size;
+		const atEnd = EditorState.create({ doc: paged, selection: TextSelection.create(paged, end) });
+		expect(mergeAtPagedChapterBoundary(atEnd.tr, 'unread', 'forward')).toBeUndefined();
+		expect(
+			mergeAtPagedChapterBoundary(
+				atEnd.tr.setSelection(TextSelection.create(paged, 2, end)),
+				'second',
+				'forward',
+			),
+		).toBeUndefined();
+		const merge = mergeAtPagedChapterBoundary(atEnd.tr, 'second', 'forward');
+		expect(merge?.doc.childCount).toBe(1);
+		expect(
+			readPagedChapter(merge!.doc).textBetween(0, first.nodeSize + second.nodeSize, '\n'),
+		).toBe('First\nSecond');
 	});
 
 	it('repairs a consumed history continuation, but not an ordinary deletion', () => {
