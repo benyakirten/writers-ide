@@ -48,6 +48,10 @@ switch (fixtureCase) {
 			scalingChapters === 16 &&
 			stagedSwitch === 'viewport-restart' &&
 			params.get('manualRepeat') === '1';
+		const manualClipboard =
+			scalingChapters === 2 &&
+			stagedSwitch === 'viewport-restart' &&
+			params.get('manualClipboard') === '1';
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
@@ -60,6 +64,7 @@ switch (fixtureCase) {
 					recordMode,
 					stagedSwitch,
 					manualRepeat,
+					manualClipboard,
 				},
 			});
 		});

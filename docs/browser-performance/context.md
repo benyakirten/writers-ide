@@ -367,6 +367,24 @@ Chromium and WebKit tests select text backward across an automatic page boundary
 
 The hidden editor still renders the manuscript and measures the caret's page during the clipboard event. This part retains the 40-step limit. The tests do not measure that time, verify the system clipboard, or cover ordinary Backspace and Delete. They use synthetic clipboard events and a mocked desktop bridge. The interactive trial and default editor do not use this Cut path.
 
+#### Check the macOS clipboard across an automatic page boundary
+
+Build the dedicated release bundle and open the manual clipboard fixture from the repository root:
+
+```sh
+pnpm tauri build --config src-tauri/tauri.manuscript-benchmark.conf.json --bundles app
+open -n --env WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=git-workspace-manual-clipboard-2 \
+  -a "$PWD/src-tauri/target/release/bundle/macos/WIDE Manuscript Benchmark.app"
+```
+
+The fixture opens a disposable project with two generated chapters. The first chapter contains a bold paragraph that spans automatic pages and a separate explicit page break. **Select across automatic page boundary** selects five characters on each side of the automatic boundary. It focuses the editor and shows the exact selected text in quotes for comparison.
+
+1. **Copy.** Select the sample and press `Cmd+C`. Paste into a blank **rich-text** TextEdit document. Compare the text with the quoted sample. It should still be bold and there should be no paragraph break at the automatic boundary. Copy should not change the manuscript.
+2. **Cut.** Return to the benchmark, click the selection button again, and press `Cmd+X`. The fragments should now show the remaining text at the caret. Paste the clipboard into a fresh rich-text TextEdit document and compare it with the original sample. Return to the benchmark and choose **Record revision**. **Current** should advance and **Saved** should stay in place. Use **Undo revision** to restore the text before the next check.
+3. **Paste.** In rich-text TextEdit, type `HARBOR CHECK`, select only those words, apply italic, and copy. In the benchmark, select the sample across pages and press `Cmd+V`. The italic text should replace the selected characters once, without adding a paragraph break. Choose **Record revision** and **Undo revision** again. Verify the second chapter and the explicit break in the first chapter are unchanged.
+
+Use ordinary Paste, not **Paste and Match Style**, for the formatting check. If formatting is missing, report whether the text itself was correct and whether the trial showed an error. The browser tests verify the sample, exact recorded content, and Undo with synthetic clipboard data. The project owner confirmed native Copy, Cut, and Paste across the automatic boundary in the packaged two-chapter release fixture. The owner also reported that Copy and Cut failed on a selection across chapters. The browser checks reproduce that refusal when the range contains the next chapter's heading. The same range can be deleted or replaced by typing. Copy and Cut succeed across one divider when the range contains only supported paragraphs. Paste still uses synchronous layout, so this two-chapter check does not establish Paste behavior at manuscript scale.
+
 #### Keyboard deletion at an automatic page boundary
 
 The viewport-restart trial supports unmodified Backspace and Delete within a single authored paragraph that contains only text. With a caret, Backspace removes the previous user-perceived character and Delete removes the next. A character can contain several Unicode code points, such as a letter with a combining accent or an emoji sequence. With a selection, either key removes the selected text. An automatic page boundary does not affect the deletion. This path does not join distinct paragraphs, remove explicit breaks, or change the existing chapter-divider commands.

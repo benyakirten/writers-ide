@@ -2056,7 +2056,85 @@ for (const key of ['Backspace', 'Delete'] as const) {
 	});
 }
 
-test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
+test('manual clipboard selects one authored range across pages for Copy, Cut, and Paste', async ({
+	page,
+}) => {
+	const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+	const pageEnd = { type: 'pageEnd' };
+	const tail = clipboardParagraph('After the explicit break.');
+	const second = clipboardChapter([clipboardParagraph('Keep the second chapter.')]);
+	const documents = [clipboardChapter([boldParagraph(opening), pageEnd, tail]), second];
+	await installBranchingHistory(page, { ...sample, documents });
+	await page.goto(
+		'/?case=git-history-workspace&contiguous=1&scale=2&switch=viewport-restart&manualClipboard=1',
+	);
+	const status = page.getByTestId('manual-clipboard-status');
+	await expect(status).toContainText('Select the sample text');
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	const select = page.getByRole('button', { name: 'Select across automatic page boundary' });
+	const record = page.getByRole('button', { name: 'Record revision' });
+	const current = page.getByTestId('git-trial-current');
+	const split = await editor.evaluate((element) => {
+		const [first, second] = element.querySelectorAll('p strong');
+		if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
+			throw new Error('Expected an automatic page boundary.');
+		}
+		return first.textContent!.length;
+	});
+	const before = opening.slice(0, split - 5);
+	const removed = opening.slice(split - 5, split + 5);
+	const after = opening.slice(split + 5);
+	await select.click();
+	await expect(status).toContainText(`Expected clipboard text: ${JSON.stringify(removed)}`);
+	await expect(editor).toBeFocused();
+	const copy = await clipboardEvent(editor, 'copy');
+	expect(copy.text).toBe(removed);
+	expect(copy.html).toContain(`<strong>${removed}</strong>`);
+	await expect(current).toHaveText('Current: aaaa1111 · Saved: aaaa1111');
+
+	const cut = await clipboardEvent(editor, 'cut');
+	await verifyCutClipboardAndCaret(page, editor, cut, removed, before);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await record.click();
+	await expect(current).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
+	const readCapture = () => page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	const deletion = await readCapture();
+	expect(deletion.outline).toEqual(sample.outline);
+	expect(deletion.documents.map((body: string) => JSON.parse(body))).toEqual([
+		JSON.parse(clipboardChapter([boldParagraph(before + after), pageEnd, tail])),
+		JSON.parse(second),
+	]);
+
+	await page.getByRole('button', { name: 'Undo revision' }).click();
+	await expect(current).toHaveText('Current: aaaa1111 · Saved: aaaa1111');
+	await select.click();
+	await expect(status).toContainText(`Expected clipboard text: ${JSON.stringify(removed)}`);
+	const paste = { text: 'HARBOR CHECK', html: '<p><em>HARBOR CHECK</em></p>' };
+	await clipboardEvent(editor, 'paste', paste);
+	await expect
+		.poll(async () => (await editor.locator('em').allTextContents()).join(''))
+		.toBe(paste.text);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await record.click();
+	await expect(current).toHaveText('Current: cccc3333 · Saved: aaaa1111');
+	const pasted = await readCapture();
+	const paragraph = {
+		type: 'paragraph',
+		content: [
+			boldParagraph(before).content[0],
+			{ type: 'text', text: paste.text, marks: [{ type: 'italic' }] },
+			boldParagraph(after).content[0],
+		],
+	};
+	expect(pasted.outline).toEqual(sample.outline);
+	expect(pasted.documents.map((body: string) => JSON.parse(body))).toEqual([
+		JSON.parse(clipboardChapter([paragraph, pageEnd, tail])),
+		JSON.parse(second),
+	]);
+	expect(await page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'))).toBeUndefined();
+});
+
+test('continuous clipboard copies and cuts across one chapter divider and pastes plain text at the caret', async ({
 	page,
 }) => {
 	const pageEnd = { type: 'pageEnd' };
@@ -2079,8 +2157,12 @@ test('continuous clipboard cuts across one chapter divider and pastes plain text
 			.getSelection()!
 			.setBaseAndExtent(first.firstChild!, 0, second.firstChild!, second.textContent!.length);
 	});
+	const copy = await clipboardEvent(editor, 'copy');
+	expect(copy.text).toBe('First.\n\nSecond.');
+	expect(copy.html).not.toContain('data-trial-chapter-boundary');
+	await expect(editor.locator('[data-trial-chapter-boundary]')).toHaveCount(1);
 	const cut = await clipboardEvent(editor, 'cut');
-	expect(cut.text).toBe('First.\n\nSecond.');
+	expect(cut).toEqual(copy);
 	expect(cut.html).not.toContain('data-trial-chapter-boundary');
 	const outline = page.getByRole('navigation', { name: 'Project outline' });
 	await expect(outline.getByRole('button', { name: 'Chapter 2' })).toHaveCount(0);
@@ -2100,6 +2182,67 @@ test('continuous clipboard cuts across one chapter divider and pastes plain text
 	await expect(editor).toContainText('First.');
 	await expect(editor).toContainText('Second.');
 });
+
+for (const edit of ['delete', 'replace'] as const) {
+	test(`chapter heading clipboard refusal leaves the same range safe to ${edit}`, async ({
+		page,
+	}) => {
+		const heading = {
+			type: 'heading',
+			attrs: { level: 2 },
+			content: [{ type: 'text', text: 'Chapter heading' }],
+		};
+		const pageEnd = { type: 'pageEnd' };
+		const tail = clipboardParagraph('Keep the text after the explicit break.');
+		const documents = [
+			clipboardChapter([clipboardParagraph('First.')]),
+			clipboardChapter([heading, clipboardParagraph('Second.'), pageEnd, tail]),
+		];
+		await installBranchingHistory(page, { ...sample, documents });
+		await page.goto(
+			'/?case=git-history-workspace&contiguous=1&scale=2&switch=viewport-restart&manualClipboard=1',
+		);
+		await expect(page.getByTestId('manual-clipboard-status')).toContainText(
+			'Select the sample text',
+		);
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		await editor.focus();
+		await editor.evaluate((element) => {
+			const [first, second] = element.querySelectorAll('p');
+			window
+				.getSelection()!
+				.setBaseAndExtent(second.firstChild!, second.textContent!.length, first.firstChild!, 0);
+		});
+		const previous = { text: 'Existing clipboard text', html: '<p>Existing clipboard text</p>' };
+		for (const kind of ['copy', 'cut'] as const) {
+			const clipboard = await clipboardEvent(editor, kind, previous);
+			expect(clipboard).toEqual(previous);
+			await expect(page.getByRole('alert')).toHaveText(
+				'Use plain, bold, or italic paragraphs for this clipboard trial.',
+			);
+			await expect(editor.getByRole('heading', { name: 'Chapter heading' })).toBeVisible();
+			await expect(editor.locator('[data-trial-chapter-boundary]')).toHaveCount(1);
+		}
+		const current = page.getByTestId('git-trial-current');
+		await expect(current).toHaveText('Current: aaaa1111 · Saved: aaaa1111');
+		const replacement = 'Joined.';
+		if (edit === 'replace') {
+			await page.keyboard.insertText(replacement);
+		} else {
+			await page.keyboard.press('Delete');
+		}
+		await expect(editor.locator('[data-trial-chapter-boundary]')).toHaveCount(0);
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		await expect(current).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
+		const snapshot = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		const paragraph = edit === 'replace' ? clipboardParagraph(replacement) : { type: 'paragraph' };
+		expect(snapshot.outline).toEqual([sample.outline[0]]);
+		expect(snapshot.documents.map((body: string) => JSON.parse(body))).toEqual([
+			JSON.parse(clipboardChapter([paragraph, pageEnd, tail])),
+		]);
+	});
+}
 
 async function openCompositionCopy(page: Page): Promise<Locator> {
 	await installBranchingHistory(page, {

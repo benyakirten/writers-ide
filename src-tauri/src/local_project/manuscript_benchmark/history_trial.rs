@@ -132,6 +132,15 @@ impl Trial {
         Self::create_generated(&Self::scaling_snapshot(chapters)?)
     }
 
+    pub(super) fn manual_clipboard() -> Result<Self> {
+        let mut snapshot = Self::scaling_snapshot(2)?;
+        snapshot.title = "Generated clipboard manuscript".into();
+        let mut chapter: serde_json::Value = serde_json::from_str(&snapshot.documents[0])?;
+        chapter["content"][1]["content"][0]["marks"] = json!([{"type":"bold"}]);
+        snapshot.documents[0] = serde_json::to_string(&chapter)?;
+        Self::create_generated(&snapshot)
+    }
+
     pub(super) fn staged_switch(chapters: usize) -> Result<Self> {
         let mut snapshot = Self::scaling_snapshot(chapters)?;
         let mut trial = Self::create_generated(&snapshot)?;
@@ -637,6 +646,20 @@ mod tests {
             assert!(!directory.exists());
         }
         assert!(Trial::scaling(17).is_err());
+    }
+
+    #[test]
+    fn manual_clipboard_starts_with_a_bold_paragraph_and_two_saved_chapters() {
+        let mut trial = Trial::manual_clipboard().unwrap();
+        let state = trial.run(Request::Status).unwrap();
+        assert_eq!(state.active, state.saved);
+        assert_eq!(state.snapshot.outline.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(&state.snapshot.documents[0]).unwrap();
+        assert_eq!(
+            first["content"][1]["content"][0]["marks"],
+            json!([{"type":"bold"}])
+        );
+        assert_eq!(first["content"][3]["type"], "pageEnd");
     }
 
     #[test]

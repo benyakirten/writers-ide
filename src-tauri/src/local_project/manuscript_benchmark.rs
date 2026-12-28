@@ -415,6 +415,7 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("git-workspace-scale-viewport-restart-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8&switch=viewport-restart"),
         Some("git-workspace-scale-viewport-restart-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart"),
         Some("git-workspace-manual-repeat-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart&manualRepeat=1"),
+        Some("git-workspace-manual-clipboard-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2&switch=viewport-restart&manualClipboard=1"),
         Some("git-history-workspace-check") => Ok("index.html?case=git-history-workspace&check=1"),
         Some("git-history-workspace-restart-write") => {
             Ok("index.html?case=git-history-workspace&contiguous=1&restart=write")
@@ -428,7 +429,7 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, git-workspace-manual-repeat-16, or a git-workspace-scale strategy (2, 8, or 16 with optional cooperative-, record-sync-, record-cooperative-, staged-switch-, staged-switch-cooperative-, viewport-switch-, or viewport-restart- prefix)."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, git-workspace-manual-repeat-16, git-workspace-manual-clipboard-2, or a git-workspace-scale strategy (2, 8, or 16 with optional cooperative-, record-sync-, record-cooperative-, staged-switch-, staged-switch-cooperative-, viewport-switch-, or viewport-restart- prefix)."
         )
         .into()),
     }
@@ -493,7 +494,10 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     let input = std::env::var_os(STRATEGY_ENV);
     let path = window_path(input.as_deref())?;
     let strategy = input.as_deref().and_then(OsStr::to_str);
-    let manual_repeat = strategy == Some("git-workspace-manual-repeat-16");
+    let manual_workspace = matches!(
+        strategy,
+        Some("git-workspace-manual-repeat-16" | "git-workspace-manual-clipboard-2")
+    );
     let workload = match strategy {
         Some("branching-undo") => Workload::Branching(branching::History::create()?),
         Some("history-git") => {
@@ -501,6 +505,9 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         }
         Some("history-sqlite") => {
             Workload::Comparison(comparison::Comparison::create(comparison::Backend::Sqlite)?)
+        }
+        Some("git-workspace-manual-clipboard-2") => {
+            Workload::HistoryScaling(history_trial::Trial::manual_clipboard()?)
         }
         Some("git-history-trial" | "git-history-trial-check") => {
             Workload::HistoryTrial(history_trial::Trial::create()?)
@@ -595,7 +602,7 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
     // A manual close is not a successful benchmark. Wait for any admitted read before cleanup.
     let unfinished = session.0.blocking_lock().take();
     if let Some(workload) = unfinished {
-        if !manual_repeat
+        if !manual_workspace
             && !matches!(
                 workload,
                 Workload::HistoryTrial(_)
@@ -714,6 +721,7 @@ mod tests {
             ("git-workspace-scale-viewport-restart-8", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=8&switch=viewport-restart"),
             ("git-workspace-scale-viewport-restart-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart"),
             ("git-workspace-manual-repeat-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart&manualRepeat=1"),
+            ("git-workspace-manual-clipboard-2", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=2&switch=viewport-restart&manualClipboard=1"),
             (
                 "git-history-workspace-restart-write",
                 "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&restart=write",

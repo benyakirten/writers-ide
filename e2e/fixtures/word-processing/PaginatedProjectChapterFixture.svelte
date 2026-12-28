@@ -70,6 +70,7 @@
 		recordMode,
 		stagedSwitch,
 		manualRepeat = false,
+		manualClipboard = false,
 		scalingJump,
 		inWorkspace = false,
 	}: {
@@ -87,6 +88,7 @@
 		recordMode?: 'sync' | 'cooperative';
 		stagedSwitch?: 'sync' | 'cooperative' | 'viewport' | 'viewport-restart';
 		manualRepeat?: boolean;
+		manualClipboard?: boolean;
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -935,6 +937,51 @@
 	};
 	let manualRepeatRun: ManualRepeatRun | undefined;
 	let manualRepeatStatus = $state('Preparing the generated manuscript…');
+	let manualClipboardStatus = $state('Preparing the generated manuscript…');
+
+	function manualClipboardSelection(doc: Node): TextSelection {
+		let left: { token: string; pos: number } | undefined;
+		let selection: TextSelection | undefined;
+		doc.descendants((block, offset) => {
+			if (selection) {
+				return false;
+			}
+			if (block.type !== markerSchema.nodes.paragraph) {
+				return !block.isTextblock;
+			}
+			if (block.content.size >= 5) {
+				const { layoutIn, layoutOut } = block.attrs;
+				if (left && left.token === layoutIn) {
+					selection = TextSelection.create(doc, offset + 6, left.pos);
+				} else if (layoutOut) {
+					left = { token: layoutOut, pos: offset + 1 + block.content.size - 5 };
+				}
+			}
+			return false;
+		});
+		if (!selection) {
+			throw new Error('No split paragraph was ready.');
+		}
+		return selection;
+	}
+
+	function selectManualClipboardRange(): void {
+		try {
+			const view = scalingView();
+			const { doc } = view.state;
+			const authored = verifyCopyCandidate(doc);
+			const selection = manualClipboardSelection(doc);
+			const state = manuscriptClipboardState(authored, doc, selection);
+			const { from, to } = state.selection;
+			const text = authored.textBetween(from, to);
+			view.focus();
+			view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
+			trialError = '';
+			manualClipboardStatus = `Expected clipboard text: ${JSON.stringify(text)}. Use Copy, Cut, or Paste while the editor has focus.`;
+		} catch (error) {
+			manualClipboardStatus = error instanceof Error ? error.message : String(error);
+		}
+	}
 
 	function armManualRepeat(key: ManualRepeatRun['key']): void {
 		const view = scalingView();
@@ -2526,12 +2573,13 @@
 		if (chooseCopy) {
 			return;
 		}
-		if (manualRepeat) {
+		if (manualRepeat || manualClipboard) {
 			await scalingProbe.measure('open', () => runTrial('status'));
 			const view = Editors.get(id)?.view;
 			if (!trialError && view?.editable) {
 				tailResume = { view, validTo: view.state.doc.childCount, queued: false };
 				manualRepeatStatus = 'Choose a key to place the caret beside an automatic page boundary.';
+				manualClipboardStatus = 'Select the sample text to begin the clipboard check.';
 			}
 			return;
 		}
@@ -2626,6 +2674,11 @@
 					>Prepare Forward Delete</button
 				>
 				<p role="status" data-testid="manual-repeat-status">{manualRepeatStatus}</p>
+			{:else if manualClipboard}
+				<button disabled={!trial || trialBusy} onclick={selectManualClipboardRange}
+					>Select across automatic page boundary</button
+				>
+				<p role="status" data-testid="manual-clipboard-status">{manualClipboardStatus}</p>
 			{:else if copyMode}<p>
 					Only the saved revision is copied. The original stays untouched. Closing the window
 					deletes the trial copy.
