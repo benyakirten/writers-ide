@@ -2,7 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import { DropdownMenu } from '@writers-ide/components';
 	import type { Chapter } from './project';
-	import type { OutlineAction, OutlineProps } from './project-outline.svelte';
+	import type { OutlineAction, OutlinePanelProps } from './project-outline.svelte';
 
 	type ChapterMove = Extract<OutlineAction, { kind: 'move-chapter' }>;
 	type ChapterRowDragEvent = DragEvent & { currentTarget: HTMLLIElement };
@@ -10,6 +10,7 @@
 	const chapterDragType = 'application/x-writers-ide-outline-chapter';
 
 	const {
+		renameDraft,
 		projectLoaded,
 		projectMenu,
 		chapters,
@@ -22,10 +23,10 @@
 		organizationLocked = false,
 		renaming = false,
 		onAction,
-	}: OutlineProps = $props();
+	}: OutlinePanelProps = $props();
 	const currentIndex = $derived(chapters.findIndex(({ id }) => id === currentId));
 	const current = $derived(chapters[currentIndex]);
-	let title = $state('');
+
 	const controlsLocked = $derived(locked || organizationLocked);
 	const dragEnabled = $derived(organize && canDrag && !controlsLocked && !renaming);
 	let dragSourceId = $state<string>();
@@ -150,13 +151,13 @@
 	}
 
 	function beginRename(chapter: Chapter): void {
-		title = chapter.title;
+		renameDraft.title = chapter.title;
 		onAction({ kind: 'begin-rename', id: chapter.id });
 	}
 
 	function submitName(event: SubmitEvent, chapter: Chapter): void {
 		event.preventDefault();
-		onAction({ kind: 'rename', id: chapter.id, title });
+		onAction({ kind: 'rename', id: chapter.id, title: renameDraft.title });
 	}
 
 	function keepManuscriptSelection(event: MouseEvent): void {
@@ -253,9 +254,11 @@
 		</div>
 		{#if renaming && current}
 			<form onsubmit={(event) => submitName(event, current)}>
-				<label>Chapter title <input bind:value={title} required /></label>
+				<label>Chapter title <input bind:value={renameDraft.title} required /></label>
 				<div class="actions">
-					<button type="submit" disabled={controlsLocked || !title.trim()}>Apply Name</button>
+					<button type="submit" disabled={controlsLocked || !renameDraft.title.trim()}
+						>Apply Name</button
+					>
 					<button type="button" onclick={() => onAction({ kind: 'cancel-rename' })}
 						>Cancel Rename</button
 					>
@@ -267,7 +270,11 @@
 
 <style>
 	nav {
-		min-width: 0;
+		box-sizing: border-box;
+		min-inline-size: 0;
+		max-block-size: 100%;
+		overflow: auto;
+		padding: 0.25rem 0.75rem;
 	}
 
 	header {

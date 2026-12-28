@@ -9,6 +9,9 @@
 		type BundledSessionLease,
 	} from '$lib/plugins/bundled-application-session';
 	import Editor from '$lib/editor/Editor.svelte';
+	import { BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
+	import VerticalBars, { VerticalBarPosition } from '$lib/editor/state/vertical-bar-state.svelte';
+	import TransferHandler from '$lib/editor/state/bar-transfer-handler.svelte';
 	import { isDesktopSaveTrial } from '$lib/editor/project-workspace-trial/desktop-mode';
 
 	import Shortcuts from '$lib/services/shortcuts.svelte';
@@ -115,7 +118,11 @@
 					!nativeManaged &&
 					!isDesktopSaveTrial() &&
 					(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
-				if (!localProjectsAvailable) {
+				if (localProjectsAvailable) {
+					const left = VerticalBarPosition.InlineStart;
+					const outline = VerticalBars.add({ width: 260 }, left);
+					TransferHandler.append(left, outline.id, BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID);
+				} else {
 					TabRegistry.register({ component: ProseMirrorView }, 'prosemirror');
 					if (!tabState.active) {
 						tabState.create('prosemirror');

@@ -20,6 +20,7 @@ import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID as outlinePlacement,
 	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
 	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
 	BUNDLED_BASIC_MENU_PLACEMENT_ID as placement,
@@ -332,7 +333,7 @@ describe('static bundled catalog and frontend entries', () => {
 			componentId: 'outline',
 			entry: 'bundled-project-outline',
 			runtimeProfile: 'bundled',
-			capabilities: [],
+			capabilities: ['contributions.toolbar'],
 			provides: [],
 			commands: [],
 			dependencies: [],
@@ -390,9 +391,11 @@ describe('static bundled catalog and frontend entries', () => {
 			const initialOutline = observeOutline();
 			expect(initialOutline?.status).toBe('active');
 			const records = assembly.host.presentations();
-			expect(records).toHaveLength(1);
-			expect(applicationComponentPlacementId(records[0].placementId)).toBe(placement);
-			expect(Object.keys(assembly.bars.items)).toEqual([placement]);
+			const placements = records.map((record) =>
+				applicationComponentPlacementId(record.placementId),
+			);
+			expect(placements.sort()).toEqual([placement, outlinePlacement].sort());
+			expect(Object.keys(assembly.bars.items).sort()).toEqual([placement, outlinePlacement].sort());
 			expect(assembly.bars.size(placement, false)).toBe(2);
 			expect(assembly.bars.size(placement, true)).toBe(1);
 			expect(Object.keys(assembly.views.items)).toEqual([]);
@@ -427,7 +430,7 @@ describe('static bundled catalog and frontend entries', () => {
 			});
 			await coordinator.confirm(enable, { consent: true });
 			expect(assembly.host.list().every((row) => row.status === 'active')).toBe(true);
-			expect(Object.keys(assembly.bars.items)).toEqual([placement]);
+			expect(Object.keys(assembly.bars.items).sort()).toEqual([placement, outlinePlacement].sort());
 			expect(assembly.bars.items[placement].horizontal.plugin!.props).not.toBe(oldProps);
 			expect(source.read().source.revision).toBe(2);
 

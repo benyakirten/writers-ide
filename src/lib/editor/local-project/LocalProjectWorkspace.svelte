@@ -677,6 +677,19 @@
 	}
 
 	onMount(() => {
+		const disconnectOutline = outlineSlot.connect(() => ({
+			projectLoaded: !!base,
+			projectMenu: outlineMenu,
+			chapters,
+			currentId: incremental ? manuscriptCurrentId : selectedId,
+			locked: !base || !!manuscript || (incremental ? incrementalNavigationLocked : outlineLocked),
+			organize: !!base && !manuscript,
+			canDrag: !!incremental,
+			canExtendSelection: !!incremental,
+			organizationLocked: !!incremental && incrementalOrganizationLocked,
+			renaming: renamingChapter,
+			onAction: onOutlineAction,
+		}));
 		if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') === true) {
 			nativeFileMenu = attachNativeFileMenu(handleFileAction, finishNativeMenuStartup);
 		} else {
@@ -701,6 +714,7 @@
 			});
 		return () => {
 			stopped = true;
+			disconnectOutline();
 			unlisten?.();
 			nativeFileMenu?.dispose();
 			fileToolbar?.dispose();
@@ -717,26 +731,6 @@
 {/snippet}
 
 <section class="workspace" aria-label="Local project workspace" inert={operation === 'close'}>
-	{#if outlinePanel}
-		{@const Panel = outlinePanel.component}
-		<aside class="outline-pane" aria-label="Project sidebar">
-			<Panel
-				projectLoaded={!!base}
-				projectMenu={outlineMenu}
-				{chapters}
-				currentId={incremental ? manuscriptCurrentId : selectedId}
-				locked={!base ||
-					!!manuscript ||
-					(incremental ? incrementalNavigationLocked : outlineLocked)}
-				organize={!!base && !manuscript}
-				canDrag={!!incremental}
-				canExtendSelection={!!incremental}
-				organizationLocked={!!incremental && incrementalOrganizationLocked}
-				renaming={renamingChapter}
-				onAction={onOutlineAction}
-			/>
-		</aside>
-	{/if}
 	<div class="project-main">
 		{#if base}
 			<header aria-label="Open project">
@@ -985,14 +979,6 @@
 		flex-wrap: wrap;
 		gap: 0.4rem;
 		margin-block: 0.5rem;
-	}
-
-	.outline-pane {
-		flex: none;
-		inline-size: min(18rem, 31%);
-		overflow: auto;
-		padding: 0.75rem;
-		border-inline-end: 1px solid hsl(var(--border));
 	}
 
 	.writing.manuscript {

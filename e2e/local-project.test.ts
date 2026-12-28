@@ -30,12 +30,16 @@ type SaveArgs = {
 
 function ui(page: Page) {
 	const workspace = page.getByRole('region', { name: 'Local project workspace' });
+	const outline = page.getByRole('navigation', { name: 'Project outline' });
 	return {
 		workspace,
-		outline: workspace.getByRole('navigation', { name: 'Project outline' }),
+		outline,
 		editor: workspace.getByRole('textbox', { name: 'Manuscript', exact: true }),
 		chapterEditor: workspace.getByRole('textbox', { name: 'Chapter text', exact: true }),
-		button: (name: string) => workspace.getByRole('button', { name, exact: true }),
+		button: (name: string) =>
+			workspace
+				.getByRole('button', { name, exact: true })
+				.or(outline.getByRole('button', { name, exact: true })),
 	};
 }
 
@@ -175,7 +179,7 @@ test('creates by title, authors in the manuscript and reopens the saved outline 
 
 	await button('Add Chapter').click();
 	await button('Rename Chapter').click();
-	await workspace.getByLabel('Chapter title').fill('Prologue');
+	await outline.getByLabel('Chapter title').fill('Prologue');
 	await button('Apply Name').click();
 	await button('Move Up').click();
 	await expect(outline.getByRole('listitem')).toHaveText(['Prologue', 'First']);
@@ -243,7 +247,7 @@ test('Project Outline can be toggled without opening a project', async ({ page }
 	expect(calls).toEqual([]);
 });
 
-test('the Outline Project menu opens and closes through the existing project guards', async ({
+test('Project Outline docks independently and its Project menu keeps the existing guards', async ({
 	page,
 }) => {
 	const calls = await mockDesktop(page, ({ command }) => {
@@ -273,6 +277,22 @@ test('the Outline Project menu opens and closes through the existing project gua
 	await expect(outline.getByText('No project loaded', { exact: true })).toHaveCount(0);
 	await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
 	await editor.fill('Unsaved draft');
+	await button('Rename Chapter').click();
+	await outline.getByLabel('Chapter title').fill('Unapplied name');
+	const editorNode = await editor.elementHandle();
+	const left = page.locator('[data-dock="INLINE_START"]');
+	const right = page.locator('[data-dock="INLINE_END"]');
+	const grip = left.getByRole('button', { name: 'Drag Project Outline', exact: true });
+	await dragToolbarToGap(page, grip, right.locator('.dock-gap'));
+	const movedOutline = right.getByRole('navigation', { name: 'Project outline' });
+	await expect(movedOutline).toBeVisible();
+	await expect(movedOutline.getByLabel('Chapter title')).toHaveValue('Unapplied name');
+	await button('Cancel Rename').click();
+	await expect(editorNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
+	await editor.press('ControlOrMeta+z');
+	await expect(editor).toHaveText('');
+	await editor.press('ControlOrMeta+Shift+z');
+	await expect(editor).toHaveText('Unsaved draft');
 	await project.click();
 	await expect(open).toBeDisabled();
 	await close.click();
@@ -283,8 +303,16 @@ test('the Outline Project menu opens and closes through the existing project gua
 	await project.click();
 	await close.click();
 	await button('Discard Unsaved Edits').click();
-	await expect(outline.getByText('No project loaded', { exact: true })).toBeVisible();
+	await expect(movedOutline.getByText('No project loaded', { exact: true })).toBeVisible();
 	expect(calls.filter(({ command }) => command === 'local_project_close')).toHaveLength(1);
+	const bottom = page.locator('[data-dock="WINDOW_BLOCK_END"]');
+	const movedGrip = right.getByRole('button', { name: 'Drag Project Outline', exact: true });
+	await dragToolbarToGap(page, movedGrip, bottom.locator('.dock-gap'));
+	const bottomOutline = bottom.getByRole('navigation', { name: 'Project outline' });
+	await expect(bottomOutline.getByText('No project loaded', { exact: true })).toBeAttached();
+	await project.click();
+	await open.click();
+	await expect(bottomOutline.getByRole('listitem')).toHaveText(['First', 'Second']);
 });
 
 test('moves File without remounting the editor and restores it if removed', async ({ page }) => {
@@ -336,27 +364,8 @@ test('moves File without remounting the editor and restores it if removed', asyn
 	const top = page.locator('[data-dock="WINDOW_BLOCK_START"]');
 	const right = page.locator('[data-dock="INLINE_END"]');
 	const grip = top.getByRole('button', { name: 'Drag File', exact: true });
-	const source = await grip.boundingBox();
-	if (!source) {
-		throw new Error('Expected the File grip');
-	}
-	const x = source.x + source.width / 2;
-	const y = source.y + source.height / 2;
-	await page.mouse.move(x, y);
-	await page.mouse.down();
-	await page.mouse.move(x + 8, y + 8, { steps: 4 });
-	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
-	const gap = right.locator('.dock-gap');
-	await expect(gap).toBeVisible();
-	const target = await gap.boundingBox();
-	if (!target) {
-		throw new Error('Expected an active side dock gap');
-	}
-	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
-	await page.mouse.up();
+	await dragToolbarToGap(page, grip, right.locator('.dock-gap'));
 	await expect(right.getByRole('button', { name: 'File', exact: true })).toBeVisible();
-	// The drag sensor suppresses document clicks for 50 ms after release.
-	await page.waitForTimeout(60);
 	await expect(projectName).toBeVisible();
 	await expect(editorNode?.evaluate((node) => node.isConnected)).resolves.toBe(true);
 	await editor.press('ControlOrMeta+z');
@@ -372,6 +381,29 @@ test('moves File without remounting the editor and restores it if removed', asyn
 	await expect(top.getByRole('button', { name: 'File', exact: true })).toBeVisible();
 	await expect(projectName).toBeVisible();
 });
+
+async function dragToolbarToGap(page: Page, grip: Locator, gap: Locator): Promise<void> {
+	await expect(grip).toBeVisible();
+	const source = await grip.boundingBox();
+	if (!source) {
+		throw new Error('Expected a toolbar grip');
+	}
+	const x = source.x + source.width / 2;
+	const y = source.y + source.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + 8, y + 8, { steps: 4 });
+	await expect(gap).toBeVisible();
+	const target = await gap.boundingBox();
+	if (!target) {
+		throw new Error('Expected an active dock gap');
+	}
+	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
+	await page.mouse.up();
+	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
+	// The drag sensor suppresses document clicks for 50 ms after release.
+	await page.waitForTimeout(60);
+}
 
 test('uses the in-window File toolbar and shortcuts if native setup fails', async ({ page }) => {
 	const calls = await mockDesktop(
@@ -535,7 +567,7 @@ test('disabling Project Outline leaves the same manuscript editor, Undo, and Sav
 	await editor.focus();
 	await page.keyboard.insertText('Draft survives');
 	await button('Rename Chapter').click();
-	await workspace.getByLabel('Chapter title').fill('Unapplied name');
+	await outline.getByLabel('Chapter title').fill('Unapplied name');
 	await setPluginEnabled(page, 'Project Outline', false);
 	await expect(outline).toHaveCount(0);
 	await expect(editor).toHaveText('Draft survives');
@@ -552,7 +584,7 @@ test('disabling Project Outline leaves the same manuscript editor, Undo, and Sav
 	await setPluginEnabled(page, 'Project Outline', true);
 	await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
 	await expect(button('First')).toHaveAttribute('aria-current', 'true');
-	await expect(workspace.getByLabel('Chapter title')).toHaveCount(0);
+	await expect(outline.getByLabel('Chapter title')).toHaveCount(0);
 	expect(chapterReads(calls)).toEqual([firstId]);
 	await button('Second').click();
 	await expect(button('Second')).toHaveAttribute('aria-current', 'true');

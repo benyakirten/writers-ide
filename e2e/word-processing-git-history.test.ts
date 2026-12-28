@@ -1109,7 +1109,7 @@ test('the Commit History graph keeps both forks after saving and reopening one',
 	const bottom = page.locator('[data-dock="WINDOW_BLOCK_END"]');
 	await expect(right.getByRole('button', grip)).toBeVisible();
 	for (const dock of [left, bottom]) {
-		await dragCommitHistory(page, dock.locator('.dock-gap'));
+		await dragCommitHistory(page, dock.locator('.dock-gap').last());
 		await expect(dock.getByRole('button', grip)).toBeVisible();
 		await expect(graph.getByRole('listitem')).toHaveCount(3);
 	}

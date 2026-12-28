@@ -6,6 +6,7 @@
 	import Editor from '$lib/editor/Editor.svelte';
 	import {
 		BUNDLED_BASIC_MENU_PLACEMENT_ID,
+		BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID,
 		BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID,
 	} from '$lib/plugins/bundled-identities';
 	import HorizontalBars, {
@@ -58,7 +59,7 @@
 	let restoreEditorFocus = false;
 	let manuscript = $state<ReturnType<typeof PaginatedProjectChapterFixture>>();
 	let closeDialog: HTMLDialogElement;
-	const outlinePanel = $derived(lease?.session.outlineSlot.panel);
+
 	const navigation = $derived(manuscript?.projectNavigation());
 	const historyAccess: CommitHistoryAccess = {
 		read: () => ({ history: manuscript?.commitHistory(), busy: navigation?.busy ?? false }),
@@ -144,7 +145,7 @@
 
 	function clickOutlineChapter(id: string): void {
 		const button = workbench?.querySelector<HTMLButtonElement>(
-			`[aria-label="Project sidebar"] [data-chapter-id="${CSS.escape(id)}"] button`,
+			`[aria-label="Project outline"] [data-chapter-id="${CSS.escape(id)}"] button`,
 		);
 		if (!button || button.disabled) {
 			throw new Error('The outline chapter could not be selected.');
@@ -199,6 +200,7 @@
 
 	onMount(() => {
 		let disposed = false;
+		let disconnectOutline: (() => void) | undefined;
 		void acquireBundledApplicationSession({
 			trialCommitHistory: { access: historyAccess, component: GitTrialCommitHistory },
 		})
@@ -209,6 +211,18 @@
 					const top = HorizontalBarPosition.WindowBlockStart;
 					const bar = HorizontalBars.add({}, top);
 					TransferHandler.append(top, bar.id, BUNDLED_BASIC_MENU_PLACEMENT_ID);
+					const left = VerticalBarPosition.InlineStart;
+					const outline = VerticalBars.add({ width: 260 }, left);
+					TransferHandler.append(left, outline.id, BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID);
+					disconnectOutline = acquired.session.outlineSlot.connect(() => ({
+						projectLoaded: navigation?.loaded ?? false,
+						projectMenu,
+						chapters: navigation?.chapters ?? [],
+						currentId: navigation?.currentId,
+						locked: !navigation?.loaded || navigation.busy,
+						organize: false,
+						onAction: onOutlineAction,
+					}));
 					const right = VerticalBarPosition.InlineEnd;
 					const history = VerticalBars.add({ width: 260 }, right);
 					TransferHandler.append(right, history.id, BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID);
@@ -220,6 +234,7 @@
 			});
 		return () => {
 			disposed = true;
+			disconnectOutline?.();
 			void lease?.release();
 		};
 	});
@@ -235,20 +250,6 @@
 			<Editor onplugins={openManager}>
 				{#snippet projectWorkspace()}
 					<section class="trial-workspace" aria-label="Git trial workspace">
-						{#if outlinePanel}
-							{@const Panel = outlinePanel.component}
-							<aside aria-label="Project sidebar">
-								<Panel
-									projectLoaded={navigation?.loaded ?? false}
-									{projectMenu}
-									chapters={navigation?.chapters ?? []}
-									currentId={navigation?.currentId}
-									locked={!navigation?.loaded || navigation.busy}
-									organize={false}
-									onAction={onOutlineAction}
-								/>
-							</aside>
-						{/if}
 						<PaginatedProjectChapterFixture
 							bind:this={manuscript}
 							inWorkspace
@@ -308,13 +309,5 @@
 		flex: 1;
 		min-block-size: 0;
 		min-inline-size: 0;
-	}
-	.trial-workspace aside {
-		box-sizing: border-box;
-		inline-size: min(18rem, 31%);
-		flex: none;
-		overflow: auto;
-		padding-inline: 0.75rem;
-		border-inline-end: 1px solid hsl(var(--border));
 	}
 </style>

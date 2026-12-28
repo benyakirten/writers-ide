@@ -16,6 +16,7 @@ import {
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
 	BUNDLED_BASIC_MENU_PLACEMENT_ID as placement,
 	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID as outlinePlacement,
 } from './bundled-identities';
 
 type Assembly = ReturnType<typeof createApplicationComponentHost>;
@@ -153,7 +154,7 @@ describe('bundled application session', () => {
 		expect(choice(snapshot, consumer.packageId)).toBe('enabled');
 		expect(choice(snapshot, outline.packageId)).toBe('enabled');
 		expect(f.session.outlineSlot.panel?.component).toBeTypeOf('function');
-		expect(Object.keys(f.bars.items)).toEqual([placement]);
+		expect(Object.keys(f.bars.items).sort()).toEqual([placement, outlinePlacement].sort());
 		expect(f.bars.size(placement, false)).toBe(2);
 		expect(f.bars.size(placement, true)).toBe(1);
 		expect(Object.keys(f.views.items)).toEqual([]);
@@ -175,6 +176,8 @@ describe('bundled application session', () => {
 		expect(disable.stops.map(({ componentId }) => componentId)).toEqual([outline.componentId]);
 		await f.management.confirm(disable, { consent: true });
 		expect(f.session.outlineSlot.panel).toBeUndefined();
+		expect(f.bars.items[outlinePlacement]).toBeUndefined();
+		expect(f.bars.size(outlinePlacement, true)).toBe(3);
 		expect(f.bars.items[placement]).toBeDefined();
 		const enable = f.management.review({
 			kind: 'application-choice',
@@ -182,6 +185,7 @@ describe('bundled application session', () => {
 			choice: 'enabled',
 		});
 		await f.management.confirm(enable, { consent: true });
+		expect(f.bars.items[outlinePlacement]).toBeDefined();
 		const nextPanel = f.session.outlineSlot.panel;
 		expect(nextPanel?.component).toBe(firstPanel?.component);
 		expect(nextPanel).not.toBe(firstPanel);
@@ -277,7 +281,7 @@ describe('bundled application session', () => {
 		preparation.resume();
 		await settle();
 		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
-		expect(Object.keys(f.bars.items)).toEqual([placement]);
+		expect(Object.keys(f.bars.items).sort()).toEqual([placement, outlinePlacement].sort());
 		expect(f.createAssembly).toHaveBeenCalledOnce();
 		expect(f.management.snapshot().unavailable).toBe(false);
 	});
@@ -383,7 +387,7 @@ describe('bundled application session', () => {
 		expect(enable.starts.map((row) => row.componentId)).toEqual(['editor', 'toolbar']);
 		await f.management.confirm(enable, { consent: true });
 		expect(f.assembly.host.list().every((row) => row.status === 'active')).toBe(true);
-		expect(Object.keys(f.bars.items)).toEqual([placement]);
+		expect(Object.keys(f.bars.items).sort()).toEqual([placement, outlinePlacement].sort());
 		expect(f.management.snapshot().planning.source.revision).toBeGreaterThan(
 			initial.planning.source.revision,
 		);
@@ -540,7 +544,7 @@ describe('private deferred physical cleanup ownership', () => {
 		});
 		expect(f.assembly.host.list()).toEqual(hostBefore);
 		expect(handles).toHaveLength(1);
-		expect(Object.keys(f.bars.items)).toEqual([]);
+		expect(Object.keys(f.bars.items)).toEqual([outlinePlacement]);
 		expect(f.dispose).not.toHaveBeenCalled();
 		const shutdown = f.session.shutdown();
 		await expect(shutdown).rejects.toBe(failure);

@@ -64,7 +64,7 @@ Basic Menu declares one required dependency, alias `editor`, on the Editor integ
 
 Setup failure leaves Enabled intent visible and requires Retry. The session does not fall back to the legacy host.
 
-The session owns the private [Project Outline presentation slot](../../src/lib/editor/local-project/project-outline.svelte.ts). The plugin registers its sidebar for the lifetime of its activation. The workspace passes chapter IDs, titles, and the current chapter to the sidebar. The sidebar requests actions, which the workspace checks and applies. It receives no native capabilities and cannot access the editor instance or Save through this slot. Ending the activation removes its sidebar and leaves the editor mounted. [Insert Elements](../../src/lib/editor/local-project/insert-elements.svelte.ts) uses another slot with the same lifetime. The toolbar requests edits by action name. The mounted project editor checks the request and runs it against the current selection. Neither slot is a public extension API.
+The session owns the private [Project Outline presentation slot](../../src/lib/editor/local-project/project-outline.svelte.ts). The plugin registers a dockable toolbar for the lifetime of its activation. The workspace supplies chapter IDs, titles, and the current chapter through the private slot. The toolbar requests actions, which the workspace checks and applies. It receives no native capabilities and cannot access the editor instance or Save through this slot. Ending the activation removes the live controls and preserves the placement. The editor remains mounted. [Insert Elements](../../src/lib/editor/local-project/insert-elements.svelte.ts) uses another slot with the same lifetime. The toolbar requests edits by action name. The mounted project editor checks the request and runs it against the current selection. Neither slot is a public extension API.
 
 Record provenance as bundled imports with an opaque catalog-lifetime identity. Do not assign artifact IDs, SHA-256 fingerprints, verified-resource URLs or native stamps. The package design's independently packaged, project-scoped example remains future work. This slice uses the approved application scope and existing global editor sources.
 
@@ -138,7 +138,7 @@ Keep only current setup/blockage facts per slot and current adapter-error status
 
 Acceptance requires tests of the actual route and default singleton workspace:
 
-- Startup activates all four features through the session host and keeps the editor app-owned. The Project Outline sidebar stays visible when a project opens or closes. Insert Elements appears only in the opt-in legacy chapter editor.
+- Startup activates all four features through the session host and keeps the editor app-owned. Project Outline stays docked when a project opens or closes. Insert Elements appears only in the opt-in legacy chapter editor.
 - Reviewed menu/provider disable and enable preserve dependent intent and disclose cascade/provider changes.
 - Choice updates remain distinct from setup/publication failures. Exact Retry does not restart healthy unrelated instances or retry failed providers implicitly.
 - Stale, foreign and changes-away-and-back reviews are refused. Closing the manager does not cancel an admitted action.
