@@ -15,26 +15,30 @@ import { ActionUtilities } from './actions';
 
 import Editors from '../prose-mirror-editor.svelte';
 import { normalizePageIndexes } from './page-indexes';
-import { backspaceKeymap } from './backspace';
+import { backspaceKeymap, backspaceWithoutOutdentKeymap } from './backspace';
 import { GuardedEditorView } from './guarded-editor-view';
 import { editorMutationGate } from '../../state/editor-mutation-gate';
 import type { PageLayoutManager } from '../../state/page-layout.svelte';
 
 type ProjectPageView = { layout: PageLayoutManager; verification: Plugin };
 
-function createProseMirrorState(id: string, initialState: ProseMirrorNode, verification?: Plugin) {
+function createProseMirrorState(
+	id: string,
+	initialState: ProseMirrorNode,
+	projectChapter?: ProjectPageView,
+) {
 	const plugins = ProseMirrorPlugins.pluginRegistryFunctions.map((fn) => fn(id));
 	return EditorState.create({
 		doc: initialState,
 		plugins: [
-			...(verification ? [verification] : []),
+			...(projectChapter ? [projectChapter.verification] : []),
 			history(),
 			createShortcuts({
 				splitParagraph: (state, dispatch) => ActionUtilities.splitParagraph(state, dispatch),
 				undo: undo,
 				redo: redo,
 			}),
-			keymap(backspaceKeymap),
+			keymap(projectChapter ? backspaceWithoutOutdentKeymap : backspaceKeymap),
 			keymap(baseKeymap),
 			...plugins,
 		],
@@ -52,7 +56,7 @@ export function createView(
 	if (editorMutationGate.confirmed) {
 		throw new Error('Editor view creation rejected after discard confirmation');
 	}
-	let state = createProseMirrorState(id, initialState, projectChapter?.verification);
+	let state = createProseMirrorState(id, initialState, projectChapter);
 	const indexed = normalizePageIndexes(state.tr);
 	if (indexed.docChanged) {
 		state = state.apply(indexed);

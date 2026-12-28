@@ -110,6 +110,19 @@ async function pasteHtml(editor: Locator, html: string): Promise<void> {
 	}, html);
 }
 
+async function collectClipboard(editor: Locator, action: 'copy' | 'cut') {
+	return editor.evaluate((element, action) => {
+		const data = new DataTransfer();
+		const event = new ClipboardEvent(action, {
+			clipboardData: data,
+			bubbles: true,
+			cancelable: true,
+		});
+		element.dispatchEvent(event);
+		return { text: data.getData('text/plain'), html: data.getData('text/html') };
+	}, action);
+}
+
 test('creates by title, authors in the manuscript and reopens the saved outline and bodies', async ({
 	page,
 }) => {
@@ -1109,6 +1122,41 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await page.keyboard.press('Enter');
 	await expect(page.getByRole('alert')).toContainText('This edit could not be verified');
 	await expect(continuation).toHaveText(continuedText!);
+
+	const firstPage = papers.first();
+	const firstParagraph = firstPage.locator('p').first();
+	await editor.focus();
+	await firstParagraph.evaluate(async (paragraph) => {
+		const text = paragraph.firstChild;
+		if (!text) {
+			throw new Error('Expected the opening text');
+		}
+		window.getSelection()?.collapse(text, 'Format '.length);
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	});
+	await page.keyboard.press('Enter');
+	await expect(firstPage.locator('p')).toHaveText(['Format', 'me']);
+	await page.keyboard.press('Backspace');
+	await expect(firstPage.locator('p')).toHaveText(['Format me']);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await firstParagraph.evaluate(async (paragraph) => {
+		const selection = window.getSelection();
+		selection?.selectAllChildren(paragraph);
+		selection?.collapseToEnd();
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	});
+	await page.keyboard.press('Enter');
+	await expect(firstPage.locator('p')).toHaveText(['Format me', '']);
+	await page.keyboard.press('Backspace');
+	await expect(firstPage.locator('p')).toHaveText(['Format me']);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+
+	const workspace = page.getByRole('region', { name: 'Local project workspace' });
+	const pane = await workspace.boundingBox();
+	const surface = await editor.boundingBox();
+	const paper = await firstPage.boundingBox();
+	expect(surface?.width).toBe(pane?.width);
+	expect(paper?.width).toBeLessThan(surface!.width);
 	await expect(page.getByRole('button', { name: 'Drag Basic Menu' })).toBeVisible();
 	await editor.focus();
 	await editor.getByText('Format me', { exact: true }).evaluate((paragraph) => {
@@ -1163,9 +1211,20 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await expect(editor.locator('em')).toHaveText('!pasted');
 	await editor.focus();
 	await editor.locator('strong').evaluate((text) => window.getSelection()?.selectAllChildren(text));
-	await expect(
-		page.getByRole('button', { name: 'Add Italic to text.', exact: true }),
-	).toBeEnabled();
+	const italic = page.getByRole('button', { name: 'Add Italic to text.', exact: true });
+	await expect(italic).toBeEnabled();
+	const copied = await collectClipboard(editor, 'copy');
+	expect(copied.text).toBe('Format me');
+	expect(copied.html).toContain('<strong>Format me</strong>');
+	await expect(editor.locator('strong')).toHaveText('Format me');
+	const cut = await collectClipboard(editor, 'cut');
+	expect(cut).toEqual(copied);
+	await expect(editor.locator('strong')).toHaveCount(0);
+	await expect(editor.locator('em')).toHaveText('!pasted');
+	await page.keyboard.press('Meta+z');
+	await expect(editor.locator('strong')).toHaveText('Format me');
+	await editor.locator('strong').evaluate((text) => window.getSelection()?.selectAllChildren(text));
+	await expect(italic).toBeEnabled();
 	await page.keyboard.press('Meta+i');
 	await expect(editor.locator('strong em, em strong')).toHaveText('Format me');
 });
@@ -2076,16 +2135,7 @@ test('Move Up keeps the new first chapter identity through copy and a full body 
 	await expect(paragraphs).toHaveText(['Text 2.', 'Text 1.']);
 
 	await editor.press('ControlOrMeta+a');
-	const copied = await editor.evaluate((element) => {
-		const data = new DataTransfer();
-		const event = new ClipboardEvent('copy', {
-			clipboardData: data,
-			bubbles: true,
-			cancelable: true,
-		});
-		element.dispatchEvent(event);
-		return { text: data.getData('text/plain'), html: data.getData('text/html') };
-	});
+	const copied = await collectClipboard(editor, 'copy');
 	expect(copied.text).toMatch(/^Text 2\.\s+Text 1\.$/);
 	expect(copied.html).toContain('Text 2.');
 	expect(copied.html).not.toContain('data-chapter-boundary');

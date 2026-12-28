@@ -68,15 +68,31 @@ The workspace and docks already host project tools without attaching their lifet
 
 Run `WIDE_PROJECT_PAGED_CHAPTER_TRIAL=1 pnpm dev:tauri` from the repository root. Leave the other editor flags unset. Use a disposable project copy. This trial uses the normal **Open Project**, **Save Project**, and **Close Project** commands, so Save writes to the folder you open. Release builds and default launches are unchanged.
 
-1. Open a project with a long paragraph and an explicit page break followed by text. The trial opens the first chapter in editable pages at the original paper size. Open another chapter through Project Outline to edit it separately. Opening the project does not read the other chapter bodies.
-2. Select text and use **Bold** or **Italic** in Basic Menu. Unsupported marks, indentation, and alignment controls are disabled. There is no Insert Elements toolbar. Try typing and pasting supported formatted text in a paragraph. Use the original editor's Undo and Redo shortcuts. On macOS those are `Cmd+Z` and `Cmd+Y` in this editor.
+1. Open a project with a long paragraph and an explicit page break followed by text. The trial opens the first chapter in editable pages at the original paper size. The scroll area fills the central pane, but the paper does not stretch to fit it. Open another chapter through Project Outline to edit it separately. Opening the project does not read the other chapter bodies.
+2. Select text and use **Bold** or **Italic** in Basic Menu. Typing next to bold or italic text can carry that formatting forward. Unsupported marks, indentation, and alignment controls are disabled. At a paragraph start on the same page, Backspace joins the paragraphs or removes the empty paragraph instead of outdenting it. There is no Insert Elements toolbar. Try typing and pasting supported formatted text in a paragraph. Use the original editor's Undo and Redo shortcuts. On macOS those are `Cmd+Z` and `Cmd+Y` in this editor.
 3. Save, close, and reopen. Check the text, formatting, and explicit page break. The project stores no calculated page boundaries. Save only writes changed chapter bodies and outline data.
 
 The [trial view](../../src/lib/editor/local-project/PagedChapterTrial.svelte) uses the original editor registration, page containers, and shared pagination queue. It accepts layout transactions only when the [authored projection](../../src/lib/editor/local-project/paged-chapter-model.ts) matches the chapter before the layout change. The projection joins only explicitly marked paragraph or heading continuations and omits only identified layout filler. If an edit would leave unmatched continuation markers, the trial refuses it. If a layout change fails verification, that view stops paginating and keeps the last verified draft available to save.
 
-Run `pnpm exec playwright test --config playwright.manuscript-pagination-trial.config.ts -g 'original pages'` for the Chromium and WebKit check. It uses synthetic clipboard data and a mocked desktop bridge. Chapter navigation replaces the editor and its local Undo history. This slice does not support a continuous edit or selection across chapters. Edits across some page splits can still be refused. Native clipboard and composition, more page-boundary edits, and full visual parity are not yet verified.
+Run `pnpm exec playwright test --config playwright.manuscript-pagination-trial.config.ts -g 'original pages'` for the Chromium and WebKit check. It uses synthetic clipboard data and a mocked desktop bridge. Chapter navigation replaces the editor and its local Undo history. This slice does not support a continuous edit or selection across chapters. Edits across some page splits can still be refused. The owner confirmed the native macOS clipboard steps below within one paragraph. Native composition, more page-boundary edits, and full visual parity remain unverified.
 
-Before extending the trial to cross-chapter edits, test a short chapter followed by an unread chapter. Keep loading incremental and preserve selection and Undo through the boundary. Keep packaged native clipboard and docking checks separate from browser results.
+##### Check the native macOS clipboard
+
+Run these commands from the repository root:
+
+```sh
+pnpm build:locales
+WIDE_PROJECT_PAGED_CHAPTER_TRIAL=1 pnpm dev:tauri
+```
+
+Use **File → New Project…** to create a disposable project, or open a disposable copy. Type `Format me` in an empty paragraph. Select just those words and click **Bold** in Basic Menu. This check stays inside one paragraph. It tests the regular desktop workspace and not the separate Git history benchmark.
+
+1. **Copy.** Re-select `Format me` and press `Cmd+C`. In a blank rich-text TextEdit document, press `Cmd+V`. Check that the words are bold and that the original chapter still contains them. If TextEdit is in plain-text mode, choose **Format → Make Rich Text** first.
+2. **Cut.** Return to Writer's IDE, select the same words, and press `Cmd+X`. Check that they disappear from the chapter. Paste into a blank rich-text TextEdit document and check that the words are still bold. Return to Writer's IDE and press `Cmd+Z`. The bold words should return in the same place.
+3. **Paste.** In rich-text TextEdit, type `!pasted`, select it, apply italic, and copy it. In Writer's IDE, click just after the bold `Format me` and press `Cmd+V`. Use ordinary Paste, not Paste and Match Style. The paragraph should read `Format me!pasted`, with only `!pasted` italic. `Cmd+Z` should remove the paste, and `Cmd+Y` should restore it.
+4. **Save and reopen.** Choose **File → Save Project** and wait until the workspace reports no unsaved edits. Close and reopen the project. Check that both runs of text and their formatting are unchanged.
+
+Report any missing formatting, extra line break, unexpected deletion, or verification alert. This check does not qualify clipboard operations across an automatic page split or a chapter divider. Before extending the trial to cross-chapter edits, test a short chapter followed by an unread chapter. Keep loading incremental and preserve selection and Undo through the boundary.
 
 #### Development-only workspace pagination trial
 
