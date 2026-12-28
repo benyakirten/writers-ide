@@ -481,7 +481,7 @@ The tests also cover fallback when there is no later break and failures before a
 
 The viewport-restart trial supports unmodified Backspace and Delete within a single authored paragraph that contains only text. With a caret, Backspace removes the previous user-perceived character and Delete removes the next. A character can contain several Unicode code points, such as a letter with a combining accent or an emoji sequence. With a selection, either key removes the selected text. An automatic page boundary does not affect the deletion. This path does not join distinct paragraphs, remove explicit breaks, or change the existing chapter-divider commands.
 
-Keyboard deletion uses the same verification and layout steps as Cut but does not touch the clipboard. Chromium and WebKit tests press both keys at a caret and on a backward selection across automatic pages in two- and 16-chapter drafts. They check the caret, exact recorded chapter bodies, formatting, chapter IDs, explicit breaks, and Saved pointer. A model test also checks a character split across both a mark and a page boundary. These correctness checks do not cover native input, modified deletion keys, or paragraphs containing inline objects. The interactive trial and default editor do not use this keyboard path.
+Keyboard deletion uses the same verification and layout steps as Cut but does not touch the clipboard. Chromium and WebKit tests press both keys at a caret and on a backward selection across automatic pages in two- and 16-chapter drafts. They check the caret, exact recorded chapter bodies, formatting, chapter IDs, explicit breaks, and Saved pointer. A model test also checks a character split across both a mark and a page boundary. These correctness checks do not cover native input, modified deletion keys, or paragraphs containing inline objects. The caret and selection tests wait for background layout to finish after each key before selecting the next automatic boundary. The separate repeated-key tests exercise input while layout is still running. The interactive trial and default editor do not use this keyboard path.
 
 #### Repeated keyboard deletion
 
@@ -565,7 +565,7 @@ pnpm exec playwright test --config playwright.word-processing.config.ts \
   word-processing-git-history.test.ts -g 'local Paste matches full staging'
 ```
 
-These are separate fixed-size runs. The next check changes geometry in an open draft. Local staging remains opt-in.
+These are separate fixed-size runs. The next check changes geometry in an open draft. Local staging remains opt-in. The [stage planner](../../e2e/fixtures/word-processing/viewport-edit-stage.ts) chooses the model pages to mount and restores the omitted content. It does not measure the browser or decide which old pages are still valid. The fixture owns those decisions and checks the whole authored draft before applying the edit.
 
 ##### Change page width before Paste
 

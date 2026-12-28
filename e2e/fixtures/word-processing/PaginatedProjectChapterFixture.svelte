@@ -48,6 +48,11 @@
 	} from './layout-marker-transactions';
 	import { createMarkedPageProvenance } from './marked-page-provenance';
 	import { observePaginatorSteps, type PaginatorStepSample } from './paginator-step-probe';
+	import {
+		planViewportEditStage,
+		restoreViewportEditStage,
+		type PasteStage,
+	} from './viewport-edit-stage';
 	import GitTrialRevisionTree from './GitTrialRevisionTree.svelte';
 	import {
 		ProgressProbe,
@@ -764,7 +769,7 @@
 		tracePaginator?: boolean;
 	};
 	let viewportPasteProfiling: 'phases' | 'breakdown' | 'trace' | undefined;
-	type PasteStage = 'through-break' | 'local';
+
 	let viewportPasteStage: PasteStage | undefined;
 
 	function finishPastePhase(profile: PasteProfile | undefined, phase: PastePhase): void {
@@ -930,91 +935,6 @@
 		trialError = '';
 	}
 
-	function pasteStageEndAtBreak(authoredPage: Node, caret: number): number {
-		let end = authoredPage.content.size;
-		authoredPage.forEach((block, offset) => {
-			// The authored page is a wrapper, so its content starts at document position 1.
-			if (block.type === markerSchema.nodes.pageEnd && offset + 1 > caret) {
-				end = Math.min(end, offset + block.nodeSize);
-			}
-		});
-		return end;
-	}
-
-	function seedViewportEditLayout(
-		view: EditorView,
-		transaction: Transaction,
-		pasteStage?: PasteStage,
-	): { initial: Node; from: number; leading: Fragment; unmounted: Fragment } {
-		const { doc, selection } = view.state;
-		const validTo = tailResume?.view === view ? tailResume.validTo : 0;
-		let from = Math.min(validTo, Math.max(0, selection.$from.index(0) - 1));
-		// Keep only complete authored blocks in the retained pages. A split block must
-		// travel with the suffix so its matching tokens are never separated by the edit.
-		while (from > 0) {
-			const last = doc.child(from - 1).lastChild;
-			if (last && !last.attrs.layoutFiller && last.attrs.layoutOut == null) {
-				break;
-			}
-			from--;
-		}
-		const pages: Node[] = [];
-		let retainedBlocks = 0;
-		for (let index = 0; index < from; index++) {
-			const page = doc.child(index);
-			pages.push(page);
-			page.forEach((block) => {
-				if (!block.attrs.layoutFiller && block.attrs.layoutIn == null) {
-					retainedBlocks++;
-				}
-			});
-		}
-		const authoredPage = transaction.doc.child(0);
-		let suffixOffset = 0;
-		for (let index = 0; index < retainedBlocks; index++) {
-			suffixOffset += authoredPage.child(index).nodeSize;
-		}
-		const end = pasteStage
-			? pasteStageEndAtBreak(authoredPage, transaction.selection.head)
-			: authoredPage.content.size;
-		const mounted = authoredPage.content.cut(suffixOffset, end);
-		const unmounted = authoredPage.content.cut(end);
-		// The retained prefix already ends at a complete block. The paginator starts
-		// after it and only looks forward, so the hidden view need not render it.
-		const leading = pasteStage === 'local' ? Fragment.fromArray(pages) : Fragment.empty;
-		const stageFrom = from - leading.childCount;
-		const stagePage = markerSchema.nodes.page.createChecked({ index: stageFrom }, mounted);
-		const stagePages = leading.childCount ? [stagePage] : [...pages, stagePage];
-		const initial = markerSchema.nodes.doc.createChecked(null, stagePages);
-		return { initial, from: stageFrom, leading, unmounted };
-	}
-
-	function restoreUnmountedPasteContent(
-		stageDoc: Node,
-		leading: Fragment,
-		unmounted: Fragment,
-	): Node {
-		let doc = stageDoc;
-		if (leading.childCount) {
-			// Preserve the retained model nodes and restore the measured pages' absolute indexes.
-			const measuredPages: Node[] = [];
-			stageDoc.forEach((page, _offset, index) => {
-				const attrs = { ...page.attrs, index: leading.childCount + index };
-				measuredPages.push(page.type.create(attrs, page.content));
-			});
-			const content = leading.append(Fragment.fromArray(measuredPages));
-			doc = stageDoc.copy(content);
-		}
-		if (unmounted.childCount === 0) {
-			return doc;
-		}
-		if (doc.lastChild?.lastChild?.type !== markerSchema.nodes.pageEnd) {
-			throw new Error('The staged layout lost the explicit break before the unmounted content.');
-		}
-		const nextPage = markerSchema.nodes.page.createChecked({ index: doc.childCount }, unmounted);
-		return doc.copy(doc.content.append(Fragment.from(nextPage)));
-	}
-
 	function prepareViewportEdit(
 		view: EditorView,
 		transaction: Transaction,
@@ -1022,11 +942,17 @@
 		expected: Node,
 		{ pasteProfile, pasteStage }: ViewportEditOptions,
 	) {
-		const { initial, from, leading, unmounted } = seedViewportEditLayout(
-			view,
-			transaction,
+		const { doc: layout, selection } = view.state;
+		const validTo = tailResume?.view === view ? tailResume.validTo : 0;
+		const plan = planViewportEditStage({
+			layout,
+			authored: transaction.doc,
+			firstAffectedPage: selection.$from.index(0),
+			validTo,
+			caret: transaction.selection.head,
 			pasteStage,
-		);
+		});
+		const { initial, from, leading, unmounted } = plan;
 		const stage = createTrialStage(initial);
 		finishPastePhase(pasteProfile, 'stageMount');
 		try {
@@ -1049,7 +975,7 @@
 						continue;
 					}
 					const readyTo = stageReadyTo + leading.childCount;
-					const doc = restoreUnmountedPasteContent(stage.view.state.doc, leading, unmounted);
+					const doc = restoreViewportEditStage(stage.view.state.doc, plan);
 					const { head } = projectSelectionToLayout(doc, transaction.doc, transaction.selection);
 					if (doc.resolve(head).index(0) >= readyTo) {
 						continue;

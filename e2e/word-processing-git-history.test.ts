@@ -1855,6 +1855,20 @@ for (const scale of [2, 16]) {
 			{ key: 'Backspace', position: 'range', startOffset: 0, length: 10 },
 			{ key: 'Delete', position: 'range', startOffset: 0, length: 10 },
 		];
+		// These probes target exact boundaries in settled pages. The repeat-burst tests
+		// separately exercise keys while background layout is still running.
+		await page.evaluate(() => {
+			const outcomes: string[] = [];
+			Reflect.set(window, 'deletionLayoutOutcomes', outcomes);
+			document.addEventListener('viewport-tail-settled', (event) => {
+				if (event instanceof CustomEvent && event.detail.status !== 'cancelled') {
+					outcomes.push(event.detail.status);
+				}
+			});
+		});
+		const readOutcomes = (): Promise<string[]> =>
+			page.evaluate(() => Reflect.get(window, 'deletionLayoutOutcomes'));
+		const expectedOutcomes: string[] = [];
 		let text = opening;
 		for (const probe of probes) {
 			const split = await selectForDeletion(editor, probe);
@@ -1866,7 +1880,10 @@ for (const scale of [2, 16]) {
 			text = beforeCaret + text.slice(from + probe.length);
 			await page.keyboard.press(probe.key);
 			await expect(page.getByRole('alert')).toHaveCount(0);
+			expectedOutcomes.push('completed');
+			await expect.poll(readOutcomes).toEqual(expectedOutcomes);
 			const visible = (await editor.locator('p strong').allTextContents()).join('');
+
 			expect(visible, `${probe.key} at ${probe.position}`).toBe(text);
 			expect(await textBeforeBoldCaret(editor)).toBe(beforeCaret);
 		}
