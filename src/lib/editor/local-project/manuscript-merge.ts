@@ -11,6 +11,7 @@ import {
 	type Command,
 	type Transaction,
 } from 'prosemirror-state';
+import { ReplaceStep } from 'prosemirror-transform';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { authoredSchema, blankChapter } from './document';
 import type { Chapter } from './project';
@@ -117,6 +118,49 @@ export function copyAuthoredSlice(slice: Slice): Slice {
 	}
 	// The marker is a leaf, so removing it cannot remove an open level on either side.
 	return new Slice(Fragment.fromArray(blocks), slice.openStart, slice.openEnd);
+}
+
+export function prepareManuscriptTrialPaste(state: EditorState, slice: Slice): Transaction | null {
+	const { selection } = state;
+	if (
+		!(selection instanceof TextSelection) ||
+		selection.$from.parent.type !== schema.nodes.paragraph ||
+		selection.$to.parent.type !== schema.nodes.paragraph ||
+		!slice.size
+	) {
+		return null;
+	}
+	let dividers = 0;
+	let hasExplicitBreak = false;
+	state.doc.nodesBetween(selection.from, selection.to, (node) => {
+		if (node.type === boundaryType) {
+			dividers++;
+		}
+		if (node.type === schema.nodes.pageEnd) {
+			hasExplicitBreak = true;
+		}
+	});
+	let supported = true;
+	slice.content.forEach((block) => {
+		if (
+			!block.isText &&
+			block.type !== schema.nodes.paragraph &&
+			block.type !== schema.nodes.heading
+		) {
+			supported = false;
+		}
+	});
+	if (dividers > 1 || hasExplicitBreak || !supported) {
+		return null;
+	}
+	// Use an exact replacement. The normal paste fitter may widen the range or drop content.
+	const tr = state.tr;
+	const result = tr.maybeStep(new ReplaceStep(selection.from, selection.to, slice));
+	if (result.failed || boundaryCount(tr.doc) !== boundaryCount(state.doc) - dividers) {
+		return null;
+	}
+	const caret = tr.doc.resolve(selection.from + slice.size);
+	return tr.setSelection(Selection.near(caret, -1)).scrollIntoView();
 }
 
 function boundaryCount(doc: Node): number {

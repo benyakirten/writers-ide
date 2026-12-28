@@ -30,6 +30,7 @@
 	let localProjectsAvailable = $state(false);
 	let manuscriptMergeTrial = $state(false);
 	let projectChapterEditor = $state(false);
+	let manuscriptPaginationTrial = $state(false);
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -126,6 +127,10 @@
 				projectChapterEditor =
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeProjectChapterEditor') === true;
+				manuscriptPaginationTrial =
+					import.meta.env.DEV &&
+					localProjectsAvailable &&
+					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
@@ -225,6 +230,7 @@
 				elementsSlot={lease.session.elementsSlot}
 				{manuscriptMergeTrial}
 				{projectChapterEditor}
+				{manuscriptPaginationTrial}
 			/>
 		{/if}
 	{:catch}

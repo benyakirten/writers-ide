@@ -9,6 +9,7 @@ interface Handle {
 type DesktopOptions = {
 	chapterEditor?: boolean;
 	manuscriptMergeTrial?: boolean;
+	manuscriptPaginationTrial?: boolean;
 	nativeFileMenu?: boolean;
 };
 
@@ -26,50 +27,56 @@ export async function mockDesktop(
 			return { error: String(error) };
 		}
 	});
-	await page.addInitScript(({ chapterEditor, manuscriptMergeTrial, nativeFileMenu }) => {
-		const callbacks = new Map<number, (event: unknown) => void>();
-		const listeners = new Map<string, number>();
-		function transformCallback(callback: (event: unknown) => void): number {
-			const id = callbacks.size + 1;
-			callbacks.set(id, callback);
-			return id;
-		}
-		async function invoke(command: string, args?: Record<string, unknown>) {
-			if (command === 'plugin:event|listen' && typeof args?.event === 'string') {
-				const listener = args.handler as number;
-				listeners.set(args.event, listener);
-				return listener;
+	await page.addInitScript(
+		({ chapterEditor, manuscriptMergeTrial, manuscriptPaginationTrial, nativeFileMenu }) => {
+			const callbacks = new Map<number, (event: unknown) => void>();
+			const listeners = new Map<string, number>();
+			function transformCallback(callback: (event: unknown) => void): number {
+				const id = callbacks.size + 1;
+				callbacks.set(id, callback);
+				return id;
 			}
-			if (command === 'plugin:event|unlisten') {
-				return;
+			async function invoke(command: string, args?: Record<string, unknown>) {
+				if (command === 'plugin:event|listen' && typeof args?.event === 'string') {
+					const listener = args.handler as number;
+					listeners.set(args.event, listener);
+					return listener;
+				}
+				if (command === 'plugin:event|unlisten') {
+					return;
+				}
+				const bridge = Reflect.get(window, 'invokeLocalProject') as Handle;
+				const reply = (await bridge({ command, args })) as { value: unknown } | { error: string };
+				if ('error' in reply) {
+					throw reply.error;
+				}
+				return reply.value;
 			}
-			const bridge = Reflect.get(window, 'invokeLocalProject') as Handle;
-			const reply = (await bridge({ command, args })) as { value: unknown } | { error: string };
-			if ('error' in reply) {
-				throw reply.error;
+			function emit(event: string, payload?: unknown): void {
+				const listener = listeners.get(event);
+				if (listener === undefined) {
+					throw new Error(`No listener for ${event}`);
+				}
+				callbacks.get(listener)?.({ event, id: listener, payload });
 			}
-			return reply.value;
-		}
-		function emit(event: string, payload?: unknown): void {
-			const listener = listeners.get(event);
-			if (listener === undefined) {
-				throw new Error(`No listener for ${event}`);
-			}
-			callbacks.get(listener)?.({ event, id: listener, payload });
-		}
-		Object.defineProperties(window, {
-			__writersIdeLocalProjects: { value: true },
-			...(chapterEditor && { __writersIdeProjectChapterEditor: { value: true } }),
-			...(manuscriptMergeTrial && { __writersIdeManuscriptMergeTrial: { value: true } }),
-			...(nativeFileMenu && { __writersIdeNativeProjectFileMenu: { value: true } }),
-			__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
-			__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
-			emitLocalProjectExit: { value: () => emit('local-project-exit-requested') },
-			emitNativeFileAction: {
-				value: (action: unknown) => emit('local-project-file-action', action),
-			},
-		});
-	}, options);
+			Object.defineProperties(window, {
+				__writersIdeLocalProjects: { value: true },
+				...(chapterEditor && { __writersIdeProjectChapterEditor: { value: true } }),
+				...(manuscriptMergeTrial && { __writersIdeManuscriptMergeTrial: { value: true } }),
+				...(manuscriptPaginationTrial && {
+					__writersIdeManuscriptPaginationTrial: { value: true },
+				}),
+				...(nativeFileMenu && { __writersIdeNativeProjectFileMenu: { value: true } }),
+				__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
+				__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
+				emitLocalProjectExit: { value: () => emit('local-project-exit-requested') },
+				emitNativeFileAction: {
+					value: (action: unknown) => emit('local-project-file-action', action),
+				},
+			});
+		},
+		options,
+	);
 	return calls;
 }
 

@@ -138,7 +138,9 @@ impl Trial {
         let mut chapter: serde_json::Value = serde_json::from_str(&snapshot.documents[0])?;
         chapter["content"][1]["content"][0]["marks"] = json!([{"type":"bold"}]);
         snapshot.documents[0] = serde_json::to_string(&chapter)?;
-        Self::create_generated(&snapshot)
+        let mut trial = Self::create_generated(&snapshot)?;
+        trial.allow_merges = true;
+        Ok(trial)
     }
 
     pub(super) fn staged_switch(chapters: usize) -> Result<Self> {
@@ -660,6 +662,53 @@ mod tests {
             json!([{"type":"bold"}])
         );
         assert_eq!(first["content"][3]["type"], "pageEnd");
+    }
+
+    #[test]
+    fn manual_clipboard_records_a_declared_merge_and_can_visit_its_parent() {
+        let mut trial = Trial::manual_clipboard().unwrap();
+        let original = trial.run(Request::Status).unwrap();
+        let first = &original.snapshot.outline[0];
+        let second = &original.snapshot.outline[1];
+        // Pasting the cut text back restores both bodies' blocks, not the retired chapter.
+        let first_body: serde_json::Value =
+            serde_json::from_str(&original.snapshot.documents[0]).unwrap();
+        let second_body: serde_json::Value =
+            serde_json::from_str(&original.snapshot.documents[1]).unwrap();
+        let mut blocks = first_body["content"].as_array().unwrap().clone();
+        blocks.extend(second_body["content"].as_array().unwrap().iter().cloned());
+        let merged_body = json!({"type":"doc", "content":blocks}).to_string();
+        let record_merge = |retired_chapter_ids| Request::Record {
+            base: original.active.clone(),
+            title: original.snapshot.title.clone(),
+            outline: vec![first.clone()],
+            documents: vec![merged_body.clone()],
+            retired_chapter_ids,
+        };
+        assert!(trial.run(record_merge(Vec::new())).is_err());
+        let recorded = trial.run(record_merge(vec![second.id.clone()])).unwrap();
+        assert_ne!(recorded.active, original.active);
+        assert_eq!(recorded.saved, original.saved);
+        assert_eq!(recorded.parent.as_deref(), Some(original.active.as_str()));
+        assert_eq!(recorded.revisions.len(), original.revisions.len() + 1);
+        assert_eq!(recorded.snapshot.outline, vec![first.clone()]);
+        assert_eq!(recorded.snapshot.documents, vec![merged_body]);
+        let preview = trial
+            .run(Request::InspectVisit {
+                base: recorded.active.clone(),
+                target: original.active.clone(),
+            })
+            .unwrap();
+        assert_eq!(preview.snapshot, original.snapshot);
+        let restored = trial
+            .run(Request::Visit {
+                base: recorded.active,
+                target: original.active.clone(),
+            })
+            .unwrap();
+        assert_eq!(restored.active, original.active);
+        assert_eq!(restored.saved, original.saved);
+        assert_eq!(restored.snapshot, original.snapshot);
     }
 
     #[test]

@@ -149,7 +149,7 @@ export const PAGE_SIZES_MM = {
 	},
 };
 
-// The app uses no provenance hooks. The browser probe supplies a separate marked schema.
+// The normal page editor uses no provenance hooks. Trials can supply a marked schema.
 export interface PageLayoutProvenance {
 	createFiller(paragraph: NodeType): ProseMirrorNode;
 	isUntouchedFiller(block: ProseMirrorNode): boolean;

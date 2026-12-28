@@ -117,9 +117,11 @@ fn create_save_reopen_and_confirm_lost_reply() {
         Some(receipt.clone())
     );
     assert!(project.check_save("different", &first.commit).is_err());
-    assert!(project
-        .check_save("opaque: lost reply", "other base")
-        .is_err());
+    assert!(
+        project
+            .check_save("opaque: lost reply", "other base")
+            .is_err()
+    );
     assert_eq!(project.chapter(&id).unwrap(), blank);
     assert_eq!(read_ref(&folder), receipt.commit);
     let encoded = serde_json::to_value(&receipt).unwrap();
@@ -132,9 +134,11 @@ fn create_save_reopen_and_confirm_lost_reply() {
         serde_json::from_str::<Value>(&reopened.chapter(SECOND).unwrap()).unwrap(),
         serde_json::from_str::<Value>(DOCUMENT).unwrap()
     );
-    assert!(reopened
-        .check_save("opaque: lost reply", &first.commit)
-        .is_err());
+    assert!(
+        reopened
+            .check_save("opaque: lost reply", &first.commit)
+            .is_err()
+    );
     let receipt = save_first(&mut reopened, "save again").unwrap();
     assert!(receipt.index_current);
 }
@@ -226,6 +230,61 @@ fn assert_old_chapters(project: &Project, previous: &Summary) {
         let body = project.read_chapter(&scratch, old.chapters[id]).unwrap();
         assert_eq!(body, format::encode_document(original.as_bytes()).unwrap());
     }
+}
+
+#[test]
+fn merge_save_carries_forward_a_chapter_not_read_by_the_editor() {
+    const THIRD: &str = "33333333333333333333333333333333";
+    let (_temp, folder, mut project) = merge_fixture();
+    let mut seed = project.summary();
+    let third = Chapter {
+        id: THIRD.into(),
+        title: "Unread chapter".into(),
+    };
+    seed.chapters.push(third.clone());
+    let unread_body = ChapterEdit {
+        id: third.id.clone(),
+        document: DOCUMENT.into(),
+    };
+    let receipt = project
+        .save(
+            "seed unread chapter".into(),
+            seed.commit,
+            seed.chapters,
+            vec![unread_body],
+            &[],
+        )
+        .unwrap();
+    assert!(receipt.visible_files_current && receipt.index_current);
+    drop(project);
+
+    let mut project = Project::open(&folder).unwrap();
+    let previous = project.summary();
+    let first = previous.chapters[0].clone();
+    let merged = ChapterEdit {
+        id: first.id.clone(),
+        document: merged_document(),
+    };
+    let receipt = project
+        .save(
+            "merge loaded chapters".into(),
+            previous.commit,
+            vec![first.clone(), third.clone()],
+            vec![merged],
+            &[SECOND.into()],
+        )
+        .unwrap();
+    assert!(receipt.visible_files_current && receipt.index_current);
+    drop(project);
+
+    let reopened = Project::open(&folder).unwrap();
+    assert_merge_body(&reopened, &first.id);
+    let unread = reopened.chapter(THIRD).unwrap();
+    assert_eq!(
+        unread.as_bytes(),
+        format::encode_document(DOCUMENT.as_bytes()).unwrap()
+    );
+    assert_eq!(reopened.summary().chapters, vec![first, third]);
 }
 
 #[test]
@@ -757,16 +816,20 @@ fn manifest_and_documents_refuse_unsupported_input() {
     let decoded = Manifest::decode(&bytes).unwrap();
     assert_eq!(decoded.chapters, m.chapters);
     let error = Manifest::decode(br#"{"version":2}"#).err().unwrap();
-    assert!(error
-        .to_string()
-        .contains("Unsupported Writer's IDE project version"));
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported Writer's IDE project version")
+    );
     let text = String::from_utf8(bytes).unwrap();
     assert!(Manifest::decode(text.replace(&"a".repeat(32), &"A".repeat(32)).as_bytes()).is_err());
-    assert!(Manifest::decode(
-        text.replace("\"version\": 1", "\"version\": 1, \"extra\": 0")
-            .as_bytes()
-    )
-    .is_err());
+    assert!(
+        Manifest::decode(
+            text.replace("\"version\": 1", "\"version\": 1, \"extra\": 0")
+                .as_bytes()
+        )
+        .is_err()
+    );
     let mut duplicate = m;
     duplicate.chapters.push(duplicate.chapters[0].clone());
     assert!(duplicate.encode().is_err());

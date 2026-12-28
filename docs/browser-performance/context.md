@@ -393,7 +393,7 @@ Use the same [manual clipboard fixture](#check-the-macos-clipboard-across-an-aut
 2. Return to the trial, click **Select across chapter divider** again, and press `Cmd+X`. Only Chapter 1 should remain in the outline. Choose **Record revision** and verify that **Saved** does not move. Choose **Undo revision** to restore both chapters.
 3. Select across the divider and cut again. Immediately press `Cmd+V` at the cut caret without moving it. The heading and text should return inside the merged chapter. Paste should not recreate the chapter divider or the second chapter. Choose **Record revision**, then **Undo revision** to restore both chapters.
 
-Chromium and WebKit verify this round trip with synthetic clipboard data. They check that the heading level, bold and italic marks, surrounding text, and explicit break survive in the recorded manuscript. The native chapter-divider walkthrough still needs confirmation.
+Chromium and WebKit verify this round trip with synthetic clipboard data. They check that the heading level, bold and italic marks, surrounding text, and explicit break survive in the recorded manuscript. The project owner confirmed native Copy, Cut, and Paste across the chapter divider. The generated fixture now accepts an explicitly declared merge when recording. A Rust test verifies that Record creates a revision, Saved stays unchanged, and Undo's revision visit restores both chapters. The project owner confirmed that Record and Undo worked on the rebuilt macOS release bundle with this two-chapter fixture. Native clipboard behavior at 16 chapters remains unverified.
 
 #### Formatted Paste at manuscript scale
 

@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, FilePath};
-use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
 
 use self::storage::{Chapter, ChapterEdit, Project, Receipt, Summary};
 
@@ -258,6 +258,15 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
         .append_invoke_initialization_script(
             if std::env::var(CHAPTER_EDITOR_ENV).as_deref() == Ok("1") {
                 CHAPTER_EDITOR_FLAG
+            } else {
+                ""
+            },
+        )
+        .append_invoke_initialization_script(
+            if cfg!(debug_assertions)
+                && std::env::var("WIDE_MANUSCRIPT_PAGINATION_TRIAL").as_deref() == Ok("1")
+            {
+                "Object.defineProperty(window, '__writersIdeManuscriptPaginationTrial', { value: true });"
             } else {
                 ""
             },

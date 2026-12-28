@@ -117,6 +117,8 @@ The default editor loads more chapter bodies on demand in one continuous view. C
 
 Launch with `WIDE_PROJECT_CHAPTER_EDITOR=1` to use the [legacy chapter editor](manuscript-editor-plan.md#legacy-chapter-editor-fallback) and its read-only **Show Page Preview**. There is no live switch. Separately, `WIDE_MANUSCRIPT_MERGE_TRIAL=1` selects the legacy editor and makes the [small merge trial](manuscript-editor-plan.md#packaged-manuscript-merge-trial-macos) available. Both use the same project format and File commands as the default editor. The workflow uses a versioned folder, visible chapter files, embedded Git snapshots, and one local writer. It does not select the long-term storage or project Undo design.
 
+The [development-only workspace pagination trial](manuscript-editor-plan.md#development-only-workspace-pagination-trial) uses the normal Open, Save, and Close commands. It measures loaded chapter bodies with the original paginator without saving automatic layout. It does not enable the Git trial's history controls or change the default editor.
+
 ### Folder, save, and close rules
 
 - **Project folder.** Create a new child folder under a parent selected in the native picker. Never open or replace an existing destination through Create. A readable `project.json` records the format version, project identity and title, and the ordered chapter IDs and titles. A chapter ID determines its JSON filename under `chapters/`. Renaming or moving a chapter changes the outline, not its ID or filename. The first format handles authored ProseMirror chapters only. Refuse unsupported versions or content without writing to the folder. Do not adopt sample projects or arbitrary Git repositories.

@@ -39,11 +39,13 @@
 		elementsSlot,
 		projectChapterEditor = false,
 		manuscriptMergeTrial = false,
+		manuscriptPaginationTrial = false,
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
 		projectChapterEditor?: boolean;
 		manuscriptMergeTrial?: boolean;
+		manuscriptPaginationTrial?: boolean;
 	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
@@ -842,6 +844,7 @@
 						onCurrentChapter={showManuscriptChapter}
 						fill
 						navigationDisabled={incrementalNavigationLocked}
+						paginationTrial={manuscriptPaginationTrial}
 					/>
 				</section>
 			{:else if operation === 'manuscript-load'}

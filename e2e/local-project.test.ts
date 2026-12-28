@@ -862,6 +862,148 @@ const firstBody = JSON.stringify({ type: 'doc', content: [beforeMerge] });
 const secondBody = JSON.stringify({ type: 'doc', content: [afterBoundary, explicitBreak, tail] });
 const mergedBody = { type: 'doc', content: [beforeMerge, afterBoundary, explicitBreak, tail] };
 
+test('development pagination trial saves a formatted paste across loaded chapters only', async ({
+	page,
+}, testInfo) => {
+	test.skip(!testInfo.config.metadata.manuscriptPaginationTrial, 'Requires the development server');
+	const thirdId = '33333333333333333333333333333333';
+	const third = { id: thirdId, title: 'Unread' };
+	let project = { ...original, chapters: [...original.chapters, third] };
+	const longText = 'Harbor boats cross the still water each morning. '.repeat(115);
+	const bodies = new Map([
+		[firstId, bodyWithText(longText)],
+		[secondId, secondBody],
+		[thirdId, bodyWithText('Unchanged unread body')],
+	]);
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					return bodies.get(String(args?.id));
+				case 'local_project_save': {
+					const { chapters, edits } = args as SaveArgs;
+					for (const { id, document } of edits) {
+						bodies.set(id, document);
+					}
+					project = { ...project, chapters, commit: receipt.commit };
+					return receipt;
+				}
+				case 'local_project_close':
+					return true;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ manuscriptPaginationTrial: true },
+	);
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	const { editor, button } = ui(page);
+	const gaps = editor.locator('[data-stacked-page-gap]');
+	await expect(page.locator('[data-pagination-trial]')).toHaveAttribute(
+		'data-pagination-trial',
+		'ready',
+	);
+	await expect(gaps.first()).toBeVisible();
+	const beforeResize = await gaps.count();
+	await page.setViewportSize({ width: 950, height: 640 });
+	await expect(gaps).toHaveCount(beforeResize);
+
+	await editor.focus();
+	await editor.locator('p').evaluate((paragraph) => {
+		const selection = window.getSelection();
+		selection?.selectAllChildren(paragraph);
+		selection?.collapseToEnd();
+	});
+	await page.keyboard.press('Delete');
+	await expect(page.getByRole('alert')).toContainText('Load the adjacent chapter');
+	await expect(editor).toHaveText(longText.trim());
+	await pasteHtml(editor, '<p><strong>CHECK</strong></p>');
+	await expect(editor.locator('strong')).toHaveText('CHECK');
+	const initialReads = calls.filter(({ command }) => command === 'local_project_chapter');
+	expect(initialReads.map(({ args }) => args?.id)).toEqual([firstId]);
+
+	await button('Second').click();
+	await expect(editor.locator('em')).toHaveText('Second chapter');
+	await expect(page.locator('[data-pagination-trial]')).toHaveAttribute(
+		'data-pagination-trial',
+		'ready',
+	);
+	await editor.evaluate(async (element) => {
+		const from = element.querySelector('strong')?.firstChild;
+		const to = element.querySelector('em')?.firstChild;
+		if (!from || !to) {
+			throw new Error('Missing chapter selection endpoints');
+		}
+		window.getSelection()?.setBaseAndExtent(from, 0, to, 6);
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	});
+	await expect
+		.poll(() => editor.evaluate(() => window.getSelection()?.toString()))
+		.toMatch(/CHECK\s*Second/);
+	await pasteHtml(editor, '<p><strong>Joined</strong></p>');
+	await expect(editor.locator('strong')).toHaveText('Joined');
+	await expect(button('Second')).toHaveCount(0);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [capture] = savedCaptures(calls);
+	expect(capture.chapters).toEqual([original.chapters[0], third]);
+	expect(capture.retiredChapterIds).toEqual([secondId]);
+	expect(capture.edits).toHaveLength(1);
+	expect(capture.edits[0].id).toBe(firstId);
+	expect(JSON.parse(capture.edits[0].document)).toEqual({
+		type: 'doc',
+		content: [
+			{
+				type: 'paragraph',
+				content: [
+					{ type: 'text', text: longText },
+					{ type: 'text', marks: [{ type: 'bold' }], text: 'Joined' },
+					{ type: 'text', marks: [{ type: 'italic' }], text: ' chapter' },
+				],
+			},
+			explicitBreak,
+			tail,
+		],
+	});
+	const reads = calls.filter(({ command }) => command === 'local_project_chapter');
+	expect(reads.map(({ args }) => args?.id)).toEqual([firstId, secondId]);
+	await expect(page.locator('[data-pagination-trial]')).toHaveAttribute(
+		'data-pagination-trial',
+		'ready',
+	);
+	await expect(
+		editor.locator('hr[data-authored-page-break] + [data-stacked-page-gap]'),
+	).toBeVisible();
+	await chooseFile(page, 'Close Project');
+	await chooseFile(page, 'Open Project…');
+	await expect(editor.locator('strong')).toHaveText('Joined');
+	await expect(button('Unread')).toBeVisible();
+	await expect(page.locator('[data-pagination-trial]')).toHaveAttribute(
+		'data-pagination-trial',
+		'ready',
+	);
+	await page.addStyleTag({
+		content: '.pagination-stage .prosemirror-page { height: 1px !important; }',
+	});
+	await editor.locator('p').last().click();
+	await page.keyboard.press('End');
+	await page.keyboard.insertText('!');
+	await expect(page.locator('[data-pagination-trial]')).toHaveAttribute(
+		'data-pagination-trial',
+		'failed',
+	);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(2);
+	const [, afterFailure] = savedCaptures(calls);
+	const expected = JSON.parse(capture.edits[0].document);
+	expected.content[2].content[0].text = 'After the break!';
+	expect(JSON.parse(afterFailure.edits[0].document)).toEqual(expected);
+});
+
 async function openManuscriptTrial(page: Page): Promise<Locator> {
 	await page.goto('/');
 	const { workspace, editor: defaultEditor, chapterEditor, button } = ui(page);

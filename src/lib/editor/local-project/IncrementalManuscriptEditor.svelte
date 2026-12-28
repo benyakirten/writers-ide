@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { closeHistory, redoDepth, undoDepth } from 'prosemirror-history';
-	import { Fragment, type Node } from 'prosemirror-model';
+	import { Fragment, type Node, type Slice } from 'prosemirror-model';
 	import { NodeSelection, Selection, TextSelection, type Transaction } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
@@ -11,9 +11,11 @@
 		copyAuthoredSlice,
 		createManuscriptEditor,
 		moveManuscriptChapter,
+		prepareManuscriptTrialPaste,
 		readManuscriptSnapshot,
 		renameManuscriptChapter,
 	} from './manuscript-merge';
+	import { manuscriptPaginationTrial } from './manuscript-pagination-trial';
 	import { nearbyManuscriptLayout, type LayoutReport } from './nearby-manuscript-layout';
 
 	const {
@@ -28,6 +30,7 @@
 		fill = false,
 		paginated = true,
 		diagnostics = false,
+		paginationTrial = false,
 		navigationDisabled = false,
 	}: {
 		catalog: readonly Chapter[];
@@ -41,6 +44,7 @@
 		fill?: boolean;
 		paginated?: boolean;
 		diagnostics?: boolean;
+		paginationTrial?: boolean;
 		navigationDisabled?: boolean;
 	} = $props();
 
@@ -89,6 +93,9 @@
 	let report = $state('');
 	let saved = $state('');
 	let layout: ReturnType<typeof nearbyManuscriptLayout> | undefined;
+	let trial: ReturnType<typeof manuscriptPaginationTrial> | undefined;
+	let stageMount = $state<HTMLDivElement>();
+	let trialStatus = $state<'pending' | 'ready' | 'failed'>('pending');
 	let layoutReport = $state.raw<LayoutReport>();
 	let wide = $state(false);
 
@@ -248,7 +255,7 @@
 		if (anchor) {
 			restoreScrollAnchor(editor, tr, anchor);
 		}
-		layout?.sync();
+		syncLayout();
 		if (intent.kind === 'retained-jump') {
 			editor.focus();
 		} else if (intent.kind === 'range') {
@@ -261,6 +268,45 @@
 			}
 		}
 		publish();
+	}
+
+	function syncLayout(): void {
+		layout?.sync();
+		trial?.sync();
+	}
+
+	function trialSelectionMatches(editor: EditorView): boolean {
+		const selection = editor.dom.ownerDocument.getSelection();
+		if (
+			!selection?.anchorNode ||
+			!selection.focusNode ||
+			!editor.dom.contains(selection.anchorNode) ||
+			!editor.dom.contains(selection.focusNode)
+		) {
+			return false;
+		}
+		const anchor = editor.posAtDOM(selection.anchorNode, selection.anchorOffset);
+		const head = editor.posAtDOM(selection.focusNode, selection.focusOffset);
+		return anchor === editor.state.selection.anchor && head === editor.state.selection.head;
+	}
+
+	function pasteIntoTrial(editor: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
+		if (composing || editor.composing) {
+			return false;
+		}
+		if (!trialSelectionMatches(editor)) {
+			message =
+				'The paste selection is not ready. Select the text or place the caret and try again.';
+			return true;
+		}
+		const proposal = prepareManuscriptTrialPaste(editor.state, slice);
+		if (!proposal) {
+			message = 'This pagination trial cannot apply that paste. The draft was not changed.';
+			return true;
+		}
+		message = '';
+		editor.dispatch(proposal);
+		return true;
 	}
 
 	function open(index: number): void {
@@ -280,11 +326,13 @@
 					'aria-multiline': 'true',
 				},
 				transformCopied: copyAuthoredSlice,
+				...(paginationTrial && { handlePaste: pasteIntoTrial }),
 				handleDOMEvents: {
 					compositionstart() {
 						cancelAnimationFrame(compositionFrame);
 						cancel();
 						composing = true;
+						trial?.pause();
 						onComposition?.(true);
 						return false;
 					},
@@ -309,7 +357,7 @@
 					this.updateState(applyManuscriptTransaction(this.state, transaction));
 					if (transaction.docChanged) {
 						if (!composing) {
-							layout?.sync();
+							syncLayout();
 						}
 						publishDraft();
 					}
@@ -319,7 +367,20 @@
 		}
 		setScrollTail(0);
 		host.scrollTop = 0;
-		if (paginated) {
+		if (paginationTrial && stageMount) {
+			if (trial) {
+				trial.sync();
+			} else {
+				trial = manuscriptPaginationTrial(
+					view,
+					stageMount,
+					() => composing,
+					(status) => {
+						trialStatus = status;
+					},
+				);
+			}
+		} else if (paginated) {
 			if (layout) {
 				layout.sync();
 			} else {
@@ -343,6 +404,7 @@
 		publishDraft();
 		onComposition?.(false);
 		layout?.resume();
+		trial?.sync();
 		publish();
 	}
 
@@ -376,6 +438,18 @@
 		}
 		if (pending?.kind === 'range' && (event.key === 'Delete' || event.key === 'Backspace')) {
 			return true;
+		}
+		const { doc, selection } = editor.state;
+		if (paginationTrial && selection.empty) {
+			const forward = event.key === 'Delete' && end + 1 < catalog.length;
+			const backward = event.key === 'Backspace' && start > 0;
+			if (
+				(forward && selection.head === Selection.atEnd(doc).head) ||
+				(backward && selection.head === Selection.atStart(doc).head)
+			) {
+				message = 'Load the adjacent chapter before merging across this edge.';
+				return true;
+			}
 		}
 		if (
 			event.shiftKey &&
@@ -620,7 +694,7 @@
 		start = first;
 		end = last;
 		editor.updateState(next);
-		layout?.sync();
+		syncLayout();
 		publishDraft();
 		publish();
 		editor.focus();
@@ -699,6 +773,7 @@
 			resetProgress();
 			cancelAnimationFrame(compositionFrame);
 			layout?.destroy();
+			trial?.destroy();
 			view?.destroy();
 		};
 	});
@@ -767,8 +842,21 @@
 		<output data-testid="layout-report">{JSON.stringify(layoutReport)}</output>
 	{/if}
 {/if}
+{#if paginationTrial}
+	<p role="status" data-pagination-trial={trialStatus}>
+		{#if trialStatus === 'pending'}
+			Pagination trial: measuring loaded chapters…
+		{:else if trialStatus === 'failed'}
+			Pagination trial: layout failed. You can still edit and save.
+		{:else}
+			Pagination trial: layout ready.
+		{/if}
+	</p>
+	<div class="pagination-stage" bind:this={stageMount} inert aria-hidden="true"></div>
+{/if}
 <div
 	class="viewport"
+	class:paginationTrial
 	class:wide
 	class:desktop={!diagnostics && !fill}
 	class:fill
@@ -829,6 +917,32 @@
 		line-height: 1.65;
 		outline: none;
 	}
+	.paginationTrial :global(.ProseMirror) {
+		box-sizing: content-box;
+		width: 38rem;
+		margin-inline: auto;
+		overflow-wrap: anywhere;
+	}
+	.pagination-stage {
+		position: fixed;
+		inset: 0 auto auto 0;
+		width: 40rem;
+		height: 0;
+		overflow: hidden;
+		visibility: hidden;
+		line-height: 1.65;
+		overflow-wrap: anywhere;
+		--editor-width: 38rem;
+		--editor-height: 48rem;
+		--editor-x-padding: 1rem;
+		--editor-y-padding: 1rem;
+	}
+	.pagination-stage :global(.prosemirror-page) {
+		box-sizing: content-box;
+		border: 0;
+		display: flow-root;
+	}
+	.pagination-stage :global([data-chapter-boundary]),
 	.viewport :global([data-chapter-boundary]) {
 		border-block-start: 1px dashed;
 	}
