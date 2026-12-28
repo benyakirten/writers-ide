@@ -14,6 +14,7 @@ export type ScalingMetrics = {
 	confirmMs?: number;
 	confirmNativeMs?: number;
 	stageMs?: number;
+	prefixPages?: number;
 	reflowMs: number;
 	longestStepMs?: number;
 	paginationSteps: number;
@@ -27,6 +28,15 @@ type Phase = ScalingMetrics & {
 	destinationVisible?: boolean;
 	targetPages?: number;
 };
+export type ViewportTailReport = {
+	status: 'completed' | 'cancelled' | 'failed';
+	elapsedMs: number;
+	steps: number;
+	longestStepMs: number;
+	error?: string;
+};
+type ViewportSwitchReport = { completed: ViewportTailReport; afterEdit: ViewportTailReport };
+
 type Workspace = {
 	viewport: HTMLElement;
 	open(): Promise<void>;
@@ -39,6 +49,7 @@ type Workspace = {
 	};
 	verify(documents: string[], allowRefusal?: boolean): void;
 	verifyGraph(history: CommitHistorySnapshot): Promise<void>;
+	tail(): Promise<ViewportTailReport> | undefined;
 	fault(): string;
 };
 
@@ -225,7 +236,11 @@ async function exerciseRecord(workspace: Workspace, probe: ProgressProbe): Promi
 	}
 }
 
-async function exerciseStagedSwitch(workspace: Workspace, probe: ProgressProbe): Promise<void> {
+async function exerciseStagedSwitch(
+	workspace: Workspace,
+	probe: ProgressProbe,
+	viewportFirst: boolean,
+): Promise<ViewportSwitchReport | undefined> {
 	const baseline = workspace.read();
 	const b = baseline.revisions.find(({ id }) => id === baseline.active);
 	const c = baseline.revisions.find(({ title }) => title === 'Generated branch C');
@@ -263,9 +278,6 @@ async function exerciseStagedSwitch(workspace: Workspace, probe: ProgressProbe):
 		? original
 		: [original[0].replace(`B ${firstTail}`, `C ${firstTail}`), ...original.slice(1)];
 	workspace.verify(expected, capped);
-	if (!capped) {
-		switching.targetPages = view.state.doc.childCount;
-	}
 	await workspace.verifyGraph(next);
 	const status = await invoke<CommitHistorySnapshot>('manuscript_history_trial', {
 		request: { kind: 'status' },
@@ -273,6 +285,60 @@ async function exerciseStagedSwitch(workspace: Workspace, probe: ProgressProbe):
 	if (status.active !== target || status.saved !== b.id) {
 		throw new Error('The native current or saved revision disagreed with the editor.');
 	}
+	if (!viewportFirst) {
+		if (!capped) {
+			switching.targetPages = view.state.doc.childCount;
+		}
+		return;
+	}
+	const completed = await workspace.tail();
+	if (
+		capped ||
+		!switching.prefixPages ||
+		!completed ||
+		completed.status !== 'completed' ||
+		view.state.doc.childCount !== switching.prefixPages + completed.steps
+	) {
+		throw new Error(
+			completed?.error ?? 'The first viewport or the remaining pages did not complete.',
+		);
+	}
+	switching.targetPages = view.state.doc.childCount;
+	workspace.verify(expected);
+	const afterEdit = await verifyTailCancellation(workspace, b.id, original);
+	return { completed, afterEdit };
+}
+
+async function verifyTailCancellation(
+	workspace: Workspace,
+	saved: string,
+	documents: string[],
+): Promise<ViewportTailReport> {
+	await workspace.visit(saved);
+	const view = workspace.view();
+	const scheduled = workspace.tail();
+	if (!scheduled || !view.editable || workspace.read().active !== saved) {
+		throw new Error('Returning to B did not leave an editable viewport with pending layout.');
+	}
+	const start = TextSelection.atStart(view.state.doc);
+	view.dispatch(view.state.tr.setSelection(start));
+	view.dom.dispatchEvent(
+		new InputEvent('beforeinput', {
+			data: 'Edit ',
+			inputType: 'insertText',
+			bubbles: true,
+			cancelable: true,
+		}),
+	);
+	const edited = view.state.doc;
+	const report = await scheduled;
+	await nextFrame();
+	await nextFrame();
+	if (report.status !== 'cancelled' || view.state.doc !== edited) {
+		throw new Error('The first edit did not stop the remaining layout.');
+	}
+	workspace.verify([documents[0].replace('Chapter 1', 'Edit Chapter 1'), ...documents.slice(1)]);
+	return report;
 }
 
 export async function runWorkspaceScaling(
@@ -281,17 +347,21 @@ export async function runWorkspaceScaling(
 	probe: ProgressProbe,
 	cooperativeOpen = false,
 	recordMode?: 'sync' | 'cooperative',
-	stagedSwitch?: 'sync' | 'cooperative',
+	stagedSwitch?: 'sync' | 'cooperative' | 'viewport',
 ): Promise<void> {
-	const mode = stagedSwitch
-		? `staged-switch-${stagedSwitch === 'cooperative' ? 'cooperative-' : ''}`
-		: recordMode
-			? `record-${recordMode}-`
-			: cooperativeOpen
-				? 'cooperative-'
-				: '';
+	const mode =
+		stagedSwitch === 'viewport'
+			? 'viewport-switch-'
+			: stagedSwitch
+				? `staged-switch-${stagedSwitch === 'cooperative' ? 'cooperative-' : ''}`
+				: recordMode
+					? `record-${recordMode}-`
+					: cooperativeOpen
+						? 'cooperative-'
+						: '';
 	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	let corpus;
+	let viewportSwitch: ViewportSwitchReport | undefined;
 	let error: string | undefined;
 	try {
 		const opening = await probe.measure('open', workspace.open);
@@ -323,7 +393,11 @@ export async function runWorkspaceScaling(
 					throw new Error('Cooperative open did not verify and unlock the editor.');
 				}
 				if (stagedSwitch) {
-					await exerciseStagedSwitch(workspace, probe);
+					viewportSwitch = await exerciseStagedSwitch(
+						workspace,
+						probe,
+						stagedSwitch === 'viewport',
+					);
 				} else if (recordMode) {
 					await exerciseRecord(workspace, probe);
 				}
@@ -342,6 +416,7 @@ export async function runWorkspaceScaling(
 			cooperativeOpen,
 			recordMode,
 			stagedSwitch,
+			viewportSwitch,
 			corpus,
 			phases: probe.phases,
 			cappedAt: capped?.action,

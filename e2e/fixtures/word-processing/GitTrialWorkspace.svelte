@@ -40,7 +40,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
-		stagedSwitch?: 'sync' | 'cooperative';
+		stagedSwitch?: 'sync' | 'cooperative' | 'viewport';
 	} = $props();
 	const automated = $derived(check || restartPhase !== undefined || scalingChapters !== undefined);
 	let workbench = $state<HTMLDivElement>();

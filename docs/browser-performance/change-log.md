@@ -48,6 +48,8 @@ The [packaged staged-switch benchmark](context.md#measure-staged-branch-switchin
 
 The staged-switch benchmark now pairs a synchronous pass with a pass on the shared queue. Both keep the same 40-step cap. Three packaged debug pairs per size verified the same outcome and work in both modes. At eight chapters, the longest frame gap fell from 26–28 ms to 17–18 ms, while editing resumed in 58–60 ms instead of 30–33 ms. At 16 chapters both modes refused C and kept B. Cooperative refusal had a shorter frame gap but took longer. The browser suite passed 51 cases with one intentional skip, including a check that B remains visible and locked during staging. The native suite passed 16 tests with two ignored. The interactive path is unchanged.
 
+The [viewport-first benchmark](context.md#measure-viewport-first-switching) verifies the authored target and paginates the first viewport before confirming. The rest runs on the shared queue and stops on the first edit. Three packaged debug launches per size completed all idle passes. At 16 chapters editing resumed in 23–24 ms, and the remaining layout took 179–183 ms. A second switch in every sample verified that an immediate edit cancelled the rest and survived. Native tests passed 16 cases with two ignored. The Git history browser suite passed 55 cases with one intentional skip. Type checking, scoped lint and formatting, and packaged staged-switch and restart smoke checks passed. The interactive switch is unchanged.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

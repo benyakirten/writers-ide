@@ -1260,6 +1260,71 @@ test('cooperative staging leaves the outgoing revision visible and locked until 
 	);
 });
 
+for (const failPrefix of [false, true]) {
+	test(`viewport-first switching ${failPrefix ? 'keeps the saved revision when the first viewport fails' : 'completes idle layout and keeps a first edit that cancels it'}`, async ({
+		page,
+	}) => {
+		const tail = 'After the explicit break in Chapter 1.';
+		const firstBody = clipboardChapter([
+			{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Chapter 1' }] },
+			clipboardParagraph('The lantern swung above the empty road. '.repeat(10).trimEnd()),
+			{ type: 'pageEnd' },
+			clipboardParagraph(tail),
+		]);
+		const base = {
+			...sample,
+			documents: [firstBody, clipboardChapter([clipboardParagraph('Second chapter.')])],
+		};
+		const branch = (label: 'B' | 'C') => ({
+			...base,
+			title: `Generated branch ${label}`,
+			documents: [firstBody.replace(tail, `${label} ${tail}`), base.documents[1]],
+		});
+		await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
+		if (failPrefix) {
+			await page.addInitScript(() => {
+				const original = HTMLElement.prototype.getBoundingClientRect;
+				HTMLElement.prototype.getBoundingClientRect = function () {
+					if (this.matches('.revision-stage .prosemirror-page')) {
+						throw new Error('Injected viewport prefix failure');
+					}
+					return original.call(this);
+				};
+			});
+		}
+		await page.goto('/?case=git-history-workspace&contiguous=1&scale=2&switch=viewport');
+		const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
+		await expect.poll(readReport).toMatchObject({
+			strategy: 'git-workspace-scale-viewport-switch-2',
+			phases: [{ action: 'open' }, { action: 'switch-branch', capReached: false }],
+			...(failPrefix
+				? { error: 'Injected viewport prefix failure' }
+				: {
+						viewportSwitch: {
+							completed: { status: 'completed' },
+							afterEdit: { status: 'cancelled' },
+						},
+					}),
+		});
+		const report = await readReport();
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		await expect(editor).toHaveAttribute('contenteditable', 'true');
+		if (failPrefix) {
+			expect(await page.evaluate(() => Reflect.get(window, 'trialLastVisit'))).toBeUndefined();
+			await expect(editor).not.toContainText('Edit Chapter 1');
+		} else {
+			expect(report).not.toHaveProperty('error');
+			expect(report.phases[1].prefixPages).toBeLessThan(report.phases[1].targetPages);
+			expect(report.viewportSwitch.completed.steps).toBeGreaterThan(0);
+			await expect(editor).toContainText('Edit Chapter 1');
+		}
+		await expect(editor).toContainText(`B ${tail}`);
+		await expect(page.getByTestId('git-trial-current')).toHaveText(
+			'Current: bbbb2222 · Saved: bbbb2222',
+		);
+	});
+}
+
 type ClipboardPayload = { html: string; text: string };
 
 async function clipboardEvent(

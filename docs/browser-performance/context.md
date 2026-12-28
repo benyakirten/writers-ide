@@ -313,6 +313,30 @@ The report separates staging time from the time spent inside individual paginato
 
 Cooperative staging lowered the largest frame gap at eight chapters but delayed when the editor unlocked. At 16 chapters it made the pause shorter but took longer to refuse the switch. Neither result demonstrates that the trial can switch to a 16-chapter revision. The interactive switch remains synchronous. Peak native app RSS was 113–115 MiB. It excludes the WebKit content process and does not qualify the 8 GB target.
 
+### Measure viewport-first switching
+
+Build the same dedicated macOS bundle. Run with the desktop unlocked and the benchmark window visible:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --benchmark-viewport-switch --debug --rounds 3
+```
+
+Omit `--debug` for a release bundle. The runner writes `workspace-viewport-switch-comparison.json` and per-launch logs. It uses the same generated sibling revisions as the [staged switch benchmark](#measure-staged-branch-switching). It verifies the entire target's authored content before confirmation. It paginates enough pages to cover the first viewport in the hidden editor. Only then does it make C current and enable editing. A failure at this stage leaves B in place.
+
+The rest of the layout runs on the shared queue after activation. It has a separate 128-step guard. The fixture checks that each step preserves the verified authored content. If a step fails, it restores the last verified state and stops. The first edit cancels the remaining pass. Starting text composition also cancels it. This prototype still loads the whole authored snapshot. It does not restart a cancelled pass or guarantee layout beyond the verified pages while it is incomplete.
+
+Each launch first waits for C's remaining pages to finish and verifies the result. It then returns to B and inserts text into the first displayed block immediately after unlock. This edit must cancel the second background pass and remain intact. The timed runs do not simulate physical key latency or interrupt a paginator step already on the stack.
+
+Three packaged **debug** launches per size on an Apple M2 Max with macOS 27.0.1 and 64 GiB RAM gave these ranges in milliseconds. The first three pages were ready at activation in every run.
+
+| Chapters | Time until editing resumed | Largest frame gap around the switch | Remaining layout after unlock | Longest background step | Total pages when idle |
+| -------- | -------------------------: | ----------------------------------: | ----------------------------: | ----------------------: | --------------------: |
+| 2        |                      10–15 |                                  17 |                          6–10 |                       1 |                     8 |
+| 8        |                         15 |                                  17 |                         53–57 |                     1–2 |                    32 |
+| 16       |                      23–24 |                               18–19 |                       179–183 |                       4 |                    64 |
+
+All nine idle runs completed. All nine immediate edits cancelled the second pass and survived. Native confirmation still uses the staged switch protocol, and the saved pointer stays at B. The frame gap column measures the switch and its first frame callbacks, not the whole background pass. These results do not qualify the 8 GB target. The interactive trial still verifies the full target layout before switching.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

@@ -51,6 +51,7 @@
 		ProgressProbe,
 		runWorkspaceScaling,
 		type ScalingMetrics,
+		type ViewportTailReport,
 	} from './native-workspace-scaling';
 
 	const {
@@ -82,7 +83,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
-		stagedSwitch?: 'sync' | 'cooperative';
+		stagedSwitch?: 'sync' | 'cooperative' | 'viewport';
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -126,6 +127,15 @@
 	let stageMount = $state<HTMLDivElement>();
 	let disposeView: (() => void) | undefined;
 	let discardStage: (() => void) | undefined;
+	type ViewportTail = {
+		view: EditorView;
+		controller: AbortController;
+		applying: boolean;
+		steps: number;
+		longestStepMs: number;
+	};
+	let pendingTail: ViewportTail | undefined;
+	let tailResult: Promise<ViewportTailReport> | undefined;
 	let report = $state('');
 	let source = $state('');
 	let captured = $state('');
@@ -366,6 +376,9 @@
 	}
 
 	function beginManuscriptComposition(view: EditorView): boolean {
+		if (pendingTail?.view === view) {
+			pendingTail.controller.abort();
+		}
 		if (composition?.confirmed !== undefined) {
 			settleManuscriptComposition(composition);
 		}
@@ -1010,6 +1023,7 @@
 		if (!discard && (trial.active !== trial.saved || hasUnrecordedEdits(view, trial))) {
 			return 'confirm';
 		}
+		pendingTail?.controller.abort();
 		trialBusy = true;
 		trialError = '';
 		view?.setProps({ editable: () => false });
@@ -1040,6 +1054,7 @@
 		if (trialBusy || (kind !== 'status' && !trial)) {
 			return;
 		}
+		pendingTail?.controller.abort();
 		trialError = '';
 		if (verifiedWorkspace && trial && (kind === 'visit' || kind === 'undo' || kind === 'reopen')) {
 			await switchVerifiedRevision(trial, kind, target);
@@ -1183,9 +1198,12 @@
 			const metrics = scalingProbe.metrics;
 			const stageStart = metrics ? performance.now() : 0;
 			let staged: StagedRevision;
+			let prefixEnd: number | undefined;
 			try {
 				staged = stageRevision(preview.snapshot);
-				if (stagedSwitch) {
+				if (stagedSwitch === 'viewport') {
+					prefixEnd = paginateViewportPrefix(staged.view, metrics);
+				} else if (stagedSwitch) {
 					await paginateLockedDraft(staged.view, stagedSwitch === 'cooperative', trialStepLimit);
 				} else {
 					paginateStagedRevision(staged.view);
@@ -1212,6 +1230,9 @@
 			mayUnlock = false;
 			showStagedRevision(confirmed, staged);
 			mayUnlock = true;
+			if (prefixEnd !== undefined) {
+				startViewportTail(staged.view, staged.expected, prefixEnd);
+			}
 		} catch (error) {
 			if (error instanceof UnconfirmedRevision) {
 				mayUnlock = false;
@@ -1254,6 +1275,150 @@
 			if (steps >= trialStepLimit) {
 				throw new Error('The requested revision exceeded the trial pagination limit.');
 			}
+		}
+	}
+
+	function paginateViewportPrefix(view: EditorView, metrics?: ScalingMetrics): number {
+		const page = view.dom.querySelector('.prosemirror-page');
+		if (!page) {
+			throw new Error('The staged revision did not render a page.');
+		}
+		const margin = Number.parseFloat(getComputedStyle(page).marginBlockEnd);
+		const pitch = page.getBoundingClientRect().height + margin;
+		if (!(pitch > 0) || !(viewport.clientHeight > 0)) {
+			throw new Error('The staged revision has invalid viewport geometry.');
+		}
+		const target = Math.ceil(viewport.clientHeight / pitch);
+		const start = performance.now();
+		let next = 0;
+		let steps = 0;
+		for (const index of markedLayout.paginateRange(id, view, 0, target)) {
+			steps++;
+			if (steps >= trialStepLimit) {
+				throw new Error('The first viewport exceeded the trial pagination limit.');
+			}
+			next = index;
+		}
+		if (next < Math.min(target, view.state.doc.childCount)) {
+			throw new Error('The paginator stopped before the first viewport was ready.');
+		}
+		if (metrics) {
+			metrics.paginationSteps = steps;
+			metrics.reflowMs = performance.now() - start;
+			metrics.prefixPages = next;
+		}
+		return next;
+	}
+
+	function cancelTailOnEdit(change: { id: string; event: ProseMirrorEventBusEvent }): void {
+		const tail = pendingTail;
+		const { event } = change;
+		if (
+			tail &&
+			!tail.applying &&
+			change.id === id &&
+			event.type === ProseMirrorEventBusEventType.PreUpdate &&
+			event.view === tail.view &&
+			event.tr.docChanged
+		) {
+			tail.controller.abort();
+		}
+	}
+
+	function startViewportTail(view: EditorView, expected: Node, from: number): void {
+		const tail: ViewportTail = {
+			view,
+			controller: new AbortController(),
+			applying: false,
+			steps: 0,
+			longestStepMs: 0,
+		};
+		const start = performance.now();
+		pendingTail = tail;
+		const tasks = createTaskService({
+			queue: workQueue,
+			ownerId: id,
+			signal: fixtureLifetime.signal,
+		});
+		const job = tasks.cooperative({
+			key: 'viewport-switch-tail',
+			label: 'Paginating the remaining pages',
+			priority: 'background',
+			signal: tail.controller.signal,
+			create: ({ signal }) => paginateViewportTail(tail, expected, from, signal),
+		});
+		tailResult = job.result.then((outcome) => {
+			tasks.dispose();
+			if (pendingTail === tail) {
+				pendingTail = undefined;
+			}
+			const elapsedMs = performance.now() - start;
+			return {
+				status: outcome.status,
+				elapsedMs,
+				steps: tail.steps,
+				longestStepMs: tail.longestStepMs,
+				...(outcome.status === 'failed' && { error: String(outcome.error) }),
+			};
+		});
+	}
+
+	function* paginateViewportTail(
+		tail: ViewportTail,
+		expected: Node,
+		from: number,
+		signal: AbortSignal,
+	) {
+		const { view } = tail;
+		const pages = markedLayout.paginateRange(id, view, from, undefined, signal);
+		try {
+			while (!signal.aborted) {
+				const baseline = view.state;
+				if (
+					view.isDestroyed ||
+					view.composing ||
+					Editors.get(id)?.view !== view ||
+					baseline.doc !== copyAcceptedDoc
+				) {
+					throw new Error('The viewport tail no longer owns the verified draft.');
+				}
+				let done = false;
+				const start = performance.now();
+				tail.applying = true;
+				try {
+					const step = pages.next();
+					done = !!step.done;
+					if (!done) {
+						tail.steps++;
+						if (tail.steps >= benchmarkStepLimit) {
+							throw new Error('The viewport tail exceeded the benchmark step limit.');
+						}
+					}
+					if (view.state.doc !== baseline.doc && !encodeCandidate(view.state.doc).eq(expected)) {
+						throw new Error('The viewport tail changed the verified manuscript.');
+					}
+					if (done) {
+						verifyExplicitBreaks(view.state.doc);
+						trialLayoutDoc = view.state.doc;
+					}
+					copyAcceptedDoc = view.state.doc;
+				} catch (error) {
+					// A failed step is rolled back before another callback can edit the view.
+					if (!view.isDestroyed && view.state !== baseline) {
+						view.updateState(baseline);
+					}
+					throw error;
+				} finally {
+					tail.longestStepMs = Math.max(tail.longestStepMs, performance.now() - start);
+					tail.applying = false;
+				}
+				if (done) {
+					return;
+				}
+				yield;
+			}
+		} finally {
+			pages.return(0);
 		}
 	}
 
@@ -2065,6 +2230,7 @@
 					},
 					verify: verifyScalingBodies,
 					verifyGraph: restartGraph.verify,
+					tail: () => tailResult,
 					fault: () => layoutFault || trialError,
 				},
 				scalingProbe,
@@ -2103,12 +2269,15 @@
 		}
 		const removeTab = inWorkspace ? TabState.create('git-history-trial', id) : undefined;
 		const stop = editorEvents.subscribe(recordReflow);
+		const stopTail =
+			stagedSwitch === 'viewport' ? editorEvents.subscribe(cancelTailOnEdit) : undefined;
 		const stopFormatting = inWorkspace
 			? editorEvents.subscribe(acceptWorkspaceFormatting)
 			: undefined;
 		return () => {
 			fixtureLifetime.abort();
 			discardStage?.();
+			stopTail?.();
 			stop();
 			stopFormatting?.();
 			removeTab?.();
@@ -2133,7 +2302,13 @@
 			{#if chooseCopy && !trial}
 				<button disabled={trialBusy} onclick={openProjectCopy}>Choose saved WIDE project…</button>
 			{/if}
-			<label>Outline title <input bind:value={trialTitle} disabled={!trial || trialBusy} /></label>
+			<label
+				>Outline title <input
+					bind:value={trialTitle}
+					disabled={!trial || trialBusy}
+					oninput={() => pendingTail?.controller.abort()}
+				/></label
+			>
 			{#if !inWorkspace}
 				<nav aria-label="Chapter outline">
 					{#each trialOutline as chapter, index (chapter.id)}

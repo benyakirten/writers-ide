@@ -22,6 +22,8 @@ The [Record benchmark](../browser-performance/context.md#compare-synchronous-and
 
 The continuous Git trial now verifies target layout in a hidden view before changing revisions. It uses the same marked paginator, fixed page geometry, and 40-step limit. It does not reflow the outgoing draft or replace that editor on a target layout failure. Chromium and WebKit verify the draft and caret survive a failed switch. Three packaged restart rounds verified successful switches through Commit History. The [staged-switch benchmark](../browser-performance/context.md#measure-staged-branch-switching) also measures the target pass. It takes 17 ms at eight chapters and reaches the 40-step cap at 16. The benchmark also runs the same target pass on the shared queue. It reduces frame gaps at eight chapters but delays unlock. Both modes still stop at 40 steps and leave B current at 16 chapters. The production paginator and scheduler are unchanged.
 
+The [viewport-first benchmark](../browser-performance/context.md#measure-viewport-first-switching) lays out three pages before activation in the packaged viewport. It finishes the remainder on the shared queue and verifies each changed state. A failed step restores the last verified state. The first edit cancels the old pass instead of continuing against changed content. Nine packaged runs verified completion without an edit, then verified cancellation with an edit. Chromium and WebKit also verify that a first-viewport failure leaves B unchanged. No interactive scheduling changed.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence
