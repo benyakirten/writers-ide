@@ -650,11 +650,13 @@
 	}
 
 	function manuscriptClipboardSlice(slice: Slice): Slice {
+		const unsupported =
+			'Use paragraphs or complete headings with plain, bold, or italic text for this clipboard trial.';
 		if (slice.openStart > 1 || slice.openEnd > 1) {
-			throw new Error('Use plain, bold, or italic paragraphs for this clipboard trial.');
+			throw new Error(unsupported);
 		}
 		const blocks: Node[] = [];
-		slice.content.forEach((block) => {
+		slice.content.forEach((block, _offset, index) => {
 			if (block.type === markerSchema.nodes.chapterBoundary) {
 				return;
 			}
@@ -662,14 +664,23 @@
 				blocks.push(block);
 				return;
 			}
+			const heading = block.type === markerSchema.nodes.heading;
 			if (
-				block.type !== markerSchema.nodes.paragraph ||
+				(!heading && block.type !== markerSchema.nodes.paragraph) ||
 				block.attrs.peer ||
 				block.attrs.layoutFiller ||
 				block.attrs.layoutIn ||
 				block.attrs.layoutOut
 			) {
-				throw new Error('Use plain, bold, or italic paragraphs for this clipboard trial.');
+				throw new Error(unsupported);
+			}
+			const { level } = block.attrs;
+			if (heading) {
+				const openStart = index === 0 && slice.openStart > 0;
+				const openEnd = index === slice.content.childCount - 1 && slice.openEnd > 0;
+				if (openStart || openEnd || !Number.isInteger(level) || level < 1 || level > 6) {
+					throw new Error(unsupported);
+				}
 			}
 			block.forEach((inline) => {
 				if (
@@ -681,12 +692,19 @@
 					throw new Error('Use plain, bold, or italic text for this clipboard trial.');
 				}
 			});
-			blocks.push(markerSchema.nodes.paragraph.createChecked(null, block.content));
+			blocks.push(block.type.createChecked(heading ? { level } : null, block.content));
 		});
 		if (blocks.length === 0) {
 			throw new Error('There is no supported text to transfer.');
 		}
 		return new Slice(Fragment.fromArray(blocks), slice.openStart, slice.openEnd);
+	}
+
+	function serializeManuscriptSelection(view: EditorView, state: EditorState) {
+		const { from, to } = state.selection;
+		// The authored page is a temporary wrapper, not part of the clipboard slice.
+		const selected = state.doc.firstChild!.slice(from - 1, to - 1, true);
+		return view.serializeForClipboard(manuscriptClipboardSlice(selected));
 	}
 
 	function copyOrCutManuscript(view: EditorView, event: ClipboardEvent): boolean {
@@ -698,10 +716,7 @@
 				throw new Error('The system clipboard is unavailable.');
 			}
 			const state = clipboardState(view, true);
-			const { from, to } = state.selection;
-			// The authored page is a temporary wrapper, not part of the clipboard slice.
-			const selected = state.doc.firstChild!.slice(from - 1, to - 1, true);
-			const { dom, text } = view.serializeForClipboard(manuscriptClipboardSlice(selected));
+			const { dom, text } = serializeManuscriptSelection(view, state);
 			const writeClipboard = () => {
 				clipboard.clearData();
 				clipboard.setData('text/html', dom.innerHTML);
@@ -965,15 +980,44 @@
 		return selection;
 	}
 
-	function selectManualClipboardRange(): void {
+	function manualChapterSelection(doc: Node): TextSelection {
+		let before: number | undefined;
+		let sawDivider = false;
+		let selection: TextSelection | undefined;
+		doc.descendants((block, offset) => {
+			if (selection) {
+				return false;
+			}
+			if (block.type === markerSchema.nodes.chapterBoundary) {
+				sawDivider = true;
+			}
+			if (block.type !== markerSchema.nodes.paragraph) {
+				return !block.isTextblock;
+			}
+			if (!block.attrs.layoutFiller && block.content.size >= 5) {
+				if (!sawDivider) {
+					before = offset + 1 + block.content.size - 5;
+				} else if (before !== undefined) {
+					selection = TextSelection.create(doc, offset + 6, before);
+				}
+			}
+			return false;
+		});
+		if (!selection) {
+			throw new Error('No chapter divider with text on both sides was ready.');
+		}
+		return selection;
+	}
+
+	function selectManualClipboardRange(boundary: 'page' | 'chapter'): void {
 		try {
 			const view = scalingView();
 			const { doc } = view.state;
 			const authored = verifyCopyCandidate(doc);
-			const selection = manualClipboardSelection(doc);
+			const selection =
+				boundary === 'page' ? manualClipboardSelection(doc) : manualChapterSelection(doc);
 			const state = manuscriptClipboardState(authored, doc, selection);
-			const { from, to } = state.selection;
-			const text = authored.textBetween(from, to);
+			const { text } = serializeManuscriptSelection(view, state);
 			view.focus();
 			view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
 			trialError = '';
@@ -2675,8 +2719,11 @@
 				>
 				<p role="status" data-testid="manual-repeat-status">{manualRepeatStatus}</p>
 			{:else if manualClipboard}
-				<button disabled={!trial || trialBusy} onclick={selectManualClipboardRange}
+				<button disabled={!trial || trialBusy} onclick={() => selectManualClipboardRange('page')}
 					>Select across automatic page boundary</button
+				>
+				<button disabled={!trial || trialBusy} onclick={() => selectManualClipboardRange('chapter')}
+					>Select across chapter divider</button
 				>
 				<p role="status" data-testid="manual-clipboard-status">{manualClipboardStatus}</p>
 			{:else if copyMode}<p>
