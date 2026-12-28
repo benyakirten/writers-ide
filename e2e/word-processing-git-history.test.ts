@@ -1606,22 +1606,29 @@ function boldParagraph(text: string) {
 	return { type: 'paragraph', content: [{ type: 'text', text, marks: [{ type: 'bold' }] }] };
 }
 
+type SplitParagraphTrialOptions = { profilePaste?: boolean; extraParagraphs?: number };
+
 async function openSplitParagraphTrial(
 	page: Page,
 	scale: number,
 	targetIndex: number,
 	text: string,
+	{ profilePaste = false, extraParagraphs = 0 }: SplitParagraphTrialOptions = {},
 ) {
 	const firstTail = 'After the explicit break in Chapter 1.';
 	const outline = Array.from({ length: scale }, (_, index) => ({
 		id: String(index + 1),
 		title: `Chapter ${index + 1}`,
 	}));
+	const extras = Array.from({ length: extraParagraphs }, () =>
+		clipboardParagraph('A candle still burned by the harbor gate.'),
+	);
 	const documents = outline.map(({ title }, index) =>
 		clipboardChapter([
 			index === targetIndex ? boldParagraph(text) : clipboardParagraph(text),
 			{ type: 'pageEnd' },
 			clipboardParagraph(`After the explicit break in ${title}.`),
+			...extras,
 		]),
 	);
 	const base = { ...sample, outline, documents };
@@ -1631,14 +1638,17 @@ async function openSplitParagraphTrial(
 		documents: [documents[0].replace(firstTail, `${label} ${firstTail}`), ...documents.slice(1)],
 	});
 	await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
+	const profileQuery = profilePaste ? '&profilePaste=1' : '';
 	await page.goto(
-		`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart`,
+		`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart${profileQuery}`,
 	);
 	const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
-	await expect.poll(readReport).toMatchObject({
-		strategy: `git-workspace-scale-viewport-restart-${scale}`,
-		viewportSwitch: { restarted: { finished: { status: 'completed' } } },
-	});
+	await expect
+		.poll(async () => (await readReport()) ?? {})
+		.toMatchObject({
+			strategy: `git-workspace-scale-viewport-restart-${scale}`,
+			viewportSwitch: { restarted: { finished: { status: 'completed' } } },
+		});
 	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
 	await editor.focus();
 	const expected = documents.map((body) => JSON.parse(body));
@@ -2142,17 +2152,25 @@ test('manual clipboard selects one authored range across pages for Copy, Cut, an
 	expect(await page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'))).toBeUndefined();
 });
 
-for (const { scale, late, failure } of [
+for (const { scale, late, failure, extraParagraphs } of [
 	{ scale: 2 },
+	{ scale: 8 },
 	{ scale: 16 },
 	{ scale: 16, late: true },
+	{ scale: 16, extraParagraphs: 3 },
 	{ scale: 16, failure: 'stage' as const },
 	{ scale: 16, failure: 'tail' as const },
 ]) {
-	const scenario = late ? ' near the manuscript end' : failure ? ` with a ${failure} failure` : '';
+	const scenario = late
+		? ' near the manuscript end'
+		: failure
+			? ` with a ${failure} failure`
+			: extraParagraphs
+				? ' with extra paragraphs'
+				: '';
 	test(`viewport restart records a formatted paste across an automatic page boundary at ${scale} chapters${scenario}`, async ({
 		page,
-	}) => {
+	}, testInfo) => {
 		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
 		const targetIndex = late ? scale - 1 : 0;
 		const { editor, outline, expected } = await openSplitParagraphTrial(
@@ -2160,7 +2178,23 @@ for (const { scale, late, failure } of [
 			scale,
 			targetIndex,
 			opening,
+			{ profilePaste: !failure, extraParagraphs },
 		);
+		const corpus = await editor.evaluate((element) => {
+			document.addEventListener(
+				'viewport-paste-profile',
+				(event) => {
+					if (event instanceof CustomEvent) {
+						Reflect.set(window, 'pasteProfile', event.detail);
+					}
+				},
+				{ once: true },
+			);
+			return {
+				pages: element.querySelectorAll('.prosemirror-page').length,
+				elements: element.querySelectorAll('*').length,
+			};
+		});
 		const split = await editor.evaluate((element) => {
 			const [first, second] = element.querySelectorAll('p strong');
 			if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
@@ -2221,6 +2255,28 @@ for (const { scale, late, failure } of [
 		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
 		expect(capture.outline).toEqual(outline);
 		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+		if (!failure) {
+			const profile = await page.evaluate(() => Reflect.get(window, 'pasteProfile'));
+			expect(profile).toMatchObject({
+				handlerMs: expect.any(Number),
+				stageFrom: expect.any(Number),
+				stageSteps: expect.any(Number),
+				phasesMs: {
+					input: expect.any(Number),
+					draft: expect.any(Number),
+					stageMount: expect.any(Number),
+					paginator: expect.any(Number),
+					caretVerification: expect.any(Number),
+					stageDispose: expect.any(Number),
+					liveUpdate: expect.any(Number),
+					publish: expect.any(Number),
+				},
+			});
+			await testInfo.attach('paste-profile', {
+				body: JSON.stringify({ corpus, profile, tail: await readTail() }),
+				contentType: 'application/json',
+			});
+		}
 	});
 }
 

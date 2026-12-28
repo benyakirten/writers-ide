@@ -401,6 +401,33 @@ Paste in the viewport-restart trial uses the same staged layout as Cut. The fixt
 
 Chromium and WebKit tests paste italic text over a backward selection inside a bold paragraph across an automatic boundary. The tests cover two chapters and pastes near both ends of a 16-chapter manuscript. They verify the exact replacement, caret, recorded formatting, chapter IDs, explicit breaks, and unchanged Saved pointer. They also inject errors during preparation and background layout. A separate check pastes a formatted heading across a chapter divider and verifies that the recorded merge still retires just the following chapter. The tests use synthetic clipboard data. They do not establish native clipboard behavior at 16 chapters or measure input latency.
 
+##### Profile the synchronous Paste handler
+
+The browser check can report the time spent in each part of the Paste handler. The report starts after ProseMirror parses the clipboard. It separates selection mapping and edit preparation, draft verification and chapter serialization, hidden-editor setup, paginator steps, caret mapping and verification, hidden-editor cleanup, and the live update. Background layout time is reported separately. The paginator measurement includes DOM reads and the transactions inside each step. It does not isolate browser layout from JavaScript work.
+
+These are medians of three runs per case and browser, using one worker on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1. The page count is the live page count before Paste. Each pair shows Chromium first and WebKit second. WebKit's timer reports whole milliseconds in these runs.
+
+| Workload                                                 | Pages | Synchronous steps | Paste handler (ms) | Paginator steps (ms) |
+| -------------------------------------------------------- | ----: | ----------------: | -----------------: | -------------------: |
+| 2 chapters, opening                                      |    16 |                 2 |            4.1 / 6 |              1.3 / 2 |
+| 8 chapters, opening                                      |    52 |                 2 |            7.2 / 9 |              2.8 / 3 |
+| 16 chapters, opening                                     |   100 |                 2 |          10.5 / 11 |              3.9 / 5 |
+| 16 chapters, near the end                                |   100 |                 8 |          12.9 / 14 |              5.4 / 7 |
+| 16 chapters, three extra paragraphs per chapter, opening |   116 |                 2 |          13.5 / 14 |              4.9 / 7 |
+
+Paginator steps took the most time in every case. At the opening, their time rose even though the number of steps stayed at two. In the 116-page case, hidden-editor setup took about 1 ms. The live update took 2.7 ms in Chromium and 4 ms in WebKit. Near the manuscript end, the fixture reused the first 87 pages. The synchronous edit still took longer than at the opening, but final background layout took about 10 ms in Chromium and 17 ms in WebKit, compared with 223 ms and 289 ms after the opening edit in the same manuscript.
+
+A trial with six extra paragraphs per chapter hit the cooperative **Open** limit of 128 steps before reaching Paste. The measured profile uses three extra paragraphs and leaves both step limits unchanged. These observations do not measure native clipboard latency, paint time, or performance on the 8 GB target. They point to examining staged paginator work before extracting a production coordinator.
+
+```sh
+PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/viewport-paste-profile.json \
+  pnpm exec playwright test --config playwright.word-processing.config.ts \
+  word-processing-git-history.test.ts -g 'formatted paste across an automatic page boundary' \
+  --grep-invert 'with a (stage|tail) failure' --workers=1 --repeat-each=3 --reporter=json
+```
+
+The JSON report includes a `paste-profile` attachment for each successful edit. The test checks the recorded content and the report fields, not the timing values.
+
 #### Keyboard deletion at an automatic page boundary
 
 The viewport-restart trial supports unmodified Backspace and Delete within a single authored paragraph that contains only text. With a caret, Backspace removes the previous user-perceived character and Delete removes the next. A character can contain several Unicode code points, such as a letter with a combining accent or an emoji sequence. With a selection, either key removes the selected text. An automatic page boundary does not affect the deletion. This path does not join distinct paragraphs, remove explicit breaks, or change the existing chapter-divider commands.

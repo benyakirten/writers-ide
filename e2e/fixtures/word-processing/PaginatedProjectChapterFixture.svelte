@@ -738,16 +738,57 @@
 		return true;
 	}
 
+	type PastePhase =
+		| 'input'
+		| 'draft'
+		| 'stageMount'
+		| 'paginator'
+		| 'caretVerification'
+		| 'stageDispose'
+		| 'liveUpdate'
+		| 'publish';
+	type PasteProfile = {
+		phaseStart: number;
+		phasesMs: Partial<Record<PastePhase, number>>;
+		stageFrom?: number;
+		stageSteps?: number;
+	};
+	let profileViewportPaste = false;
+
+	function finishPastePhase(profile: PasteProfile | undefined, phase: PastePhase): void {
+		if (profile) {
+			const now = performance.now();
+			profile.phasesMs[phase] = (profile.phasesMs[phase] ?? 0) + now - profile.phaseStart;
+			profile.phaseStart = now;
+		}
+	}
+
 	function pasteManuscript(view: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
 		trialError = '';
+		const start = profileViewportPaste ? performance.now() : undefined;
+		const pasteProfile: PasteProfile | undefined =
+			start === undefined ? undefined : { phaseStart: start, phasesMs: {} };
 		try {
 			const state = clipboardState(view, false);
 			const retiredId = manuscriptClipboardRetirement(state);
 			const supported = manuscriptClipboardSlice(slice);
-			applyManuscriptEdit(view, state.tr.replaceSelection(supported), {
+			const replacement = state.tr.replaceSelection(supported);
+			finishPastePhase(pasteProfile, 'input');
+			applyManuscriptEdit(view, replacement, {
 				retiredId,
 				viewportLayout: stagedSwitch === 'viewport-restart',
+				pasteProfile,
 			});
+			if (pasteProfile && start !== undefined) {
+				finishPastePhase(pasteProfile, 'publish');
+				const { phasesMs, stageFrom, stageSteps, phaseStart: end } = pasteProfile;
+				viewport.dispatchEvent(
+					new CustomEvent('viewport-paste-profile', {
+						bubbles: true,
+						detail: { phasesMs, stageFrom, stageSteps, handlerMs: end - start },
+					}),
+				);
+			}
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
 		}
@@ -783,12 +824,13 @@
 		retiredId?: string;
 		writeCutClipboard?: () => void;
 		viewportLayout?: boolean;
+		pasteProfile?: PasteProfile;
 	};
 
 	function applyManuscriptEdit(
 		view: EditorView,
 		transaction: Transaction,
-		{ retiredId, writeCutClipboard, viewportLayout }: ManuscriptEditOptions,
+		{ retiredId, writeCutClipboard, viewportLayout, pasteProfile }: ManuscriptEditOptions,
 	): void {
 		const retiredIndex = retiredId ? trialOutline.findIndex(({ id }) => id === retiredId) : -1;
 		if (retiredId && retiredIndex < 1) {
@@ -804,7 +846,16 @@
 		});
 		let readyTo: number | undefined;
 		if (viewportLayout) {
-			readyTo = applyViewportEdit(view, transaction, expected, outline, writeCutClipboard);
+			finishPastePhase(pasteProfile, 'draft');
+			readyTo = applyViewportEdit(
+				view,
+				transaction,
+				expected,
+				outline,
+				writeCutClipboard,
+				pasteProfile,
+			);
+			finishPastePhase(pasteProfile, 'liveUpdate');
 		} else {
 			writeCutClipboard?.();
 			view.dispatch(
@@ -883,34 +934,46 @@
 		transaction: Transaction,
 		outline: OutlineChapter[],
 		expected: Node,
+		pasteProfile?: PasteProfile,
 	) {
 		const { initial, from } = seedViewportEditLayout(view, transaction.doc);
 		const stage = createTrialStage(initial);
+		finishPastePhase(pasteProfile, 'stageMount');
 		try {
 			let steps = 0;
 			for (const readyTo of markedLayout.paginateRange(id, stage.view, from)) {
-				steps++;
-				if (steps >= trialStepLimit) {
-					throw new Error(
-						'The edit could not lay out the caret within the trial pagination limit.',
-					);
+				finishPastePhase(pasteProfile, 'paginator');
+				try {
+					steps++;
+					if (steps >= trialStepLimit) {
+						throw new Error(
+							'The edit could not lay out the caret within the trial pagination limit.',
+						);
+					}
+					if (readyTo <= from) {
+						continue;
+					}
+					const { doc } = stage.view.state;
+					const { head } = projectSelectionToLayout(doc, transaction.doc, transaction.selection);
+					if (doc.resolve(head).index(0) >= readyTo) {
+						continue;
+					}
+					if (!encodeCandidate(doc, outline).eq(expected)) {
+						throw new Error('Layout changed the verified edit. The draft was left in place.');
+					}
+					if (pasteProfile) {
+						pasteProfile.stageFrom = from;
+						pasteProfile.stageSteps = steps;
+					}
+					return { doc, head, readyTo };
+				} finally {
+					finishPastePhase(pasteProfile, 'caretVerification');
 				}
-				if (readyTo <= from) {
-					continue;
-				}
-				const { doc } = stage.view.state;
-				const { head } = projectSelectionToLayout(doc, transaction.doc, transaction.selection);
-				if (doc.resolve(head).index(0) >= readyTo) {
-					continue;
-				}
-				if (!encodeCandidate(doc, outline).eq(expected)) {
-					throw new Error('Layout changed the verified edit. The draft was left in place.');
-				}
-				return { doc, head, readyTo };
 			}
 			throw new Error('The paginator stopped before the new caret was ready.');
 		} finally {
 			stage.dispose();
+			finishPastePhase(pasteProfile, 'stageDispose');
 		}
 	}
 
@@ -920,9 +983,16 @@
 		expected: Node,
 		outline: OutlineChapter[],
 		writeClipboard?: () => void,
+		pasteProfile?: PasteProfile,
 	): number {
 		const baseline = view.state;
-		const { doc, head, readyTo } = prepareViewportEdit(view, transaction, outline, expected);
+		const { doc, head, readyTo } = prepareViewportEdit(
+			view,
+			transaction,
+			outline,
+			expected,
+			pasteProfile,
+		);
 		const replacement = baseline.tr.replaceWith(0, baseline.doc.content.size, doc.content);
 		const caret = TextSelection.create(replacement.doc, head);
 		replacement.setSelection(caret).scrollIntoView().setMeta('addToHistory', false);
@@ -2680,6 +2750,10 @@
 	}
 
 	onMount(() => {
+		if (scalingChapters && stagedSwitch === 'viewport-restart') {
+			profileViewportPaste =
+				new URLSearchParams(window.location.search).get('profilePaste') === '1';
+		}
 		if (gitTrial) {
 			width = 250;
 			void startTrial();
