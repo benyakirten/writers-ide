@@ -101,14 +101,20 @@ function bodyWithText(text: string): string {
 	});
 }
 
-async function pasteHtml(editor: Locator, html: string): Promise<void> {
-	await editor.evaluate((target, value) => {
-		const clipboardData = new DataTransfer();
-		clipboardData.setData('text/html', value);
-		target.dispatchEvent(
-			new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
-		);
-	}, html);
+async function pasteHtml(editor: Locator, html: string, text?: string): Promise<void> {
+	await editor.evaluate(
+		(target, payload) => {
+			const clipboardData = new DataTransfer();
+			clipboardData.setData('text/html', payload.html);
+			if (payload.text !== undefined) {
+				clipboardData.setData('text/plain', payload.text);
+			}
+			target.dispatchEvent(
+				new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+			);
+		},
+		{ html, text },
+	);
 }
 
 async function placeCaretAtTextEnd(element: Locator): Promise<void> {
@@ -1525,7 +1531,16 @@ test('development pagination trial admits a held neighbor on a new page without 
 	expect(redoneSave.edits).toEqual([{ id: firstId, document: bodyWithText(pastedText) }]);
 });
 
-for (const action of ['deliberately merges', 'cuts across'] as const) {
+for (const action of [
+	'deliberately merges',
+	'cuts across',
+	'types across',
+	'pastes across',
+	'pastes rich text across',
+	'pastes plain paragraphs across',
+	'pastes overflowing paragraphs across',
+	'pastes rich paragraphs across',
+] as const) {
 	test(`development pagination trial ${action} a chapter boundary and restores it with Undo`, async ({
 		page,
 	}, testInfo) => {
@@ -1580,26 +1595,69 @@ for (const action of ['deliberately merges', 'cuts across'] as const) {
 		const nextText = editor.getByText('Second joins.', { exact: true });
 		await expect(next).toBeAttached();
 		await editor.focus();
-		const cut = action === 'cuts across';
-		if (cut) {
+		const rangeEdit = action !== 'deliberately merges';
+		const richPaste = action === 'pastes rich text across';
+		const richParagraphs = action === 'pastes rich paragraphs across';
+		const overflowing = action === 'pastes overflowing paragraphs across';
+		const plainParagraphs = action === 'pastes plain paragraphs across' || overflowing;
+		const intervening = overflowing ? Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`) : [''];
+		const paragraphs = ['one', ...intervening, 'last:'];
+		const insertion = action === 'types across' ? 'x' : action === 'pastes across' ? 'still ' : '';
+		if (rangeEdit) {
 			await selectTextRange(editor, 'First stays.Second '.length, 'First '.length);
+		}
+		if (action === 'cuts across') {
 			const clipboard = await collectClipboard(editor, 'cut');
 			expect(clipboard.text).toBe('stays.\n\nSecond ');
 			expect(clipboard.html).toContain('<em>Second </em>');
 			expect(clipboard.html).not.toMatch(/data-chapter-start|prosemirror-page/);
+		} else if (action === 'types across') {
+			await page.keyboard.press(insertion);
+		} else if (action === 'pastes across' || plainParagraphs) {
+			await pasteHtml(editor, '<p>One paragraph</p><h2>A heading</h2>');
+			await expect(page.getByRole('alert')).toContainText('This replacement could not be verified');
+			await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
+			await editor.evaluate(
+				(target, text) => {
+					const clipboardData = new DataTransfer();
+					clipboardData.setData('text/plain', text);
+					target.dispatchEvent(
+						new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+					);
+				},
+				plainParagraphs ? paragraphs.join('\r\n') : insertion,
+			);
+		} else if (richParagraphs) {
+			await pasteHtml(
+				editor,
+				'<div><b>bold<br>next</b><i>italic</i></div><div><br></div><div>last:</div>',
+				'bold\nnextitalic\n\nlast:',
+			);
+		} else if (richPaste) {
+			await pasteHtml(
+				editor,
+				'<div><b>bold</b><span style="font-style: italic">italic</span>:</div>',
+				'bolditalic:\n',
+			);
 		} else {
 			await placeCaretAtTextEnd(editor.getByText('First stays.', { exact: true }));
 			await page.keyboard.press('Delete');
 		}
 		await expect(next).toHaveCount(0);
 		await expect(outline.getByRole('listitem')).toHaveText(['First']);
-		const remaining = cut ? 'joins.' : 'Second joins.';
-		await expect(editor.locator('em')).toHaveText(remaining);
+		if (overflowing) {
+			await expect.poll(async () => editor.locator('.prosemirror-page').count()).toBeGreaterThan(2);
+		}
+		const remaining = rangeEdit ? 'joins.' : 'Second joins.';
+		const italicText = richPaste || richParagraphs ? ['italic', remaining] : [remaining];
+		await expect(editor.locator('em')).toHaveText(italicText);
 		await page.keyboard.press('Meta+z');
 		await expect(next).toHaveAttribute('data-index', '1');
 		await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
 		await expect(next.locator('em')).toHaveText('Second joins.');
-		if (cut) {
+		if (rangeEdit) {
+			const restoredSelection = await collectClipboard(editor, 'copy');
+			expect(restoredSelection.text).toBe('stays.\n\nSecond ');
 			await page.keyboard.press('Meta+y');
 		} else {
 			await placeCaretAtParagraphStart(editor, nextText);
@@ -1614,21 +1672,31 @@ for (const action of ['deliberately merges', 'cuts across'] as const) {
 		expect(merged.chapters).toEqual([original.chapters[0]]);
 		expect(merged.retiredChapterIds).toEqual([secondId]);
 		expect(merged.edits.map((edit) => edit.id)).toEqual([firstId]);
+		const plain = (text: string) => ({ type: 'text', text });
+		const marked = (text: string, type: string) => ({ ...plain(text), marks: [{ type }] });
+		const paragraph = (...content: ReturnType<typeof plain>[]) => ({
+			type: 'paragraph',
+			...(content.length ? { content } : {}),
+		});
+		const rich = [marked('bold', 'bold'), marked('italic', 'italic'), plain(':')];
+		const retained = marked(remaining, 'italic');
+		let expected: object[] = [first, second];
+		if (richParagraphs) {
+			expected = [
+				paragraph(plain('First '), marked('bold', 'bold')),
+				paragraph(marked('next', 'bold'), marked('italic', 'italic')),
+				paragraph(),
+				paragraph(plain('last:'), retained),
+			];
+		} else if (plainParagraphs) {
+			const middle = intervening.map((line) => (line ? paragraph(plain(line)) : paragraph()));
+			expected = [paragraph(plain('First one')), ...middle, paragraph(plain('last:'), retained)];
+		} else if (rangeEdit) {
+			expected = [paragraph(plain(`First ${insertion}`), ...(richPaste ? rich : []), retained)];
+		}
 		expect(JSON.parse(merged.edits[0].document)).toEqual({
 			type: 'doc',
-			content: cut
-				? [
-						{
-							type: 'paragraph',
-							content: [
-								{ type: 'text', text: 'First ' },
-								{ type: 'text', text: remaining, marks: [{ type: 'italic' }] },
-							],
-						},
-						explicitBreak,
-						tail,
-					]
-				: [first, second, explicitBreak, tail],
+			content: [...expected, explicitBreak, tail],
 		});
 		await editor.focus();
 		await page.keyboard.press('Meta+z');
@@ -1653,7 +1721,12 @@ for (const action of ['deliberately merges', 'cuts across'] as const) {
 		expect(redone.retiredChapterIds).toEqual([secondId]);
 		await chooseFile(page, 'Close Project');
 		await chooseFile(page, 'Open Project…');
-		await expect(editor.locator('em')).toHaveText(remaining);
+		await expect(editor.locator('em')).toHaveText(italicText);
+		if (richPaste || richParagraphs) {
+			await expect(editor.locator('strong')).toHaveText(
+				richParagraphs ? ['bold', 'next'] : ['bold'],
+			);
+		}
 		await expect(editor.locator('.prosemirror-page-end')).toHaveCount(1);
 		await expect(outline.getByRole('listitem')).toHaveText(['First']);
 	});

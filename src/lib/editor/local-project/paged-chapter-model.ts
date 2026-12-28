@@ -1,4 +1,4 @@
-import { Fragment, Schema, Slice, type Node, type ResolvedPos } from 'prosemirror-model';
+import { Fragment, Schema, Slice, type Mark, type Node, type ResolvedPos } from 'prosemirror-model';
 import { TextSelection, type Selection, type Transaction } from 'prosemirror-state';
 import { isHistoryTransaction } from 'prosemirror-history';
 import { AttrStep, ReplaceStep, canJoin } from 'prosemirror-transform';
@@ -178,7 +178,12 @@ function authoredBlockIndex(endpoint: ResolvedPos): number {
 	return blocks;
 }
 
-function authoredChapterCut(selection: Selection, id: string, before: PagedChapterWindow) {
+function authoredChapterReplacement(
+	selection: Selection,
+	id: string,
+	before: PagedChapterWindow,
+	insertion: Slice,
+) {
 	if (
 		!(selection instanceof TextSelection) ||
 		!before.next ||
@@ -205,10 +210,24 @@ function authoredChapterCut(selection: Selection, id: string, before: PagedChapt
 	const right = before.next.child(rightIndex);
 	const prefix = left.content.cut(0, $from.parentOffset);
 	const suffix = right.content.cut($to.parentOffset);
-	const joined = left.copy(prefix.append(suffix));
+	const inserted: Node[] = [];
+	insertion.content.forEach((node) => inserted.push(authoredSchema.nodeFromJSON(node.toJSON())));
+	let replacement: Node[];
+	if (insertion.openStart === 1) {
+		const first = inserted[0];
+		const last = inserted[inserted.length - 1];
+		replacement = [
+			left.copy(prefix.append(first.content)),
+			...inserted.slice(1, -1),
+			last.copy(last.content.append(suffix)),
+		];
+	} else {
+		const text = Fragment.fromArray(inserted);
+		replacement = [left.copy(prefix.append(text).append(suffix))];
+	}
 	const preceding = before.first.children.slice(0, leftIndex);
 	const following = before.next.children.slice(rightIndex + 1);
-	return before.first.copy(Fragment.fromArray([...preceding, joined, ...following]));
+	return before.first.copy(Fragment.fromArray([...preceding, ...replacement, ...following]));
 }
 
 export function preparePagedChapterCut(
@@ -217,46 +236,178 @@ export function preparePagedChapterCut(
 	before: PagedChapterWindow,
 ) {
 	const { selection } = transaction;
-	const expected = authoredChapterCut(selection, id, before);
-	if (!expected) {
-		return;
-	}
 	const slice = copyPagedSelection(selection);
 	if (!slice) {
 		return;
 	}
-	const deletion = new ReplaceStep(selection.from, selection.to, Slice.empty);
-	const result = transaction.maybeStep(deletion);
+	const cut = preparePagedChapterRangeEdit(transaction, id, before, Slice.empty);
+	return cut && { ...cut, slice };
+}
+
+export function preparePagedChapterTextReplacement(
+	transaction: Transaction,
+	id: string,
+	before: PagedChapterWindow,
+	text: string,
+	multiline = false,
+) {
+	if (!text || (!multiline && /[\r\n\u2028\u2029]/.test(text))) {
+		return;
+	}
+	const { $from, $to } = transaction.selection;
+	const marks = transaction.storedMarks ?? $from.marksAcross($to);
+	const lines = text.split(/\r\n|[\r\n\u2028\u2029]/);
+	const paragraphs = lines.map((line) => paragraphWithText(line, marks));
+	const insertion = paragraphInsertion(paragraphs);
+	return insertion && preparePagedChapterRangeEdit(transaction, id, before, insertion);
+}
+
+export function preparePagedChapterPaste(
+	transaction: Transaction,
+	id: string,
+	before: PagedChapterWindow,
+	clipboardSlice: Slice,
+) {
+	const { content } = clipboardSlice;
+	const blocks = content.content;
+	let paragraphs: Node[];
+	if (blocks.every((node) => node.isText)) {
+		paragraphs = splitClipboardParagraph(content);
+	} else if (blocks.every((node) => node.type === pagedChapterSchema.nodes.paragraph)) {
+		paragraphs = blocks.flatMap((node) => splitClipboardParagraph(node.content));
+	} else {
+		return;
+	}
+	const insertion = paragraphInsertion(paragraphs);
+	return insertion && preparePagedChapterRangeEdit(transaction, id, before, insertion);
+}
+
+function paragraphWithText(text: string, marks: readonly Mark[] | null): Node {
+	const node = text ? pagedChapterSchema.text(text, marks) : undefined;
+	return pagedChapterSchema.nodes.paragraph.createChecked(null, node);
+}
+
+function splitClipboardParagraph(content: Fragment): Node[] {
+	const paragraphs: Node[] = [];
+	let nodes: Node[] = [];
+	for (const node of content.content) {
+		if (!node.isText || !node.text) {
+			throw new Error('Only text paragraphs can replace a chapter boundary.');
+		}
+		const lines = node.text.split(/[\u2028\u2029]/);
+		for (const [index, line] of lines.entries()) {
+			if (index !== 0) {
+				paragraphs.push(pagedChapterSchema.nodes.paragraph.createChecked(null, nodes));
+				nodes = [];
+			}
+			if (line) {
+				nodes.push(pagedChapterSchema.text(line, node.marks));
+			}
+		}
+	}
+	paragraphs.push(pagedChapterSchema.nodes.paragraph.createChecked(null, nodes));
+	return paragraphs;
+}
+
+function paragraphInsertion(paragraphs: readonly Node[]): Slice | undefined {
+	if (!paragraphs.length) {
+		return;
+	}
+	if (paragraphs.length === 1) {
+		const { content } = paragraphs[0];
+		return content.size ? new Slice(content, 0, 0) : undefined;
+	}
+	return new Slice(Fragment.fromArray(paragraphs), 1, 1);
+}
+
+function isSingleLineText(content: Fragment): boolean {
+	return content.content.every(
+		(node) => node.isText && !/[\r\n\u2028\u2029]/.test(node.text ?? ''),
+	);
+}
+
+function preparePagedChapterRangeEdit(
+	transaction: Transaction,
+	id: string,
+	before: PagedChapterWindow,
+	insertion: Slice,
+) {
+	const { selection } = transaction;
+	if (!isRangeInsertion(insertion)) {
+		return;
+	}
+	const expected = authoredChapterReplacement(selection, id, before, insertion);
+	if (!expected) {
+		return;
+	}
+	const replacement = new ReplaceStep(selection.from, selection.to, insertion);
+	const result = transaction.maybeStep(replacement);
 	if (!result.doc || !readPagedChapter(result.doc).eq(expected)) {
 		return;
 	}
-	return { transaction: transaction.scrollIntoView(), slice, expected };
+	transaction.setSelection(TextSelection.create(result.doc, selection.from + insertion.size));
+	return { transaction: transaction.scrollIntoView(), expected };
 }
 
-export function verifiesPagedChapterCutHistory(
+function isRangeInsertion(slice: Slice): boolean {
+	if (!slice.openStart && !slice.openEnd) {
+		return isSingleLineText(slice.content);
+	}
+	return (
+		slice.openStart === 1 &&
+		slice.openEnd === 1 &&
+		slice.content.childCount > 1 &&
+		slice.content.content.every(
+			(node) => node.type === pagedChapterSchema.nodes.paragraph && isSingleLineText(node.content),
+		)
+	);
+}
+
+export function verifiesPagedChapterRangeHistory(
 	transaction: Transaction,
 	id: string,
 	before: PagedChapterWindow,
 	after: PagedChapterWindow,
 ): boolean {
-	if (after.next) {
-		// Undo restores the original selection along with the chapter marker.
-		return authoredChapterCut(transaction.selection, id, after)?.eq(before.first) ?? false;
-	}
 	const steps = transaction.steps.filter(
 		(step) => !(step instanceof AttrStep && step.attr === 'index'),
 	);
 	const [step] = steps;
-	if (steps.length !== 1 || !(step instanceof ReplaceStep) || step.slice.size !== 0) {
+	if (steps.length !== 1 || !(step instanceof ReplaceStep)) {
 		return false;
 	}
-	const from = transaction.before.resolve(step.from);
-	const to = transaction.before.resolve(step.to);
+	// Verify in the forward direction for both Undo and Redo.
+	const forward = after.next ? step.invert(transaction.before) : step;
+	const mergedDoc = after.next ? transaction.before : transaction.doc;
+	const insertion = rangeHistoryInsertion(forward, mergedDoc);
+	if (!insertion || !isRangeInsertion(insertion)) {
+		return false;
+	}
+	const split = after.next ? after : before;
+	const merged = after.next ? before : after;
+	const splitDoc = after.next ? transaction.doc : transaction.before;
+	const from = splitDoc.resolve(forward.from);
+	const to = splitDoc.resolve(forward.to);
 	if (!from.parent.inlineContent || !to.parent.inlineContent) {
 		return false;
 	}
 	const selection = new TextSelection(from, to);
-	return authoredChapterCut(selection, id, before)?.eq(after.first) ?? false;
+	return authoredChapterReplacement(selection, id, split, insertion)?.eq(merged.first) ?? false;
+}
+
+function rangeHistoryInsertion(forward: ReplaceStep, mergedDoc: Node): Slice | undefined {
+	const { slice } = forward;
+	if (slice.openStart !== 2 || slice.openEnd !== 2) {
+		return slice;
+	}
+	// Reflow can put inserted paragraphs on multiple pages before Undo maps the range back.
+	const from = mergedDoc.resolve(forward.from);
+	const to = mergedDoc.resolve(forward.from + slice.size);
+	if (!from.parent.inlineContent || !to.parent.inlineContent) {
+		return;
+	}
+	const pages = copyPagedSelection(new TextSelection(from, to));
+	return pages && paragraphInsertion(pages.content.content);
 }
 
 export function readPagedChapterWindow(doc: Node, expectedNext?: string): PagedChapterWindow {

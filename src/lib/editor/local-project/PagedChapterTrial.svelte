@@ -22,9 +22,11 @@
 		mergeAtPagedChapterBoundary,
 		paginateChapterFrom,
 		preparePagedChapterCut,
+		preparePagedChapterPaste,
+		preparePagedChapterTextReplacement,
 		readPagedChapter,
 		readPagedChapterWindow,
-		verifiesPagedChapterCutHistory,
+		verifiesPagedChapterRangeHistory,
 		repairConsumedContinuation,
 		type PagedChapterWindow,
 	} from './paged-chapter-model';
@@ -62,7 +64,7 @@
 		const neighborTarget = neighbor;
 		const admissionKey = new PluginKey('paged-chapter-admission');
 		const mergeKey = new PluginKey('paged-chapter-merge');
-		const cutProjections = new WeakMap<Transaction, Node>();
+		const rangeEditProjections = new WeakMap<Transaction, Node>();
 		let verified = doc;
 		let nextVerified: Node | undefined;
 		let waiting: Node | undefined;
@@ -250,18 +252,100 @@
 				issue = 'This cut could not be verified. The chapters were not changed.';
 				return true;
 			}
-			cutProjections.set(cut.transaction, cut.expected);
+			rangeEditProjections.set(cut.transaction, cut.expected);
 			view.dispatch(closeHistory(cut.transaction).setMeta('uiEvent', 'cut'));
 			return true;
+		}
+
+		function replaceAcrossChapters(
+			view: EditorView,
+			input: string | Slice,
+			from: number,
+			to: number,
+			multiline = false,
+		): boolean {
+			const { selection } = view.state;
+			if (!neighborTarget || !nextVerified || !crossesPagedChapter(selection, neighborTarget.id)) {
+				return false;
+			}
+			if (!view.editable || !neighborTarget.canAdmit() || composing || view.composing) {
+				return true;
+			}
+			const before = { first: verified, next: nextVerified };
+			let replacement: ReturnType<typeof preparePagedChapterTextReplacement>;
+			if (from === selection.from && to === selection.to) {
+				try {
+					const transaction = view.state.tr;
+					replacement =
+						typeof input === 'string'
+							? preparePagedChapterTextReplacement(
+									transaction,
+									neighborTarget.id,
+									before,
+									input,
+									multiline,
+								)
+							: preparePagedChapterPaste(transaction, neighborTarget.id, before, input);
+				} catch {
+					replacement = undefined;
+				}
+			}
+			if (!replacement) {
+				issue = 'This replacement could not be verified. The chapters were not changed.';
+				return true;
+			}
+			rangeEditProjections.set(replacement.transaction, replacement.expected);
+			view.dispatch(closeHistory(replacement.transaction));
+			return true;
+		}
+
+		function pasteAcrossChapters(view: EditorView, event: ClipboardEvent, slice: Slice): boolean {
+			const clipboard = event.clipboardData;
+			const text = clipboard?.getData('text/plain') ?? '';
+			const { from, to } = view.state.selection;
+			const input = clipboard?.types.includes('text/html') ? slice : text;
+			return replaceAcrossChapters(view, input, from, to, true);
+		}
+
+		function keepClipboardLineBreaks(html: string, view: EditorView): string {
+			if (
+				!nextVerified ||
+				!neighborTarget ||
+				!crossesPagedChapter(view.state.selection, neighborTarget.id)
+			) {
+				return html;
+			}
+			const template = view.dom.ownerDocument.createElement('template');
+			template.innerHTML = html;
+			const breaks = template.content.querySelectorAll('br');
+			if (!breaks.length) {
+				return html;
+			}
+			for (const lineBreak of breaks) {
+				const parent = lineBreak.parentElement;
+				if (parent?.tagName === 'P' && parent.childNodes.length === 1) {
+					lineBreak.remove();
+				} else if (parent?.tagName === 'DIV' && parent.childNodes.length === 1) {
+					parent.replaceWith(template.ownerDocument.createElement('p'));
+				} else {
+					// The paged schema has no inline break node. The paste model splits this text into paragraphs.
+					lineBreak.replaceWith('\u2028');
+				}
+			}
+			return template.innerHTML;
 		}
 
 		const verification = new Plugin({
 			props: {
 				attributes: { role: 'textbox', 'aria-label': 'Paged chapter', 'aria-multiline': 'true' },
 				handleKeyDown: mergeBoundary,
+				handleTextInput: (view, from, to, text) => replaceAcrossChapters(view, text, from, to),
+				handlePaste: pasteAcrossChapters,
+				transformPastedHTML: keepClipboardLineBreaks,
 				handleDOMEvents: {
 					copy: copyAcrossPages,
 					cut: cutAcrossChapters,
+
 					compositionstart() {
 						cancelAnimationFrame(compositionFrame);
 						composing = true;
@@ -276,7 +360,7 @@
 			},
 			appendTransaction(transactions, _before, after) {
 				const [root] = transactions;
-				if (root && (root.getMeta(mergeKey) || cutProjections.has(root))) {
+				if (root && (root.getMeta(mergeKey) || rangeEditProjections.has(root))) {
 					return closeHistory(after.tr);
 				}
 				const repair = root && historyRepairs.get(root);
@@ -300,12 +384,12 @@
 				const admission = transaction.getMeta(admissionKey) as Node | undefined;
 				const nextId = nextVerified && neighborTarget?.id;
 				const deliberateMerge = transaction.getMeta(mergeKey) === true;
-				const cut = cutProjections.get(transaction);
+				const rangeEdit = rangeEditProjections.get(transaction);
 				const history = isHistoryTransaction(transaction);
 				let expectedNext = nextId;
 				if (admission) {
 					expectedNext = neighborTarget?.id;
-				} else if (deliberateMerge || cut) {
+				} else if (deliberateMerge || rangeEdit) {
 					expectedNext = undefined;
 				} else if (history && neighborTarget && neighborStatus === 'ready') {
 					expectedNext = hasPagedChapterStart(transaction.doc, neighborTarget.id)
@@ -314,18 +398,18 @@
 				}
 				try {
 					const authored = readPagedChapterWindow(transaction.doc, expectedNext);
-					if (cut && !authored.first.eq(cut)) {
-						throw new Error('Cut changed content outside the verified range.');
+					if (rangeEdit && !authored.first.eq(rangeEdit)) {
+						throw new Error('Chapter edit changed content outside the verified range.');
 					}
 					if (deliberateMerge || (history && expectedNext !== nextId)) {
 						const before = projections.get(state.doc) ?? readPagedChapterWindow(state.doc, nextId);
 						const preservesBlocks = joinAuthoredChapters(before).eq(joinAuthoredChapters(authored));
-						const reversesCut =
+						const verifiesRangeHistory =
 							!preservesBlocks &&
 							history &&
 							neighborTarget &&
-							verifiesPagedChapterCutHistory(transaction, neighborTarget.id, before, authored);
-						if (!preservesBlocks && !reversesCut) {
+							verifiesPagedChapterRangeHistory(transaction, neighborTarget.id, before, authored);
+						if (!preservesBlocks && !verifiesRangeHistory) {
 							throw new Error('Moving a chapter boundary changed the authored blocks.');
 						}
 					}
