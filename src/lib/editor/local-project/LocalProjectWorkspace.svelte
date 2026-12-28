@@ -88,12 +88,15 @@
 		  }
 		| undefined = $state();
 	let manuscriptCurrentId = $state<string>();
+	let pagedEditor: { navigateChapter(id: string): boolean } | undefined = $state();
+	let pagedCurrentId = $state<string>();
 
 	const outlinePanel = $derived(outlineSlot.panel);
 	const onOutlineAction = $derived(outlineActions(outlinePanel, base));
 
 	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
 	const selectedChapter = $derived(chapters[selectedIndex]);
+	const pagedCurrentChapter = $derived(chapters.find((chapter) => chapter.id === pagedCurrentId));
 	const selectedDraft = $derived(selectedId ? drafts.get(selectedId) : undefined);
 	const liveIds = $derived(new Set(chapters.map(({ id }) => id)));
 	const dirtyBodies = $derived.by(() => {
@@ -198,6 +201,7 @@
 		}
 		const request = ++readGeneration;
 		selectedId = id;
+		pagedCurrentId = undefined;
 		chapterError = '';
 		if (drafts.has(id)) {
 			return;
@@ -260,6 +264,12 @@
 		}
 	}
 
+	function showPagedChapter(openingId: string, currentId: string): void {
+		if (selectedId === openingId && liveIds.has(currentId)) {
+			pagedCurrentId = currentId;
+		}
+	}
+
 	function addChapter(): void {
 		if (navigationLocked) {
 			return;
@@ -295,7 +305,10 @@
 			}
 			switch (action.kind) {
 				case 'navigate':
-					if (liveIds.has(action.id)) {
+					if (
+						liveIds.has(action.id) &&
+						!(pagedNeighborTrial && pagedEditor?.navigateChapter(action.id))
+					) {
 						void selectChapter(action.id);
 					}
 					break;
@@ -444,9 +457,10 @@
 		putDraft(id, { doc, saved: doc });
 	}
 
-	function pagedNeighbor(id: string, index: number) {
+	function pagedNeighbor(id: string, afterId: string) {
+		const index = chapters.findIndex((chapter) => chapter.id === afterId);
 		const next = chapters[index + 1];
-		if (!pagedNeighborTrial || !next) {
+		if (!pagedNeighborTrial || index < 0 || !next) {
 			return;
 		}
 		const generation = readGeneration;
@@ -475,7 +489,7 @@
 					admitManuscriptBody(next.id, doc);
 				}
 			},
-			onChange(doc: Node | undefined) {
+			onChange(doc: Node | undefined, precedingId: string) {
 				if (!canAdmit()) {
 					return;
 				}
@@ -486,7 +500,7 @@
 				const existing = drafts.get(next.id);
 				putDraft(next.id, { doc, saved: existing?.saved ?? null });
 				if (!liveIds.has(next.id)) {
-					const left = chapters.findIndex((chapter) => chapter.id === id);
+					const left = chapters.findIndex((chapter) => chapter.id === precedingId);
 					chapters = [...chapters.slice(0, left + 1), next, ...chapters.slice(left + 1)];
 				}
 			},
@@ -686,6 +700,7 @@
 			chapters = [];
 			drafts = new Map();
 			selectedId = undefined;
+			pagedCurrentId = undefined;
 			chapterError = '';
 			uncertain = undefined;
 			blocked = '';
@@ -738,7 +753,7 @@
 			projectLoaded: !!base,
 			projectMenu: outlineMenu,
 			chapters,
-			currentId: incremental ? manuscriptCurrentId : selectedId,
+			currentId: incremental ? manuscriptCurrentId : (pagedCurrentChapter?.id ?? selectedId),
 			locked: !base || !!manuscript || (incremental ? incrementalNavigationLocked : outlineLocked),
 			organize: !!base && !manuscript && !pagedNeighborTrial,
 			canDrag: !!incremental,
@@ -907,15 +922,22 @@
 				<section class="writing" class:manuscript={pagedChapterTrial} aria-label="Chapter editor">
 					{#if selectedChapter}
 						{@const id = selectedChapter.id}
-						<h2>{selectedChapter.title}</h2>
+						<h2>{(pagedCurrentChapter ?? selectedChapter).title}</h2>
 						{#if selectedDraft && pagedChapterTrial}
 							{#key id}
 								<PagedChapterTrial
+									bind:this={pagedEditor}
 									title={selectedChapter.title}
 									doc={selectedDraft.doc}
-									neighbor={pagedNeighbor(id, selectedIndex)}
+									chapterId={id}
+									followingChapter={pagedNeighborTrial
+										? (afterId) => pagedNeighbor(id, afterId)
+										: undefined}
 									onEdit={(doc) => editChapter(id, doc)}
 									onComposition={(active) => (composing = active)}
+									onCurrentChapter={pagedNeighborTrial
+										? (currentId) => showPagedChapter(id, currentId)
+										: undefined}
 								/>
 							{/key}
 						{:else if selectedDraft}

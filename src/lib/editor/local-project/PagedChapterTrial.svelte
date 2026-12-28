@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { Node, Slice } from 'prosemirror-model';
-	import { Plugin, PluginKey, type Transaction } from 'prosemirror-state';
+	import { Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
 	import { closeHistory, isHistoryTransaction } from 'prosemirror-history';
 	import { Transform, type AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
@@ -16,8 +16,8 @@
 		appendPagedChapter,
 		chapterPaginationProvenance,
 		copyPagedSelection,
-		crossesPagedChapter,
-		hasPagedChapterStart,
+		pagedChapterAt,
+		pagedChapterDestination,
 		joinAuthoredChapters,
 		mergeAtPagedChapterBoundary,
 		paginateChapterFrom,
@@ -25,7 +25,7 @@
 		preparePagedChapterPaste,
 		preparePagedChapterTextReplacement,
 		readPagedChapter,
-		readPagedChapterWindow,
+		createPagedManuscriptReader,
 		verifiesPagedChapterRangeHistory,
 		repairConsumedContinuation,
 		repairPagedChapterRangeHistory,
@@ -39,49 +39,110 @@
 		read: () => Promise<Node | null>;
 		canAdmit: () => boolean;
 		onLoaded: (doc: Node) => void;
-		onChange: (doc: Node | undefined) => void;
+		onChange: (doc: Node | undefined, precedingId: string) => void;
 	};
 
+	type ChapterPair = { left: string; right: string };
+	type Projection = ReadonlyMap<string, Node>;
+	type Admission = { target: Neighbor; body: Node };
+
 	const {
+		chapterId,
 		doc,
 		title,
 		onEdit,
 		onComposition,
-		neighbor,
+		onCurrentChapter,
+		followingChapter,
 	}: {
+		chapterId: string;
 		doc: Node;
 		title: string;
 		onEdit: (doc: Node) => void;
 		onComposition: (active: boolean) => void;
-		neighbor?: Neighbor;
+		onCurrentChapter?: (id: string) => void;
+		followingChapter?: (afterId: string) => Neighbor | undefined;
 	} = $props();
 	let host: HTMLDivElement;
 	let viewport: HTMLDivElement;
 	let issue = $state('');
-	let neighborStatus = $state<'idle' | 'loading' | 'ready' | 'failed'>('idle');
+	let neighborStatus = $state<'idle' | 'loading' | 'failed'>('idle');
 	let retryNeighbor: (() => void) | undefined;
+	let navigate: ((id: string) => boolean) | undefined;
+
+	export function navigateChapter(id: string): boolean {
+		return navigate?.(id) ?? false;
+	}
 
 	onMount(() => {
 		const id = `project-paged-chapter:${crypto.randomUUID()}`;
 		const layout = new PageLayoutManager(chapterPaginationProvenance());
-		const neighborTarget = neighbor;
+		const readPagedManuscript = createPagedManuscriptReader();
+		const following = followingChapter;
 		const admissionKey = new PluginKey('paged-chapter-admission');
 		const mergeKey = new PluginKey('paged-chapter-merge');
-		const rangeEditProjections = new WeakMap<Transaction, Node>();
+		const rangeEdits = new WeakMap<Transaction, { pair: ChapterPair; expected: Node }>();
 		const continuationSplits = new WeakSet<Transaction>();
-		let verified = doc;
-		let nextVerified: Node | undefined;
-		let waiting: Node | undefined;
+		let verified: Projection = new Map([[chapterId, doc]]);
+		const admitted = new Map<string, Neighbor>();
+		let waiting: Admission | undefined;
+		let outlineDestination: string | undefined;
+		let pauseAtForwardEdge = false;
 		let neighborFrame = 0;
 		let alive = true;
-		const projections = new WeakMap<Node, PagedChapterWindow>();
+		const projections = new WeakMap<Node, Projection>();
 		const historyRepairs = new WeakMap<
 			Transaction,
-			{ steps: readonly AttrStep[]; projection: PagedChapterWindow }
+			{ steps: readonly AttrStep[]; projection: Projection }
 		>();
 		let layoutStopped = false;
 		let compositionFrame = 0;
 		let composing = false;
+		let currentChapter = chapterId;
+
+		function requestOutlineChapter(requested: string): boolean {
+			if (verified.has(requested)) {
+				outlineDestination = undefined;
+				return jumpToLoadedChapter(requested);
+			}
+			const target = forwardTarget();
+			if (target?.id !== requested) {
+				return false;
+			}
+			const view = Editors.get(id)?.view;
+			if (view && !composing && !view.composing && canAdmit(target)) {
+				outlineDestination = requested;
+				void loadNeighbor();
+			}
+			return true;
+		}
+
+		function jumpToLoadedChapter(target: string): boolean {
+			if (!verified.has(target)) {
+				return false;
+			}
+			const view = Editors.get(id)?.view;
+			if (!view || !alive || composing || view.composing) {
+				return true;
+			}
+			const destination = pagedChapterDestination(view.state.doc, chapterId, target);
+			if (!destination) {
+				return true;
+			}
+			if (destination.text === undefined) {
+				const page = view.nodeDOM(destination.page);
+				if (page instanceof HTMLElement) {
+					page.scrollIntoView({ block: 'start', inline: 'nearest' });
+				}
+				return true;
+			}
+			const selection = TextSelection.create(view.state.doc, destination.text);
+			const jump = view.state.tr.setSelection(selection).setMeta('addToHistory', false);
+			// ProseMirror skips scrolling when the browser selection is outside the editor.
+			view.focus();
+			view.dispatch(jump.scrollIntoView());
+			return true;
+		}
 
 		function settleComposition(view: EditorView): void {
 			if (view.composing) {
@@ -102,11 +163,21 @@
 			layoutStopped = true;
 		}
 
+		function forwardTarget() {
+			const last = [...verified.keys()].at(-1);
+			return last === undefined ? undefined : following?.(last);
+		}
+
+		function canAdmit(target: Neighbor): boolean {
+			return alive && target.canAdmit() && forwardTarget()?.id === target.id;
+		}
+
 		function admitNeighbor(): void {
-			if (!waiting || !neighborTarget || !alive) {
+			const pending = waiting;
+			if (!pending || !alive) {
 				return;
 			}
-			if (!neighborTarget.canAdmit()) {
+			if (!canAdmit(pending.target)) {
 				waiting = undefined;
 				neighborStatus = 'failed';
 				return;
@@ -116,41 +187,43 @@
 				return;
 			}
 			const { view } = entry;
-			const body = waiting;
 			waiting = undefined;
-			const transaction = appendPagedChapter(view.state.tr, neighborTarget.id, body);
-			view.dispatch(transaction.setMeta(admissionKey, body));
-			const admitted = projections.get(view.state.doc)?.next;
-			if (!admitted) {
+			const { target, body } = pending;
+			const transaction = appendPagedChapter(view.state.tr, target.id, body);
+			view.dispatch(transaction.setMeta(admissionKey, pending));
+			const projected = verified.get(target.id);
+			if (!projected) {
 				neighborStatus = 'failed';
 				return;
 			}
-			nextVerified = admitted;
-			neighborTarget.onLoaded(admitted);
-			neighborStatus = 'ready';
+			admitted.set(target.id, target);
+			target.onLoaded(projected);
+			neighborStatus = 'idle';
+			if (outlineDestination === target.id) {
+				outlineDestination = undefined;
+				// The jump can reveal the end of a short chapter. Wait for another scroll intent there.
+				pauseAtForwardEdge = true;
+				jumpToLoadedChapter(target.id);
+			}
+			checkNeighbor();
 		}
 
 		async function loadNeighbor(): Promise<void> {
-			if (
-				!neighborTarget ||
-				!alive ||
-				!neighborTarget.canAdmit() ||
-				nextVerified ||
-				neighborStatus === 'loading'
-			) {
+			const target = forwardTarget();
+			if (!target || !canAdmit(target) || neighborStatus === 'loading') {
 				return;
 			}
 			neighborStatus = 'loading';
 			try {
-				const body = await neighborTarget.read();
+				const body = await target.read();
 				if (!alive) {
 					return;
 				}
-				if (!body || !neighborTarget.canAdmit()) {
+				if (!body || !canAdmit(target)) {
 					neighborStatus = 'failed';
 					return;
 				}
-				waiting = body;
+				waiting = { target, body };
 				admitNeighbor();
 			} catch {
 				if (alive) {
@@ -160,7 +233,7 @@
 		}
 
 		function checkNeighbor(): void {
-			if (!neighborTarget || !alive || neighborStatus !== 'idle' || neighborFrame) {
+			if (!alive || neighborStatus !== 'idle' || neighborFrame || !forwardTarget()) {
 				return;
 			}
 			neighborFrame = requestAnimationFrame(() => {
@@ -171,17 +244,64 @@
 				}
 				const edge = end.getBoundingClientRect().bottom;
 				const bounds = viewport.getBoundingClientRect();
-				if (edge >= bounds.top && edge <= bounds.bottom) {
+				if (!pauseAtForwardEdge && edge >= bounds.top && edge <= bounds.bottom) {
 					void loadNeighbor();
 				}
 			});
 		}
 
+		function resumeForwardLoading(): void {
+			if (pauseAtForwardEdge) {
+				pauseAtForwardEdge = false;
+				checkNeighbor();
+			}
+		}
+
+		function scrollIntent(event: Event): void {
+			if (event instanceof WheelEvent && event.deltaY <= 0) {
+				return;
+			}
+			if (event instanceof PointerEvent && event.target !== viewport) {
+				return;
+			}
+			resumeForwardLoading();
+		}
+
+		function pairAcross(view: EditorView): ChapterPair | undefined {
+			const { $from: from, $to: to } = view.state.selection;
+			const left = pagedChapterAt(from, chapterId);
+			const right = pagedChapterAt(to, chapterId);
+			if (left === right) {
+				return;
+			}
+			const pair = chapterPair(right, verified);
+			return pair?.left === left ? pair : undefined;
+		}
+
+		function chapterPair(right: string, bodies: Projection): ChapterPair | undefined {
+			const ids = [...bodies.keys()];
+			const index = ids.indexOf(right);
+			return index > 0 ? { left: ids[index - 1], right } : undefined;
+		}
+
+		function pairBodies(bodies: Projection, pair: ChapterPair): PagedChapterWindow {
+			return { first: bodies.get(pair.left)!, next: bodies.get(pair.right) };
+		}
+
+		function readMerged(pair: ChapterPair) {
+			const ids = [...verified.keys()].filter((id) => id !== pair.right);
+			return (doc: Node) => {
+				const bodies = readPagedManuscript(doc, ids);
+				if (!matchesBodies(verified, bodies, pair)) {
+					throw new Error('The edit changed an unrelated chapter.');
+				}
+				return bodies.get(pair.left)!;
+			};
+		}
+
 		function mergeBoundary(view: EditorView, event: KeyboardEvent): boolean {
 			if (
-				!neighborTarget ||
-				!nextVerified ||
-				!neighborTarget.canAdmit() ||
+				verified.size < 2 ||
 				composing ||
 				view.composing ||
 				event.altKey ||
@@ -194,16 +314,33 @@
 				return false;
 			}
 			const direction = event.key === 'Backspace' ? 'backward' : 'forward';
-			const merge = mergeAtPagedChapterBoundary(view.state.tr, neighborTarget.id, direction);
+			const { $from: from } = view.state.selection;
+			const page =
+				direction === 'backward' && from.depth >= 1
+					? from.node(1)
+					: view.state.doc.maybeChild(from.index(0) + 1);
+			const right = page?.attrs.chapterStart;
+			if (typeof right !== 'string' || !admitted.get(right)?.canAdmit()) {
+				return false;
+			}
+			const pair = chapterPair(right, verified);
+			const merge = pair && mergeAtPagedChapterBoundary(view.state.tr, right, direction);
 			if (!merge) {
 				return false;
 			}
-			view.dispatch(closeHistory(merge).setMeta(mergeKey, true));
+			view.dispatch(closeHistory(merge).setMeta(mergeKey, pair));
 			return true;
 		}
 
 		function handlePagedKeyDown(view: EditorView, event: KeyboardEvent): boolean {
 			if (event.key !== 'Enter') {
+				if (
+					!composing &&
+					!view.composing &&
+					(event.key === 'PageDown' || event.key === 'End' || event.key === 'ArrowDown')
+				) {
+					resumeForwardLoading();
+				}
 				return mergeBoundary(view, event);
 			}
 			if (
@@ -249,11 +386,8 @@
 		}
 
 		function cutAcrossChapters(view: EditorView, event: ClipboardEvent): boolean {
-			if (
-				!neighborTarget ||
-				!nextVerified ||
-				!crossesPagedChapter(view.state.selection, neighborTarget.id)
-			) {
+			const pair = pairAcross(view);
+			if (!pair) {
 				return false;
 			}
 			event.preventDefault();
@@ -261,16 +395,16 @@
 			if (
 				!clipboard ||
 				!view.editable ||
-				!neighborTarget.canAdmit() ||
+				!admitted.get(pair.right)?.canAdmit() ||
 				composing ||
 				view.composing
 			) {
 				return true;
 			}
-			const before = { first: verified, next: nextVerified };
+			const before = pairBodies(verified, pair);
 			let cut: ReturnType<typeof preparePagedChapterCut>;
 			try {
-				cut = preparePagedChapterCut(view.state.tr, neighborTarget.id, before);
+				cut = preparePagedChapterCut(view.state.tr, pair.right, before, readMerged(pair));
 				if (cut) {
 					writeClipboard(view, clipboard, cut.slice);
 				}
@@ -281,7 +415,7 @@
 				issue = 'This cut could not be verified. The chapters were not changed.';
 				return true;
 			}
-			rangeEditProjections.set(cut.transaction, cut.expected);
+			rangeEdits.set(cut.transaction, { pair, expected: cut.expected });
 			view.dispatch(closeHistory(cut.transaction).setMeta('uiEvent', 'cut'));
 			return true;
 		}
@@ -294,13 +428,15 @@
 			multiline = false,
 		): boolean {
 			const { selection } = view.state;
-			if (!neighborTarget || !nextVerified || !crossesPagedChapter(selection, neighborTarget.id)) {
+			const pair = pairAcross(view);
+			if (!pair) {
 				return false;
 			}
-			if (!view.editable || !neighborTarget.canAdmit() || composing || view.composing) {
+			if (!view.editable || !admitted.get(pair.right)?.canAdmit() || composing || view.composing) {
 				return true;
 			}
-			const before = { first: verified, next: nextVerified };
+			const before = pairBodies(verified, pair);
+			const read = readMerged(pair);
 			let replacement: ReturnType<typeof preparePagedChapterTextReplacement>;
 			if (from === selection.from && to === selection.to) {
 				try {
@@ -309,12 +445,13 @@
 						typeof input === 'string'
 							? preparePagedChapterTextReplacement(
 									transaction,
-									neighborTarget.id,
+									pair.right,
 									before,
 									input,
 									multiline,
+									read,
 								)
-							: preparePagedChapterPaste(transaction, neighborTarget.id, before, input);
+							: preparePagedChapterPaste(transaction, pair.right, before, input, read);
 				} catch {
 					replacement = undefined;
 				}
@@ -323,7 +460,7 @@
 				issue = 'This replacement could not be verified. The chapters were not changed.';
 				return true;
 			}
-			rangeEditProjections.set(replacement.transaction, replacement.expected);
+			rangeEdits.set(replacement.transaction, { pair, expected: replacement.expected });
 			view.dispatch(closeHistory(replacement.transaction));
 			return true;
 		}
@@ -337,11 +474,7 @@
 		}
 
 		function keepClipboardLineBreaks(html: string, view: EditorView): string {
-			if (
-				!nextVerified ||
-				!neighborTarget ||
-				!crossesPagedChapter(view.state.selection, neighborTarget.id)
-			) {
+			if (!pairAcross(view)) {
 				return html;
 			}
 			const template = view.dom.ownerDocument.createElement('template');
@@ -364,27 +497,37 @@
 			return template.innerHTML;
 		}
 
+		function matchesBodies(before: Projection, after: Projection, changed?: ChapterPair): boolean {
+			for (const [id, body] of before) {
+				if (id === changed?.left || id === changed?.right) {
+					continue;
+				}
+				if (!after.get(id)?.eq(body)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
 		function verifyHistoryRepair(
 			transaction: Transaction,
-			nextId: string | undefined,
-			expectedNext: string | undefined,
+			before: Projection,
+			expectedIds: readonly string[],
+			pair?: ChapterPair,
 		): boolean {
 			if (!isHistoryTransaction(transaction)) {
 				return false;
 			}
-			const chapterChange = expectedNext !== nextId ? neighborTarget?.id : undefined;
+
 			try {
 				let steps: readonly AttrStep[] | undefined;
-				if (chapterChange) {
-					steps = repairPagedChapterRangeHistory(transaction, expectedNext !== undefined);
-				} else if (expectedNext === nextId) {
+				if (pair) {
+					steps = repairPagedChapterRangeHistory(transaction, !before.has(pair.right));
+				} else {
 					const repair = repairConsumedContinuation(transaction);
 					steps = repair ? [repair] : undefined;
 					if (!steps) {
-						const before =
-							projections.get(transaction.before) ??
-							readPagedChapterWindow(transaction.before, nextId);
-						const paragraphRepair = repairPagedParagraphHistory(transaction, before, nextId);
+						const paragraphRepair = repairPagedParagraphHistory(transaction, before);
 						if (paragraphRepair) {
 							historyRepairs.set(transaction, paragraphRepair);
 							return true;
@@ -398,22 +541,19 @@
 				for (const step of steps) {
 					repair.step(step);
 				}
-				const projection = readPagedChapterWindow(repair.doc, expectedNext);
-				if (chapterChange) {
-					const before =
-						projections.get(transaction.before) ??
-						readPagedChapterWindow(transaction.before, nextId);
-					if (
+				const projection = readPagedManuscript(repair.doc, expectedIds);
+				if (
+					pair &&
+					(!matchesBodies(before, projection, pair) ||
 						!verifiesPagedChapterRangeHistory(
 							transaction,
-							chapterChange,
-							before,
-							projection,
+							pair.right,
+							pairBodies(before, pair),
+							pairBodies(projection, pair),
 							repair.doc,
-						)
-					) {
-						return false;
-					}
+						))
+				) {
+					return false;
 				}
 				historyRepairs.set(transaction, { steps, projection });
 				return true;
@@ -449,7 +589,7 @@
 				const [root] = transactions;
 				if (
 					root &&
-					(root.getMeta(mergeKey) || rangeEditProjections.has(root) || continuationSplits.has(root))
+					(root.getMeta(mergeKey) || rangeEdits.has(root) || continuationSplits.has(root))
 				) {
 					return closeHistory(after.tr);
 				}
@@ -475,45 +615,47 @@
 				}
 				const meta = transaction.getMeta(PAGINATION_TRANSACTION_META_KEY);
 				const automatic = meta && meta.type !== PageLayoutMetaTransactionType.BreakPeering;
-				const admission = transaction.getMeta(admissionKey) as Node | undefined;
-				const nextId = nextVerified && neighborTarget?.id;
-				const deliberateMerge = transaction.getMeta(mergeKey) === true;
-				const rangeEdit = rangeEditProjections.get(transaction);
+				const admission = transaction.getMeta(admissionKey) as Admission | undefined;
+				const deliberateMerge = transaction.getMeta(mergeKey) as ChapterPair | undefined;
+				const rangeEdit = rangeEdits.get(transaction);
 				const history = isHistoryTransaction(transaction);
-				let expectedNext = nextId;
+				const before = projections.get(state.doc) ?? verified;
+				let expectedIds = [...before.keys()];
+				let pair = deliberateMerge ?? rangeEdit?.pair;
 				if (admission) {
-					expectedNext = neighborTarget?.id;
-				} else if (deliberateMerge || rangeEdit) {
-					expectedNext = undefined;
-				} else if (history && neighborTarget && neighborStatus === 'ready') {
-					expectedNext = hasPagedChapterStart(transaction.doc, neighborTarget.id)
-						? neighborTarget.id
-						: undefined;
+					expectedIds.push(admission.target.id);
+				} else if (pair) {
+					expectedIds = expectedIds.filter((id) => id !== pair?.right);
+				} else if (history && admitted.size) {
+					const known = [...admitted.keys()];
+					const markers = new Set(transaction.doc.children.map((page) => page.attrs.chapterStart));
+					const changed = known.filter((id) => before.has(id) !== markers.has(id));
+					if (changed.length === 1) {
+						const [right] = changed;
+						expectedIds = [chapterId, ...known.filter((id) => markers.has(id))];
+						const index = expectedIds.indexOf(right);
+						pair = index > 0 ? { left: expectedIds[index - 1], right } : chapterPair(right, before);
+					}
 				}
 				try {
-					const authored = readPagedChapterWindow(transaction.doc, expectedNext);
-					if (rangeEdit && !authored.first.eq(rangeEdit)) {
-						throw new Error('Chapter edit changed content outside the verified range.');
-					}
-					if (deliberateMerge || (history && expectedNext !== nextId)) {
-						const before = projections.get(state.doc) ?? readPagedChapterWindow(state.doc, nextId);
-						const preservesBlocks = joinAuthoredChapters(before).eq(joinAuthoredChapters(authored));
-						const verifiesRangeHistory =
-							!preservesBlocks &&
-							history &&
-							neighborTarget &&
-							verifiesPagedChapterRangeHistory(transaction, neighborTarget.id, before, authored);
-						if (!preservesBlocks && !verifiesRangeHistory) {
-							throw new Error('Moving a chapter boundary changed the authored blocks.');
+					const authored = readPagedManuscript(transaction.doc, expectedIds);
+					if (pair) {
+						const previous = pairBodies(before, pair);
+						const after = pairBodies(authored, pair);
+						const matchesPair = rangeEdit
+							? after.first.eq(rangeEdit.expected)
+							: joinAuthoredChapters(previous).eq(joinAuthoredChapters(after)) ||
+								(history &&
+									verifiesPagedChapterRangeHistory(transaction, pair.right, previous, after));
+						if (!matchesPair || !matchesBodies(before, authored, pair)) {
+							throw new Error('Chapter boundary edit changed content outside the verified range.');
 						}
 					}
 					if (automatic || admission) {
-						const before = projections.get(state.doc) ?? readPagedChapterWindow(state.doc, nextId);
-						const expectedBody = admission ?? before.next;
-						const nextMatches = authored.next
-							? !!expectedBody && authored.next.eq(expectedBody)
-							: !expectedBody;
-						if (!authored.first.eq(before.first) || !nextMatches) {
+						const matchesAdmission =
+							!admission ||
+							(canAdmit(admission.target) && authored.get(admission.target.id)?.eq(admission.body));
+						if (!matchesAdmission || !matchesBodies(before, authored)) {
 							throw new Error('Layout or admission changed the authored manuscript.');
 						}
 					}
@@ -523,7 +665,7 @@
 					}
 					return true;
 				} catch {
-					if (verifyHistoryRepair(transaction, nextId, expectedNext)) {
+					if (verifyHistoryRepair(transaction, before, expectedIds, pair)) {
 						return true;
 					}
 					if (automatic) {
@@ -540,16 +682,29 @@
 				return {
 					update(view) {
 						const authored = projections.get(view.state.doc);
-						if (authored && !authored.first.eq(verified)) {
-							verified = authored.first;
-							onEdit(authored.first);
+						if (authored && authored !== verified) {
+							const previous = verified;
+							verified = authored;
+							const first = authored.get(chapterId)!;
+							if (!first.eq(previous.get(chapterId)!)) {
+								onEdit(first);
+							}
+							for (const [id, target] of admitted) {
+								const before = previous.get(id);
+								const body = authored.get(id);
+								if (body ? !before || !body.eq(before) : !!before) {
+									const pair = chapterPair(id, body ? authored : previous);
+									if (pair) {
+										target.onChange(body, pair.left);
+									}
+								}
+							}
 						}
-						if (neighborTarget && authored && neighborStatus === 'ready') {
-							const previous = nextVerified;
-							const next = authored.next;
-							if (next ? !previous || !next.eq(previous) : !!previous) {
-								nextVerified = next;
-								neighborTarget.onChange(next);
+						if (onCurrentChapter) {
+							const head = pagedChapterAt(view.state.selection.$head, chapterId);
+							if (head !== currentChapter && verified.has(head)) {
+								currentChapter = head;
+								onCurrentChapter(head);
 							}
 						}
 						checkNeighbor();
@@ -565,19 +720,27 @@
 				throw new Error('Cannot round-trip the opened chapter.');
 			}
 			dispose = createView(id, title, initial, host, viewport, { layout, verification });
+			navigate = requestOutlineChapter;
 		} catch {
 			issue = 'Could not open this chapter in the paged editor trial.';
 		}
-		const resize = neighborTarget ? new ResizeObserver(checkNeighbor) : undefined;
+		const resize = following ? new ResizeObserver(checkNeighbor) : undefined;
 		resize?.observe(viewport);
 		viewport.addEventListener('scroll', checkNeighbor, { passive: true });
+		viewport.addEventListener('wheel', scrollIntent, { passive: true });
+		viewport.addEventListener('touchmove', scrollIntent, { passive: true });
+		viewport.addEventListener('pointerdown', scrollIntent);
 		retryNeighbor = () => void loadNeighbor();
 		checkNeighbor();
 		return () => {
 			alive = false;
+			navigate = undefined;
 			cancelAnimationFrame(neighborFrame);
 			resize?.disconnect();
 			viewport.removeEventListener('scroll', checkNeighbor);
+			viewport.removeEventListener('wheel', scrollIntent);
+			viewport.removeEventListener('touchmove', scrollIntent);
+			viewport.removeEventListener('pointerdown', scrollIntent);
 			cancelAnimationFrame(compositionFrame);
 			if (composing) {
 				onComposition(false);
@@ -588,11 +751,11 @@
 </script>
 
 <p class="trial-label">
-	Development trial · Fixed-size pages · {neighbor
-		? 'One adjacent chapter'
+	Development trial · Fixed-size pages · {followingChapter
+		? 'Load chapters as you scroll'
 		: 'One chapter at a time'}
 </p>
-{#if neighbor}
+{#if followingChapter}
 	<div class="neighbor-feedback" aria-live="polite">
 		{#if neighborStatus === 'loading'}
 			Loading the next chapter…

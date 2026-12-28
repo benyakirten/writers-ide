@@ -1432,6 +1432,259 @@ test('development pagination trial keeps a short opening chapter saveable while 
 	expect(reads()).toEqual([firstId, secondId, firstId]);
 });
 
+test('development pagination trial appends a third chapter and jumps to loaded chapters without resetting Undo', async ({
+	page,
+}, testInfo) => {
+	test.skip(!testInfo.config.metadata.manuscriptPaginationTrial, 'Requires the development server');
+	const thirdId = '33333333333333333333333333333333';
+	const fourthId = '44444444444444444444444444444444';
+	const chapters = [
+		...original.chapters,
+		{ id: thirdId, title: 'Third' },
+		{ id: fourthId, title: 'Fourth' },
+	];
+	const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+	const body = (...content: object[]) => JSON.stringify({ type: 'doc', content });
+	const secondEnd = paragraph('Second ending.');
+	const thirdStart = paragraph('Third opening.');
+	const thirdEnd = paragraph('Third ending.');
+	const bodies = new Map([
+		[firstId, bodyWithText('First opening.')],
+		[secondId, body(paragraph('Second opening.'), explicitBreak, secondEnd)],
+		[thirdId, body(thirdStart, explicitBreak, thirdEnd)],
+		[fourthId, bodyWithText('Fourth opening.')],
+	]);
+	const held = Promise.withResolvers<void>();
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return { ...original, chapters };
+				case 'local_project_chapter': {
+					const id = String(args?.id);
+					if (id === thirdId) {
+						await held.promise;
+					}
+					return bodies.get(id);
+				}
+				case 'local_project_save':
+					return receipt;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ pagedNeighborTrial: true },
+	);
+	const reads = () =>
+		calls.filter(({ command }) => command === 'local_project_chapter').map(({ args }) => args?.id);
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+	const marker = (id: string) => editor.locator(`[data-chapter-start="${id}"]`);
+	const mounted = await editor.elementHandle();
+	await expect(marker(secondId)).toHaveAttribute('data-index', '1');
+	expect(reads()).toEqual([firstId, secondId]);
+	const first = editor.getByText('First opening.', { exact: true });
+	await editor.focus();
+	await placeCaretAtTextEnd(first);
+	await page.keyboard.insertText(' Edited.');
+	const edited = editor.getByText('First opening. Edited.', { exact: true });
+	await expect(edited).toBeAttached();
+	await editor.getByText('Second ending.', { exact: true }).scrollIntoViewIfNeeded();
+	await expect.poll(reads).toEqual([firstId, secondId, thirdId]);
+	await expect(marker(thirdId)).toHaveCount(0);
+	held.resolve();
+	await expect(marker(thirdId)).toHaveAttribute('data-index', '3');
+	await expect(editor).toContainText('Third opening.');
+	const { outline } = ui(page);
+	const thirdButton = outline.getByRole('button', { name: 'Third', exact: true });
+	const firstButton = outline.getByRole('button', { name: 'First', exact: true });
+	await thirdButton.click();
+	await expect(thirdButton).toHaveAttribute('aria-current', 'true');
+	await expect(editor.getByText('Third opening.', { exact: true })).toBeInViewport();
+	await expect(editor).toBeFocused();
+	await firstButton.click();
+	await expect(firstButton).toHaveAttribute('aria-current', 'true');
+	await expect(edited).toBeInViewport();
+	expect(reads()).toEqual([firstId, secondId, thirdId]);
+	expect(await editor.evaluate((element, original) => element === original, mounted)).toBe(true);
+	await page.keyboard.press('Meta+z');
+	await expect(first).toBeAttached();
+	await expect(marker(thirdId)).toBeAttached();
+	await page.keyboard.press('Meta+y');
+	await expect(edited).toBeAttached();
+	await thirdButton.click();
+	await expect(thirdButton).toHaveAttribute('aria-current', 'true');
+	await page.keyboard.insertText('Edited. ');
+	await expect(marker(thirdId)).toContainText('Edited. Third opening.');
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [saved] = savedCaptures(calls);
+	expect(saved.chapters).toEqual(chapters);
+	expect(saved.edits).toEqual([
+		{ id: firstId, document: bodyWithText('First opening. Edited.') },
+		{ id: thirdId, document: body(paragraph('Edited. Third opening.'), explicitBreak, thirdEnd) },
+	]);
+	expect(reads()).toEqual([firstId, secondId, thirdId]);
+	await editor.getByText('Third ending.', { exact: true }).scrollIntoViewIfNeeded();
+	await expect(marker(fourthId)).toHaveAttribute('data-index', '5');
+	expect(reads()).toEqual([firstId, secondId, thirdId, fourthId]);
+
+	await editor.focus();
+	await placeCaretAtTextEnd(editor.getByText('Second ending.', { exact: true }));
+	await page.keyboard.press('Delete');
+	await expect(marker(thirdId)).toHaveCount(0);
+	await expect(marker(fourthId)).toBeAttached();
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(2);
+	const [, merged] = savedCaptures(calls);
+	expect(merged.chapters).toEqual(chapters.filter(({ id }) => id !== thirdId));
+	expect(merged.retiredChapterIds).toEqual([thirdId]);
+	expect(merged.edits.map(({ id }) => id)).toEqual([secondId]);
+	await editor.focus();
+	await page.keyboard.press('Meta+z');
+	await expect(marker(thirdId)).toContainText('Edited. Third opening.');
+	await expect(marker(fourthId)).toContainText('Fourth opening.');
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(3);
+	const [, , restored] = savedCaptures(calls);
+	expect(restored.chapters).toEqual(chapters);
+	expect(restored.retiredChapterIds ?? []).toEqual([]);
+	expect(restored.edits.map(({ id }) => id)).toEqual([secondId, thirdId]);
+});
+
+for (const scenario of [
+	'outline request',
+	'retry',
+	'existing scroll read',
+	'superseded request',
+] as const) {
+	test(`development pagination trial handles a jump to the next unloaded chapter (${scenario})`, async ({
+		page,
+	}, testInfo) => {
+		test.skip(
+			!testInfo.config.metadata.manuscriptPaginationTrial,
+			'Requires the development server',
+		);
+		const thirdId = '33333333333333333333333333333333';
+		const fourthId = '44444444444444444444444444444444';
+		const chapters = [
+			...original.chapters,
+			{ id: thirdId, title: 'Third' },
+			{ id: fourthId, title: 'Fourth' },
+		];
+		const secondBody = JSON.stringify({
+			type: 'doc',
+			content: [
+				{ type: 'paragraph', content: [{ type: 'text', text: 'Second opening.' }] },
+				explicitBreak,
+				tail,
+			],
+		});
+		const bodies = new Map([
+			[firstId, bodyWithText('First opening.')],
+			[secondId, secondBody],
+			[thirdId, bodyWithText('Third opening.')],
+			[fourthId, bodyWithText('Fourth opening.')],
+		]);
+		const held = Promise.withResolvers<void>();
+		let thirdAttempts = 0;
+		const calls = await mockDesktop(
+			page,
+			async ({ command, args }) => {
+				switch (command) {
+					case 'local_project_open':
+						return { ...original, chapters };
+					case 'local_project_chapter': {
+						const id = String(args?.id);
+						if (id === thirdId) {
+							thirdAttempts++;
+							if (scenario === 'retry' && thirdAttempts === 1) {
+								throw new Error('Could not read this chapter.');
+							}
+							await held.promise;
+						}
+						return bodies.get(id);
+					}
+					default:
+						throw new Error(`Unexpected command: ${command}`);
+				}
+			},
+			{ pagedNeighborTrial: true },
+		);
+		const reads = () =>
+			calls
+				.filter(({ command }) => command === 'local_project_chapter')
+				.map(({ args }) => args?.id);
+		await page.goto('/');
+		await chooseFile(page, 'Open Project…');
+		const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+		const marker = (id: string) => editor.locator(`[data-chapter-start="${id}"]`);
+		await expect(marker(secondId)).toHaveAttribute('data-index', '1');
+		const mounted = await editor.elementHandle();
+		await editor.focus();
+		await placeCaretAtTextEnd(editor.getByText('First opening.', { exact: true }));
+		await page.keyboard.insertText(' Edited.');
+		await expect(editor.getByText('First opening. Edited.', { exact: true })).toBeAttached();
+		expect(reads()).toEqual([firstId, secondId]);
+
+		const { outline } = ui(page);
+		const first = outline.getByRole('button', { name: 'First', exact: true });
+		const third = outline.getByRole('button', { name: 'Third', exact: true });
+		if (scenario === 'existing scroll read') {
+			await editor.getByText('After the break', { exact: true }).scrollIntoViewIfNeeded();
+			await expect.poll(reads).toEqual([firstId, secondId, thirdId]);
+		}
+		await third.click();
+		if (scenario === 'retry') {
+			const retry = page.getByRole('button', { name: 'Retry next chapter' });
+			await expect(retry).toBeVisible();
+			await expect(first).toHaveAttribute('aria-current', 'true');
+			await expect(marker(thirdId)).toHaveCount(0);
+			await retry.click();
+		}
+		await expect(page.getByText('Loading the next chapter…')).toBeVisible();
+		await expect(first).toHaveAttribute('aria-current', 'true');
+		await expect(marker(thirdId)).toHaveCount(0);
+		const expectedReads =
+			scenario === 'retry' ? [firstId, secondId, thirdId, thirdId] : [firstId, secondId, thirdId];
+		await expect.poll(reads).toEqual(expectedReads);
+		await third.click();
+		if (scenario === 'superseded request') {
+			await first.click();
+		}
+		held.resolve();
+		if (scenario === 'superseded request') {
+			await expect(marker(thirdId)).toBeAttached();
+			await expect(first).toHaveAttribute('aria-current', 'true');
+			await expect(editor.getByText('First opening. Edited.')).toBeInViewport();
+			expect(reads()).toEqual(expectedReads);
+			return;
+		}
+		await expect(third).toHaveAttribute('aria-current', 'true');
+		await expect(editor.getByText('Third opening.', { exact: true })).toBeInViewport();
+		await expect(editor).toBeFocused();
+		expect(await editor.evaluate((element, original) => element === original, mounted)).toBe(true);
+		await editor.evaluate(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+				),
+		);
+		expect(reads()).toEqual(expectedReads);
+		await page.keyboard.press('Meta+z');
+		await expect(editor.getByText('First opening.', { exact: true })).toBeAttached();
+		await expect(marker(thirdId)).toBeAttached();
+		await third.click();
+		const viewport = ui(page).workspace.locator('.viewport');
+		await viewport.hover();
+		await page.mouse.wheel(0, 350);
+		await expect(marker(fourthId)).toBeAttached();
+		expect(reads()).toEqual([...expectedReads, fourthId]);
+	});
+}
+
 test('development pagination trial admits a held neighbor on a new page without changing Undo or Save', async ({
 	page,
 }, testInfo) => {
@@ -1445,6 +1698,7 @@ test('development pagination trial admits a held neighbor on a new page without 
 	const bodies = new Map([
 		[firstId, bodyWithText(opening)],
 		[secondId, JSON.stringify({ type: 'doc', content: [secondParagraph, explicitBreak, tail] })],
+		[third.id, bodyWithText('Third opening.')],
 	]);
 	const held = Promise.withResolvers<void>();
 	const calls = await mockDesktop(
@@ -1551,12 +1805,11 @@ test('development pagination trial admits a held neighbor on a new page without 
 			tail,
 		],
 	});
-	expect(reads()).toEqual([firstId, secondId]);
 	await chooseFile(page, 'Close Project');
 	await chooseFile(page, 'Open Project…');
 	await expect(first).toHaveText(`Edited ${opening}`);
 	await expect(next).toContainText(`Also edited. ${adjacent}`);
-	expect(reads()).toEqual([firstId, secondId, firstId, secondId]);
+	expect(reads().filter((id) => id !== third.id)).toEqual([firstId, secondId, firstId, secondId]);
 
 	await page.setViewportSize({ width: 1200, height: 1480 });
 	await editor.focus();

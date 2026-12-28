@@ -7,9 +7,11 @@ import {
 	appendPagedChapter,
 	chapterPaginationProvenance,
 	copyPagedSelection,
+	createPagedManuscriptReader,
 	mergeAtPagedChapterBoundary,
 	paginateChapterFrom,
 	pagedChapterSchema,
+	pagedChapterDestination,
 	preparePagedChapterCut,
 	readPagedChapter,
 	readPagedChapterWindow,
@@ -183,6 +185,47 @@ describe('paged chapter projection', () => {
 		);
 		expect(() => readPagedChapterWindow(removedBoundary.doc, 'second')).toThrow(
 			'Missing chapter boundary',
+		);
+	});
+
+	it('finds chapter text after a leading break without borrowing text from a later chapter', () => {
+		const paged = doc.createChecked(null, [
+			page.createChecked(null, paragraph.create(null, text('First'))),
+			page.createChecked({ chapterStart: 'second' }, pageEnd.create()),
+			page.createChecked(null, heading.create({ level: 2 }, text('Second heading'))),
+			page.createChecked({ chapterStart: 'third' }, pageEnd.create()),
+			page.createChecked({ chapterStart: 'fourth' }, paragraph.create(null, text('Fourth'))),
+		]);
+		const secondPage = paged.child(0).nodeSize;
+		const secondText = secondPage + paged.child(1).nodeSize + 2;
+		const thirdPage = secondText - 2 + paged.child(2).nodeSize;
+		expect(pagedChapterDestination(paged, 'first', 'first')).toEqual({ page: 0, text: 2 });
+		expect(pagedChapterDestination(paged, 'first', 'second')).toEqual({
+			page: secondPage,
+			text: secondText,
+		});
+		expect(pagedChapterDestination(paged, 'first', 'third')).toEqual({ page: thirdPage });
+		expect(pagedChapterDestination(paged, 'first', 'unloaded')).toBeUndefined();
+	});
+
+	it('keeps later projections when an earlier chapter changes and rejects unordered markers', () => {
+		const first = readPagedChapter(model([paragraph.create(null, text('First'))]));
+		const second = readPagedChapter(model([paragraph.create(null, text('Second'))]));
+		const third = readPagedChapter(model([paragraph.create(null, text('Third'))]));
+		const state = EditorState.create({ doc: paginateChapterFrom(first) });
+		const withSecond = appendPagedChapter(state.tr, 'second', second);
+		const appended = appendPagedChapter(withSecond, 'third', third);
+		const read = createPagedManuscriptReader();
+		const ids = ['first', 'second', 'third'];
+		const before = read(appended.doc, ids);
+		const edited = appended.insertText('Edited ', 2);
+		const after = read(edited.doc, ids);
+		expect([...after.keys()]).toEqual(ids);
+		expect(after.get('first')?.textContent).toBe('Edited First');
+		expect(after.get('second')).toBe(before.get('second'));
+		expect(after.get('third')).toBe(before.get('third'));
+		expect(() => read(edited.doc, ['first', 'third', 'second'])).toThrow(
+			'Unexpected chapter boundary',
 		);
 	});
 

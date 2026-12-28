@@ -106,10 +106,6 @@ export function joinAuthoredChapters({ first, next }: PagedChapterWindow): Node 
 	return next ? first.copy(first.content.append(next.content)) : first;
 }
 
-export function hasPagedChapterStart(doc: Node, id: string): boolean {
-	return doc.children.some((page) => page.attrs.chapterStart === id);
-}
-
 export function mergeAtPagedChapterBoundary(
 	transaction: Transaction,
 	id: string,
@@ -268,13 +264,14 @@ export function preparePagedChapterCut(
 	transaction: Transaction,
 	id: string,
 	before: PagedChapterWindow,
+	readMerged = readPagedChapter,
 ) {
 	const { selection } = transaction;
 	const slice = copyPagedSelection(selection);
 	if (!slice) {
 		return;
 	}
-	const cut = preparePagedChapterRangeEdit(transaction, id, before, Slice.empty);
+	const cut = preparePagedChapterRangeEdit(transaction, id, before, Slice.empty, readMerged);
 	return cut && { ...cut, slice };
 }
 
@@ -284,6 +281,7 @@ export function preparePagedChapterTextReplacement(
 	before: PagedChapterWindow,
 	text: string,
 	multiline = false,
+	readMerged = readPagedChapter,
 ) {
 	if (!text || (!multiline && /[\r\n\u2028\u2029]/.test(text))) {
 		return;
@@ -293,7 +291,7 @@ export function preparePagedChapterTextReplacement(
 	const lines = text.split(/\r\n|[\r\n\u2028\u2029]/);
 	const paragraphs = lines.map((line) => paragraphWithText(line, marks));
 	const insertion = paragraphInsertion(paragraphs);
-	return insertion && preparePagedChapterRangeEdit(transaction, id, before, insertion);
+	return insertion && preparePagedChapterRangeEdit(transaction, id, before, insertion, readMerged);
 }
 
 export function preparePagedChapterPaste(
@@ -301,6 +299,7 @@ export function preparePagedChapterPaste(
 	id: string,
 	before: PagedChapterWindow,
 	clipboardSlice: Slice,
+	readMerged = readPagedChapter,
 ) {
 	const { content } = clipboardSlice;
 	const blocks = content.content;
@@ -313,7 +312,7 @@ export function preparePagedChapterPaste(
 		return;
 	}
 	const insertion = paragraphInsertion(paragraphs);
-	return insertion && preparePagedChapterRangeEdit(transaction, id, before, insertion);
+	return insertion && preparePagedChapterRangeEdit(transaction, id, before, insertion, readMerged);
 }
 
 function paragraphWithText(text: string, marks: readonly Mark[] | null): Node {
@@ -365,6 +364,7 @@ function preparePagedChapterRangeEdit(
 	id: string,
 	before: PagedChapterWindow,
 	insertion: Slice,
+	readMerged: (doc: Node) => Node,
 ) {
 	const { selection } = transaction;
 	if (!isRangeInsertion(insertion)) {
@@ -393,7 +393,7 @@ function preparePagedChapterRangeEdit(
 	for (const marker of markers) {
 		transaction.step(marker);
 	}
-	if (!readPagedChapter(transaction.doc).eq(expected)) {
+	if (!readMerged(transaction.doc).eq(expected)) {
 		return;
 	}
 	transaction.setSelection(TextSelection.create(transaction.doc, end));
@@ -466,9 +466,8 @@ function chapterRangeMarkers(
 
 export function repairPagedParagraphHistory(
 	transaction: Transaction,
-	before: PagedChapterWindow,
-	nextId: string | undefined,
-): { steps: AttrStep[]; projection: PagedChapterWindow } | undefined {
+	before: ReadonlyMap<string, Node>,
+): { steps: AttrStep[]; projection: ReadonlyMap<string, Node> } | undefined {
 	const change = chapterHistoryReplacement(transaction);
 	if (!change) {
 		return;
@@ -480,16 +479,13 @@ export function repairPagedParagraphHistory(
 	if (from.parent.type !== paragraph || to.parent.type !== paragraph) {
 		return;
 	}
-	const selection = new TextSelection(from, to);
-	if (nextId && crossesPagedChapter(selection, nextId)) {
+	const ids = [...before.keys()];
+	const firstId = ids[0];
+	const chapter = pagedChapterAt(from, firstId);
+	if (chapter !== pagedChapterAt(to, firstId)) {
 		return;
 	}
-	const inNext =
-		!!nextId &&
-		transaction.before.children
-			.slice(0, from.index(0) + 1)
-			.some((page) => page.attrs.chapterStart === nextId);
-	const body = inNext ? before.next : before.first;
+	const body = before.get(chapter);
 	if (!body) {
 		return;
 	}
@@ -543,11 +539,11 @@ export function repairPagedParagraphHistory(
 		}
 		candidate = result.doc;
 	}
-	const projection = readPagedChapterWindow(candidate, nextId);
-	const firstMatches = projection.first.eq(inNext ? before.first : expected);
-	const next = inNext ? expected : before.next;
-	const nextMatches = next ? projection.next?.eq(next) : !projection.next;
-	if (firstMatches && nextMatches) {
+	const projection = readPagedManuscript(candidate, ids);
+	const matches = ids.every((id) =>
+		projection.get(id)?.eq(id === chapter ? expected : before.get(id)!),
+	);
+	if (matches) {
 		return { steps, projection };
 	}
 }
@@ -678,24 +674,97 @@ function rangeHistoryInsertion(forward: ReplaceStep, mergedDoc: Node): Slice | u
 	return pages && paragraphInsertion(pages.content.content);
 }
 
-export function readPagedChapterWindow(doc: Node, expectedNext?: string): PagedChapterWindow {
-	const first: Node[] = [];
-	let next: Node[] | undefined;
-	doc.forEach((page) => {
+export function pagedChapterAt(position: ResolvedPos, firstId: string): string {
+	for (let index = position.index(0); index >= 0; index--) {
+		const marker = position.doc.maybeChild(index)?.attrs.chapterStart;
+		if (typeof marker === 'string') {
+			return marker;
+		}
+	}
+	return firstId;
+}
+
+export function pagedChapterDestination(
+	doc: Node,
+	firstId: string,
+	id: string,
+): { page: number; text?: number } | undefined {
+	let pagePosition = 0;
+	let destination: number | undefined;
+	for (const page of doc.children) {
+		const marker = page.attrs.chapterStart;
+		if (destination !== undefined && marker != null) {
+			break;
+		}
+		if ((pagePosition === 0 && id === firstId) || marker === id) {
+			destination = pagePosition;
+		}
+		if (destination !== undefined) {
+			let blockPosition = pagePosition + 1;
+			for (const block of page.children) {
+				if (block.isTextblock && !block.eq(filler)) {
+					return { page: destination, text: blockPosition + 1 };
+				}
+				blockPosition += block.nodeSize;
+			}
+		}
+		pagePosition += page.nodeSize;
+	}
+	return destination === undefined ? undefined : { page: destination };
+}
+
+export function createPagedManuscriptReader() {
+	const cache = new WeakMap<Fragment, { pages: readonly Node[]; body: Node }>();
+	function read(pages: readonly Node[]) {
+		const key = pages[0].content;
+		const cached = cache.get(key);
+		if (
+			cached?.pages.length === pages.length &&
+			pages.every((page, index) => page.content === cached.pages[index].content)
+		) {
+			return cached.body;
+		}
+		const body = readChapterPages(pages);
+		cache.set(key, { pages, body });
+		return body;
+	}
+	return (doc: Node, ids: readonly string[]) => readPagedManuscript(doc, ids, read);
+}
+
+export function readPagedManuscript(
+	doc: Node,
+	ids: readonly string[],
+	read = readChapterPages,
+): Map<string, Node> {
+	const bodies = new Map<string, Node>();
+	let index = 0;
+	let pages: Node[] = [];
+	for (const page of doc.children) {
 		const { chapterStart } = page.attrs;
 		if (chapterStart != null) {
-			if (chapterStart !== expectedNext || next || !first.length) {
+			if (chapterStart !== ids[index + 1] || !pages.length) {
 				throw new Error('Unexpected chapter boundary.');
 			}
-			next = [];
+			bodies.set(ids[index], read(pages));
+			index++;
+			pages = [];
 		}
-		const pages = next ?? first;
 		pages.push(page);
-	});
-	if (expectedNext !== undefined && !next) {
+	}
+	if (index !== ids.length - 1 || !pages.length) {
 		throw new Error('Missing chapter boundary.');
 	}
-	return { first: readChapterPages(first), next: next && readChapterPages(next) };
+	bodies.set(ids[index], read(pages));
+	return bodies;
+}
+
+export function readPagedChapterWindow(doc: Node, expectedNext?: string): PagedChapterWindow {
+	const ids = expectedNext === undefined ? [''] : ['', expectedNext];
+	const bodies = readPagedManuscript(doc, ids);
+	return {
+		first: bodies.get('')!,
+		next: expectedNext === undefined ? undefined : bodies.get(expectedNext),
+	};
 }
 
 // History can delete an entire continuation chain while keeping the head's outgoing
