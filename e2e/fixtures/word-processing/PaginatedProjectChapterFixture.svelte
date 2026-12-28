@@ -47,6 +47,7 @@
 		prepareSingleHeadingHistory,
 	} from './layout-marker-transactions';
 	import { createMarkedPageProvenance } from './marked-page-provenance';
+	import { observePaginatorSteps, type PaginatorStepSample } from './paginator-step-probe';
 	import GitTrialRevisionTree from './GitTrialRevisionTree.svelte';
 	import {
 		ProgressProbe,
@@ -752,8 +753,12 @@
 		phasesMs: Partial<Record<PastePhase, number>>;
 		stageFrom?: number;
 		stageSteps?: number;
+		unmountedBlocks?: number;
+		paginatorSteps?: PaginatorStepSample[];
+		tracePaginator?: boolean;
 	};
-	let profileViewportPaste = false;
+	let viewportPasteProfiling: 'phases' | 'breakdown' | 'trace' | undefined;
+	let limitViewportPasteStage = false;
 
 	function finishPastePhase(profile: PasteProfile | undefined, phase: PastePhase): void {
 		if (profile) {
@@ -765,27 +770,51 @@
 
 	function pasteManuscript(view: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
 		trialError = '';
-		const start = profileViewportPaste ? performance.now() : undefined;
+		const start = viewportPasteProfiling ? performance.now() : undefined;
 		const pasteProfile: PasteProfile | undefined =
-			start === undefined ? undefined : { phaseStart: start, phasesMs: {} };
+			start === undefined
+				? undefined
+				: {
+						phaseStart: start,
+						phasesMs: {},
+						paginatorSteps: viewportPasteProfiling === 'phases' ? undefined : [],
+						tracePaginator: viewportPasteProfiling === 'trace',
+					};
 		try {
 			const state = clipboardState(view, false);
 			const retiredId = manuscriptClipboardRetirement(state);
 			const supported = manuscriptClipboardSlice(slice);
 			const replacement = state.tr.replaceSelection(supported);
+			const { $from: from, $to: to } = state.selection;
+			const stopStageAtBreak = limitViewportPasteStage && from.sameParent(to);
 			finishPastePhase(pasteProfile, 'input');
 			applyManuscriptEdit(view, replacement, {
 				retiredId,
 				viewportLayout: stagedSwitch === 'viewport-restart',
+				stopStageAtBreak,
 				pasteProfile,
 			});
 			if (pasteProfile && start !== undefined) {
 				finishPastePhase(pasteProfile, 'publish');
-				const { phasesMs, stageFrom, stageSteps, phaseStart: end } = pasteProfile;
+				const {
+					phasesMs,
+					stageFrom,
+					stageSteps,
+					unmountedBlocks,
+					paginatorSteps,
+					phaseStart: end,
+				} = pasteProfile;
 				viewport.dispatchEvent(
 					new CustomEvent('viewport-paste-profile', {
 						bubbles: true,
-						detail: { phasesMs, stageFrom, stageSteps, handlerMs: end - start },
+						detail: {
+							phasesMs,
+							stageFrom,
+							stageSteps,
+							unmountedBlocks,
+							paginatorSteps,
+							handlerMs: end - start,
+						},
 					}),
 				);
 			}
@@ -820,17 +849,20 @@
 		return true;
 	}
 
-	type ManuscriptEditOptions = {
-		retiredId?: string;
+	type ViewportEditOptions = {
 		writeCutClipboard?: () => void;
-		viewportLayout?: boolean;
+		stopStageAtBreak?: boolean;
 		pasteProfile?: PasteProfile;
+	};
+	type ManuscriptEditOptions = ViewportEditOptions & {
+		retiredId?: string;
+		viewportLayout?: boolean;
 	};
 
 	function applyManuscriptEdit(
 		view: EditorView,
 		transaction: Transaction,
-		{ retiredId, writeCutClipboard, viewportLayout, pasteProfile }: ManuscriptEditOptions,
+		{ retiredId, viewportLayout, ...viewportOptions }: ManuscriptEditOptions,
 	): void {
 		const retiredIndex = retiredId ? trialOutline.findIndex(({ id }) => id === retiredId) : -1;
 		if (retiredId && retiredIndex < 1) {
@@ -846,18 +878,11 @@
 		});
 		let readyTo: number | undefined;
 		if (viewportLayout) {
-			finishPastePhase(pasteProfile, 'draft');
-			readyTo = applyViewportEdit(
-				view,
-				transaction,
-				expected,
-				outline,
-				writeCutClipboard,
-				pasteProfile,
-			);
-			finishPastePhase(pasteProfile, 'liveUpdate');
+			finishPastePhase(viewportOptions.pasteProfile, 'draft');
+			readyTo = applyViewportEdit(view, transaction, expected, outline, viewportOptions);
+			finishPastePhase(viewportOptions.pasteProfile, 'liveUpdate');
 		} else {
-			writeCutClipboard?.();
+			viewportOptions.writeCutClipboard?.();
 			view.dispatch(
 				view.state.tr
 					.replaceWith(0, view.state.doc.content.size, transaction.doc.content)
@@ -892,10 +917,22 @@
 		trialError = '';
 	}
 
+	function pasteStageEndAtBreak(authoredPage: Node, caret: number): number {
+		let end = authoredPage.content.size;
+		authoredPage.forEach((block, offset) => {
+			// The authored page is a wrapper, so its content starts at document position 1.
+			if (block.type === markerSchema.nodes.pageEnd && offset + 1 > caret) {
+				end = Math.min(end, offset + block.nodeSize);
+			}
+		});
+		return end;
+	}
+
 	function seedViewportEditLayout(
 		view: EditorView,
-		authored: Node,
-	): { initial: Node; from: number } {
+		transaction: Transaction,
+		stopStageAtBreak: boolean,
+	): { initial: Node; from: number; unmounted: Fragment } {
 		const { doc, selection } = view.state;
 		const validTo = tailResume?.view === view ? tailResume.validTo : 0;
 		let from = Math.min(validTo, Math.max(0, selection.$from.index(0) - 1));
@@ -919,14 +956,29 @@
 				}
 			});
 		}
-		const authoredPage = authored.child(0);
+		const authoredPage = transaction.doc.child(0);
 		let suffixOffset = 0;
 		for (let index = 0; index < retainedBlocks; index++) {
 			suffixOffset += authoredPage.child(index).nodeSize;
 		}
-		const suffix = authoredPage.content.cut(suffixOffset);
-		pages.push(markerSchema.nodes.page.createChecked({ index: from }, suffix));
-		return { initial: markerSchema.nodes.doc.createChecked(null, pages), from };
+		const end = stopStageAtBreak
+			? pasteStageEndAtBreak(authoredPage, transaction.selection.head)
+			: authoredPage.content.size;
+		const mounted = authoredPage.content.cut(suffixOffset, end);
+		const unmounted = authoredPage.content.cut(end);
+		pages.push(markerSchema.nodes.page.createChecked({ index: from }, mounted));
+		return { initial: markerSchema.nodes.doc.createChecked(null, pages), from, unmounted };
+	}
+
+	function restoreUnmountedPasteContent(doc: Node, unmounted: Fragment): Node {
+		if (unmounted.childCount === 0) {
+			return doc;
+		}
+		if (doc.lastChild?.lastChild?.type !== markerSchema.nodes.pageEnd) {
+			throw new Error('The staged layout lost the explicit break before the unmounted content.');
+		}
+		const nextPage = markerSchema.nodes.page.createChecked({ index: doc.childCount }, unmounted);
+		return doc.copy(doc.content.append(Fragment.from(nextPage)));
 	}
 
 	function prepareViewportEdit(
@@ -934,14 +986,23 @@
 		transaction: Transaction,
 		outline: OutlineChapter[],
 		expected: Node,
-		pasteProfile?: PasteProfile,
+		{ pasteProfile, stopStageAtBreak = false }: ViewportEditOptions,
 	) {
-		const { initial, from } = seedViewportEditLayout(view, transaction.doc);
+		const { initial, from, unmounted } = seedViewportEditLayout(
+			view,
+			transaction,
+			stopStageAtBreak,
+		);
 		const stage = createTrialStage(initial);
 		finishPastePhase(pasteProfile, 'stageMount');
 		try {
 			let steps = 0;
-			for (const readyTo of markedLayout.paginateRange(id, stage.view, from)) {
+			const pages = markedLayout.paginateRange(id, stage.view, from);
+			const samples = pasteProfile?.paginatorSteps;
+			const stagedPages = samples
+				? observePaginatorSteps(stage.view, pages, samples, pasteProfile?.tracePaginator)
+				: pages;
+			for (const readyTo of stagedPages) {
 				finishPastePhase(pasteProfile, 'paginator');
 				try {
 					steps++;
@@ -953,7 +1014,7 @@
 					if (readyTo <= from) {
 						continue;
 					}
-					const { doc } = stage.view.state;
+					const doc = restoreUnmountedPasteContent(stage.view.state.doc, unmounted);
 					const { head } = projectSelectionToLayout(doc, transaction.doc, transaction.selection);
 					if (doc.resolve(head).index(0) >= readyTo) {
 						continue;
@@ -964,6 +1025,7 @@
 					if (pasteProfile) {
 						pasteProfile.stageFrom = from;
 						pasteProfile.stageSteps = steps;
+						pasteProfile.unmountedBlocks = unmounted.childCount;
 					}
 					return { doc, head, readyTo };
 				} finally {
@@ -982,8 +1044,7 @@
 		transaction: Transaction,
 		expected: Node,
 		outline: OutlineChapter[],
-		writeClipboard?: () => void,
-		pasteProfile?: PasteProfile,
+		options: ViewportEditOptions,
 	): number {
 		const baseline = view.state;
 		const { doc, head, readyTo } = prepareViewportEdit(
@@ -991,13 +1052,13 @@
 			transaction,
 			outline,
 			expected,
-			pasteProfile,
+			options,
 		);
 		const replacement = baseline.tr.replaceWith(0, baseline.doc.content.size, doc.content);
 		const caret = TextSelection.create(replacement.doc, head);
 		replacement.setSelection(caret).scrollIntoView().setMeta('addToHistory', false);
 		// For Cut, the browser only allows this write during the original event.
-		writeClipboard?.();
+		options.writeCutClipboard?.();
 		try {
 			view.dispatch(replacement);
 			if (!view.state.doc.eq(doc) || !view.state.selection.eq(caret)) {
@@ -2751,8 +2812,15 @@
 
 	onMount(() => {
 		if (scalingChapters && stagedSwitch === 'viewport-restart') {
-			profileViewportPaste =
-				new URLSearchParams(window.location.search).get('profilePaste') === '1';
+			const params = new URLSearchParams(window.location.search);
+			const profile = params.get('profilePaste');
+			limitViewportPasteStage = params.get('pasteStage') === 'through-break';
+			viewportPasteProfiling =
+				profile === 'breakdown' || profile === 'trace'
+					? profile
+					: profile === '1'
+						? 'phases'
+						: undefined;
 		}
 		if (gitTrial) {
 			width = 250;

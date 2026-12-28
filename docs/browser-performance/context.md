@@ -428,6 +428,55 @@ PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/viewport-paste-profile.json \
 
 The JSON report includes a `paste-profile` attachment for each successful edit. The test checks the recorded content and the report fields, not the timing values.
 
+##### Identify the work inside a paginator step
+
+Set `VIEWPORT_PASTE_BREAKDOWN=1` on the same command for a separate diagnostic run. The probe records the time and count of geometry calls and transaction dispatches inside each synchronous step. It covers element and text-range bounds and the `getComputedStyle` call. Reads during dispatch count only toward dispatch time. The probe restores the browser methods after the staged pass. Its extra timing calls add overhead, so compare the breakdown runs with each other rather than treating them as the original handler timings.
+
+The opening edit used 56 geometry calls and two dispatches at every tested size. The first geometry call in each step accounted for most of the geometry read time. These are medians of three runs per case and browser. Each time pair shows Chromium first and WebKit second.
+
+| Opening workload | Geometry reads (ms) | First reads only (ms) | Dispatch (ms) |
+| ---------------- | ------------------: | --------------------: | ------------: |
+| 16 pages         |             1.0 / 1 |               0.9 / 1 |       0.3 / 2 |
+| 52 pages         |             1.9 / 2 |               1.7 / 2 |       0.7 / 1 |
+| 100 pages        |             3.2 / 4 |               3.0 / 3 |       0.6 / 1 |
+| 116 pages        |             3.8 / 5 |               3.7 / 4 |       1.1 / 2 |
+
+A separate Chromium trace brackets those first reads. All six runs recorded synchronous style and layout work inside both reads. The first layout reported 20 dirty layout objects in the 16-page sample and 200 in the 116-page sample. The second reported 24 and 204, respectively. These are browser layout-tree counts for the frame, not counts of manuscript nodes. The trace explains the growing read time in Chromium. The WebKit timing breakdown shows a similar pattern but does not include an engine trace.
+
+```sh
+VIEWPORT_PASTE_TRACE=1 PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/viewport-paste-trace.json \
+  pnpm exec playwright test --config playwright.word-processing.config.ts \
+  word-processing-git-history.test.ts -g 'formatted paste across an automatic page boundary.*(at 2 chapters|with extra paragraphs)' \
+  --project=chromium --workers=1 --repeat-each=3 --reporter=json
+```
+
+The Chromium JSON report includes a `paste-trace` attachment. The diagnostic does not change the paginator, browser layout, or scheduler.
+
+##### Limit the hidden Paste stage at an explicit break
+
+The opt-in `pasteStage=through-break` mode tests a smaller hidden editor for Paste when the selection is inside one authored paragraph. It ends the mounted content at the first explicit page break after the new caret. With no such break followed by more content, it uses the full stage. The trial still mounts the previously verified leading pages. It puts the unmounted content back after the explicit break in the model before verifying the whole manuscript and applying the edit. The live editor and background job still receive the full document. No paginator limits or scheduling rules change.
+
+The table shows median synchronous handler times in milliseconds, from three paired runs per browser and case on the same Apple M2 Max Mac. Each pair shows full staging first and limited staging second. The page count is the size of the live document before Paste. The measurements include the diagnostic timing calls.
+
+| Workload                                   | Pages | Authored blocks left out of the hidden editor | Chromium full / limited (ms) | WebKit full / limited (ms) |
+| ------------------------------------------ | ----: | --------------------------------------------: | ---------------------------: | -------------------------: |
+| 16 chapters, opening                       |   100 |                                            61 |                   10.7 / 8.0 |                     11 / 9 |
+| 16 chapters, near the end                  |   100 |                                             1 |                  13.1 / 13.5 |                    14 / 14 |
+| 16 chapters with extra paragraphs, opening |   116 |                                           109 |                  14.5 / 10.3 |                    16 / 11 |
+
+In the 116-page Chromium trace, the first browser layout reported 200 dirty layout objects with the full stage and 12 with the limited stage. The number of synchronous paginator steps stayed the same. The experiment did not show a consistent reduction in background layout time. It also did not help near the end, where the stage still mounted the retained leading pages and omitted only one block.
+
+Run the paired browser comparison from the repository root:
+
+```sh
+VIEWPORT_PASTE_BREAKDOWN=1 PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/viewport-paste-stage-window.json \
+  pnpm exec playwright test --config playwright.word-processing.config.ts \
+  word-processing-git-history.test.ts -g 'formatted paste across an automatic page boundary at 16 chapters' \
+  --grep-invert 'with a (stage|tail) failure|without a later break' --workers=1 --repeat-each=3 --reporter=json
+```
+
+The tests also cover fallback when there is no later break and failures before and after the edit is applied. They check the exact recorded manuscript, selection or caret, and Saved pointer. This experiment uses synthetic clipboard data. It does not establish native latency, geometry reuse at arbitrary automatic boundaries, or responsiveness on the 8 GB target.
+
 #### Keyboard deletion at an automatic page boundary
 
 The viewport-restart trial supports unmodified Backspace and Delete within a single authored paragraph that contains only text. With a caret, Backspace removes the previous user-perceived character and Delete removes the next. A character can contain several Unicode code points, such as a letter with a combining accent or an emoji sequence. With a selection, either key removes the selected text. An automatic page boundary does not affect the deletion. This path does not join distinct paragraphs, remove explicit breaks, or change the existing chapter-divider commands.

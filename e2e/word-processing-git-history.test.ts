@@ -1606,14 +1606,24 @@ function boldParagraph(text: string) {
 	return { type: 'paragraph', content: [{ type: 'text', text, marks: [{ type: 'bold' }] }] };
 }
 
-type SplitParagraphTrialOptions = { profilePaste?: boolean; extraParagraphs?: number };
+type SplitParagraphTrialOptions = {
+	profilePaste?: boolean | 'breakdown' | 'trace';
+	extraParagraphs?: number;
+	stageThroughBreak?: boolean;
+	omitTargetBreak?: boolean;
+};
 
 async function openSplitParagraphTrial(
 	page: Page,
 	scale: number,
 	targetIndex: number,
 	text: string,
-	{ profilePaste = false, extraParagraphs = 0 }: SplitParagraphTrialOptions = {},
+	{
+		profilePaste = false,
+		extraParagraphs = 0,
+		stageThroughBreak = false,
+		omitTargetBreak = false,
+	}: SplitParagraphTrialOptions = {},
 ) {
 	const firstTail = 'After the explicit break in Chapter 1.';
 	const outline = Array.from({ length: scale }, (_, index) => ({
@@ -1626,7 +1636,7 @@ async function openSplitParagraphTrial(
 	const documents = outline.map(({ title }, index) =>
 		clipboardChapter([
 			index === targetIndex ? boldParagraph(text) : clipboardParagraph(text),
-			{ type: 'pageEnd' },
+			...(omitTargetBreak && index === targetIndex ? [] : [{ type: 'pageEnd' }]),
 			clipboardParagraph(`After the explicit break in ${title}.`),
 			...extras,
 		]),
@@ -1638,9 +1648,15 @@ async function openSplitParagraphTrial(
 		documents: [documents[0].replace(firstTail, `${label} ${firstTail}`), ...documents.slice(1)],
 	});
 	await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
-	const profileQuery = profilePaste ? '&profilePaste=1' : '';
+	const profileQuery =
+		typeof profilePaste === 'string'
+			? `&profilePaste=${profilePaste}`
+			: profilePaste
+				? '&profilePaste=1'
+				: '';
+	const stageQuery = stageThroughBreak ? '&pasteStage=through-break' : '';
 	await page.goto(
-		`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart${profileQuery}`,
+		`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart${profileQuery}${stageQuery}`,
 	);
 	const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
 	await expect
@@ -2152,7 +2168,30 @@ test('manual clipboard selects one authored range across pages for Copy, Cut, an
 	expect(await page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'))).toBeUndefined();
 });
 
-for (const { scale, late, failure, extraParagraphs } of [
+async function startPasteTrace(page: Page) {
+	const session = await page.context().newCDPSession(page);
+	const events: unknown[] = [];
+	session.on('Tracing.dataCollected', ({ value }) => {
+		for (const event of value) {
+			events.push(event);
+		}
+	});
+	const completed = new Promise<void>((resolve) =>
+		session.once('Tracing.tracingComplete', () => resolve()),
+	);
+	await session.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing' });
+	return async () => {
+		try {
+			await session.send('Tracing.end');
+			await completed;
+			return events;
+		} finally {
+			await session.detach();
+		}
+	};
+}
+
+for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTargetBreak } of [
 	{ scale: 2 },
 	{ scale: 8 },
 	{ scale: 16 },
@@ -2160,25 +2199,41 @@ for (const { scale, late, failure, extraParagraphs } of [
 	{ scale: 16, extraParagraphs: 3 },
 	{ scale: 16, failure: 'stage' as const },
 	{ scale: 16, failure: 'tail' as const },
+	{ scale: 16, stageThroughBreak: true },
+	{ scale: 16, stageThroughBreak: true, late: true },
+	{ scale: 16, stageThroughBreak: true, late: true, omitTargetBreak: true },
+	{ scale: 16, stageThroughBreak: true, extraParagraphs: 3 },
+	{ scale: 16, stageThroughBreak: true, failure: 'stage' as const },
+	{ scale: 16, stageThroughBreak: true, failure: 'tail' as const },
 ]) {
-	const scenario = late
-		? ' near the manuscript end'
-		: failure
-			? ` with a ${failure} failure`
-			: extraParagraphs
-				? ' with extra paragraphs'
-				: '';
-	test(`viewport restart records a formatted paste across an automatic page boundary at ${scale} chapters${scenario}`, async ({
+	const scenario = [
+		late && 'near the manuscript end',
+		failure && `with a ${failure} failure`,
+		extraParagraphs && 'with extra paragraphs',
+		stageThroughBreak && 'with limited staging',
+		omitTargetBreak && 'without a later break',
+	]
+		.filter(Boolean)
+		.join(' ');
+	test(`viewport restart records a formatted paste across an automatic page boundary at ${scale} chapters ${scenario}`, async ({
 		page,
 	}, testInfo) => {
 		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
 		const targetIndex = late ? scale - 1 : 0;
+		const trace =
+			!failure && testInfo.project.name === 'chromium' && process.env.VIEWPORT_PASTE_TRACE === '1';
+		const breakdown = !failure && (trace || process.env.VIEWPORT_PASTE_BREAKDOWN === '1');
 		const { editor, outline, expected } = await openSplitParagraphTrial(
 			page,
 			scale,
 			targetIndex,
 			opening,
-			{ profilePaste: !failure, extraParagraphs },
+			{
+				profilePaste: trace ? 'trace' : breakdown ? 'breakdown' : !failure,
+				extraParagraphs,
+				stageThroughBreak,
+				omitTargetBreak,
+			},
 		);
 		const corpus = await editor.evaluate((element) => {
 			document.addEventListener(
@@ -2208,7 +2263,17 @@ for (const { scale, late, failure, extraParagraphs } of [
 		const after = opening.slice(split + 5);
 		const paste = { text: 'HARBOR CHECK', html: '<p><em>HARBOR CHECK</em></p>' };
 		const readTail = await observeClipboardLayout(page, 'paste', failure);
-		await clipboardEvent(editor, 'paste', paste);
+		const finishTrace = trace ? await startPasteTrace(page) : undefined;
+		try {
+			await clipboardEvent(editor, 'paste', paste);
+		} finally {
+			if (finishTrace) {
+				await testInfo.attach('paste-trace', {
+					body: JSON.stringify(await finishTrace()),
+					contentType: 'application/json',
+				});
+			}
+		}
 		if (failure === 'stage') {
 			await expect(page.getByRole('alert')).toHaveText('Injected Paste stage failure');
 			const visible = (await editor.locator('p strong, p em').allTextContents()).join('');
@@ -2261,6 +2326,7 @@ for (const { scale, late, failure, extraParagraphs } of [
 				handlerMs: expect.any(Number),
 				stageFrom: expect.any(Number),
 				stageSteps: expect.any(Number),
+				unmountedBlocks: expect.any(Number),
 				phasesMs: {
 					input: expect.any(Number),
 					draft: expect.any(Number),
@@ -2272,6 +2338,22 @@ for (const { scale, late, failure, extraParagraphs } of [
 					publish: expect.any(Number),
 				},
 			});
+			if (stageThroughBreak && !omitTargetBreak) {
+				expect(profile.unmountedBlocks).toBeGreaterThan(0);
+			} else {
+				expect(profile.unmountedBlocks).toBe(0);
+			}
+			if (breakdown) {
+				expect(profile.paginatorSteps).toHaveLength(profile.stageSteps);
+				let dispatches = 0;
+				let reads = 0;
+				for (const step of profile.paginatorSteps) {
+					dispatches += step.dispatch.calls;
+					reads += step.geometry.calls;
+				}
+				expect(dispatches).toBeGreaterThan(0);
+				expect(reads).toBeGreaterThan(0);
+			}
 			await testInfo.attach('paste-profile', {
 				body: JSON.stringify({ corpus, profile, tail: await readTail() }),
 				contentType: 'application/json',
