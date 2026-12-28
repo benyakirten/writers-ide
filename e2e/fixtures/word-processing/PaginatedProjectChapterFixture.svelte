@@ -756,7 +756,7 @@
 		view: EditorView,
 		transaction: Transaction,
 		retiredId?: string,
-		beforeDispatch?: () => void,
+		writeCutClipboard?: () => void,
 	): void {
 		const retiredIndex = retiredId ? trialOutline.findIndex(({ id }) => id === retiredId) : -1;
 		if (retiredId && retiredIndex < 1) {
@@ -770,23 +770,28 @@
 			const body = trialDrafts[previous];
 			return bodies[index].eq(decodeChapter(body)) ? body : JSON.stringify(bodies[index].toJSON());
 		});
-		beforeDispatch?.();
-		view.dispatch(
-			view.state.tr
-				.replaceWith(0, view.state.doc.content.size, transaction.doc.content)
-				.setMeta('addToHistory', false),
-		);
-		reflowMarkedChapter();
-		if (!encodeCandidate(view.state.doc, outline).eq(expected)) {
-			throw new Error('Reflow changed the verified manuscript edit. No revision was written.');
+		let readyTo: number | undefined;
+		if (writeCutClipboard && stagedSwitch === 'viewport-restart') {
+			readyTo = applyViewportCut(view, transaction, expected, outline, writeCutClipboard);
+		} else {
+			writeCutClipboard?.();
+			view.dispatch(
+				view.state.tr
+					.replaceWith(0, view.state.doc.content.size, transaction.doc.content)
+					.setMeta('addToHistory', false),
+			);
+			reflowMarkedChapter();
+			if (!encodeCandidate(view.state.doc, outline).eq(expected)) {
+				throw new Error('Reflow changed the verified manuscript edit. No revision was written.');
+			}
+			const { anchor, head } = projectSelectionToLayout(
+				view.state.doc,
+				transaction.doc,
+				transaction.selection,
+			);
+			const caret = TextSelection.create(view.state.doc, anchor, head);
+			view.dispatch(view.state.tr.setSelection(caret).scrollIntoView());
 		}
-		const { anchor, head } = projectSelectionToLayout(
-			view.state.doc,
-			transaction.doc,
-			transaction.selection,
-		);
-		const caret = TextSelection.create(view.state.doc, anchor, head);
-		view.dispatch(view.state.tr.setSelection(caret).scrollIntoView());
 		trialOutline = outline;
 		trialDrafts = drafts;
 		if (retiredId) {
@@ -794,8 +799,112 @@
 		}
 		copyExpected = expected;
 		copyAcceptedDoc = view.state.doc;
-		trialLayoutDoc = view.state.doc;
+		if (readyTo === undefined) {
+			trialLayoutDoc = view.state.doc;
+		} else {
+			pendingTail?.controller.abort();
+			tailResume = { view, validTo: readyTo, queued: false };
+			startViewportTail(view, expected, readyTo);
+		}
 		trialError = '';
+	}
+
+	function seedCutLayout(view: EditorView, authored: Node): { initial: Node; from: number } {
+		const { doc, selection } = view.state;
+		const validTo = tailResume?.view === view ? tailResume.validTo : 0;
+		let from = Math.min(validTo, Math.max(0, selection.$from.index(0) - 1));
+		// Keep only complete authored blocks in the retained pages. A split block must
+		// travel with the suffix so its matching tokens are never separated by the edit.
+		while (from > 0) {
+			const last = doc.child(from - 1).lastChild;
+			if (last && !last.attrs.layoutFiller && last.attrs.layoutOut == null) {
+				break;
+			}
+			from--;
+		}
+		const pages: Node[] = [];
+		let retainedBlocks = 0;
+		for (let index = 0; index < from; index++) {
+			const page = doc.child(index);
+			pages.push(page);
+			page.forEach((block) => {
+				if (!block.attrs.layoutFiller && block.attrs.layoutIn == null) {
+					retainedBlocks++;
+				}
+			});
+		}
+		const authoredPage = authored.child(0);
+		let suffixOffset = 0;
+		for (let index = 0; index < retainedBlocks; index++) {
+			suffixOffset += authoredPage.child(index).nodeSize;
+		}
+		const suffix = authoredPage.content.cut(suffixOffset);
+		pages.push(markerSchema.nodes.page.createChecked({ index: from }, suffix));
+		return { initial: markerSchema.nodes.doc.createChecked(null, pages), from };
+	}
+
+	function prepareViewportCut(
+		view: EditorView,
+		transaction: Transaction,
+		outline: OutlineChapter[],
+		expected: Node,
+	) {
+		const { initial, from } = seedCutLayout(view, transaction.doc);
+		const stage = createTrialStage(initial);
+		try {
+			let steps = 0;
+			for (const readyTo of markedLayout.paginateRange(id, stage.view, from)) {
+				steps++;
+				if (steps >= trialStepLimit) {
+					throw new Error('Cut could not lay out the caret within the trial pagination limit.');
+				}
+				if (readyTo <= from) {
+					continue;
+				}
+				const { doc } = stage.view.state;
+				const { head } = projectSelectionToLayout(doc, transaction.doc, transaction.selection);
+				if (doc.resolve(head).index(0) >= readyTo) {
+					continue;
+				}
+				if (!encodeCandidate(doc, outline).eq(expected)) {
+					throw new Error('Layout changed the verified Cut. The draft was left in place.');
+				}
+				return { doc, head, readyTo };
+			}
+			throw new Error('The paginator stopped before the Cut caret was ready.');
+		} finally {
+			stage.dispose();
+		}
+	}
+
+	function applyViewportCut(
+		view: EditorView,
+		transaction: Transaction,
+		expected: Node,
+		outline: OutlineChapter[],
+		writeClipboard: () => void,
+	): number {
+		const baseline = view.state;
+		const { doc, head, readyTo } = prepareViewportCut(view, transaction, outline, expected);
+		const replacement = baseline.tr.replaceWith(0, baseline.doc.content.size, doc.content);
+		const caret = TextSelection.create(replacement.doc, head);
+		replacement.setSelection(caret).scrollIntoView().setMeta('addToHistory', false);
+		// The browser only allows the clipboard write during the original Cut event.
+		writeClipboard();
+		try {
+			view.dispatch(replacement);
+			if (!view.state.doc.eq(doc) || !view.state.selection.eq(caret)) {
+				throw new Error(
+					'The editor could not apply the verified Cut. The draft was left in place.',
+				);
+			}
+		} catch (error) {
+			if (view.state !== baseline) {
+				view.updateState(baseline);
+			}
+			throw error;
+		}
+		return readyTo;
 	}
 
 	function trialHistoryKey(view: EditorView, event: KeyboardEvent): boolean {
@@ -1260,23 +1369,33 @@
 	}
 
 	function stageRevision(snapshot: GitTrialState['snapshot']): StagedRevision {
-		const host = stageMount;
-		if (!host) {
-			throw new Error('The revision stage is not mounted.');
-		}
 		const initial = manuscriptDocument(snapshot.documents, snapshot.outline);
 		const expected = encodeCandidate(initial, snapshot.outline);
-		// Measure a real view, but keep it inert until the native switch is confirmed.
-		const dispose = createView(id, 'heading', initial, host, viewport);
-		discardStage = dispose;
-		const entry = Editors.getViews(id).find(({ view }) => view.dom.parentElement === host);
-		if (!entry) {
-			throw new Error('Could not stage the requested revision.');
+		const stage = createTrialStage(initial);
+		discardStage = stage.dispose;
+		return { expected, ...stage };
+	}
+
+	function createTrialStage(initial: Node): Omit<StagedRevision, 'expected'> {
+		const host = stageMount;
+		if (!host) {
+			throw new Error('The layout stage is not mounted.');
 		}
-		const { view, viewId } = entry;
-		PageObserver.deregister(viewId);
-		lockTrialInput(view);
-		return { expected, view, dispose };
+		// Measure a real view without exposing the staged content to user input.
+		const dispose = createView(id, 'heading', initial, host, viewport);
+		try {
+			const entry = Editors.getViews(id).find(({ view }) => view.dom.parentElement === host);
+			if (!entry) {
+				throw new Error('Could not create the layout stage.');
+			}
+			const { view, viewId } = entry;
+			PageObserver.deregister(viewId);
+			lockTrialInput(view);
+			return { view, dispose };
+		} catch (error) {
+			dispose();
+			throw error;
+		}
 	}
 
 	function paginateStagedRevision(view: EditorView): void {

@@ -361,9 +361,11 @@ A separate Chromium and WebKit regression sends twelve text inserts into a gener
 
 #### Cut across an automatic page boundary
 
-Chromium and WebKit tests select text backward across an automatic page boundary inside one bold paragraph. At two chapters, Cut puts only the selected text and its bold formatting on the clipboard. It leaves the caret at the start of the removed text. Record captures the exact edited bodies, chapter IDs, and explicit breaks without moving Saved. The tests use synthetic clipboard events and a mocked desktop bridge. They do not verify the system clipboard or ordinary Backspace and Delete.
+In viewport-restart mode, Cut verifies the deletion before changing the live draft. A hidden editor keeps the valid leading pages that end at a complete authored block. It lays out only as far as the new caret before Cut writes the clipboard and applies the edit. If this preparation fails, the selection, draft, and clipboard stay unchanged. The existing cooperative job lays out the remaining pages after Cut. If a background step fails, the job rolls back that step and reports the failure in the benchmark. Record can still capture the verified deletion.
 
-At 16 chapters, the same selection copies and removes the correct text, but Cut runs synchronous layout from the first page and hits the trial's 40-step limit. The edited text stays visible. Record refuses the draft and leaves Current and Saved unchanged. This happens after the background layout from the revision switch has finished. The 16-chapter success test is marked `fixme` until Cut can complete safely at that size.
+Chromium and WebKit tests select text backward across an automatic page boundary inside one bold paragraph. They check two chapters and cuts near both ends of a 16-chapter manuscript. Cut transfers only the selected text and its bold formatting. It leaves the caret at the start of the removed text. Record captures the exact edited bodies, chapter IDs, and explicit breaks without moving Saved. The tests also inject failures before and after Cut applies the edit.
+
+The hidden editor still renders the manuscript and measures the caret's page during the clipboard event. This part retains the 40-step limit. The tests do not measure that time, verify the system clipboard, or cover ordinary Backspace and Delete. They use synthetic clipboard events and a mocked desktop bridge. The interactive trial and default editor do not use this Cut path.
 
 ## Benchmark lifecycle
 

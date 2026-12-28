@@ -1558,14 +1558,54 @@ test('continuous clipboard copies across automatic pages and records a formatted
 	await expect(editor.locator('strong')).toHaveText('PORT');
 });
 
-for (const scale of [2, 16]) {
-	test(`viewport restart cuts across an automatic page boundary at ${scale} chapters`, async ({
+async function observeCutLayout(page: Page, failure?: 'stage' | 'tail') {
+	await page.evaluate((failure) => {
+		document.addEventListener('viewport-tail-settled', (event) => {
+			if (event instanceof CustomEvent && event.detail.status !== 'cancelled') {
+				Reflect.set(window, 'cutTail', event.detail);
+			}
+		});
+		if (!failure) {
+			return;
+		}
+		let tailArmed = false;
+		document.addEventListener(
+			'cut',
+			() => {
+				queueMicrotask(() => {
+					tailArmed = true;
+				});
+			},
+			{ once: true },
+		);
+		const original = HTMLElement.prototype.getBoundingClientRect;
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			const inStage = this.matches('.revision-stage .prosemirror-page');
+			const inLiveEditor = this.matches('[data-testid="git-editable-chapter"] .prosemirror-page');
+			const failStage = failure === 'stage' && inStage;
+			const failTail = failure === 'tail' && tailArmed && !inStage && inLiveEditor;
+			if (failStage || failTail) {
+				HTMLElement.prototype.getBoundingClientRect = original;
+				throw new Error(`Injected Cut ${failure} failure`);
+			}
+			return original.call(this);
+		};
+	}, failure);
+	return () => page.evaluate(() => Reflect.get(window, 'cutTail'));
+}
+
+for (const { scale, late, failure } of [
+	{ scale: 2 },
+	{ scale: 16 },
+	{ scale: 16, late: true },
+	{ scale: 16, failure: 'stage' as const },
+	{ scale: 16, failure: 'tail' as const },
+]) {
+	const scenario = late ? ' near the manuscript end' : failure ? ` with a ${failure} failure` : '';
+	test(`viewport restart cuts across an automatic page boundary at ${scale} chapters${scenario}`, async ({
 		page,
 	}) => {
-		test.fixme(
-			scale === 16,
-			'Cut hits the synchronous layout limit after changing the live draft.',
-		);
+		const targetIndex = late ? scale - 1 : 0;
 		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
 		const formattedParagraph = (text: string) => ({
 			type: 'paragraph',
@@ -1579,7 +1619,7 @@ for (const scale of [2, 16]) {
 		}));
 		const documents = outline.map(({ title }, index) =>
 			clipboardChapter([
-				index === 0 ? formattedParagraph(opening) : clipboardParagraph(opening),
+				index === targetIndex ? formattedParagraph(opening) : clipboardParagraph(opening),
 				pageEnd,
 				clipboardParagraph(`After the explicit break in ${title}.`),
 			]),
@@ -1610,57 +1650,100 @@ for (const scale of [2, 16]) {
 			window.getSelection()!.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, at - 5);
 			return at;
 		});
-		const cut = await clipboardEvent(editor, 'cut');
-		expect(cut.text).toBe(opening.slice(split - 5, split + 5));
-		const markup = await page.evaluate((html) => {
-			const body = new DOMParser().parseFromString(html, 'text/html').body;
-			return [...body.querySelectorAll('*')].map((element) => ({
-				tag: element.localName,
-				text: element.textContent,
-			}));
-		}, cut.html);
-		expect(markup).toEqual([
-			{ tag: 'p', text: cut.text },
-			{ tag: 'strong', text: cut.text },
-		]);
-
-		await expect(page.getByRole('alert')).toHaveCount(0);
-		const beforeCaret = await editor.evaluate((element) => {
-			const selection = window.getSelection();
-			if (
-				!selection?.focusNode ||
-				!selection.isCollapsed ||
-				!element.contains(selection.focusNode)
-			) {
-				return null;
+		const readTail = await observeCutLayout(page, failure);
+		const priorClipboard = {
+			text: 'Existing clipboard text',
+			html: '<p>Existing clipboard text</p>',
+		};
+		const cut = await clipboardEvent(
+			editor,
+			'cut',
+			failure === 'stage' ? priorClipboard : undefined,
+		);
+		const removed = opening.slice(split - 5, split + 5);
+		if (failure === 'stage') {
+			expect(cut).toEqual(priorClipboard);
+			await expect(page.getByRole('alert')).toHaveText('Injected Cut stage failure');
+			const liveOpening = (await editor.locator('p strong').allTextContents()).join('');
+			expect(liveOpening).toBe(opening);
+			const retainedSelection = await editor.evaluate((element) => {
+				const [first, second] = element.querySelectorAll('p strong');
+				const selection = window.getSelection();
+				return {
+					backward:
+						selection?.anchorNode === second.firstChild &&
+						selection?.focusNode === first.firstChild,
+					anchor: selection?.anchorOffset,
+					focus: selection?.focusOffset,
+				};
+			});
+			expect(retainedSelection).toEqual({ backward: true, anchor: 5, focus: split - 5 });
+		} else {
+			await expect
+				.poll(readTail)
+				.toMatchObject(
+					failure === 'tail'
+						? { status: 'failed', error: expect.stringContaining('Injected Cut tail failure') }
+						: { status: 'completed' },
+				);
+			if (late) {
+				expect((await readTail()).from).toBeGreaterThan(40);
 			}
-			const range = document.createRange();
-			range.setStart(element.querySelector('p strong')!.firstChild!, 0);
-			range.setEnd(selection.focusNode, selection.focusOffset);
-			return range.toString();
-		});
-		expect(beforeCaret).toBe(opening.slice(0, split - 5));
-
+			await expect(page.getByRole('alert')).toHaveCount(0);
+			await verifyCutClipboardAndCaret(page, editor, cut, removed, opening.slice(0, split - 5));
+		}
+		await expect(page.getByTestId('git-trial-current')).toHaveText(
+			'Current: bbbb2222 · Saved: bbbb2222',
+		);
 		await page.getByRole('button', { name: 'Record revision' }).click();
 		await expect(page.getByTestId('git-trial-current')).toHaveText(
 			'Current: new3 · Saved: bbbb2222',
 		);
 		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
-		const expected = [
-			clipboardChapter([
-				formattedParagraph(opening.slice(0, split - 5) + opening.slice(split + 5)),
-				pageEnd,
-				clipboardParagraph(
-					`${'New paragraph text spans the page. '.repeat(22)}Second edit. B ${firstTail}`,
-				),
-			]),
-			...documents.slice(1),
-		];
-		expect(capture.outline).toEqual(outline);
-		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(
-			expected.map((body) => JSON.parse(body)),
+		const expected = documents.map((body) => JSON.parse(body));
+		expected[0].content[2] = clipboardParagraph(
+			`${'New paragraph text spans the page. '.repeat(22)}Second edit. B ${firstTail}`,
 		);
+		if (failure !== 'stage') {
+			const remaining = opening.slice(0, split - 5) + opening.slice(split + 5);
+			expected[targetIndex].content[0] = formattedParagraph(remaining);
+		}
+		expect(capture.outline).toEqual(outline);
+		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
 	});
+}
+
+async function verifyCutClipboardAndCaret(
+	page: Page,
+	editor: Locator,
+	cut: ClipboardPayload,
+	removed: string,
+	expectedBeforeCaret: string,
+) {
+	expect(cut.text).toBe(removed);
+	const markup = await page.evaluate((html) => {
+		const body = new DOMParser().parseFromString(html, 'text/html').body;
+		return [...body.querySelectorAll('*')].map((element) => ({
+			tag: element.localName,
+			text: element.textContent,
+		}));
+	}, cut.html);
+	expect(markup).toEqual([
+		{ tag: 'p', text: cut.text },
+		{ tag: 'strong', text: cut.text },
+	]);
+
+	const beforeCaret = await editor.evaluate((element) => {
+		const selection = window.getSelection();
+		if (!selection?.focusNode || !selection.isCollapsed || !element.contains(selection.focusNode)) {
+			return null;
+		}
+		const range = document.createRange();
+		range.setStart(element.querySelector('p strong')!.firstChild!, 0);
+		range.setEnd(selection.focusNode, selection.focusOffset);
+		return range.toString();
+	});
+	expect(beforeCaret).toBe(expectedBeforeCaret);
 }
 
 test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
