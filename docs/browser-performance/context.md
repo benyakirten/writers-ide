@@ -371,7 +371,26 @@ The hidden editor still renders the manuscript and measures the caret's page dur
 
 The viewport-restart trial supports unmodified Backspace and Delete within a single authored paragraph that contains only text. With a caret, Backspace removes the previous user-perceived character and Delete removes the next. A character can contain several Unicode code points, such as a letter with a combining accent or an emoji sequence. With a selection, either key removes the selected text. An automatic page boundary does not affect the deletion. This path does not join distinct paragraphs, remove explicit breaks, or change the existing chapter-divider commands.
 
-Keyboard deletion uses the same verification and layout steps as Cut but does not touch the clipboard. Chromium and WebKit tests press both keys at a caret and on a backward selection across automatic pages in two- and 16-chapter drafts. They check the caret, exact recorded chapter bodies, formatting, chapter IDs, explicit breaks, and Saved pointer. A model test also checks a character split across both a mark and a page boundary. The checks do not measure keyboard latency or cover native input, modified deletion keys, or paragraphs containing inline objects. The interactive trial and default editor do not use this keyboard path.
+Keyboard deletion uses the same verification and layout steps as Cut but does not touch the clipboard. Chromium and WebKit tests press both keys at a caret and on a backward selection across automatic pages in two- and 16-chapter drafts. They check the caret, exact recorded chapter bodies, formatting, chapter IDs, explicit breaks, and Saved pointer. A model test also checks a character split across both a mark and a page boundary. These correctness checks do not cover native input, modified deletion keys, or paragraphs containing inline objects. The interactive trial and default editor do not use this keyboard path.
+
+#### Repeated keyboard deletion
+
+A separate browser check starts the caret five characters from an automatic page boundary. It sends twelve Backspace or Delete keydowns without a keyup between them. There is no added delay between presses. The browser reports the first press as an ordinary keydown and the other eleven as repeats. The test waits for the final layout, then checks the caret and records the exact deletion, with chapter IDs, formatting, explicit breaks, and Saved unchanged.
+
+The timings below come from three runs per key, browser, and chapter count. The runs used one Playwright worker on macOS 27.0.1 with an Apple M2 Max and 64 GiB RAM. Each row shows the range across six bursts. The synchronous key time is the longest interval from capture to bubble for one keydown in each burst. The frame gap is the longest interval between animation callbacks during the burst and its final layout. The final layout time starts when the last background job is queued.
+
+| Browser  | Chapters | Worst synchronous keydown (ms) | Largest frame gap (ms) | Final background layout (ms) |
+| -------- | -------: | -----------------------------: | ---------------------: | ---------------------------: |
+| Chromium |        2 |                        3.1–3.3 |                   16.7 |                      6.1–9.5 |
+| Chromium |       16 |                        7.5–8.1 |              16.7–16.8 |                      204–231 |
+| WebKit   |        2 |                            4–5 |                  18–22 |                        18–24 |
+| WebKit   |       16 |                           8–10 |                  24–32 |                      270–338 |
+
+At 16 chapters, every run cancelled eleven superseded jobs and the final job completed in 99 steps. At two chapters, some earlier jobs completed between presses. The ranges are observations, not test thresholds. The check uses browser automation and a mocked desktop bridge. It does not measure a physical key hold, time until the screen shows the edit, or performance on the 8 GB target.
+
+```sh
+TRIAL_DELETION_TIMINGS=1 pnpm exec playwright test --config playwright.word-processing.config.ts word-processing-git-history.test.ts -g 'repeat burst' --workers=1 --repeat-each=3
+```
 
 ## Benchmark lifecycle
 

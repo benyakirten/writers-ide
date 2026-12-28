@@ -1859,6 +1859,151 @@ for (const scale of [2, 16]) {
 	});
 }
 
+type DeletionBurstReport = {
+	samples: { syncMs: number; repeat: boolean; trusted: boolean }[];
+	outcomes: { status: string; steps: number; elapsedMs: number }[];
+	largestFrameGapMs: number;
+};
+
+async function observeDeletionBurst(editor: Locator, key: 'Backspace' | 'Delete', presses: number) {
+	await editor.evaluate(
+		async (element, { key, presses }) => {
+			const samples: DeletionBurstReport['samples'] = [];
+			const outcomes: DeletionBurstReport['outcomes'] = [];
+			const starts = new WeakMap<KeyboardEvent, number>();
+			let lastFrame: number | undefined;
+			let largestFrameGapMs = 0;
+			let settled = false;
+			let started = false;
+			const listeners = new AbortController();
+			function beginKey(event: KeyboardEvent) {
+				if (event.key === key && event.target instanceof Node && element.contains(event.target)) {
+					starts.set(event, performance.now());
+					started = true;
+				}
+			}
+			function endKey(event: KeyboardEvent) {
+				const start = starts.get(event);
+				if (start !== undefined) {
+					samples.push({
+						syncMs: performance.now() - start,
+						repeat: event.repeat,
+						trusted: event.isTrusted,
+					});
+				}
+			}
+			function inspectTail(event: Event) {
+				if (event instanceof CustomEvent && started) {
+					const { status, steps, elapsedMs } = event.detail;
+					outcomes.push({ status, steps, elapsedMs });
+					settled ||= samples.length === presses && status !== 'cancelled';
+				}
+			}
+			function measureFrame(now: number) {
+				if (started && lastFrame !== undefined) {
+					largestFrameGapMs = Math.max(largestFrameGapMs, now - lastFrame);
+				}
+				lastFrame = now;
+				if (settled) {
+					listeners.abort();
+					Reflect.set(window, 'deletionBurstReport', { samples, outcomes, largestFrameGapMs });
+				} else {
+					requestAnimationFrame(measureFrame);
+				}
+			}
+			const signal = listeners.signal;
+			document.addEventListener('keydown', beginKey, { capture: true, signal });
+			document.addEventListener('keydown', endKey, { signal });
+			document.addEventListener('viewport-tail-settled', inspectTail, { signal });
+			await new Promise<void>((resolve) => {
+				requestAnimationFrame((now) => {
+					lastFrame = now;
+					requestAnimationFrame(measureFrame);
+					resolve();
+				});
+			});
+		},
+		{ key, presses },
+	);
+	return (): Promise<DeletionBurstReport | undefined> =>
+		editor.page().evaluate(() => Reflect.get(window, 'deletionBurstReport'));
+}
+
+for (const scale of [2, 16]) {
+	for (const key of ['Backspace', 'Delete'] as const) {
+		test(`viewport restart records a ${key} repeat burst at ${scale} chapters`, async ({
+			page,
+		}, testInfo) => {
+			const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+			const { editor, outline, expected } = await openSplitParagraphTrial(page, scale, 0, opening);
+			const backward = key === 'Backspace';
+			const start = await editor.evaluate(async (element, backward) => {
+				const [first, second] = element.querySelectorAll('p strong');
+				if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
+					throw new Error('Expected a split paragraph.');
+				}
+				const split = first.textContent!.length;
+				const fragment = backward ? second : first;
+				window.getSelection()!.collapse(fragment.firstChild!, backward ? 5 : split - 5);
+				await new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+				);
+				return split + (backward ? 5 : -5);
+			}, backward);
+			const presses = 12;
+			const readReport = await observeDeletionBurst(editor, key, presses);
+			for (let index = 0; index < presses; index++) {
+				await page.keyboard.down(key);
+			}
+			await page.keyboard.up(key);
+			await expect.poll(readReport).toBeDefined();
+			const report = await readReport();
+			if (!report) {
+				throw new Error('The deletion burst did not report its final layout.');
+			}
+			await testInfo.attach('deletion-burst', {
+				body: JSON.stringify(report),
+				contentType: 'application/json',
+			});
+			if (process.env.TRIAL_DELETION_TIMINGS) {
+				const syncTimes = report.samples.map(({ syncMs }) => syncMs);
+				const cancelled = report.outcomes.filter(({ status }) => status === 'cancelled');
+				console.log(
+					JSON.stringify({
+						browser: testInfo.project.name,
+						scale,
+						key,
+						worstKeyMs: Math.max(...syncTimes),
+						largestFrameGapMs: report.largestFrameGapMs,
+						cancelled: cancelled.length,
+						finalTail: report.outcomes.at(-1),
+					}),
+				);
+			}
+			expect(report.samples.map(({ repeat, trusted }) => [repeat, trusted])).toEqual(
+				Array.from({ length: presses }, (_, index) => [index > 0, true]),
+			);
+			expect(report.outcomes.at(-1)).toMatchObject({ status: 'completed' });
+
+			expect(report.outcomes).not.toContainEqual(expect.objectContaining({ status: 'failed' }));
+			await expect(page.getByRole('alert')).toHaveCount(0);
+
+			const offset = backward ? start - presses : start;
+			const beforeCaret = opening.slice(0, offset);
+			const text = beforeCaret + opening.slice(offset + presses);
+			expect(await textBeforeBoldCaret(editor)).toBe(beforeCaret);
+			await page.getByRole('button', { name: 'Record revision' }).click();
+			await expect(page.getByTestId('git-trial-current')).toHaveText(
+				'Current: new3 · Saved: bbbb2222',
+			);
+			const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+			expected[0].content[0] = boldParagraph(text);
+			expect(capture.outline).toEqual(outline);
+			expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+		});
+	}
+}
+
 test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
 	page,
 }) => {
