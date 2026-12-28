@@ -33,6 +33,7 @@
 		cooperativeOpen = false,
 		recordMode,
 		stagedSwitch,
+		manualRepeat = false,
 	}: {
 		check?: boolean;
 		contiguous?: boolean;
@@ -41,6 +42,7 @@
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
 		stagedSwitch?: 'sync' | 'cooperative' | 'viewport' | 'viewport-restart';
+		manualRepeat?: boolean;
 	} = $props();
 	const automated = $derived(check || restartPhase !== undefined || scalingChapters !== undefined);
 	let workbench = $state<HTMLDivElement>();
@@ -260,6 +262,7 @@
 							{cooperativeOpen}
 							{recordMode}
 							{stagedSwitch}
+							{manualRepeat}
 							scalingJump={scalingChapters ? clickOutlineChapter : undefined}
 							restartGraph={restartPhase || scalingChapters ? restartGraph : undefined}
 						/>

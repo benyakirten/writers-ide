@@ -2004,6 +2004,58 @@ for (const scale of [2, 16]) {
 	}
 }
 
+for (const key of ['Backspace', 'Delete'] as const) {
+	test(`manual repeat opens a clean generated manuscript and reports ${key} without exiting`, async ({
+		page,
+	}) => {
+		const backward = key === 'Backspace';
+		const label = backward ? key : 'Forward Delete';
+		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+		const outline = Array.from({ length: 16 }, (_, index) => ({
+			id: String(index + 1),
+			title: `Chapter ${index + 1}`,
+		}));
+		const documents = outline.map(({ title }, index) =>
+			clipboardChapter([
+				index === 0 ? boldParagraph(opening) : clipboardParagraph(title),
+				{ type: 'pageEnd' },
+				clipboardParagraph(`After the explicit break in ${title}.`),
+			]),
+		);
+		const base = { ...sample, outline, documents };
+		await installBranchingHistory(page, base, { b: base, c: base });
+		await page.goto(
+			'/?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart&manualRepeat=1',
+		);
+		const status = page.getByTestId('manual-repeat-status');
+		await expect(status).toContainText('Choose a key');
+		const current = page.getByTestId('git-trial-current');
+		await expect(current).toHaveText('Current: bbbb2222 · Saved: bbbb2222');
+		await page.getByRole('button', { name: `Prepare ${label}` }).click();
+		await expect(status).toContainText(`Hold ${label}`);
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		await expect(editor).toBeFocused();
+		const before = await textBeforeBoldCaret(editor);
+		expect(before).toBeTruthy();
+		for (let index = 0; index < 8; index++) {
+			await page.keyboard.down(key);
+		}
+		await page.keyboard.up(key);
+		await expect(status).toContainText('8/8 edits applied (7 repeats)');
+		await expect(status).toContainText('Final layout: completed');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		expect(await page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'))).toBeUndefined();
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		await expect(current).toHaveText('Current: new3 · Saved: bbbb2222');
+		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		const start = before!.length - (backward ? 8 : 0);
+		const expected = documents.map((body) => JSON.parse(body));
+		expected[0].content[0] = boldParagraph(opening.slice(0, start) + opening.slice(start + 8));
+		expect(capture.outline).toEqual(outline);
+		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+	});
+}
+
 test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
 	page,
 }) => {

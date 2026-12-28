@@ -392,6 +392,33 @@ At 16 chapters, every run cancelled eleven superseded jobs and the final job com
 TRIAL_DELETION_TIMINGS=1 pnpm exec playwright test --config playwright.word-processing.config.ts word-processing-git-history.test.ts -g 'repeat burst' --workers=1 --repeat-each=3
 ```
 
+#### Try a physical key hold in the packaged app
+
+On the target Mac, use the dedicated benchmark app. Run these commands from the repository root to build and open a release bundle:
+
+```sh
+pnpm tauri build --config src-tauri/tauri.manuscript-benchmark.conf.json --bundles app
+open -n --env WIDE_MANUSCRIPT_BENCHMARK_STRATEGY=git-workspace-manual-repeat-16 \
+  -a "$PWD/src-tauri/target/release/bundle/macos/WIDE Manuscript Benchmark.app"
+```
+
+For a debug smoke check, build with `--debug` and replace `release` with `debug` in the launch path. The trial opens a disposable generated manuscript with 16 chapters. It does not open a real project or close automatically after setup.
+
+1. Wait for **Choose a key**. Write down **Current** and **Saved**. They should start on the same revision.
+2. Click **Prepare Backspace**. The button places the caret five characters into a paragraph continuation. Hold the Mac key labeled Delete (Backspace) for about one second and release. Watch for any pause, jump, or extra deletion after release.
+3. Read the result next to the prepare buttons. The applied edit count should match the keydown count, the repeat count should be greater than zero, and the final layout should report `completed`. Copy the result line. If the repeat count is zero, hold the key longer or check the system key-repeat setting.
+4. Choose **Record revision**. **Current** should advance and **Saved** should not move. Choose **Undo revision** and verify the deleted text returns. Confirm the chapter list is unchanged and the explicit break in Chapter 1 still starts a new page.
+5. Click **Prepare Forward Delete** and repeat steps 2–4 with Forward Delete (`Fn`+Delete on a compact Mac keyboard). This button places the caret five characters before the automatic boundary. Quit when finished. The generated project is discarded on normal exit.
+
+Report the Mac model, RAM, OS, build profile, and result line for each key. The longest key-handler duration measures synchronous JavaScript work. The largest animation callback gap and final background layout time do not measure when a key press becomes visible. The project owner reported that the debug walkthrough looked correct. On the same Apple M2 Max Mac with 64 GiB RAM and macOS 27.0.1, the owner then tested one physical hold of each key in the packaged release build. Both were correct by visual inspection, with no visible pause, caret jump, or extra deletion after release.
+
+| Key                    | Applied / received | Repeats | Longest key handler (ms) | Largest animation callback gap (ms) | Final background layout (ms) |
+| ---------------------- | -----------------: | ------: | -----------------------: | ----------------------------------: | ---------------------------: |
+| Backspace (Mac Delete) |            11 / 11 |      10 |                     15.0 |                                25.0 |                        155.0 |
+| Forward Delete         |            18 / 18 |      17 |                     18.0 |                                29.0 |                        151.0 |
+
+Both final layout jobs completed. These are single local observations, not thresholds or measurements of when the edit reached the screen. A physical release run on the 8 GB target is still open.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

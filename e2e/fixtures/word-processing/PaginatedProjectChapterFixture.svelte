@@ -69,6 +69,7 @@
 		cooperativeOpen = false,
 		recordMode,
 		stagedSwitch,
+		manualRepeat = false,
 		scalingJump,
 		inWorkspace = false,
 	}: {
@@ -85,6 +86,7 @@
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
 		stagedSwitch?: 'sync' | 'cooperative' | 'viewport' | 'viewport-restart';
+		manualRepeat?: boolean;
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -922,6 +924,95 @@
 		return readyTo;
 	}
 
+	type ManualRepeatRun = {
+		key: 'backspace' | 'delete';
+		presses: number;
+		repeats: number;
+		accepted: number;
+		longestKeyMs: number;
+		largestFrameGapMs: number;
+		released: boolean;
+	};
+	let manualRepeatRun: ManualRepeatRun | undefined;
+	let manualRepeatStatus = $state('Preparing the generated manuscript…');
+
+	function armManualRepeat(key: ManualRepeatRun['key']): void {
+		const view = scalingView();
+		const { doc } = view.state;
+		try {
+			verifyCopyCandidate(doc);
+			let position: number | undefined;
+			doc.descendants((block, offset) => {
+				if (position !== undefined) {
+					return false;
+				}
+				if (block.type !== markerSchema.nodes.paragraph || block.content.size < 10) {
+					return !block.isTextblock;
+				}
+				const backward = key === 'backspace';
+				const boundary = backward ? block.attrs.layoutIn : block.attrs.layoutOut;
+				if (boundary) {
+					position = offset + 1 + (backward ? 5 : block.content.size - 5);
+				}
+				return false;
+			});
+			if (position === undefined) {
+				throw new Error('No split paragraph was ready.');
+			}
+			manualRepeatRun = {
+				key,
+				presses: 0,
+				repeats: 0,
+				accepted: 0,
+				longestKeyMs: 0,
+				largestFrameGapMs: 0,
+				released: false,
+			};
+			const caret = TextSelection.create(doc, position);
+			view.focus();
+			view.dispatch(view.state.tr.setSelection(caret).scrollIntoView());
+			const label = key === 'backspace' ? 'Backspace' : 'Forward Delete';
+			manualRepeatStatus = `Hold ${label} for about one second, then release.`;
+		} catch (error) {
+			manualRepeatRun = undefined;
+			manualRepeatStatus = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	function sampleManualRepeat(run: ManualRepeatRun, start: number): void {
+		let previous = start;
+		function sample() {
+			if (manualRepeatRun !== run || fixtureLifetime.signal.aborted) {
+				return;
+			}
+			const now = performance.now();
+			run.largestFrameGapMs = Math.max(run.largestFrameGapMs, now - previous);
+			previous = now;
+			requestAnimationFrame(sample);
+		}
+		requestAnimationFrame(sample);
+	}
+
+	function finishManualRepeat(_view: EditorView, event: KeyboardEvent): boolean {
+		const run = manualRepeatRun;
+		if (!run || !event.isTrusted || event.key.toLowerCase() !== run.key || run.released) {
+			return false;
+		}
+		run.released = true;
+		manualRepeatStatus = 'Waiting for the final background layout…';
+		void Promise.resolve(run.accepted ? tailResult : undefined).then((tail) => {
+			requestAnimationFrame(() => {
+				if (manualRepeatRun !== run || fixtureLifetime.signal.aborted) {
+					return;
+				}
+				manualRepeatRun = undefined;
+				const layout = tail ? `${tail.status} in ${tail.elapsedMs.toFixed(1)} ms` : 'not started';
+				manualRepeatStatus = `${run.accepted}/${run.presses} edits applied (${run.repeats} repeats). Longest key handler: ${run.longestKeyMs.toFixed(1)} ms. Largest animation callback gap: ${run.largestFrameGapMs.toFixed(1)} ms. Final layout: ${layout}.`;
+			});
+		});
+		return false;
+	}
+
 	function trialHistoryKey(view: EditorView, event: KeyboardEvent): boolean {
 		if (contiguous && (event.isComposing || view.composing)) {
 			return false;
@@ -937,6 +1028,9 @@
 			!view.composing &&
 			(key === 'backspace' || key === 'delete')
 		) {
+			const run = manualRepeatRun;
+			const sample = run && !run.released && event.isTrusted && run.key === key ? run : undefined;
+			const start = sample ? performance.now() : 0;
 			try {
 				const { doc, selection } = view.state;
 				const authored = verifyCopyCandidate(doc);
@@ -949,12 +1043,26 @@
 					const deletion = prepareParagraphDeletion(authored, doc, selection, direction);
 					if (deletion) {
 						applyManuscriptEdit(view, deletion, { viewportLayout: true });
+						if (sample) {
+							sample.accepted++;
+						}
 						return true;
 					}
 				}
 				editChapterBoundary(view, { kind: 'delete', direction });
 			} catch (error) {
 				trialError = error instanceof Error ? error.message : String(error);
+			} finally {
+				if (sample) {
+					if (sample.presses === 0) {
+						sampleManualRepeat(sample, start);
+					}
+					sample.presses++;
+					if (event.repeat) {
+						sample.repeats++;
+					}
+					sample.longestKeyMs = Math.max(sample.longestKeyMs, performance.now() - start);
+				}
 			}
 			return true;
 		}
@@ -1812,6 +1920,7 @@
 			editable: () => true,
 			handleDOMEvents: {
 				beforeinput: copyMode ? copyBeforeInput : trialBeforeInput,
+				...(manualRepeat && { keyup: finishManualRepeat }),
 				...(contiguous && {
 					copy: copyOrCutManuscript,
 					cut: copyOrCutManuscript,
@@ -2417,6 +2526,15 @@
 		if (chooseCopy) {
 			return;
 		}
+		if (manualRepeat) {
+			await scalingProbe.measure('open', () => runTrial('status'));
+			const view = Editors.get(id)?.view;
+			if (!trialError && view?.editable) {
+				tailResume = { view, validTo: view.state.doc.childCount, queued: false };
+				manualRepeatStatus = 'Choose a key to place the caret beside an automatic page boundary.';
+			}
+			return;
+		}
 		if (scalingChapters && scalingJump && restartGraph) {
 			await runWorkspaceScaling(
 				scalingChapters,
@@ -2500,7 +2618,15 @@
 				Record one snapshot for chapter and outline changes. Save marks the current revision without
 				removing alternates.
 			</p>
-			{#if copyMode}<p>
+			{#if manualRepeat}
+				<button disabled={!trial || trialBusy} onclick={() => armManualRepeat('backspace')}
+					>Prepare Backspace</button
+				>
+				<button disabled={!trial || trialBusy} onclick={() => armManualRepeat('delete')}
+					>Prepare Forward Delete</button
+				>
+				<p role="status" data-testid="manual-repeat-status">{manualRepeatStatus}</p>
+			{:else if copyMode}<p>
 					Only the saved revision is copied. The original stays untouched. Closing the window
 					deletes the trial copy.
 				</p>{/if}

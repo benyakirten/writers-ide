@@ -44,6 +44,10 @@ switch (fixtureCase) {
 			!!recordMode ||
 			!!stagedSwitch ||
 			(scalingChapters !== undefined && params.get('open') === 'cooperative');
+		const manualRepeat =
+			scalingChapters === 16 &&
+			stagedSwitch === 'viewport-restart' &&
+			params.get('manualRepeat') === '1';
 		void import('./GitTrialWorkspace.svelte').then(({ default: fixture }) => {
 			mount(fixture, {
 				target,
@@ -55,6 +59,7 @@ switch (fixtureCase) {
 					cooperativeOpen,
 					recordMode,
 					stagedSwitch,
+					manualRepeat,
 				},
 			});
 		});
