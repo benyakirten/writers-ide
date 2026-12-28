@@ -31,11 +31,21 @@ type Phase = ScalingMetrics & {
 export type ViewportTailReport = {
 	status: 'completed' | 'cancelled' | 'failed';
 	elapsedMs: number;
+	from: number;
 	steps: number;
 	longestStepMs: number;
 	error?: string;
 };
-type ViewportSwitchReport = { completed: ViewportTailReport; afterEdit: ViewportTailReport };
+type ViewportRestartReport = {
+	superseded: ViewportTailReport;
+	finished: ViewportTailReport;
+	pages: number;
+};
+type ViewportSwitchReport = {
+	completed: ViewportTailReport;
+	afterEdit: ViewportTailReport;
+	restarted?: ViewportRestartReport;
+};
 
 type Workspace = {
 	viewport: HTMLElement;
@@ -92,18 +102,22 @@ export class ProgressProbe {
 
 const firstTail = 'After the explicit break in Chapter 1.';
 
-function selectAfterFirstBreak(view: EditorView): void {
+function selectParagraphStart(view: EditorView, text: string): TextSelection {
 	let position: number | undefined;
 	view.state.doc.descendants((node, offset) => {
-		if (node.isTextblock && node.textContent.startsWith(firstTail)) {
+		if (node.isTextblock && node.textContent.startsWith(text)) {
 			position = offset + 1;
 		}
 		return position === undefined;
 	});
 	if (position === undefined) {
-		throw new Error('Cannot find the paragraph immediately after the first explicit break.');
+		throw new Error('Cannot find the expected benchmark paragraph.');
 	}
-	const selection = TextSelection.create(view.state.doc, position);
+	return TextSelection.create(view.state.doc, position);
+}
+
+function selectAfterFirstBreak(view: EditorView): void {
+	const selection = selectParagraphStart(view, firstTail);
 	const pageIndex = selection.$from.index(0);
 	const previousPage = pageIndex > 0 ? view.state.doc.child(pageIndex - 1) : null;
 	if (previousPage?.lastChild?.type.name !== 'pageEnd' || selection.$from.index(1) !== 0) {
@@ -112,7 +126,7 @@ function selectAfterFirstBreak(view: EditorView): void {
 	view.dispatch(view.state.tr.setSelection(selection));
 }
 
-function typePrefix(view: EditorView, text: string): void {
+function insertBenchmarkText(view: EditorView, text: string): void {
 	view.dom.dispatchEvent(
 		new InputEvent('beforeinput', {
 			data: text,
@@ -121,6 +135,10 @@ function typePrefix(view: EditorView, text: string): void {
 			cancelable: true,
 		}),
 	);
+}
+
+function typePrefix(view: EditorView, text: string): void {
+	insertBenchmarkText(view, text);
 	if (!view.state.selection.$from.parent.textContent.startsWith(`${text}${firstTail}`)) {
 		throw new Error('Synthetic input did not insert the expected text.');
 	}
@@ -240,6 +258,7 @@ async function exerciseStagedSwitch(
 	workspace: Workspace,
 	probe: ProgressProbe,
 	viewportFirst: boolean,
+	restartAfterEdit: boolean,
 ): Promise<ViewportSwitchReport | undefined> {
 	const baseline = workspace.read();
 	const b = baseline.revisions.find(({ id }) => id === baseline.active);
@@ -305,6 +324,16 @@ async function exerciseStagedSwitch(
 	}
 	switching.targetPages = view.state.doc.childCount;
 	workspace.verify(expected);
+	if (restartAfterEdit) {
+		const result = await verifyTailRestart(
+			workspace,
+			b.id,
+			original,
+			switching.prefixPages,
+			switching.targetPages,
+		);
+		return { completed, ...result };
+	}
 	const afterEdit = await verifyTailCancellation(workspace, b.id, original);
 	return { completed, afterEdit };
 }
@@ -322,14 +351,7 @@ async function verifyTailCancellation(
 	}
 	const start = TextSelection.atStart(view.state.doc);
 	view.dispatch(view.state.tr.setSelection(start));
-	view.dom.dispatchEvent(
-		new InputEvent('beforeinput', {
-			data: 'Edit ',
-			inputType: 'insertText',
-			bubbles: true,
-			cancelable: true,
-		}),
-	);
+	insertBenchmarkText(view, 'Edit ');
 	const edited = view.state.doc;
 	const report = await scheduled;
 	await nextFrame();
@@ -341,24 +363,87 @@ async function verifyTailCancellation(
 	return report;
 }
 
+async function verifyTailRestart(
+	workspace: Workspace,
+	saved: string,
+	documents: string[],
+	prefix: number,
+	baselinePages: number,
+): Promise<{ afterEdit: ViewportTailReport; restarted: ViewportRestartReport }> {
+	await workspace.visit(saved);
+	const view = workspace.view();
+	const initial = workspace.tail();
+	if (!initial || !view.editable || workspace.read().active !== saved) {
+		throw new Error('Expected editable B with an unfinished viewport pass.');
+	}
+	const selection = selectParagraphStart(view, `B ${firstTail}`);
+	const dirtyFrom = Math.min(prefix, Math.max(0, selection.$from.index(0) - 1));
+	view.dispatch(view.state.tr.setSelection(selection));
+	const firstEdit = 'New paragraph text spans the page. '.repeat(22);
+	const secondEdit = 'Second edit. ';
+	insertBenchmarkText(view, firstEdit);
+	await Promise.resolve();
+	const firstReplacement = workspace.tail();
+	insertBenchmarkText(view, secondEdit);
+	await Promise.resolve();
+	const lastReplacement = workspace.tail();
+	if (
+		!firstReplacement ||
+		firstReplacement === initial ||
+		!lastReplacement ||
+		lastReplacement === firstReplacement ||
+		lastReplacement === initial
+	) {
+		throw new Error('The edits did not schedule distinct replacement passes.');
+	}
+	const [afterEdit, superseded, finished] = await Promise.all([
+		initial,
+		firstReplacement,
+		lastReplacement,
+	]);
+	if (
+		afterEdit.status !== 'cancelled' ||
+		superseded.status !== 'cancelled' ||
+		finished.status !== 'completed' ||
+		finished.from !== dirtyFrom
+	) {
+		throw new Error(
+			finished.error ?? 'The revised draft did not resume at its first invalid page.',
+		);
+	}
+	const expected = documents[0].replace(
+		`B ${firstTail}`,
+		`${firstEdit}${secondEdit}B ${firstTail}`,
+	);
+	workspace.verify([expected, ...documents.slice(1)]);
+	const { doc, selection: caret } = view.state;
+	const leadingText = doc.textBetween(0, caret.to, ' ', '').trimEnd();
+	if (doc.childCount <= baselinePages || !caret.empty || !leadingText.endsWith(secondEdit.trim())) {
+		throw new Error('The wrapping edit did not add pages or preserve the model caret.');
+	}
+	return { afterEdit, restarted: { superseded, finished, pages: doc.childCount } };
+}
+
 export async function runWorkspaceScaling(
 	chapters: number,
 	workspace: Workspace,
 	probe: ProgressProbe,
 	cooperativeOpen = false,
 	recordMode?: 'sync' | 'cooperative',
-	stagedSwitch?: 'sync' | 'cooperative' | 'viewport',
+	stagedSwitch?: 'sync' | 'cooperative' | 'viewport' | 'viewport-restart',
 ): Promise<void> {
 	const mode =
-		stagedSwitch === 'viewport'
-			? 'viewport-switch-'
-			: stagedSwitch
-				? `staged-switch-${stagedSwitch === 'cooperative' ? 'cooperative-' : ''}`
-				: recordMode
-					? `record-${recordMode}-`
-					: cooperativeOpen
-						? 'cooperative-'
-						: '';
+		stagedSwitch === 'viewport-restart'
+			? 'viewport-restart-'
+			: stagedSwitch === 'viewport'
+				? 'viewport-switch-'
+				: stagedSwitch
+					? `staged-switch-${stagedSwitch === 'cooperative' ? 'cooperative-' : ''}`
+					: recordMode
+						? `record-${recordMode}-`
+						: cooperativeOpen
+							? 'cooperative-'
+							: '';
 	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	let corpus;
 	let viewportSwitch: ViewportSwitchReport | undefined;
@@ -396,7 +481,8 @@ export async function runWorkspaceScaling(
 					viewportSwitch = await exerciseStagedSwitch(
 						workspace,
 						probe,
-						stagedSwitch === 'viewport',
+						stagedSwitch === 'viewport' || stagedSwitch === 'viewport-restart',
+						stagedSwitch === 'viewport-restart',
 					);
 				} else if (recordMode) {
 					await exerciseRecord(workspace, probe);

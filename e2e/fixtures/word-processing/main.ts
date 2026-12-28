@@ -35,7 +35,7 @@ switch (fixtureCase) {
 		const recordMode = record === 'sync' || record === 'cooperative' ? record : undefined;
 		const switching = scalingChapters === undefined ? null : params.get('switch');
 		const stagedSwitch =
-			switching === 'viewport' || switching === 'cooperative'
+			switching === 'viewport' || switching === 'viewport-restart' || switching === 'cooperative'
 				? switching
 				: switching === 'staged'
 					? 'sync'

@@ -130,6 +130,8 @@ The [continuous revision switch](authored-project-history.md#try-the-continuous-
 
 The [viewport-first benchmark](../browser-performance/context.md#measure-viewport-first-switching) keeps the existing read and confirmation protocol. It verifies the authored target before enabling edits with only the first viewport laid out. A failed first viewport leaves B current and saved. An edit after activation cancels the remaining layout without writing a revision. The packaged 16-chapter samples reached an editable view in 23–24 ms. Interactive switching and the default editor are unchanged.
 
+A [separate viewport restart benchmark](../browser-performance/context.md#resume-viewport-layout-after-editing) preserves both quick edits and the caret while replacing stale pagination work. It verifies the authored result and does not record a new Git revision. All nine packaged samples completed the replacement. This does not change the regular trial's revision switch or Record path.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture

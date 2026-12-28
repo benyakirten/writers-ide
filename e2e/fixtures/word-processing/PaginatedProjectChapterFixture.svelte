@@ -83,7 +83,7 @@
 		scalingChapters?: number;
 		cooperativeOpen?: boolean;
 		recordMode?: 'sync' | 'cooperative';
-		stagedSwitch?: 'sync' | 'cooperative' | 'viewport';
+		stagedSwitch?: 'sync' | 'cooperative' | 'viewport' | 'viewport-restart';
 		scalingJump?: (id: string) => void;
 		inWorkspace?: boolean;
 	} = $props();
@@ -134,7 +134,9 @@
 		steps: number;
 		longestStepMs: number;
 	};
+	type ViewportResume = { view: EditorView; validTo: number; queued: boolean };
 	let pendingTail: ViewportTail | undefined;
+	let tailResume: ViewportResume | undefined;
 	let tailResult: Promise<ViewportTailReport> | undefined;
 	let report = $state('');
 	let source = $state('');
@@ -152,6 +154,9 @@
 	const fixtureLifetime = new AbortController();
 	const benchmarkStepLimit = 128;
 	const trialStepLimit = 40;
+	const viewportFirst = $derived(
+		stagedSwitch === 'viewport' || stagedSwitch === 'viewport-restart',
+	);
 	const verifiedWorkspace = $derived(
 		inWorkspace && contiguous && copyMode && (scalingChapters === undefined || !!stagedSwitch),
 	);
@@ -460,6 +465,9 @@
 			trialError = error instanceof Error ? error.message : String(error);
 		} finally {
 			clearManuscriptComposition();
+			if (tailResume?.view === view) {
+				queueViewportResume(tailResume);
+			}
 		}
 	}
 
@@ -1201,7 +1209,7 @@
 			let prefixEnd: number | undefined;
 			try {
 				staged = stageRevision(preview.snapshot);
-				if (stagedSwitch === 'viewport') {
+				if (viewportFirst) {
 					prefixEnd = paginateViewportPrefix(staged.view, metrics);
 				} else if (stagedSwitch) {
 					await paginateLockedDraft(staged.view, stagedSwitch === 'cooperative', trialStepLimit);
@@ -1231,6 +1239,9 @@
 			showStagedRevision(confirmed, staged);
 			mayUnlock = true;
 			if (prefixEnd !== undefined) {
+				if (stagedSwitch === 'viewport-restart') {
+					tailResume = { view: staged.view, validTo: prefixEnd, queued: false };
+				}
 				startViewportTail(staged.view, staged.expected, prefixEnd);
 			}
 		} catch (error) {
@@ -1310,19 +1321,59 @@
 		return next;
 	}
 
-	function cancelTailOnEdit(change: { id: string; event: ProseMirrorEventBusEvent }): void {
-		const tail = pendingTail;
+	function invalidateTailOnEdit(change: { id: string; event: ProseMirrorEventBusEvent }): void {
 		const { event } = change;
 		if (
-			tail &&
-			!tail.applying &&
-			change.id === id &&
-			event.type === ProseMirrorEventBusEventType.PreUpdate &&
-			event.view === tail.view &&
-			event.tr.docChanged
+			change.id !== id ||
+			event.type !== ProseMirrorEventBusEventType.PreUpdate ||
+			!event.tr.docChanged
 		) {
+			return;
+		}
+		const tail = pendingTail;
+		if (tail?.view === event.view) {
+			if (tail.applying) {
+				return;
+			}
 			tail.controller.abort();
 		}
+		const resume = tailResume;
+		if (resume?.view === event.view) {
+			const [affected] = markedLayout.getAffectedPageRangeFromTransaction(event.view, event.tr);
+			resume.validTo = Math.min(resume.validTo, Math.max(0, affected - 1));
+			queueViewportResume(resume);
+		}
+	}
+
+	function queueViewportResume(resume: ViewportResume): void {
+		if (resume.queued) {
+			return;
+		}
+		resume.queued = true;
+		// The input handler verifies the accepted draft after dispatch returns.
+		queueMicrotask(() => {
+			resume.queued = false;
+			const { view } = resume;
+			if (
+				tailResume !== resume ||
+				fixtureLifetime.signal.aborted ||
+				view.isDestroyed ||
+				Editors.get(id)?.view !== view ||
+				!view.editable ||
+				trialBusy ||
+				composition ||
+				view.composing
+			) {
+				return;
+			}
+			try {
+				const expected = verifyCopyCandidate(view.state.doc);
+				pendingTail?.controller.abort();
+				startViewportTail(view, expected, resume.validTo);
+			} catch {
+				// An unverified draft must stay untouched. A later verified edit can request layout again.
+			}
+		});
 	}
 
 	function startViewportTail(view: EditorView, expected: Node, from: number): void {
@@ -1356,6 +1407,7 @@
 			return {
 				status: outcome.status,
 				elapsedMs,
+				from,
 				steps: tail.steps,
 				longestStepMs: tail.longestStepMs,
 				...(outcome.status === 'failed' && { error: String(outcome.error) }),
@@ -1402,6 +1454,9 @@
 						trialLayoutDoc = view.state.doc;
 					}
 					copyAcceptedDoc = view.state.doc;
+					if (tailResume?.view === view) {
+						tailResume.validTo = step.value;
+					}
 				} catch (error) {
 					// A failed step is rolled back before another callback can edit the view.
 					if (!view.isDestroyed && view.state !== baseline) {
@@ -2269,8 +2324,7 @@
 		}
 		const removeTab = inWorkspace ? TabState.create('git-history-trial', id) : undefined;
 		const stop = editorEvents.subscribe(recordReflow);
-		const stopTail =
-			stagedSwitch === 'viewport' ? editorEvents.subscribe(cancelTailOnEdit) : undefined;
+		const stopTail = viewportFirst ? editorEvents.subscribe(invalidateTailOnEdit) : undefined;
 		const stopFormatting = inWorkspace
 			? editorEvents.subscribe(acceptWorkspaceFormatting)
 			: undefined;

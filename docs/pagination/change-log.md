@@ -24,6 +24,8 @@ The continuous Git trial now verifies target layout in a hidden view before chan
 
 The [viewport-first benchmark](../browser-performance/context.md#measure-viewport-first-switching) lays out three pages before activation in the packaged viewport. It finishes the remainder on the shared queue and verifies each changed state. A failed step restores the last verified state. The first edit cancels the old pass instead of continuing against changed content. Nine packaged runs verified completion without an edit, then verified cancellation with an edit. Chromium and WebKit also verify that a first-viewport failure leaves B unchanged. No interactive scheduling changed.
 
+The [viewport restart benchmark](../browser-performance/context.md#resume-viewport-layout-after-editing) keeps the verified prefix and cancels obsolete work. It invalidates from the affected page's predecessor and schedules the replacement only after input verification. It defers replacement during composition. Two wrapping edits cancelled the original and first replacement in Chromium, WebKit, and the packaged debug bundle. The final pass preserved both edits, the caret, and explicit breaks. The cancel-only comparison and interactive switch are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

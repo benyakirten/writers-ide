@@ -1260,10 +1260,13 @@ test('cooperative staging leaves the outgoing revision visible and locked until 
 	);
 });
 
-for (const failPrefix of [false, true]) {
-	test(`viewport-first switching ${failPrefix ? 'keeps the saved revision when the first viewport fails' : 'completes idle layout and keeps a first edit that cancels it'}`, async ({
-		page,
-	}) => {
+for (const scenario of [
+	{ name: 'keeps the saved revision when the first viewport fails', failPrefix: true },
+	{ name: 'completes idle layout and keeps a first edit that cancels it' },
+	{ name: 'restarts from the verified draft after two wrapping edits', restart: true },
+]) {
+	const { name, failPrefix, restart } = scenario;
+	test(`viewport-first switching ${name}`, async ({ page }) => {
 		const tail = 'After the explicit break in Chapter 1.';
 		const firstBody = clipboardChapter([
 			{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Chapter 1' }] },
@@ -1292,10 +1295,11 @@ for (const failPrefix of [false, true]) {
 				};
 			});
 		}
-		await page.goto('/?case=git-history-workspace&contiguous=1&scale=2&switch=viewport');
+		const mode = restart ? 'viewport-restart' : 'viewport';
+		await page.goto(`/?case=git-history-workspace&contiguous=1&scale=2&switch=${mode}`);
 		const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
 		await expect.poll(readReport).toMatchObject({
-			strategy: 'git-workspace-scale-viewport-switch-2',
+			strategy: `git-workspace-scale-${restart ? 'viewport-restart' : 'viewport-switch'}-2`,
 			phases: [{ action: 'open' }, { action: 'switch-branch', capReached: false }],
 			...(failPrefix
 				? { error: 'Injected viewport prefix failure' }
@@ -1316,7 +1320,16 @@ for (const failPrefix of [false, true]) {
 			expect(report).not.toHaveProperty('error');
 			expect(report.phases[1].prefixPages).toBeLessThan(report.phases[1].targetPages);
 			expect(report.viewportSwitch.completed.steps).toBeGreaterThan(0);
-			await expect(editor).toContainText('Edit Chapter 1');
+			if (restart) {
+				expect(report.viewportSwitch.restarted).toMatchObject({
+					superseded: { status: 'cancelled' },
+					finished: { status: 'completed' },
+				});
+				expect(report.viewportSwitch.restarted.pages).toBeGreaterThan(report.phases[1].targetPages);
+				await expect(editor).toContainText('Second edit.');
+			} else {
+				await expect(editor).toContainText('Edit Chapter 1');
+			}
 		}
 		await expect(editor).toContainText(`B ${tail}`);
 		await expect(page.getByTestId('git-trial-current')).toHaveText(

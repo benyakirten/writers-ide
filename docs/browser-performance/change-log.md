@@ -50,6 +50,8 @@ The staged-switch benchmark now pairs a synchronous pass with a pass on the shar
 
 The [viewport-first benchmark](context.md#measure-viewport-first-switching) verifies the authored target and paginates the first viewport before confirming. The rest runs on the shared queue and stops on the first edit. Three packaged debug launches per size completed all idle passes. At 16 chapters editing resumed in 23–24 ms, and the remaining layout took 179–183 ms. A second switch in every sample verified that an immediate edit cancelled the rest and survived. Native tests passed 16 cases with two ignored. The Git history browser suite passed 55 cases with one intentional skip. Type checking, scoped lint and formatting, and packaged staged-switch and restart smoke checks passed. The interactive switch is unchanged.
 
+The [viewport restart benchmark](context.md#resume-viewport-layout-after-editing) verifies two edits after activation. Both stale tasks are cancelled. The replacement starts at the first invalid page and checks the wrapped draft and caret. Nine packaged debug runs completed. At 16 chapters the first viewport unlocked in 22–25 ms. The replacement took 161–172 ms and finished at 68 pages. The Git history browser suite passed 57 cases with one intentional skip, and the focused native suite passed 16 tests with two ignored. Type checking, lint, formatting, and packaged cancel-only and history restart smoke checks passed.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

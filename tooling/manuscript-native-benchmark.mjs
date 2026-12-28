@@ -204,7 +204,8 @@ function summarize(samples, strategies) {
 function runWorkspaceScaling(bundle, directory, rounds, environment, comparison) {
 	const sizes = [2, 8, 16];
 	const actions = ['open', 'type', 'scroll', 'outline-jump', 'record', 'switch-branch'];
-	const viewportSwitch = comparison === 'viewport-switch';
+	const viewportRestart = comparison === 'viewport-restart';
+	const viewportSwitch = comparison === 'viewport-switch' || viewportRestart;
 	const stagedSwitch = comparison === 'staged-switch' || viewportSwitch;
 	const paired = !!comparison && !viewportSwitch;
 	const samples = [];
@@ -289,6 +290,15 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 							(sample) => sample.viewportSwitch.afterEdit.status === 'cancelled',
 						).length,
 					}),
+					...(viewportRestart && {
+						restartFrom: range(
+							matching.map((sample) => sample.viewportSwitch.restarted.finished.from),
+						),
+						restartMs: range(
+							matching.map((sample) => sample.viewportSwitch.restarted.finished.elapsedMs),
+						),
+						editedPages: range(matching.map((sample) => sample.viewportSwitch.restarted.pages)),
+					}),
 					...(comparison && { steps: timing('paginationSteps') }),
 					...(paired && { longestStepMs: timing('longestStepMs') }),
 				};
@@ -308,24 +318,28 @@ function runWorkspaceScaling(bundle, directory, rounds, environment, comparison)
 function runScalingSample(bundle, directory, round, chapters, cooperative, actions, comparison) {
 	const recordMode = comparison === 'record' ? (cooperative ? 'cooperative' : 'sync') : undefined;
 	const stagedSwitch =
-		comparison === 'viewport-switch'
-			? 'viewport'
-			: comparison === 'staged-switch'
-				? cooperative
-					? 'cooperative'
-					: 'sync'
-				: undefined;
+		comparison === 'viewport-restart'
+			? 'viewport-restart'
+			: comparison === 'viewport-switch'
+				? 'viewport'
+				: comparison === 'staged-switch'
+					? cooperative
+						? 'cooperative'
+						: 'sync'
+					: undefined;
 	const cooperativeOpen = !!stagedSwitch || cooperative || !!recordMode;
 	const mode =
-		stagedSwitch === 'viewport'
-			? 'viewport-switch-'
-			: stagedSwitch
-				? `staged-switch-${cooperative ? 'cooperative-' : ''}`
-				: recordMode
-					? `record-${recordMode}-`
-					: cooperative
-						? 'cooperative-'
-						: '';
+		stagedSwitch === 'viewport-restart'
+			? 'viewport-restart-'
+			: stagedSwitch === 'viewport'
+				? 'viewport-switch-'
+				: stagedSwitch
+					? `staged-switch-${cooperative ? 'cooperative-' : ''}`
+					: recordMode
+						? `record-${recordMode}-`
+						: cooperative
+							? 'cooperative-'
+							: '';
 	const strategy = `git-workspace-scale-${mode}${chapters}`;
 	const log = join(directory, `${round + 1}-${strategy}.log`);
 	const result = launchForeground(bundle, strategy, log);
@@ -349,9 +363,12 @@ function runScalingSample(bundle, directory, round, chapters, cooperative, actio
 		names.join() !== expected.join() ||
 		report.cappedAt !== planned[capIndex] ||
 		(stagedSwitch && report.cappedAt === 'open') ||
-		(stagedSwitch === 'viewport' &&
+		((stagedSwitch === 'viewport' || stagedSwitch === 'viewport-restart') &&
 			(report.viewportSwitch?.completed.status !== 'completed' ||
-				report.viewportSwitch?.afterEdit.status !== 'cancelled'))
+				report.viewportSwitch?.afterEdit.status !== 'cancelled')) ||
+		(stagedSwitch === 'viewport-restart' &&
+			(report.viewportSwitch?.restarted?.superseded.status !== 'cancelled' ||
+				report.viewportSwitch?.restarted?.finished.status !== 'completed'))
 	) {
 		throw new Error(`${strategy} returned incomplete scaling data. See ${log}`);
 	}
@@ -404,6 +421,7 @@ function main() {
 			'compare-workspace-record': { type: 'boolean' },
 			'benchmark-staged-switch': { type: 'boolean' },
 			'benchmark-viewport-switch': { type: 'boolean' },
+			'benchmark-viewport-restart': { type: 'boolean' },
 			debug: { type: 'boolean' },
 			rounds: { type: 'string', default: '3' },
 		},
@@ -421,10 +439,11 @@ function main() {
 		values['compare-workspace-record'],
 		values['benchmark-staged-switch'],
 		values['benchmark-viewport-switch'],
+		values['benchmark-viewport-restart'],
 	];
 	if (workloadFlags.filter(Boolean).length > 1) {
 		throw new Error(
-			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, --compare-workspace-open, --compare-workspace-record, --benchmark-staged-switch, and --benchmark-viewport-switch are mutually exclusive.',
+			'--bulk-edit, --chapter-add, --compare-layout, --branching-undo, --compare-history, --restart-history, --restart-workspace-history, --scale-workspace, --compare-workspace-open, --compare-workspace-record, --benchmark-staged-switch, --benchmark-viewport-switch, and --benchmark-viewport-restart are mutually exclusive.',
 		);
 	}
 	const rounds = Number(values.rounds);
@@ -464,15 +483,17 @@ function main() {
 		cpu: cpus()[0]?.model,
 		ramBytes: totalmem(),
 	};
-	const comparison = values['benchmark-viewport-switch']
-		? 'viewport-switch'
-		: values['benchmark-staged-switch']
-			? 'staged-switch'
-			: values['compare-workspace-record']
-				? 'record'
-				: values['compare-workspace-open']
-					? 'open'
-					: undefined;
+	const comparison = values['benchmark-viewport-restart']
+		? 'viewport-restart'
+		: values['benchmark-viewport-switch']
+			? 'viewport-switch'
+			: values['benchmark-staged-switch']
+				? 'staged-switch'
+				: values['compare-workspace-record']
+					? 'record'
+					: values['compare-workspace-open']
+						? 'open'
+						: undefined;
 	if (values['scale-workspace'] || comparison) {
 		runWorkspaceScaling(bundle, directory, rounds, environment, comparison);
 		return;

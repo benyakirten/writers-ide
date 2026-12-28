@@ -323,7 +323,7 @@ node tooling/manuscript-native-benchmark.mjs --benchmark-viewport-switch --debug
 
 Omit `--debug` for a release bundle. The runner writes `workspace-viewport-switch-comparison.json` and per-launch logs. It uses the same generated sibling revisions as the [staged switch benchmark](#measure-staged-branch-switching). It verifies the entire target's authored content before confirmation. It paginates enough pages to cover the first viewport in the hidden editor. Only then does it make C current and enable editing. A failure at this stage leaves B in place.
 
-The rest of the layout runs on the shared queue after activation. It has a separate 128-step guard. The fixture checks that each step preserves the verified authored content. If a step fails, it restores the last verified state and stops. The first edit cancels the remaining pass. Starting text composition also cancels it. This prototype still loads the whole authored snapshot. It does not restart a cancelled pass or guarantee layout beyond the verified pages while it is incomplete.
+The rest of the layout runs on the shared queue after activation. It has a separate 128-step guard. The fixture checks that each step preserves the verified authored content. If a step fails, it restores the last verified state and stops. The first edit cancels the remaining pass. Starting text composition also cancels it. This mode still loads the whole authored snapshot. It does not restart a cancelled pass or guarantee layout beyond the verified pages while it is incomplete. The [separate restart benchmark](#resume-viewport-layout-after-editing) tests scheduling a new pass after an edit.
 
 Each launch first waits for C's remaining pages to finish and verifies the result. It then returns to B and inserts text into the first displayed block immediately after unlock. This edit must cancel the second background pass and remain intact. The timed runs do not simulate physical key latency or interrupt a paginator step already on the stack.
 
@@ -336,6 +336,26 @@ Three packaged **debug** launches per size on an Apple M2 Max with macOS 27.0.1 
 | 16       |                      23–24 |                               18–19 |                       179–183 |                       4 |                    64 |
 
 All nine idle runs completed. All nine immediate edits cancelled the second pass and survived. Native confirmation still uses the staged switch protocol, and the saved pointer stays at B. The frame gap column measures the switch and its first frame callbacks, not the whole background pass. These results do not qualify the 8 GB target. The interactive trial still verifies the full target layout before switching.
+
+### Resume viewport layout after editing
+
+Use the same dedicated macOS bundle. Run with the desktop unlocked and the benchmark window visible:
+
+```sh
+node tooling/manuscript-native-benchmark.mjs --benchmark-viewport-restart --debug --rounds 3
+```
+
+Omit `--debug` for a release bundle. The runner writes `workspace-viewport-restart-comparison.json`. It first completes an idle viewport-first switch. It then switches back and inserts a long passage followed by a second edit in the same paragraph. The long insertion wraps across pages. Each document edit cancels the pending pass. Once the new draft passes the authored-content check, the fixture starts a fresh pass from the earliest invalid page. It invalidates one page before the affected page so content can move backward. Edits in the same turn share a restart request. Text composition defers layout until the trial settles the composition.
+
+Three packaged **debug** runs per size on an Apple M2 Max with macOS 27.0.1 and 64 GiB RAM cancelled both obsolete passes and finished the replacement. In each run the replacement started at page 3 (zero-based index 2). The benchmark checks the full authored bodies, explicit breaks, and the model caret after the second edit.
+
+| Chapters | Time until initial switch was editable (ms) | Replacement layout after the second edit (ms) | Pages after reflow |
+| -------- | ------------------------------------------: | --------------------------------------------: | -----------------: |
+| 2        |                                          11 |                                          9–10 |                 12 |
+| 8        |                                       17–18 |                                         53–54 |                 36 |
+| 16       |                                       22–25 |                                       161–172 |                 68 |
+
+The replacement timing starts when the new job is queued. It does not measure when a keystroke reaches the screen. These are two scripted edits with a known authored result, not a sustained typing test. The fixture verifies each changed layout step and stops if it cannot verify the draft. This mode does not change the interactive trial or qualify the 8 GB target.
 
 ## Benchmark lifecycle
 

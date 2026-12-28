@@ -411,6 +411,9 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
         Some("git-workspace-scale-viewport-switch-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2&switch=viewport"),
         Some("git-workspace-scale-viewport-switch-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8&switch=viewport"),
         Some("git-workspace-scale-viewport-switch-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport"),
+        Some("git-workspace-scale-viewport-restart-2") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=2&switch=viewport-restart"),
+        Some("git-workspace-scale-viewport-restart-8") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=8&switch=viewport-restart"),
+        Some("git-workspace-scale-viewport-restart-16") => Ok("index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart"),
         Some("git-history-workspace-check") => Ok("index.html?case=git-history-workspace&check=1"),
         Some("git-history-workspace-restart-write") => {
             Ok("index.html?case=git-history-workspace&contiguous=1&restart=write")
@@ -424,7 +427,7 @@ fn window_path(value: Option<&OsStr>) -> storage::Result<&'static str> {
             Ok("index.html?case=native-bulk-manuscript&chapters=64&workload=chapter-add")
         }
         _ => Err(format!(
-            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, or a git-workspace-scale strategy (2, 8, or 16 with optional cooperative-, record-sync-, record-cooperative-, staged-switch-, staged-switch-cooperative-, or viewport-switch- prefix)."
+            "Set {STRATEGY_ENV} to contiguous, windowed, bulk-edit-32, bulk-edit-64, bulk-edit-64-no-layout, chapter-add, branching-undo, history-git, history-sqlite, git-history-trial, git-history-trial-check, git-history-copy, git-history-copy-check, git-history-workspace, git-history-workspace-contiguous, git-history-workspace-check, git-history-workspace-restart-write, git-history-workspace-restart-read, git-history-restart-write, git-history-restart-read, or a git-workspace-scale strategy (2, 8, or 16 with optional cooperative-, record-sync-, record-cooperative-, staged-switch-, staged-switch-cooperative-, viewport-switch-, or viewport-restart- prefix)."
         )
         .into()),
     }
@@ -535,17 +538,20 @@ fn run_benchmark(context: Context<Wry>) -> storage::Result<i32> {
         Some(
             "git-workspace-scale-staged-switch-2"
             | "git-workspace-scale-staged-switch-cooperative-2"
-            | "git-workspace-scale-viewport-switch-2",
+            | "git-workspace-scale-viewport-switch-2"
+            | "git-workspace-scale-viewport-restart-2",
         ) => Workload::HistoryScaling(history_trial::Trial::staged_switch(2)?),
         Some(
             "git-workspace-scale-staged-switch-8"
             | "git-workspace-scale-staged-switch-cooperative-8"
-            | "git-workspace-scale-viewport-switch-8",
+            | "git-workspace-scale-viewport-switch-8"
+            | "git-workspace-scale-viewport-restart-8",
         ) => Workload::HistoryScaling(history_trial::Trial::staged_switch(8)?),
         Some(
             "git-workspace-scale-staged-switch-16"
             | "git-workspace-scale-staged-switch-cooperative-16"
-            | "git-workspace-scale-viewport-switch-16",
+            | "git-workspace-scale-viewport-switch-16"
+            | "git-workspace-scale-viewport-restart-16",
         ) => Workload::HistoryScaling(history_trial::Trial::staged_switch(16)?),
         _ => Workload::Chapters(Box::new(Fixture::create()?)),
     };
@@ -698,6 +704,9 @@ mod tests {
             ("git-workspace-scale-viewport-switch-2", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=2&switch=viewport"),
             ("git-workspace-scale-viewport-switch-8", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=8&switch=viewport"),
             ("git-workspace-scale-viewport-switch-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport"),
+            ("git-workspace-scale-viewport-restart-2", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=2&switch=viewport-restart"),
+            ("git-workspace-scale-viewport-restart-8", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=8&switch=viewport-restart"),
+            ("git-workspace-scale-viewport-restart-16", "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart"),
             (
                 "git-history-workspace-restart-write",
                 "tauri://localhost/index.html?case=git-history-workspace&contiguous=1&restart=write",
