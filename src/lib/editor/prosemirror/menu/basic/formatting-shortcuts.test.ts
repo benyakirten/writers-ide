@@ -92,7 +92,7 @@ describe('Basic Menu formatting shortcuts', () => {
 		expect(f.press('q', { ctrlKey: true })).toBe(false);
 	});
 
-	it('drops queued edits when selection changes or the behavior is removed, and preserves caret no-ops', async () => {
+	it('drops queued edits when selection changes or the behavior is removed, and toggles caret Bold', async () => {
 		const f = fixture();
 		const api = createWordProcessingService(f.sources);
 		cleanups.push(() => api.dispose());
@@ -110,7 +110,10 @@ describe('Basic Menu formatting shortcuts', () => {
 		expect(f.press('b')).toBe(true);
 		await Promise.resolve();
 		expect(f.marked()).toBe(false);
-		expect(f.view.state.storedMarks).toBeNull();
+		expect(f.view.state.storedMarks?.map(({ type }) => type.name)).toEqual(['bold']);
+		expect(f.press('b')).toBe(true);
+		await Promise.resolve();
+		expect(f.view.state.storedMarks).toEqual([]);
 	});
 
 	for (const [command, mark] of [

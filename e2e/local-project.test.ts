@@ -1152,11 +1152,25 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await expect(page.getByRole('alert')).toHaveCount(0);
 
 	const workspace = page.getByRole('region', { name: 'Local project workspace' });
+	const viewport = workspace.locator('.viewport');
 	const pane = await workspace.boundingBox();
-	const surface = await editor.boundingBox();
+	const scrollArea = await viewport.boundingBox();
 	const paper = await firstPage.boundingBox();
-	expect(surface?.width).toBe(pane?.width);
-	expect(paper?.width).toBeLessThan(surface!.width);
+	const contentWidth = await viewport.evaluate((element) => element.clientWidth);
+	expect(scrollArea?.width).toBe(pane?.width);
+	if (!scrollArea || !paper) {
+		throw new Error('Expected the paged chapter and its viewport');
+	}
+	const leftGutter = paper.x - scrollArea.x;
+	const rightGutter = scrollArea.x + contentWidth - (paper.x + paper.width);
+	expect(leftGutter).toBeGreaterThan(12);
+	expect(Math.abs(leftGutter - rightGutter)).toBeLessThanOrEqual(1);
+	await page.setViewportSize({ width: 700, height: 640 });
+	await expect.poll(async () => (await firstPage.boundingBox())?.width).toBe(paper.width);
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await expect(
+		workspace.getByText('Development trial · Fixed-size pages · One chapter at a time'),
+	).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Drag Basic Menu' })).toBeVisible();
 	await editor.focus();
 	await editor.getByText('Format me', { exact: true }).evaluate((paragraph) => {
@@ -1227,6 +1241,26 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await expect(italic).toBeEnabled();
 	await page.keyboard.press('Meta+i');
 	await expect(editor.locator('strong em, em strong')).toHaveText('Format me');
+	await editor.locator('strong').evaluate((element) => {
+		const selection = window.getSelection();
+		selection?.selectAllChildren(element);
+		selection?.collapseToEnd();
+	});
+	const activeBold = page.getByRole('button', { name: 'Remove Bold from text.', exact: true });
+	const activeItalic = page.getByRole('button', { name: 'Remove Italic from text.', exact: true });
+	await expect(activeBold).toHaveCSS('--inversion', '100%');
+	await expect(activeItalic).toHaveCSS('--inversion', '100%');
+	await activeBold.click();
+	await expect(bold).toHaveCSS('--inversion', '0%');
+	await expect(activeItalic).toHaveCSS('--inversion', '100%');
+	await page.keyboard.insertText('X');
+	await expect(editor.locator('strong')).toHaveText('Format me');
+	await expect(editor.locator('em').last()).toHaveText('X!pasted');
+	await page.keyboard.press('Meta+i');
+	await expect(italic).toHaveCSS('--inversion', '0%');
+	await page.keyboard.insertText('Y');
+	await expect(firstParagraph).toHaveText('Format meXY!pasted');
+	await expect(editor.locator('em')).toHaveText(['Format me', 'X', '!pasted']);
 });
 
 async function openManuscriptTrial(page: Page): Promise<Locator> {

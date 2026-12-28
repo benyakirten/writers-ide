@@ -36,7 +36,9 @@ The parity comparison uses `0c4f258a`, the parent of the initial persistence mer
 
 The [paged chapter trial](../persistence/manuscript-editor-plan.md#development-only-paged-chapter-trial) adds a second development launch option. It displays the original editable page containers for one selected chapter. The shared queue runs the original paginator with a separate, marked schema for that view. The trial refuses layout changes that alter the authored projection. Chromium and WebKit verified an explicit break followed by text on a new page, an automatic paragraph continuation, and refusal of an edit that would invalidate that continuation. Both engines passed Basic Menu and keyboard formatting checks and an exact authored Save after Paste, Undo, and Redo. Focused projection, formatting, and editor membership tests passed. The default editor remains unchanged.
 
-The paged chapter trial now skips the original Backspace outdent step. That step changed paragraph indentation, which the current project format cannot store. Chromium and WebKit verify that Backspace joins two paragraphs on the same page and removes an empty paragraph without a verification error. The shared editor keeps its original outdent behavior. The trial's verification guard remains in place at automatic page splits.
+The paged chapter trial now skips the original Backspace outdent step. That step changed paragraph indentation, which the current project format cannot store. Chromium and WebKit verify that Backspace joins two paragraphs on the same page and removes an empty paragraph without a verification error. The shared editor keeps its original outdent behavior. The trial's verification guard remains in place at automatic page splits. The owner confirmed the ordinary Backspace fix in the desktop trial.
+
+The development-only paged chapter surface now centers the paper on a contrasting background and labels the trial. Chromium and WebKit verify the left and right gutters match at the regular window size and the paper width stays fixed in a narrower window. The default manuscript view and page settings are unchanged.
 
 ## Merged PRs
 

@@ -137,17 +137,38 @@
 	});
 </script>
 
+<p class="trial-label">Development trial · Fixed-size pages · One chapter at a time</p>
 {#if issue}<p role="alert">{issue}</p>{/if}
 <div class="viewport" bind:this={viewport}>
 	<div class="host" bind:this={host}></div>
 </div>
 
 <style>
+	.trial-label {
+		margin: 0.25rem 0.75rem 0.5rem;
+		color: hsl(var(--muted-foreground));
+		font-size: 0.875rem;
+	}
 	.viewport {
+		--paper-gutter: 1.5rem;
 		flex: 1;
 		min-height: 0;
 		min-width: 0;
 		overflow: auto;
+		background: hsl(var(--muted));
+	}
+	.host {
+		min-inline-size: calc(var(--editor-width) + 2 * var(--paper-gutter));
+		padding: var(--paper-gutter);
+	}
+	.host :global(.prosemirror-page) {
+		margin-inline: auto;
+		background: hsl(var(--background));
+		border-color: hsl(var(--border));
+		box-shadow: 0 1px 4px hsl(0 0% 0% / 16%);
+	}
+	.host :global(.prosemirror-page + .prosemirror-page) {
+		margin-block-start: var(--paper-gutter);
 	}
 	.host :global([contenteditable]) {
 		outline: none;
