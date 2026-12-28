@@ -1558,40 +1558,48 @@ test('continuous clipboard copies across automatic pages and records a formatted
 	await expect(editor.locator('strong')).toHaveText('PORT');
 });
 
-async function observeCutLayout(page: Page, failure?: 'stage' | 'tail') {
-	await page.evaluate((failure) => {
-		document.addEventListener('viewport-tail-settled', (event) => {
-			if (event instanceof CustomEvent && event.detail.status !== 'cancelled') {
-				Reflect.set(window, 'cutTail', event.detail);
+async function observeClipboardLayout(
+	page: Page,
+	kind: 'cut' | 'paste',
+	failure?: 'stage' | 'tail',
+) {
+	await page.evaluate(
+		({ kind, failure }) => {
+			document.addEventListener('viewport-tail-settled', (event) => {
+				if (event instanceof CustomEvent && event.detail.status !== 'cancelled') {
+					Reflect.set(window, 'clipboardTail', event.detail);
+				}
+			});
+			if (!failure) {
+				return;
 			}
-		});
-		if (!failure) {
-			return;
-		}
-		let tailArmed = false;
-		document.addEventListener(
-			'cut',
-			() => {
-				queueMicrotask(() => {
-					tailArmed = true;
-				});
-			},
-			{ once: true },
-		);
-		const original = HTMLElement.prototype.getBoundingClientRect;
-		HTMLElement.prototype.getBoundingClientRect = function () {
-			const inStage = this.matches('.revision-stage .prosemirror-page');
-			const inLiveEditor = this.matches('[data-testid="git-editable-chapter"] .prosemirror-page');
-			const failStage = failure === 'stage' && inStage;
-			const failTail = failure === 'tail' && tailArmed && !inStage && inLiveEditor;
-			if (failStage || failTail) {
-				HTMLElement.prototype.getBoundingClientRect = original;
-				throw new Error(`Injected Cut ${failure} failure`);
-			}
-			return original.call(this);
-		};
-	}, failure);
-	return () => page.evaluate(() => Reflect.get(window, 'cutTail'));
+			let tailArmed = false;
+			document.addEventListener(
+				kind,
+				() => {
+					queueMicrotask(() => {
+						tailArmed = true;
+					});
+				},
+				{ once: true },
+			);
+			const original = HTMLElement.prototype.getBoundingClientRect;
+			HTMLElement.prototype.getBoundingClientRect = function () {
+				const inStage = this.matches('.revision-stage .prosemirror-page');
+				const inLiveEditor = this.matches('[data-testid="git-editable-chapter"] .prosemirror-page');
+				const failStage = failure === 'stage' && inStage;
+				const failTail = failure === 'tail' && tailArmed && !inStage && inLiveEditor;
+				if (failStage || failTail) {
+					HTMLElement.prototype.getBoundingClientRect = original;
+					const label = kind === 'cut' ? 'Cut' : 'Paste';
+					throw new Error(`Injected ${label} ${failure} failure`);
+				}
+				return original.call(this);
+			};
+		},
+		{ kind, failure },
+	);
+	return () => page.evaluate(() => Reflect.get(window, 'clipboardTail'));
 }
 
 function boldParagraph(text: string) {
@@ -1667,7 +1675,7 @@ for (const { scale, late, failure } of [
 			window.getSelection()!.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, at - 5);
 			return at;
 		});
-		const readTail = await observeCutLayout(page, failure);
+		const readTail = await observeClipboardLayout(page, 'cut', failure);
 		const priorClipboard = {
 			text: 'Existing clipboard text',
 			html: '<p>Existing clipboard text</p>',
@@ -2134,6 +2142,88 @@ test('manual clipboard selects one authored range across pages for Copy, Cut, an
 	expect(await page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'))).toBeUndefined();
 });
 
+for (const { scale, late, failure } of [
+	{ scale: 2 },
+	{ scale: 16 },
+	{ scale: 16, late: true },
+	{ scale: 16, failure: 'stage' as const },
+	{ scale: 16, failure: 'tail' as const },
+]) {
+	const scenario = late ? ' near the manuscript end' : failure ? ` with a ${failure} failure` : '';
+	test(`viewport restart records a formatted paste across an automatic page boundary at ${scale} chapters${scenario}`, async ({
+		page,
+	}) => {
+		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+		const targetIndex = late ? scale - 1 : 0;
+		const { editor, outline, expected } = await openSplitParagraphTrial(
+			page,
+			scale,
+			targetIndex,
+			opening,
+		);
+		const split = await editor.evaluate((element) => {
+			const [first, second] = element.querySelectorAll('p strong');
+			if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
+				throw new Error('Expected an automatic page boundary.');
+			}
+			const at = first.textContent!.length;
+			window.getSelection()!.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, at - 5);
+			return at;
+		});
+		const before = opening.slice(0, split - 5);
+		const after = opening.slice(split + 5);
+		const paste = { text: 'HARBOR CHECK', html: '<p><em>HARBOR CHECK</em></p>' };
+		const readTail = await observeClipboardLayout(page, 'paste', failure);
+		await clipboardEvent(editor, 'paste', paste);
+		if (failure === 'stage') {
+			await expect(page.getByRole('alert')).toHaveText('Injected Paste stage failure');
+			const visible = (await editor.locator('p strong, p em').allTextContents()).join('');
+			expect(visible).toBe(opening);
+			const selection = await editor.evaluate((element) => {
+				const [first, second] = element.querySelectorAll('p strong');
+				const current = window.getSelection();
+				return {
+					backward:
+						current?.anchorNode === second.firstChild && current?.focusNode === first.firstChild,
+					anchor: current?.anchorOffset,
+					focus: current?.focusOffset,
+				};
+			});
+			expect(selection).toEqual({ backward: true, anchor: 5, focus: split - 5 });
+		} else {
+			await expect
+				.poll(readTail)
+				.toMatchObject(
+					failure === 'tail'
+						? { status: 'failed', error: expect.stringContaining('Injected Paste tail failure') }
+						: { status: 'completed' },
+				);
+			if (late) {
+				expect((await readTail()).from).toBeGreaterThan(40);
+			}
+			await expect(page.getByRole('alert')).toHaveCount(0);
+			const visible = (await editor.locator('p strong, p em').allTextContents()).join('');
+			expect(visible).toBe(before + paste.text + after);
+			expect(await textBeforeBoldCaret(editor)).toBe(before + paste.text);
+			expected[targetIndex].content[0] = {
+				type: 'paragraph',
+				content: [
+					boldParagraph(before).content[0],
+					{ type: 'text', text: paste.text, marks: [{ type: 'italic' }] },
+					boldParagraph(after).content[0],
+				],
+			};
+		}
+		const current = page.getByTestId('git-trial-current');
+		await expect(current).toHaveText('Current: bbbb2222 · Saved: bbbb2222');
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		await expect(current).toHaveText('Current: new3 · Saved: bbbb2222');
+		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		expect(capture.outline).toEqual(outline);
+		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+	});
+}
+
 test('continuous clipboard copies and cuts across one chapter divider and pastes plain text at the caret', async ({
 	page,
 }) => {
@@ -2315,6 +2405,16 @@ test('clipboard round trip across a chapter divider preserves a formatted headin
 	await expect(current).toHaveText('Current: aaaa1111 · Saved: aaaa1111');
 	await expect(divider).toHaveCount(1);
 	await expect(editor.locator('h3 em strong')).toHaveText('Chapter heading');
+
+	await page.getByRole('button', { name: 'Select across chapter divider' }).click();
+	await clipboardEvent(editor, 'paste', copied);
+	await expect(divider).toHaveCount(0);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await record.click();
+	await expect(current).toHaveText('Current: new3 · Saved: aaaa1111');
+	const replaced = await readCapture();
+	expect(replaced.outline).toEqual(pasted.outline);
+	expect(replaced.documents).toEqual(pasted.documents);
 });
 
 async function openCompositionCopy(page: Page): Promise<Locator> {

@@ -383,7 +383,7 @@ The fixture opens a disposable project with two generated chapters. The first ch
 2. **Cut.** Return to the benchmark, click the selection button again, and press `Cmd+X`. The fragments should now show the remaining text at the caret. Paste the clipboard into a fresh rich-text TextEdit document and compare it with the original sample. Return to the benchmark and choose **Record revision**. **Current** should advance and **Saved** should stay in place. Use **Undo revision** to restore the text before the next check.
 3. **Paste.** In rich-text TextEdit, type `HARBOR CHECK`, select only those words, apply italic, and copy. In the benchmark, select the sample across pages and press `Cmd+V`. The italic text should replace the selected characters once, without adding a paragraph break. Choose **Record revision** and **Undo revision** again. Verify the second chapter and the explicit break in the first chapter are unchanged.
 
-Use ordinary Paste, not **Paste and Match Style**, for the formatting check. If formatting is missing, report whether the text itself was correct and whether the trial showed an error. The browser tests verify the sample, exact recorded content, and Undo with synthetic clipboard data. The project owner confirmed native Copy, Cut, and Paste across the automatic boundary in the packaged two-chapter release fixture. Paste still uses synchronous layout, so this two-chapter check does not establish Paste behavior at manuscript scale.
+Use ordinary Paste, not **Paste and Match Style**, for the formatting check. If formatting is missing, report whether the text itself was correct and whether the trial showed an error. The browser tests verify the sample, exact recorded content, and Undo with synthetic clipboard data. The project owner confirmed native Copy, Cut, and Paste across the automatic boundary in the packaged two-chapter release fixture. The [manuscript-scale Paste check](#formatted-paste-at-manuscript-scale) covers the same operation on a larger generated manuscript with synthetic clipboard data.
 
 #### Check the macOS clipboard across a chapter divider
 
@@ -394,6 +394,12 @@ Use the same [manual clipboard fixture](#check-the-macos-clipboard-across-an-aut
 3. Select across the divider and cut again. Immediately press `Cmd+V` at the cut caret without moving it. The heading and text should return inside the merged chapter. Paste should not recreate the chapter divider or the second chapter. Choose **Record revision**, then **Undo revision** to restore both chapters.
 
 Chromium and WebKit verify this round trip with synthetic clipboard data. They check that the heading level, bold and italic marks, surrounding text, and explicit break survive in the recorded manuscript. The native chapter-divider walkthrough still needs confirmation.
+
+#### Formatted Paste at manuscript scale
+
+Paste in the viewport-restart trial uses the same staged layout as Cut. The fixture verifies the replacement and lays out the caret's page in a hidden editor before it changes the live draft. The existing cooperative job handles the remaining pages. A failure during preparation leaves the draft and selection unchanged. A failure in a later layout step still leaves the verified paste recordable. The step limits, other trial modes, and default editor are unchanged.
+
+Chromium and WebKit tests paste italic text over a backward selection inside a bold paragraph across an automatic boundary. The tests cover two chapters and pastes near both ends of a 16-chapter manuscript. They verify the exact replacement, caret, recorded formatting, chapter IDs, explicit breaks, and unchanged Saved pointer. They also inject errors during preparation and background layout. A separate check pastes a formatted heading across a chapter divider and verifies that the recorded merge still retires just the following chapter. The tests use synthetic clipboard data. They do not establish native clipboard behavior at 16 chapters or measure input latency.
 
 #### Keyboard deletion at an automatic page boundary
 

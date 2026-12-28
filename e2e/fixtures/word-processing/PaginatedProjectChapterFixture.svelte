@@ -744,7 +744,10 @@
 			const state = clipboardState(view, false);
 			const retiredId = manuscriptClipboardRetirement(state);
 			const supported = manuscriptClipboardSlice(slice);
-			applyManuscriptEdit(view, state.tr.replaceSelection(supported), { retiredId });
+			applyManuscriptEdit(view, state.tr.replaceSelection(supported), {
+				retiredId,
+				viewportLayout: stagedSwitch === 'viewport-restart',
+			});
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
 		}
