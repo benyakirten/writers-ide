@@ -5,6 +5,7 @@
 	import type { DropdownMenuGroup } from '@writers-ide/components';
 	import { isMac } from '$lib/utils/misc';
 	import ChapterEditor from './ChapterEditor.svelte';
+	import PagedChapterTrial from './PagedChapterTrial.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
@@ -40,12 +41,14 @@
 		projectChapterEditor = false,
 		manuscriptMergeTrial = false,
 		manuscriptPaginationTrial = false,
+		pagedChapterTrial = false,
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
 		projectChapterEditor?: boolean;
 		manuscriptMergeTrial?: boolean;
 		manuscriptPaginationTrial?: boolean;
+		pagedChapterTrial?: boolean;
 	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
@@ -115,6 +118,7 @@
 	);
 	const canEnterManuscript = $derived(
 		manuscriptMergeTrial &&
+			!pagedChapterTrial &&
 			!!base &&
 			!!selectedDraft &&
 			!manuscript &&
@@ -241,7 +245,7 @@
 			namingProject = false;
 			projectTitle = '';
 			const first = chapters[0];
-			if (first && (projectChapterEditor || manuscriptMergeTrial)) {
+			if (first && (projectChapterEditor || manuscriptMergeTrial || pagedChapterTrial)) {
 				void selectChapter(first.id);
 			} else if (first) {
 				incremental = { catalog: result.chapters, initialId: first.id };
@@ -746,7 +750,7 @@
 				{@render restoreFile()}
 			</header>
 		{/if}
-		<div class="workspace-content" class:main-surface={!!incremental || !base}>
+		<div class="workspace-content" class:main-surface={!!incremental || pagedChapterTrial || !base}>
 			{#if !base}
 				<div class="empty-state">
 					<h1>No project open</h1>
@@ -796,7 +800,7 @@
 						>Check Save</button
 					>
 				{/if}
-				{#if manuscriptMergeTrial && !manuscript && !incremental}
+				{#if manuscriptMergeTrial && !pagedChapterTrial && !manuscript && !incremental}
 					<button type="button" onclick={openManuscript} disabled={!canEnterManuscript}
 						>Open Manuscript Merge Trial</button
 					>
@@ -844,14 +848,23 @@
 			{:else if operation === 'manuscript-load'}
 				<p role="status">Loading the manuscript…</p>
 			{:else if base}
-				{#if manuscriptMergeTrial && chapters.length > 2}
+				{#if manuscriptMergeTrial && !pagedChapterTrial && chapters.length > 2}
 					<p>The manuscript merge trial supports projects with one or two saved chapters.</p>
 				{/if}
-				<section class="writing" aria-label="Chapter editor">
+				<section class="writing" class:manuscript={pagedChapterTrial} aria-label="Chapter editor">
 					{#if selectedChapter}
 						{@const id = selectedChapter.id}
 						<h2>{selectedChapter.title}</h2>
-						{#if selectedDraft}
+						{#if selectedDraft && pagedChapterTrial}
+							{#key id}
+								<PagedChapterTrial
+									title={selectedChapter.title}
+									doc={selectedDraft.doc}
+									onEdit={(doc) => editChapter(id, doc)}
+									onComposition={(active) => (composing = active)}
+								/>
+							{/key}
+						{:else if selectedDraft}
 							{#key id}
 								<ChapterEditor
 									{elementsSlot}

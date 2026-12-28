@@ -3,12 +3,15 @@ import { EditorMutationGate, editorMutationGate } from '../state/editor-mutation
 import { GuardedEditorView } from './view/guarded-editor-view';
 import { PageObserver } from '../state/page-observer.svelte';
 import { workQueue } from '../state/work-queue.svelte';
+import type { PageLayoutManager } from '../state/page-layout.svelte';
+import eventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 
 export type EditorDetails = {
 	name: string;
 	documentId: string;
 	viewId: string;
 	view: EditorView;
+	projectChapterLayout?: PageLayoutManager;
 };
 
 export class ProseMirrorEditors {
@@ -74,15 +77,22 @@ export class ProseMirrorEditors {
 		view: EditorView,
 		viewId: string,
 		viewport: HTMLElement,
+		projectChapterLayout?: PageLayoutManager,
 	): () => void {
 		this.assertRegistrationAllowed(view);
 		this.deregister(viewId);
 		this.assertRegistrationAllowed(view);
-		this.editors[viewId] = { name, documentId, viewId, view };
+		this.editors[viewId] = { name, documentId, viewId, view, projectChapterLayout };
 
 		PageObserver.register(viewId, documentId, view, viewport);
 
 		const registration = this.editors[viewId];
+		if (projectChapterLayout) {
+			eventBus.update({
+				id: documentId,
+				event: { type: ProseMirrorEventBusEventType.ActiveProjectViewChanged },
+			});
+		}
 		return () => {
 			if (this.editors[viewId] === registration) {
 				this.deregister(viewId);
@@ -96,8 +106,15 @@ export class ProseMirrorEditors {
 		}
 		workQueue.cancelView(viewId);
 		PageObserver.deregister(viewId);
-		this.editors[viewId]?.view.destroy();
+		const registration = this.editors[viewId];
+		registration?.view.destroy();
 		delete this.editors[viewId];
+		if (registration?.projectChapterLayout) {
+			eventBus.update({
+				id: registration.documentId,
+				event: { type: ProseMirrorEventBusEventType.ActiveProjectViewChanged },
+			});
+		}
 	}
 
 	getView(viewId: string): EditorDetails | null {

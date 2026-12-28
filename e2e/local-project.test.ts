@@ -894,6 +894,20 @@ const firstBody = JSON.stringify({ type: 'doc', content: [beforeMerge] });
 const secondBody = JSON.stringify({ type: 'doc', content: [afterBoundary, explicitBreak, tail] });
 const mergedBody = { type: 'doc', content: [beforeMerge, afterBoundary, explicitBreak, tail] };
 
+function writingGeometry(surface: Locator) {
+	return surface.evaluate((element) => {
+		const { width } = element.getBoundingClientRect();
+		const style = getComputedStyle(element);
+		return {
+			width,
+			paddingInline: style.paddingInlineStart,
+			paddingBlock: style.paddingBlockStart,
+			lineHeight: style.lineHeight,
+			fontFamily: style.fontFamily,
+		};
+	});
+}
+
 test('development pagination trial saves a formatted paste across loaded chapters only', async ({
 	page,
 }, testInfo) => {
@@ -940,9 +954,18 @@ test('development pagination trial saves a formatted paste across loaded chapter
 		'ready',
 	);
 	await expect(gaps.first()).toBeVisible();
+	const sample = await page.context().newPage();
+	await sample.goto('/');
+	const paper = sample.locator('.editor-host .prosemirror-page').first();
+	await expect(paper).toBeVisible();
+	const originalGeometry = await writingGeometry(paper);
+	await sample.close();
+	await expect.poll(() => writingGeometry(editor)).toEqual(originalGeometry);
 	const beforeResize = await gaps.count();
-	await page.setViewportSize({ width: 950, height: 640 });
+	await page.setViewportSize({ width: 690, height: 640 });
 	await expect(gaps).toHaveCount(beforeResize);
+	await expect.poll(() => writingGeometry(editor)).toEqual(originalGeometry);
+	await page.setViewportSize({ width: 1280, height: 900 });
 
 	await editor.focus();
 	await editor.locator('p').evaluate((paragraph) => {
@@ -1034,6 +1057,117 @@ test('development pagination trial saves a formatted paste across loaded chapter
 	const expected = JSON.parse(capture.edits[0].document);
 	expected.content[2].content[0].text = 'After the break!';
 	expect(JSON.parse(afterFailure.edits[0].document)).toEqual(expected);
+});
+
+test('development pagination trial uses original pages and Basic Menu for one chapter', async ({
+	page,
+}, testInfo) => {
+	test.skip(!testInfo.config.metadata.manuscriptPaginationTrial, 'Requires the development server');
+	const long = 'Early boats travel past the harbor wall and into open water. '.repeat(125).trim();
+	const first = { type: 'paragraph', content: [{ type: 'text', text: 'Format me' }] };
+	const longParagraph = { type: 'paragraph', content: [{ type: 'text', text: long }] };
+	let project = original;
+	let body = JSON.stringify({ type: 'doc', content: [first, explicitBreak, longParagraph, tail] });
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					return args?.id === firstId ? body : secondBody;
+				case 'local_project_save': {
+					const { edits } = args as SaveArgs;
+					body = edits[0].document;
+					project = { ...project, commit: receipt.commit };
+					return receipt;
+				}
+				case 'local_project_close':
+					return;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ pagedChapterTrial: true },
+	);
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+	const papers = editor.locator(':scope > .prosemirror-page');
+	await expect(papers.first().locator('.prosemirror-page-end')).toBeAttached();
+	await expect(papers.nth(1)).toContainText('Early boats');
+	const continuation = editor.locator('p[data-peer="true"]').first();
+	await expect(continuation).toBeAttached();
+	const continuedText = await continuation.textContent();
+	await editor.focus();
+	await continuation.evaluate(async (paragraph) => {
+		const selection = window.getSelection();
+		selection?.selectAllChildren(paragraph);
+		selection?.collapseToStart();
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	});
+	await page.keyboard.press('Enter');
+	await expect(page.getByRole('alert')).toContainText('This edit could not be verified');
+	await expect(continuation).toHaveText(continuedText!);
+	await expect(page.getByRole('button', { name: 'Drag Basic Menu' })).toBeVisible();
+	await editor.focus();
+	await editor.getByText('Format me', { exact: true }).evaluate((paragraph) => {
+		window.getSelection()?.selectAllChildren(paragraph);
+	});
+	const bold = page.getByRole('button', { name: 'Add Bold to text.', exact: true });
+	await expect(bold).toBeEnabled();
+	await expect(
+		page.getByRole('button', { name: 'Align text center.', exact: true }),
+	).toBeDisabled();
+	await bold.click();
+	await expect(editor.locator('strong')).toHaveText('Format me');
+	await editor.locator('strong').evaluate(async (bold) => {
+		const selection = window.getSelection();
+		selection?.selectAllChildren(bold);
+		selection?.collapseToEnd();
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	});
+	await pasteHtml(editor, '<p><em>!pasted</em></p>');
+	await expect(editor.locator('em')).toHaveText('!pasted');
+	await page.keyboard.press('Meta+z');
+	await expect(editor.locator('em')).toHaveCount(0);
+	await page.keyboard.press('Meta+y');
+	await expect(editor.locator('em')).toHaveText('!pasted');
+	await expect(editor.getByText('After the break', { exact: true })).toBeAttached();
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [capture] = savedCaptures(calls);
+	expect(capture.chapters).toEqual(original.chapters);
+	expect(capture.edits.map(({ id }) => id)).toEqual([firstId]);
+	expect(JSON.parse(body)).toEqual({
+		type: 'doc',
+		content: [
+			{
+				type: 'paragraph',
+				content: [
+					{ type: 'text', text: 'Format me', marks: [{ type: 'bold' }] },
+					{ type: 'text', text: '!pasted', marks: [{ type: 'italic' }] },
+				],
+			},
+			explicitBreak,
+			longParagraph,
+			tail,
+		],
+	});
+	const reads = calls.filter(({ command }) => command === 'local_project_chapter');
+	expect(reads.map(({ args }) => args?.id)).toEqual([firstId]);
+	await chooseFile(page, 'Close Project');
+	await expect(editor).toHaveCount(0);
+	await chooseFile(page, 'Open Project…');
+	await expect(editor.locator('strong')).toHaveText('Format me');
+	await expect(editor.locator('em')).toHaveText('!pasted');
+	await editor.focus();
+	await editor.locator('strong').evaluate((text) => window.getSelection()?.selectAllChildren(text));
+	await expect(
+		page.getByRole('button', { name: 'Add Italic to text.', exact: true }),
+	).toBeEnabled();
+	await page.keyboard.press('Meta+i');
+	await expect(editor.locator('strong em, em strong')).toHaveText('Format me');
 });
 
 async function openManuscriptTrial(page: Page): Promise<Locator> {

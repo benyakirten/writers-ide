@@ -917,30 +917,21 @@
 		line-height: 1.65;
 		outline: none;
 	}
-	.paginationTrial :global(.ProseMirror) {
-		box-sizing: content-box;
-		width: 38rem;
+	.viewport.paginationTrial :global(.ProseMirror) {
+		box-sizing: border-box;
+		width: var(--editor-width);
 		margin-inline: auto;
-		overflow-wrap: anywhere;
+		border: 1px solid transparent;
+		padding: var(--editor-y-padding) var(--editor-x-padding);
+		font: inherit;
 	}
 	.pagination-stage {
 		position: fixed;
 		inset: 0 auto auto 0;
-		width: 40rem;
+		width: var(--editor-width);
 		height: 0;
 		overflow: hidden;
 		visibility: hidden;
-		line-height: 1.65;
-		overflow-wrap: anywhere;
-		--editor-width: 38rem;
-		--editor-height: 48rem;
-		--editor-x-padding: 1rem;
-		--editor-y-padding: 1rem;
-	}
-	.pagination-stage :global(.prosemirror-page) {
-		box-sizing: content-box;
-		border: 0;
-		display: flow-root;
 	}
 	.pagination-stage :global([data-chapter-boundary]),
 	.viewport :global([data-chapter-boundary]) {

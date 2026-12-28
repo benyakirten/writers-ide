@@ -9,6 +9,7 @@ export enum ProseMirrorEventBusEventType {
 	Update = 'EVENT_BUS_UPDATE',
 	Paginate = 'EVENT_BUS_PAGINATE',
 	SetActiveTab = 'EVENT_BUS_SET_ACTIVE_TAB',
+	ActiveProjectViewChanged = 'EVENT_BUS_ACTIVE_PROJECT_VIEW_CHANGED',
 }
 
 type PaginationEvent = {
@@ -40,6 +41,7 @@ export type ProseMirrorEventBusEvent =
 	| InitEvent
 	| UpdateEvent
 	| SetActiveTabEvent
+	| { type: ProseMirrorEventBusEventType.ActiveProjectViewChanged }
 	| PreUpdateEvent;
 
 export class ProseMirrorEventBus extends Observable<{

@@ -150,7 +150,8 @@ export class PaginationQueue {
 						}
 						const from = data.paginatedTo;
 						// Keep only one page's preparation in a step; targets are re-read after each yield.
-						const iter = PageLayout.paginateRange(
+						const layout = editor.projectChapterLayout ?? PageLayout;
+						const iter = layout.paginateRange(
 							editor.documentId,
 							editor.view,
 							from,

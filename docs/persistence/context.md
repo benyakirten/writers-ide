@@ -119,6 +119,8 @@ Launch with `WIDE_PROJECT_CHAPTER_EDITOR=1` to use the [legacy chapter editor](m
 
 The [development-only workspace pagination trial](manuscript-editor-plan.md#development-only-workspace-pagination-trial) uses the normal Open, Save, and Close commands. It measures loaded chapter bodies with the original paginator without saving automatic layout. It does not enable the Git trial's history controls or change the default editor.
 
+The separate [development-only paged chapter trial](manuscript-editor-plan.md#development-only-paged-chapter-trial) uses the original editable pages and Basic Menu for one selected chapter. It still uses the normal project Save path. It does not replace the default continuous editor, load all chapter bodies, or provide durable history.
+
 ### Folder, save, and close rules
 
 - **Project folder.** Create a new child folder under a parent selected in the native picker. Never open or replace an existing destination through Create. A readable `project.json` records the format version, project identity and title, and the ordered chapter IDs and titles. A chapter ID determines its JSON filename under `chapters/`. Renaming or moving a chapter changes the outline, not its ID or filename. The first format handles authored ProseMirror chapters only. Refuse unsupported versions or content without writing to the folder. Do not adopt sample projects or arbitrary Git repositories.

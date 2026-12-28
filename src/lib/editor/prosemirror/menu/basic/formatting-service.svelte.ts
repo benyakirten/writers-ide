@@ -16,6 +16,7 @@ import { groupSelectedBlocks } from '@writers-ide/word-processing/structure';
 import { dent, setTextAlignment, toggleTextMark } from './formatting-actions';
 import { findTextMarks, getIndentRatio, getBlockAttributeRatio } from './selection-coverage';
 import { clampIndent, INDENT_MIN } from './formatting-policy';
+import { pagedChapterSchema } from '../../../local-project/paged-chapter-model';
 
 const marks = [
 	'bold',
@@ -89,6 +90,10 @@ function availability(current: EditorContext): FormattingSnapshot['enabled'] {
 				}
 			}
 		});
+	}
+
+	if (state.schema === pagedChapterSchema) {
+		return result;
 	}
 
 	// Indentation changes only a continuation group's head, whereas

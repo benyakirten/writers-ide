@@ -10,6 +10,7 @@ type DesktopOptions = {
 	chapterEditor?: boolean;
 	manuscriptMergeTrial?: boolean;
 	manuscriptPaginationTrial?: boolean;
+	pagedChapterTrial?: boolean;
 	nativeFileMenu?: boolean;
 };
 
@@ -28,7 +29,13 @@ export async function mockDesktop(
 		}
 	});
 	await page.addInitScript(
-		({ chapterEditor, manuscriptMergeTrial, manuscriptPaginationTrial, nativeFileMenu }) => {
+		({
+			chapterEditor,
+			manuscriptMergeTrial,
+			manuscriptPaginationTrial,
+			pagedChapterTrial,
+			nativeFileMenu,
+		}) => {
 			const callbacks = new Map<number, (event: unknown) => void>();
 			const listeners = new Map<string, number>();
 			function transformCallback(callback: (event: unknown) => void): number {
@@ -66,6 +73,7 @@ export async function mockDesktop(
 				...(manuscriptPaginationTrial && {
 					__writersIdeManuscriptPaginationTrial: { value: true },
 				}),
+				...(pagedChapterTrial && { __writersIdePagedChapterTrial: { value: true } }),
 				...(nativeFileMenu && { __writersIdeNativeProjectFileMenu: { value: true } }),
 				__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
 				__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },

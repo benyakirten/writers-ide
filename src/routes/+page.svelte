@@ -9,7 +9,13 @@
 		type BundledSessionLease,
 	} from '$lib/plugins/bundled-application-session';
 	import Editor from '$lib/editor/Editor.svelte';
-	import { BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
+	import {
+		BUNDLED_BASIC_MENU_PLACEMENT_ID,
+		BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID,
+	} from '$lib/plugins/bundled-identities';
+	import HorizontalBars, {
+		HorizontalBarPosition,
+	} from '$lib/editor/state/horizontal-bar-state.svelte';
 	import VerticalBars, { VerticalBarPosition } from '$lib/editor/state/vertical-bar-state.svelte';
 	import TransferHandler from '$lib/editor/state/bar-transfer-handler.svelte';
 	import { isDesktopSaveTrial } from '$lib/editor/project-workspace-trial/desktop-mode';
@@ -34,6 +40,7 @@
 	let manuscriptMergeTrial = $state(false);
 	let projectChapterEditor = $state(false);
 	let manuscriptPaginationTrial = $state(false);
+	let pagedChapterTrial = $state(false);
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -138,6 +145,15 @@
 					import.meta.env.DEV &&
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
+				pagedChapterTrial =
+					import.meta.env.DEV &&
+					localProjectsAvailable &&
+					Reflect.get(window, '__writersIdePagedChapterTrial') === true;
+				if (pagedChapterTrial) {
+					const top = HorizontalBarPosition.WindowBlockStart;
+					const formatting = HorizontalBars.add({}, top);
+					TransferHandler.append(top, formatting.id, BUNDLED_BASIC_MENU_PLACEMENT_ID);
+				}
 				lease = acquired;
 			})
 			.catch((error: unknown) => {
@@ -238,6 +254,7 @@
 				{manuscriptMergeTrial}
 				{projectChapterEditor}
 				{manuscriptPaginationTrial}
+				{pagedChapterTrial}
 			/>
 		{/if}
 	{:catch}
