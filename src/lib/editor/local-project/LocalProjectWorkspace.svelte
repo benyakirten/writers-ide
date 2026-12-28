@@ -90,12 +90,13 @@
 	let manuscriptCurrentId = $state<string>();
 	let pagedEditor: { navigateChapter(id: string): boolean } | undefined = $state();
 	let pagedCurrentId = $state<string>();
+	let pagedOpeningChapter = $state.raw<Chapter>();
 
 	const outlinePanel = $derived(outlineSlot.panel);
 	const onOutlineAction = $derived(outlineActions(outlinePanel, base));
 
 	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
-	const selectedChapter = $derived(chapters[selectedIndex]);
+	const selectedChapter = $derived(chapters[selectedIndex] ?? pagedOpeningChapter);
 	const pagedCurrentChapter = $derived(chapters.find((chapter) => chapter.id === pagedCurrentId));
 	const selectedDraft = $derived(selectedId ? drafts.get(selectedId) : undefined);
 	const liveIds = $derived(new Set(chapters.map(({ id }) => id)));
@@ -201,6 +202,9 @@
 		}
 		const request = ++readGeneration;
 		selectedId = id;
+		pagedOpeningChapter = pagedNeighborTrial
+			? chapters.find((chapter) => chapter.id === id)
+			: undefined;
 		pagedCurrentId = undefined;
 		chapterError = '';
 		if (drafts.has(id)) {
@@ -457,9 +461,31 @@
 		putDraft(id, { doc, saved: doc });
 	}
 
-	function pagedNeighbor(id: string, afterId: string) {
-		const index = chapters.findIndex((chapter) => chapter.id === afterId);
-		const next = chapters[index + 1];
+	function updatePagedBody(
+		openingId: string,
+		chapter: Chapter,
+		doc: Node | undefined,
+		precedingId?: string,
+	): void {
+		if (selectedId !== openingId || !base || operation === 'close') {
+			return;
+		}
+		if (!doc) {
+			chapters = chapters.filter(({ id }) => id !== chapter.id);
+			return;
+		}
+		const existing = drafts.get(chapter.id);
+		putDraft(chapter.id, { doc, saved: existing?.saved ?? null });
+		if (!liveIds.has(chapter.id)) {
+			const left = chapters.findIndex(({ id }) => id === precedingId);
+			chapters = [...chapters.slice(0, left + 1), chapter, ...chapters.slice(left + 1)];
+		}
+	}
+
+	function pagedNeighbor(id: string, referenceId: string, direction: 'before' | 'after') {
+		const index = chapters.findIndex((chapter) => chapter.id === referenceId);
+		const offset = direction === 'before' ? -1 : 1;
+		const next = chapters[index + offset];
 		if (!pagedNeighborTrial || index < 0 || !next) {
 			return;
 		}
@@ -489,20 +515,11 @@
 					admitManuscriptBody(next.id, doc);
 				}
 			},
-			onChange(doc: Node | undefined, precedingId: string) {
+			onChange(doc: Node | undefined, precedingId?: string) {
 				if (!canAdmit()) {
 					return;
 				}
-				if (!doc) {
-					chapters = chapters.filter(({ id }) => id !== next.id);
-					return;
-				}
-				const existing = drafts.get(next.id);
-				putDraft(next.id, { doc, saved: existing?.saved ?? null });
-				if (!liveIds.has(next.id)) {
-					const left = chapters.findIndex((chapter) => chapter.id === precedingId);
-					chapters = [...chapters.slice(0, left + 1), next, ...chapters.slice(left + 1)];
-				}
+				updatePagedBody(id, next, doc, precedingId);
 			},
 		};
 	}
@@ -700,6 +717,7 @@
 			chapters = [];
 			drafts = new Map();
 			selectedId = undefined;
+			pagedOpeningChapter = undefined;
 			pagedCurrentId = undefined;
 			chapterError = '';
 			uncertain = undefined;
@@ -925,15 +943,17 @@
 						<h2>{(pagedCurrentChapter ?? selectedChapter).title}</h2>
 						{#if selectedDraft && pagedChapterTrial}
 							{#key id}
+								{@const openingChapter = selectedChapter}
 								<PagedChapterTrial
 									bind:this={pagedEditor}
 									title={selectedChapter.title}
 									doc={selectedDraft.doc}
 									chapterId={id}
-									followingChapter={pagedNeighborTrial
-										? (afterId) => pagedNeighbor(id, afterId)
+									adjacentChapter={pagedNeighborTrial
+										? (referenceId, direction) => pagedNeighbor(id, referenceId, direction)
 										: undefined}
-									onEdit={(doc) => editChapter(id, doc)}
+									onOpeningChange={(doc, precedingId) =>
+										updatePagedBody(id, openingChapter, doc, precedingId)}
 									onComposition={(active) => (composing = active)}
 									onCurrentChapter={pagedNeighborTrial
 										? (currentId) => showPagedChapter(id, currentId)

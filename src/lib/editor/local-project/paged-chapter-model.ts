@@ -51,8 +51,12 @@ export function appendPagedChapter(transaction: Transaction, id: string, body: N
 		.setMeta('addToHistory', false);
 }
 
-export function paginateChapterFrom(doc: Node): Node {
-	const page = chapterPage(doc);
+export function prependPagedChapter(transaction: Transaction, id: string, body: Node): Transaction {
+	return transaction.insert(0, chapterPage(body, id)).setMeta('addToHistory', false);
+}
+
+export function paginateChapterFrom(doc: Node, chapterStart: string | null = null): Node {
+	const page = chapterPage(doc, chapterStart);
 	return pagedChapterSchema.topNodeType.createChecked(null, page);
 }
 
@@ -741,7 +745,7 @@ export function readPagedManuscript(
 	let pages: Node[] = [];
 	for (const page of doc.children) {
 		const { chapterStart } = page.attrs;
-		if (chapterStart != null) {
+		if (chapterStart != null && !(index === 0 && !pages.length && chapterStart === ids[0])) {
 			if (chapterStart !== ids[index + 1] || !pages.length) {
 				throw new Error('Unexpected chapter boundary.');
 			}

@@ -1685,6 +1685,194 @@ for (const scenario of [
 	});
 }
 
+for (const scenario of [
+	'outline request',
+	'retry',
+	'superseded request',
+	'upward scroll',
+	'upward scroll retry',
+] as const) {
+	test(`development pagination trial loads the previous unloaded chapter (${scenario})`, async ({
+		page,
+	}, testInfo) => {
+		test.skip(
+			!testInfo.config.metadata.manuscriptPaginationTrial,
+			'Requires the development server',
+		);
+		const thirdId = '33333333333333333333333333333333';
+		const fourthId = '44444444444444444444444444444444';
+		const fifthId = '55555555555555555555555555555555';
+		const chapters = [
+			...original.chapters,
+			{ id: thirdId, title: 'Third' },
+			{ id: fourthId, title: 'Fourth' },
+			{ id: fifthId, title: 'Fifth' },
+		];
+		const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+		const body = (...content: object[]) => JSON.stringify({ type: 'doc', content });
+		const fourthTail = paragraph(
+			'The rest of Chapter Four stays below the viewport. '.repeat(105).trim(),
+		);
+		const scroll = scenario === 'upward scroll' || scenario === 'upward scroll retry';
+		const retry = scenario === 'retry' || scenario === 'upward scroll retry';
+		const previous = scroll
+			? 'The previous chapter takes up several pages. '.repeat(150).trim()
+			: 'Third opening.';
+		const bodies = new Map([
+			[firstId, bodyWithText('The opening was too long to see at once. '.repeat(115))],
+			[thirdId, bodyWithText(previous)],
+			[fourthId, body(paragraph('Fourth opening.'), explicitBreak, fourthTail)],
+		]);
+		const held = Promise.withResolvers<void>();
+		let attempts = 0;
+		const calls = await mockDesktop(
+			page,
+			async ({ command, args }) => {
+				switch (command) {
+					case 'local_project_open':
+						return { ...original, chapters };
+					case 'local_project_chapter': {
+						const id = String(args?.id);
+						if (id === thirdId) {
+							attempts++;
+							if (retry && attempts === 1) {
+								throw new Error('Chapter could not be read');
+							}
+							await held.promise;
+						}
+						return bodies.get(id);
+					}
+					case 'local_project_save':
+						return receipt;
+					default:
+						throw new Error(`Unexpected command: ${command}`);
+				}
+			},
+			{ pagedNeighborTrial: true },
+		);
+		const reads = () =>
+			calls
+				.filter(({ command }) => command === 'local_project_chapter')
+				.map(({ args }) => args?.id);
+		await page.goto('/');
+		await chooseFile(page, 'Open Project…');
+		const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+		await expect(editor.getByText(/The opening was too long/).first()).toBeAttached();
+		const { outline } = ui(page);
+		const button = (name: string) => outline.getByRole('button', { name, exact: true });
+		await button('Fourth').click();
+		const marker = (id: string) => editor.locator(`[data-chapter-start="${id}"]`);
+		await expect(marker(fourthId)).toHaveAttribute('data-index', '0');
+		const mounted = await editor.elementHandle();
+		expect(reads()).toEqual([firstId, fourthId]);
+		await editor.focus();
+		await placeCaretAtParagraphStart(editor, editor.getByText('Fourth opening.', { exact: true }));
+		await page.keyboard.insertText('Edited. ');
+		await expect(marker(fourthId)).toHaveText('Edited. Fourth opening.');
+		if (scroll) {
+			await ui(page).workspace.locator('.viewport').hover();
+			await page.mouse.wheel(0, -350);
+		} else {
+			await button('Third').click();
+		}
+		if (retry) {
+			const retryButton = page.getByRole('button', { name: 'Retry previous chapter' });
+			await expect(retryButton).toBeVisible();
+			await expect(button('Fourth')).toHaveAttribute('aria-current', 'true');
+			await retryButton.click();
+		}
+		await expect(page.getByText('Loading the previous chapter…')).toBeVisible();
+		await expect(button('Fourth')).toHaveAttribute('aria-current', 'true');
+		await expect(marker(thirdId)).toHaveCount(0);
+		const retained = marker(fourthId).getByText('Edited. Fourth opening.', { exact: true });
+		let oldTop: number | undefined;
+		if (scenario === 'superseded request') {
+			await button('Fourth').click();
+		}
+		if (scenario === 'superseded request' || scroll) {
+			oldTop = (await retained.boundingBox())?.y;
+		}
+		held.resolve();
+		await expect(marker(thirdId)).toHaveAttribute('data-index', '0');
+		if (scroll) {
+			await expect
+				.poll(async () => Number(await marker(fourthId).getAttribute('data-index')))
+				.toBeGreaterThan(2);
+			await expect(button('Fourth')).toHaveAttribute('aria-current', 'true');
+			await expect
+				.poll(async () => Math.abs(((await retained.boundingBox())?.y ?? Infinity) - (oldTop ?? 0)))
+				.toBeLessThan(2);
+			await editor.focus();
+			await expect
+				.poll(() =>
+					retained.evaluate((paragraph) => {
+						const selection = window.getSelection();
+						return selection?.isCollapsed && paragraph.contains(selection.anchorNode)
+							? selection.anchorOffset
+							: -1;
+					}),
+				)
+				.toBe('Edited. '.length);
+			await page.keyboard.press('Meta+z');
+			await expect(marker(fourthId)).toHaveText('Fourth opening.');
+			await expect(marker(thirdId)).toBeAttached();
+			expect(reads()).toEqual(
+				retry ? [firstId, fourthId, thirdId, thirdId] : [firstId, fourthId, thirdId],
+			);
+			return;
+		}
+		await expect(marker(fourthId)).toHaveAttribute('data-index', '1');
+		if (scenario === 'superseded request') {
+			await expect(button('Fourth')).toHaveAttribute('aria-current', 'true');
+			await expect(retained).toBeInViewport();
+			await expect
+				.poll(async () => Math.abs(((await retained.boundingBox())?.y ?? Infinity) - (oldTop ?? 0)))
+				.toBeLessThan(2);
+			expect(reads()).toEqual([firstId, fourthId, thirdId]);
+			return;
+		}
+		await expect(button('Third')).toHaveAttribute('aria-current', 'true');
+		await expect(marker(thirdId).getByText('Third opening.')).toBeInViewport();
+		expect(await editor.evaluate((element, original) => element === original, mounted)).toBe(true);
+		await page.keyboard.press('Meta+z');
+		await expect(marker(fourthId)).toHaveText('Fourth opening.');
+		await expect(marker(thirdId)).toBeAttached();
+		await page.keyboard.press('Meta+y');
+		await expect(marker(fourthId)).toHaveText('Edited. Fourth opening.');
+		await button('Third').click();
+		await page.keyboard.insertText('Earlier. ');
+		await expect(marker(thirdId)).toHaveText('Earlier. Third opening.');
+		await chooseFile(page, 'Save Project');
+		await expect.poll(() => savedCaptures(calls).length).toBe(1);
+		const [edited] = savedCaptures(calls);
+		expect(edited.chapters).toEqual(chapters);
+		expect(new Map(edited.edits.map(({ id, document }) => [id, document]))).toEqual(
+			new Map([
+				[thirdId, bodyWithText('Earlier. Third opening.')],
+				[fourthId, body(paragraph('Edited. Fourth opening.'), explicitBreak, fourthTail)],
+			]),
+		);
+		expect(reads()).toEqual(
+			scenario === 'retry' ? [firstId, fourthId, thirdId, thirdId] : [firstId, fourthId, thirdId],
+		);
+
+		await editor.focus();
+		await placeCaretAtTextEnd(editor.getByText('Earlier. Third opening.', { exact: true }));
+		await page.keyboard.press('Delete');
+		await expect(marker(fourthId)).toHaveCount(0);
+		await expect(button('Fourth')).toHaveCount(0);
+		expect(await editor.evaluate((element, original) => element === original, mounted)).toBe(true);
+		await chooseFile(page, 'Save Project');
+		await expect.poll(() => savedCaptures(calls).length).toBe(2);
+		const [, merged] = savedCaptures(calls);
+		expect(merged.retiredChapterIds).toEqual([fourthId]);
+		await editor.focus();
+		await page.keyboard.press('Meta+z');
+		await expect(marker(fourthId)).toHaveText('Edited. Fourth opening.');
+		await expect(button('Fourth')).toBeAttached();
+	});
+}
+
 test('development pagination trial admits a held neighbor on a new page without changing Undo or Save', async ({
 	page,
 }, testInfo) => {
@@ -1833,7 +2021,9 @@ test('development pagination trial admits a held neighbor on a new page without 
 	const firstChapterText = () =>
 		editor.evaluate((element) => {
 			const pages = Array.from(element.children);
-			const boundary = pages.findIndex((page) => page.hasAttribute('data-chapter-start'));
+			const boundary = pages.findIndex(
+				(page, index) => index > 0 && page.hasAttribute('data-chapter-start'),
+			);
 			return pages
 				.slice(0, boundary)
 				.map((page) => page.textContent)
@@ -1955,7 +2145,9 @@ for (const action of [
 		}
 		if (splitEnd) {
 			await expect(
-				editor.locator('[data-chapter-start] ~ .prosemirror-page p[data-peer="true"]').first(),
+				editor
+					.locator(`[data-chapter-start="${secondId}"] ~ .prosemirror-page p[data-peer="true"]`)
+					.first(),
 			).toBeAttached();
 		}
 		await editor.focus();

@@ -11,9 +11,11 @@
 	import Editors from '../prosemirror/prose-mirror-editor.svelte';
 	import { PageLayoutManager, PageLayoutMetaTransactionType } from '../state/page-layout.svelte';
 	import { PageObserver } from '../state/page-observer.svelte';
+	import proseMirrorEventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 	import { workQueue } from '../state/work-queue.svelte';
 	import {
 		appendPagedChapter,
+		prependPagedChapter,
 		chapterPaginationProvenance,
 		copyPagedSelection,
 		pagedChapterAt,
@@ -24,7 +26,6 @@
 		preparePagedChapterCut,
 		preparePagedChapterPaste,
 		preparePagedChapterTextReplacement,
-		readPagedChapter,
 		createPagedManuscriptReader,
 		verifiesPagedChapterRangeHistory,
 		repairConsumedContinuation,
@@ -39,34 +40,38 @@
 		read: () => Promise<Node | null>;
 		canAdmit: () => boolean;
 		onLoaded: (doc: Node) => void;
-		onChange: (doc: Node | undefined, precedingId: string) => void;
+		onChange: (doc: Node | undefined, precedingId?: string) => void;
 	};
 
 	type ChapterPair = { left: string; right: string };
 	type Projection = ReadonlyMap<string, Node>;
-	type Admission = { target: Neighbor; body: Node };
+	type Direction = 'before' | 'after';
+	const BACKWARD_LOAD_EDGE_PX = 24;
+	type NeighborRequest = { target: Neighbor; direction: Direction };
+	type Admission = NeighborRequest & { body: Node };
 
 	const {
 		chapterId,
 		doc,
 		title,
-		onEdit,
+		onOpeningChange,
 		onComposition,
 		onCurrentChapter,
-		followingChapter,
+		adjacentChapter,
 	}: {
 		chapterId: string;
 		doc: Node;
 		title: string;
-		onEdit: (doc: Node) => void;
+		onOpeningChange: (doc: Node | undefined, precedingId?: string) => void;
 		onComposition: (active: boolean) => void;
 		onCurrentChapter?: (id: string) => void;
-		followingChapter?: (afterId: string) => Neighbor | undefined;
+		adjacentChapter?: (referenceId: string, direction: Direction) => Neighbor | undefined;
 	} = $props();
 	let host: HTMLDivElement;
 	let viewport: HTMLDivElement;
 	let issue = $state('');
 	let neighborStatus = $state<'idle' | 'loading' | 'failed'>('idle');
+	let neighborDirection = $state<Direction>('after');
 	let retryNeighbor: (() => void) | undefined;
 	let navigate: ((id: string) => boolean) | undefined;
 
@@ -78,17 +83,22 @@
 		const id = `project-paged-chapter:${crypto.randomUUID()}`;
 		const layout = new PageLayoutManager(chapterPaginationProvenance());
 		const readPagedManuscript = createPagedManuscriptReader();
-		const following = followingChapter;
+		const adjacent = adjacentChapter;
 		const admissionKey = new PluginKey('paged-chapter-admission');
 		const mergeKey = new PluginKey('paged-chapter-merge');
 		const rangeEdits = new WeakMap<Transaction, { pair: ChapterPair; expected: Node }>();
 		const continuationSplits = new WeakSet<Transaction>();
 		let verified: Projection = new Map([[chapterId, doc]]);
 		const admitted = new Map<string, Neighbor>();
+		const knownOrder = [chapterId];
 		let waiting: Admission | undefined;
-		let outlineDestination: string | undefined;
+		let failedRequest: NeighborRequest | undefined;
+		let outlineDestination: NeighborRequest | undefined;
 		let pauseAtForwardEdge = false;
 		let neighborFrame = 0;
+		let retainedAnchor: { chapter: string; top: number } | undefined;
+		let anchorFrame = 0;
+		let anchorComplete = false;
 		let alive = true;
 		const projections = new WeakMap<Node, Projection>();
 		const historyRepairs = new WeakMap<
@@ -105,14 +115,16 @@
 				outlineDestination = undefined;
 				return jumpToLoadedChapter(requested);
 			}
-			const target = forwardTarget();
-			if (target?.id !== requested) {
+			const request = [neighborAt('after'), neighborAt('before')].find(
+				(entry) => entry?.target.id === requested,
+			);
+			if (!request) {
 				return false;
 			}
 			const view = Editors.get(id)?.view;
-			if (view && !composing && !view.composing && canAdmit(target)) {
-				outlineDestination = requested;
-				void loadNeighbor();
+			if (view && !composing && !view.composing && canAdmit(request)) {
+				outlineDestination = request;
+				void loadNeighbor(request);
 			}
 			return true;
 		}
@@ -125,10 +137,11 @@
 			if (!view || !alive || composing || view.composing) {
 				return true;
 			}
-			const destination = pagedChapterDestination(view.state.doc, chapterId, target);
+			const destination = pagedChapterDestination(view.state.doc, firstId(), target);
 			if (!destination) {
 				return true;
 			}
+			clearRetainedAnchor();
 			if (destination.text === undefined) {
 				const page = view.nodeDOM(destination.page);
 				if (page instanceof HTMLElement) {
@@ -155,6 +168,7 @@
 		}
 
 		function stopLayout(): void {
+			clearRetainedAnchor();
 			const entry = Editors.get(id);
 			if (entry) {
 				PageObserver.deregister(entry.viewId);
@@ -163,13 +177,97 @@
 			layoutStopped = true;
 		}
 
-		function forwardTarget() {
-			const last = [...verified.keys()].at(-1);
-			return last === undefined ? undefined : following?.(last);
+		function firstId(): string {
+			return verified.keys().next().value ?? chapterId;
 		}
 
-		function canAdmit(target: Neighbor): boolean {
-			return alive && target.canAdmit() && forwardTarget()?.id === target.id;
+		function neighborAt(direction: Direction): NeighborRequest | undefined {
+			const reference = direction === 'before' ? firstId() : [...verified.keys()].at(-1);
+			const target = reference === undefined ? undefined : adjacent?.(reference, direction);
+			return target ? { target, direction } : undefined;
+		}
+
+		function canAdmit(request: NeighborRequest): boolean {
+			return (
+				alive &&
+				request.target.canAdmit() &&
+				neighborAt(request.direction)?.target.id === request.target.id
+			);
+		}
+
+		function finishRead(request: NeighborRequest, succeeded: boolean): void {
+			failedRequest = succeeded ? undefined : request;
+			neighborStatus = succeeded ? 'idle' : 'failed';
+			if (outlineDestination && outlineDestination.target.id !== request.target.id) {
+				void loadNeighbor(outlineDestination);
+			}
+		}
+
+		function contentTop(page: HTMLElement): number {
+			return (
+				page.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop
+			);
+		}
+
+		function startRetainedAnchor(view: EditorView): void {
+			const page = view.nodeDOM(0);
+			if (page instanceof HTMLElement) {
+				retainedAnchor = { chapter: firstId(), top: contentTop(page) };
+				anchorComplete = false;
+				viewport.style.overflowAnchor = 'none';
+			}
+		}
+
+		function clearRetainedAnchor(): void {
+			if (!retainedAnchor) {
+				return;
+			}
+			retainedAnchor = undefined;
+			viewport.style.removeProperty('overflow-anchor');
+			cancelAnimationFrame(anchorFrame);
+			anchorFrame = 0;
+		}
+
+		function retainedPage(view: EditorView): HTMLElement | null {
+			if (!retainedAnchor) {
+				return null;
+			}
+			const chapter = CSS.escape(retainedAnchor.chapter);
+			return view.dom.querySelector<HTMLElement>(`[data-chapter-start="${chapter}"]`);
+		}
+
+		function restoreRetainedAnchor(view: EditorView): void {
+			if (!retainedAnchor) {
+				return;
+			}
+			const page = retainedPage(view);
+			if (!page) {
+				clearRetainedAnchor();
+				return;
+			}
+			// Compensate for changes in the height of the inserted content, not for user scrolling.
+			const scroll = viewport.scrollTop;
+			if (retainedAnchor.top - scroll > viewport.clientHeight) {
+				clearRetainedAnchor();
+				return;
+			}
+			const top = contentTop(page);
+			viewport.scrollTop = scroll + top - retainedAnchor.top;
+			// Carry fractional residuals into the next adjustment if the browser rounds scrollTop.
+			retainedAnchor.top += viewport.scrollTop - scroll;
+		}
+
+		function scheduleAnchorRestore(view: EditorView): void {
+			if (!retainedAnchor || anchorFrame) {
+				return;
+			}
+			anchorFrame = requestAnimationFrame(() => {
+				anchorFrame = 0;
+				restoreRetainedAnchor(view);
+				if (anchorComplete) {
+					clearRetainedAnchor();
+				}
+			});
 		}
 
 		function admitNeighbor(): void {
@@ -177,9 +275,9 @@
 			if (!pending || !alive) {
 				return;
 			}
-			if (!canAdmit(pending.target)) {
+			if (!canAdmit(pending)) {
 				waiting = undefined;
-				neighborStatus = 'failed';
+				finishRead(pending, false);
 				return;
 			}
 			const entry = Editors.get(id);
@@ -188,52 +286,67 @@
 			}
 			const { view } = entry;
 			waiting = undefined;
-			const { target, body } = pending;
-			const transaction = appendPagedChapter(view.state.tr, target.id, body);
+			const { target, body, direction } = pending;
+			const jumpsHere = outlineDestination?.target.id === target.id;
+			if (direction === 'before' && !jumpsHere) {
+				startRetainedAnchor(view);
+			}
+			const transaction =
+				direction === 'before'
+					? prependPagedChapter(view.state.tr, target.id, body)
+					: appendPagedChapter(view.state.tr, target.id, body);
 			view.dispatch(transaction.setMeta(admissionKey, pending));
 			const projected = verified.get(target.id);
 			if (!projected) {
-				neighborStatus = 'failed';
+				clearRetainedAnchor();
+				finishRead(pending, false);
 				return;
 			}
 			admitted.set(target.id, target);
+			if (direction === 'before') {
+				knownOrder.unshift(target.id);
+			} else {
+				knownOrder.push(target.id);
+			}
 			target.onLoaded(projected);
-			neighborStatus = 'idle';
-			if (outlineDestination === target.id) {
+			if (jumpsHere) {
 				outlineDestination = undefined;
 				// The jump can reveal the end of a short chapter. Wait for another scroll intent there.
 				pauseAtForwardEdge = true;
 				jumpToLoadedChapter(target.id);
+			} else if (direction === 'before') {
+				restoreRetainedAnchor(view);
 			}
+			finishRead(pending, true);
 			checkNeighbor();
 		}
 
-		async function loadNeighbor(): Promise<void> {
-			const target = forwardTarget();
-			if (!target || !canAdmit(target) || neighborStatus === 'loading') {
+		async function loadNeighbor(request = neighborAt('after')): Promise<void> {
+			if (!request || !canAdmit(request) || neighborStatus === 'loading') {
 				return;
 			}
+			neighborDirection = request.direction;
 			neighborStatus = 'loading';
 			try {
-				const body = await target.read();
+				const body = await request.target.read();
 				if (!alive) {
 					return;
 				}
-				if (!body || !canAdmit(target)) {
-					neighborStatus = 'failed';
+				if (!body || !canAdmit(request)) {
+					finishRead(request, false);
 					return;
 				}
-				waiting = { target, body };
+				waiting = { ...request, body };
 				admitNeighbor();
 			} catch {
 				if (alive) {
-					neighborStatus = 'failed';
+					finishRead(request, false);
 				}
 			}
 		}
 
 		function checkNeighbor(): void {
-			if (!alive || neighborStatus !== 'idle' || neighborFrame || !forwardTarget()) {
+			if (!alive || neighborStatus !== 'idle' || neighborFrame || !neighborAt('after')) {
 				return;
 			}
 			neighborFrame = requestAnimationFrame(() => {
@@ -257,20 +370,32 @@
 			}
 		}
 
-		function scrollIntent(event: Event): void {
-			if (event instanceof WheelEvent && event.deltaY <= 0) {
+		function checkPreviousChapter(projectedTop: number): void {
+			if (!alive || projectedTop > BACKWARD_LOAD_EDGE_PX || neighborStatus !== 'idle') {
 				return;
 			}
+			const request = neighborAt('before');
+			if (request) {
+				void loadNeighbor(request);
+			}
+		}
+
+		function scrollIntent(event: Event): void {
 			if (event instanceof PointerEvent && event.target !== viewport) {
 				return;
 			}
-			resumeForwardLoading();
+			if (event instanceof WheelEvent && event.deltaY < 0) {
+				const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+				checkPreviousChapter(viewport.scrollTop + event.deltaY * unit);
+			} else if (!(event instanceof WheelEvent) || event.deltaY > 0) {
+				resumeForwardLoading();
+			}
 		}
 
 		function pairAcross(view: EditorView): ChapterPair | undefined {
 			const { $from: from, $to: to } = view.state.selection;
-			const left = pagedChapterAt(from, chapterId);
-			const right = pagedChapterAt(to, chapterId);
+			const left = pagedChapterAt(from, firstId());
+			const right = pagedChapterAt(to, firstId());
 			if (left === right) {
 				return;
 			}
@@ -299,6 +424,10 @@
 			};
 		}
 
+		function canEditBoundary(right: string): boolean {
+			return right === chapterId ? alive : !!admitted.get(right)?.canAdmit();
+		}
+
 		function mergeBoundary(view: EditorView, event: KeyboardEvent): boolean {
 			if (
 				verified.size < 2 ||
@@ -320,7 +449,7 @@
 					? from.node(1)
 					: view.state.doc.maybeChild(from.index(0) + 1);
 			const right = page?.attrs.chapterStart;
-			if (typeof right !== 'string' || !admitted.get(right)?.canAdmit()) {
+			if (typeof right !== 'string' || !canEditBoundary(right)) {
 				return false;
 			}
 			const pair = chapterPair(right, verified);
@@ -339,7 +468,15 @@
 					!view.composing &&
 					(event.key === 'PageDown' || event.key === 'End' || event.key === 'ArrowDown')
 				) {
+					clearRetainedAnchor();
 					resumeForwardLoading();
+				} else if (
+					!composing &&
+					!view.composing &&
+					(event.key === 'PageUp' || event.key === 'Home')
+				) {
+					clearRetainedAnchor();
+					requestAnimationFrame(() => checkPreviousChapter(viewport.scrollTop));
 				}
 				return mergeBoundary(view, event);
 			}
@@ -395,7 +532,7 @@
 			if (
 				!clipboard ||
 				!view.editable ||
-				!admitted.get(pair.right)?.canAdmit() ||
+				!canEditBoundary(pair.right) ||
 				composing ||
 				view.composing
 			) {
@@ -432,7 +569,7 @@
 			if (!pair) {
 				return false;
 			}
-			if (!view.editable || !admitted.get(pair.right)?.canAdmit() || composing || view.composing) {
+			if (!view.editable || !canEditBoundary(pair.right) || composing || view.composing) {
 				return true;
 			}
 			const before = pairBodies(verified, pair);
@@ -623,21 +760,27 @@
 				let expectedIds = [...before.keys()];
 				let pair = deliberateMerge ?? rangeEdit?.pair;
 				if (admission) {
-					expectedIds.push(admission.target.id);
+					if (admission.direction === 'before') {
+						expectedIds.unshift(admission.target.id);
+					} else {
+						expectedIds.push(admission.target.id);
+					}
 				} else if (pair) {
 					expectedIds = expectedIds.filter((id) => id !== pair?.right);
 				} else if (history && admitted.size) {
-					const known = [...admitted.keys()];
 					const markers = new Set(transaction.doc.children.map((page) => page.attrs.chapterStart));
-					const changed = known.filter((id) => before.has(id) !== markers.has(id));
+					const changed = knownOrder.filter((id) => before.has(id) !== markers.has(id));
 					if (changed.length === 1) {
 						const [right] = changed;
-						expectedIds = [chapterId, ...known.filter((id) => markers.has(id))];
+						expectedIds = knownOrder.filter((id) => markers.has(id));
 						const index = expectedIds.indexOf(right);
 						pair = index > 0 ? { left: expectedIds[index - 1], right } : chapterPair(right, before);
 					}
 				}
 				try {
+					if (adjacent && transaction.doc.firstChild?.attrs.chapterStart !== expectedIds[0]) {
+						throw new Error('The paged window lost its opening chapter marker.');
+					}
 					const authored = readPagedManuscript(transaction.doc, expectedIds);
 					if (pair) {
 						const previous = pairBodies(before, pair);
@@ -654,7 +797,7 @@
 					if (automatic || admission) {
 						const matchesAdmission =
 							!admission ||
-							(canAdmit(admission.target) && authored.get(admission.target.id)?.eq(admission.body));
+							(canAdmit(admission) && authored.get(admission.target.id)?.eq(admission.body));
 						if (!matchesAdmission || !matchesBodies(before, authored)) {
 							throw new Error('Layout or admission changed the authored manuscript.');
 						}
@@ -680,28 +823,31 @@
 			},
 			view() {
 				return {
-					update(view) {
+					update(view, previousState) {
+						if (view.state.doc !== previousState.doc) {
+							scheduleAnchorRestore(view);
+						}
 						const authored = projections.get(view.state.doc);
 						if (authored && authored !== verified) {
 							const previous = verified;
 							verified = authored;
-							const first = authored.get(chapterId)!;
-							if (!first.eq(previous.get(chapterId)!)) {
-								onEdit(first);
+							const openingBefore = previous.get(chapterId);
+							const opening = authored.get(chapterId);
+							if (opening ? !openingBefore || !opening.eq(openingBefore) : !!openingBefore) {
+								const pair = chapterPair(chapterId, opening ? authored : previous);
+								onOpeningChange(opening, pair?.left);
 							}
 							for (const [id, target] of admitted) {
 								const before = previous.get(id);
 								const body = authored.get(id);
 								if (body ? !before || !body.eq(before) : !!before) {
 									const pair = chapterPair(id, body ? authored : previous);
-									if (pair) {
-										target.onChange(body, pair.left);
-									}
+									target.onChange(body, pair?.left);
 								}
 							}
 						}
 						if (onCurrentChapter) {
-							const head = pagedChapterAt(view.state.selection.$head, chapterId);
+							const head = pagedChapterAt(view.state.selection.$head, firstId());
 							if (head !== currentChapter && verified.has(head)) {
 								currentChapter = head;
 								onCurrentChapter(head);
@@ -715,8 +861,8 @@
 
 		let dispose: (() => void) | undefined;
 		try {
-			const initial = paginateChapterFrom(doc);
-			if (!readPagedChapter(initial).eq(doc)) {
+			const initial = paginateChapterFrom(doc, adjacent ? chapterId : null);
+			if (!readPagedManuscript(initial, [chapterId]).get(chapterId)?.eq(doc)) {
 				throw new Error('Cannot round-trip the opened chapter.');
 			}
 			dispose = createView(id, title, initial, host, viewport, { layout, verification });
@@ -724,17 +870,35 @@
 		} catch {
 			issue = 'Could not open this chapter in the paged editor trial.';
 		}
-		const resize = following ? new ResizeObserver(checkNeighbor) : undefined;
+		const unlistenPagination = proseMirrorEventBus.subscribe(({ id: documentId, event }) => {
+			if (
+				!retainedAnchor ||
+				documentId !== id ||
+				event.type !== ProseMirrorEventBusEventType.Paginate
+			) {
+				return;
+			}
+			const view = Editors.get(id)?.view;
+			const page = view && retainedPage(view);
+			const index = page?.dataset.index;
+			if (view && index !== undefined && event.paginatedTo > Number(index)) {
+				anchorComplete = true;
+				scheduleAnchorRestore(view);
+			}
+		});
+		const resize = adjacent ? new ResizeObserver(checkNeighbor) : undefined;
 		resize?.observe(viewport);
 		viewport.addEventListener('scroll', checkNeighbor, { passive: true });
 		viewport.addEventListener('wheel', scrollIntent, { passive: true });
 		viewport.addEventListener('touchmove', scrollIntent, { passive: true });
 		viewport.addEventListener('pointerdown', scrollIntent);
-		retryNeighbor = () => void loadNeighbor();
+		retryNeighbor = () => void loadNeighbor(failedRequest);
 		checkNeighbor();
 		return () => {
 			alive = false;
 			navigate = undefined;
+			clearRetainedAnchor();
+			unlistenPagination();
 			cancelAnimationFrame(neighborFrame);
 			resize?.disconnect();
 			viewport.removeEventListener('scroll', checkNeighbor);
@@ -751,16 +915,18 @@
 </script>
 
 <p class="trial-label">
-	Development trial · Fixed-size pages · {followingChapter
+	Development trial · Fixed-size pages · {adjacentChapter
 		? 'Load chapters as you scroll'
 		: 'One chapter at a time'}
 </p>
-{#if followingChapter}
+{#if adjacentChapter}
 	<div class="neighbor-feedback" aria-live="polite">
 		{#if neighborStatus === 'loading'}
-			Loading the next chapter…
+			Loading the {neighborDirection === 'before' ? 'previous' : 'next'} chapter…
 		{:else if neighborStatus === 'failed'}
-			<button type="button" onclick={() => retryNeighbor?.()}>Retry next chapter</button>
+			<button type="button" onclick={() => retryNeighbor?.()}
+				>Retry {neighborDirection === 'before' ? 'previous' : 'next'} chapter</button
+			>
 		{/if}
 	</div>
 {/if}

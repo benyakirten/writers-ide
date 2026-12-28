@@ -13,6 +13,7 @@ import {
 	pagedChapterSchema,
 	pagedChapterDestination,
 	preparePagedChapterCut,
+	prependPagedChapter,
 	readPagedChapter,
 	readPagedChapterWindow,
 	repairConsumedContinuation,
@@ -186,6 +187,23 @@ describe('paged chapter projection', () => {
 		expect(() => readPagedChapterWindow(removedBoundary.doc, 'second')).toThrow(
 			'Missing chapter boundary',
 		);
+	});
+
+	it('prepends a marked chapter without moving the caret to a different body', () => {
+		const earlier = readPagedChapter(model([paragraph.create(null, text('Earlier'))]));
+		const opening = readPagedChapter(model([paragraph.create(null, text('Opening'))]));
+		const paged = paginateChapterFrom(opening, 'opening');
+		const selection = TextSelection.create(paged, 4);
+		const state = EditorState.create({ doc: paged, selection });
+		const prepend = prependPagedChapter(state.tr, 'earlier', earlier);
+		expect(prepend.getMeta('addToHistory')).toBe(false);
+		expect(prepend.selection.$from.parent.textContent).toBe('Opening');
+		expect(prepend.selection.$from.parentOffset).toBe(2);
+		const read = createPagedManuscriptReader();
+		const bodies = read(prepend.doc, ['earlier', 'opening']);
+		expect(bodies.get('earlier')?.eq(earlier)).toBe(true);
+		expect(bodies.get('opening')?.eq(opening)).toBe(true);
+		expect(() => read(prepend.doc, ['opening', 'earlier'])).toThrow('Unexpected chapter boundary');
 	});
 
 	it('finds chapter text after a leading break without borrowing text from a later chapter', () => {
