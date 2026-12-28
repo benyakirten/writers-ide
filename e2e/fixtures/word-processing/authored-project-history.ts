@@ -374,21 +374,70 @@ export function prepareChapterBoundaryEdit(
 	return { transaction, retiredId: dividers[0].attrs.nextId };
 }
 
-export function manuscriptClipboardState(
+function projectLayoutParagraphSelection(
 	authored: Node,
 	layout: Node,
 	selection: TextSelection,
-): EditorState {
+): TextSelection {
 	const fragments = mapTextFragments(layout, authored);
 	function project(pos: number): number {
 		const fragment = locateLayoutEndpoint(fragments, pos);
 		return fragment.authoredStart + pos - fragment.layoutStart;
 	}
-	const projected = TextSelection.create(
-		authored,
-		project(selection.anchor),
-		project(selection.head),
-	);
+	return TextSelection.create(authored, project(selection.anchor), project(selection.head));
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+export function prepareParagraphDeletion(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+	direction: -1 | 1,
+): Transaction | undefined {
+	const { $from, $to } = selection;
+	const paragraphType = markerSchema.nodes.paragraph;
+	if (
+		$from.parent.type !== paragraphType ||
+		$to.parent.type !== paragraphType ||
+		$from.parent.attrs.layoutFiller ||
+		$to.parent.attrs.layoutFiller
+	) {
+		return;
+	}
+	const projected = projectLayoutParagraphSelection(authored, layout, selection);
+	if (!projected.$from.sameParent(projected.$to) || (!selection.empty && projected.empty)) {
+		return;
+	}
+	const { $head } = projected;
+	let hasInlineObject = false;
+	$head.parent.forEach((child) => {
+		if (!child.isText) {
+			hasInlineObject = true;
+		}
+	});
+	if (hasInlineObject) {
+		return;
+	}
+	const state = EditorState.create({ doc: authored, selection: projected });
+	if (!projected.empty) {
+		return state.tr.deleteSelection();
+	}
+	const offset = $head.parentOffset + (direction < 0 ? -1 : 0);
+	const segment = graphemes.segment($head.parent.textContent).containing(offset);
+	if (!segment) {
+		return;
+	}
+	const from = $head.start() + segment.index;
+	return state.tr.delete(from, from + segment.segment.length);
+}
+
+export function manuscriptClipboardState(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+): EditorState {
+	const projected = projectLayoutParagraphSelection(authored, layout, selection);
 	if (!selection.empty && projected.empty) {
 		throw new Error('The selection contains only page layout.');
 	}

@@ -56,6 +56,8 @@ A browser regression extends the viewport-restart check to twelve text inserts i
 
 The [cross-page Cut prototype](context.md#cut-across-an-automatic-page-boundary) stages bounded layout through the caret before changing the live draft. It schedules the remaining layout on the existing queue instead of requiring full synchronous layout. Chromium and WebKit verify exact cuts at two chapters and near both ends of a 16-chapter manuscript. They also verify that failed preparation preserves the selection and draft, and that a failed background pass leaves the accepted deletion recordable. Each case passed twice per browser. The full word-processing suite passed 285 cases with one existing skip. The performance type check, lint, and formatting checks passed. These are synthetic clipboard checks, not native clipboard or latency measurements.
 
+The [keyboard deletion prototype](context.md#keyboard-deletion-at-an-automatic-page-boundary) uses the verified Cut layout path without writing to the clipboard. It replaces a silent no-op for unmodified Backspace and Delete within one authored text paragraph. Chromium and WebKit verify caret and range deletion at two and 16 chapters, including a combining accent and an emoji sequence. The recorded draft preserves surviving formatting, explicit breaks, and chapter IDs without moving Saved. The full word-processing suite passed 289 cases with one existing skip. All 76 marker model and transaction checks passed. The performance type check, lint, and formatting checks passed. Native input and keyboard latency remain unmeasured.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

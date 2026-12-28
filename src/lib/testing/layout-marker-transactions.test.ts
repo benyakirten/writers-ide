@@ -2,6 +2,7 @@ import { closeHistory, history, redo, redoDepth, undo, undoDepth } from 'prosemi
 import type { Attrs, Node } from 'prosemirror-model';
 import { EditorState, TextSelection, type Command, type Transaction } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
+import { prepareParagraphDeletion } from '../../../e2e/fixtures/word-processing/authored-project-history';
 import {
 	decodeMarkedContent,
 	encodeMarkedContent,
@@ -91,6 +92,49 @@ function promote(state: EditorState, tr: Transaction): EditorState {
 function expectFiller(state: EditorState, expected: boolean): void {
 	expect(state.selection.$head.parent.attrs.layoutFiller).toBe(expected);
 }
+
+describe('keyboard deletion in a marked paragraph', () => {
+	for (const direction of [-1, 1] as const) {
+		it(`deletes one grapheme across a page and mark boundary in direction ${direction}`, () => {
+			const text = paragraph.createChecked(null, [
+				markerSchema.text('Ae', [bold]),
+				markerSchema.text('\u0301Z'),
+			]);
+			const explicit = pageEnd.create();
+			const tail = para('Keep this.');
+			const authored = createState(onPage(text, explicit, tail));
+			const layout = split(authored, 0, 0, 2, 'accent');
+			const backwards = direction < 0;
+			const pos = backwards ? pageBlockPos(layout, 1) + 1 : pageBlockPos(layout, 0) + 3;
+			const selection = TextSelection.create(layout.doc, pos);
+			const deleted = prepareParagraphDeletion(authored.doc, layout.doc, selection, direction);
+			const remaining = paragraph.createChecked(null, [
+				markerSchema.text('A', [bold]),
+				markerSchema.text('Z'),
+			]);
+			const expected = createState(onPage(remaining, explicit, tail));
+			expect(deleted?.doc.eq(expected.doc)).toBe(true);
+			expect(deleted?.selection.head).toBe(3);
+			expect(deleted?.selection.empty).toBe(true);
+		});
+	}
+
+	it('does not remove an explicit page break with a caret or selection', () => {
+		const explicit = pageEnd.create();
+		const before = para('Before');
+		const after = para('After');
+		const authored = createState(onPage(before, explicit, after));
+		const layout = createState(onPage(before, explicit), onPage(after));
+		const end = pageBlockPos(layout, 0) + 1 + before.content.size;
+		const start = pageBlockPos(layout, 1) + 1;
+		const forward = TextSelection.create(layout.doc, end);
+		const backward = TextSelection.create(layout.doc, start);
+		const range = TextSelection.create(layout.doc, start + 1, end - 1);
+		expect(prepareParagraphDeletion(authored.doc, layout.doc, forward, 1)).toBeUndefined();
+		expect(prepareParagraphDeletion(authored.doc, layout.doc, backward, -1)).toBeUndefined();
+		expect(prepareParagraphDeletion(authored.doc, layout.doc, range, 1)).toBeUndefined();
+	});
+});
 
 describe('marked heading replacement', () => {
 	const title = (text: string, attrs?: Attrs) =>

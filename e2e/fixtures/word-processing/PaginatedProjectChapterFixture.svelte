@@ -20,6 +20,7 @@
 		manuscriptClipboardState,
 		prepareAdjacentParagraphPaste,
 		prepareChapterBoundaryEdit,
+		prepareParagraphDeletion,
 		projectSelectionToLayout,
 	} from './authored-project-history';
 	import { EditorState, Selection, TextSelection, type Transaction } from 'prosemirror-state';
@@ -704,7 +705,11 @@
 			};
 			if (event.type === 'cut') {
 				const retiredId = manuscriptClipboardRetirement(state);
-				applyManuscriptEdit(view, state.tr.deleteSelection(), retiredId, writeClipboard);
+				applyManuscriptEdit(view, state.tr.deleteSelection(), {
+					retiredId,
+					writeCutClipboard: writeClipboard,
+					viewportLayout: stagedSwitch === 'viewport-restart',
+				});
 			} else {
 				writeClipboard();
 			}
@@ -720,7 +725,7 @@
 			const state = clipboardState(view, false);
 			const retiredId = manuscriptClipboardRetirement(state);
 			const supported = manuscriptClipboardSlice(slice);
-			applyManuscriptEdit(view, state.tr.replaceSelection(supported), retiredId);
+			applyManuscriptEdit(view, state.tr.replaceSelection(supported), { retiredId });
 		} catch (error) {
 			trialError = error instanceof Error ? error.message : String(error);
 		}
@@ -748,15 +753,20 @@
 		if (!prepared) {
 			return false;
 		}
-		applyManuscriptEdit(view, prepared.transaction, prepared.retiredId);
+		applyManuscriptEdit(view, prepared.transaction, { retiredId: prepared.retiredId });
 		return true;
 	}
+
+	type ManuscriptEditOptions = {
+		retiredId?: string;
+		writeCutClipboard?: () => void;
+		viewportLayout?: boolean;
+	};
 
 	function applyManuscriptEdit(
 		view: EditorView,
 		transaction: Transaction,
-		retiredId?: string,
-		writeCutClipboard?: () => void,
+		{ retiredId, writeCutClipboard, viewportLayout }: ManuscriptEditOptions,
 	): void {
 		const retiredIndex = retiredId ? trialOutline.findIndex(({ id }) => id === retiredId) : -1;
 		if (retiredId && retiredIndex < 1) {
@@ -771,8 +781,8 @@
 			return bodies[index].eq(decodeChapter(body)) ? body : JSON.stringify(bodies[index].toJSON());
 		});
 		let readyTo: number | undefined;
-		if (writeCutClipboard && stagedSwitch === 'viewport-restart') {
-			readyTo = applyViewportCut(view, transaction, expected, outline, writeCutClipboard);
+		if (viewportLayout) {
+			readyTo = applyViewportEdit(view, transaction, expected, outline, writeCutClipboard);
 		} else {
 			writeCutClipboard?.();
 			view.dispatch(
@@ -809,7 +819,10 @@
 		trialError = '';
 	}
 
-	function seedCutLayout(view: EditorView, authored: Node): { initial: Node; from: number } {
+	function seedViewportEditLayout(
+		view: EditorView,
+		authored: Node,
+	): { initial: Node; from: number } {
 		const { doc, selection } = view.state;
 		const validTo = tailResume?.view === view ? tailResume.validTo : 0;
 		let from = Math.min(validTo, Math.max(0, selection.$from.index(0) - 1));
@@ -843,20 +856,22 @@
 		return { initial: markerSchema.nodes.doc.createChecked(null, pages), from };
 	}
 
-	function prepareViewportCut(
+	function prepareViewportEdit(
 		view: EditorView,
 		transaction: Transaction,
 		outline: OutlineChapter[],
 		expected: Node,
 	) {
-		const { initial, from } = seedCutLayout(view, transaction.doc);
+		const { initial, from } = seedViewportEditLayout(view, transaction.doc);
 		const stage = createTrialStage(initial);
 		try {
 			let steps = 0;
 			for (const readyTo of markedLayout.paginateRange(id, stage.view, from)) {
 				steps++;
 				if (steps >= trialStepLimit) {
-					throw new Error('Cut could not lay out the caret within the trial pagination limit.');
+					throw new Error(
+						'The edit could not lay out the caret within the trial pagination limit.',
+					);
 				}
 				if (readyTo <= from) {
 					continue;
@@ -867,35 +882,35 @@
 					continue;
 				}
 				if (!encodeCandidate(doc, outline).eq(expected)) {
-					throw new Error('Layout changed the verified Cut. The draft was left in place.');
+					throw new Error('Layout changed the verified edit. The draft was left in place.');
 				}
 				return { doc, head, readyTo };
 			}
-			throw new Error('The paginator stopped before the Cut caret was ready.');
+			throw new Error('The paginator stopped before the new caret was ready.');
 		} finally {
 			stage.dispose();
 		}
 	}
 
-	function applyViewportCut(
+	function applyViewportEdit(
 		view: EditorView,
 		transaction: Transaction,
 		expected: Node,
 		outline: OutlineChapter[],
-		writeClipboard: () => void,
+		writeClipboard?: () => void,
 	): number {
 		const baseline = view.state;
-		const { doc, head, readyTo } = prepareViewportCut(view, transaction, outline, expected);
+		const { doc, head, readyTo } = prepareViewportEdit(view, transaction, outline, expected);
 		const replacement = baseline.tr.replaceWith(0, baseline.doc.content.size, doc.content);
 		const caret = TextSelection.create(replacement.doc, head);
 		replacement.setSelection(caret).scrollIntoView().setMeta('addToHistory', false);
-		// The browser only allows the clipboard write during the original Cut event.
-		writeClipboard();
+		// For Cut, the browser only allows this write during the original event.
+		writeClipboard?.();
 		try {
 			view.dispatch(replacement);
 			if (!view.state.doc.eq(doc) || !view.state.selection.eq(caret)) {
 				throw new Error(
-					'The editor could not apply the verified Cut. The draft was left in place.',
+					'The editor could not apply the verified edit. The draft was left in place.',
 				);
 			}
 		} catch (error) {
@@ -923,8 +938,21 @@
 			(key === 'backspace' || key === 'delete')
 		) {
 			try {
-				verifyCopyCandidate(view.state.doc);
-				editChapterBoundary(view, { kind: 'delete', direction: key === 'backspace' ? -1 : 1 });
+				const { doc, selection } = view.state;
+				const authored = verifyCopyCandidate(doc);
+				const direction = key === 'backspace' ? -1 : 1;
+				if (
+					stagedSwitch === 'viewport-restart' &&
+					!trialBusy &&
+					selection instanceof TextSelection
+				) {
+					const deletion = prepareParagraphDeletion(authored, doc, selection, direction);
+					if (deletion) {
+						applyManuscriptEdit(view, deletion, { viewportLayout: true });
+						return true;
+					}
+				}
+				editChapterBoundary(view, { kind: 'delete', direction });
 			} catch (error) {
 				trialError = error instanceof Error ? error.message : String(error);
 			}

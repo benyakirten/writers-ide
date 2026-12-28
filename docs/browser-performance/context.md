@@ -367,6 +367,12 @@ Chromium and WebKit tests select text backward across an automatic page boundary
 
 The hidden editor still renders the manuscript and measures the caret's page during the clipboard event. This part retains the 40-step limit. The tests do not measure that time, verify the system clipboard, or cover ordinary Backspace and Delete. They use synthetic clipboard events and a mocked desktop bridge. The interactive trial and default editor do not use this Cut path.
 
+#### Keyboard deletion at an automatic page boundary
+
+The viewport-restart trial supports unmodified Backspace and Delete within a single authored paragraph that contains only text. With a caret, Backspace removes the previous user-perceived character and Delete removes the next. A character can contain several Unicode code points, such as a letter with a combining accent or an emoji sequence. With a selection, either key removes the selected text. An automatic page boundary does not affect the deletion. This path does not join distinct paragraphs, remove explicit breaks, or change the existing chapter-divider commands.
+
+Keyboard deletion uses the same verification and layout steps as Cut but does not touch the clipboard. Chromium and WebKit tests press both keys at a caret and on a backward selection across automatic pages in two- and 16-chapter drafts. They check the caret, exact recorded chapter bodies, formatting, chapter IDs, explicit breaks, and Saved pointer. A model test also checks a character split across both a mark and a page boundary. The checks do not measure keyboard latency or cover native input, modified deletion keys, or paragraphs containing inline objects. The interactive trial and default editor do not use this keyboard path.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

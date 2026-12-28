@@ -1594,6 +1594,51 @@ async function observeCutLayout(page: Page, failure?: 'stage' | 'tail') {
 	return () => page.evaluate(() => Reflect.get(window, 'cutTail'));
 }
 
+function boldParagraph(text: string) {
+	return { type: 'paragraph', content: [{ type: 'text', text, marks: [{ type: 'bold' }] }] };
+}
+
+async function openSplitParagraphTrial(
+	page: Page,
+	scale: number,
+	targetIndex: number,
+	text: string,
+) {
+	const firstTail = 'After the explicit break in Chapter 1.';
+	const outline = Array.from({ length: scale }, (_, index) => ({
+		id: String(index + 1),
+		title: `Chapter ${index + 1}`,
+	}));
+	const documents = outline.map(({ title }, index) =>
+		clipboardChapter([
+			index === targetIndex ? boldParagraph(text) : clipboardParagraph(text),
+			{ type: 'pageEnd' },
+			clipboardParagraph(`After the explicit break in ${title}.`),
+		]),
+	);
+	const base = { ...sample, outline, documents };
+	const branch = (label: 'B' | 'C') => ({
+		...base,
+		title: `Generated branch ${label}`,
+		documents: [documents[0].replace(firstTail, `${label} ${firstTail}`), ...documents.slice(1)],
+	});
+	await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
+	await page.goto(
+		`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart`,
+	);
+	const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
+	await expect.poll(readReport).toMatchObject({
+		strategy: `git-workspace-scale-viewport-restart-${scale}`,
+		viewportSwitch: { restarted: { finished: { status: 'completed' } } },
+	});
+	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+	await editor.focus();
+	const expected = documents.map((body) => JSON.parse(body));
+	const inserted = 'New paragraph text spans the page. '.repeat(22);
+	expected[0].content[2] = clipboardParagraph(`${inserted}Second edit. B ${firstTail}`);
+	return { editor, outline, expected };
+}
+
 for (const { scale, late, failure } of [
 	{ scale: 2 },
 	{ scale: 16 },
@@ -1607,40 +1652,12 @@ for (const { scale, late, failure } of [
 	}) => {
 		const targetIndex = late ? scale - 1 : 0;
 		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
-		const formattedParagraph = (text: string) => ({
-			type: 'paragraph',
-			content: [{ type: 'text', text, marks: [{ type: 'bold' }] }],
-		});
-		const firstTail = 'After the explicit break in Chapter 1.';
-		const pageEnd = { type: 'pageEnd' };
-		const outline = Array.from({ length: scale }, (_, index) => ({
-			id: String(index + 1),
-			title: `Chapter ${index + 1}`,
-		}));
-		const documents = outline.map(({ title }, index) =>
-			clipboardChapter([
-				index === targetIndex ? formattedParagraph(opening) : clipboardParagraph(opening),
-				pageEnd,
-				clipboardParagraph(`After the explicit break in ${title}.`),
-			]),
+		const { editor, outline, expected } = await openSplitParagraphTrial(
+			page,
+			scale,
+			targetIndex,
+			opening,
 		);
-		const base = { ...sample, outline, documents };
-		const branch = (label: 'B' | 'C') => ({
-			...base,
-			title: `Generated branch ${label}`,
-			documents: [documents[0].replace(firstTail, `${label} ${firstTail}`), ...documents.slice(1)],
-		});
-		await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
-		await page.goto(
-			`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart`,
-		);
-		const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
-		await expect.poll(readReport).toMatchObject({
-			strategy: `git-workspace-scale-viewport-restart-${scale}`,
-			viewportSwitch: { restarted: { finished: { status: 'completed' } } },
-		});
-		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
-		await editor.focus();
 		const split = await editor.evaluate((element) => {
 			const [first, second] = element.querySelectorAll('p strong');
 			if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
@@ -1700,13 +1717,9 @@ for (const { scale, late, failure } of [
 			'Current: new3 · Saved: bbbb2222',
 		);
 		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
-		const expected = documents.map((body) => JSON.parse(body));
-		expected[0].content[2] = clipboardParagraph(
-			`${'New paragraph text spans the page. '.repeat(22)}Second edit. B ${firstTail}`,
-		);
 		if (failure !== 'stage') {
 			const remaining = opening.slice(0, split - 5) + opening.slice(split + 5);
-			expected[targetIndex].content[0] = formattedParagraph(remaining);
+			expected[targetIndex].content[0] = boldParagraph(remaining);
 		}
 		expect(capture.outline).toEqual(outline);
 		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
@@ -1733,7 +1746,11 @@ async function verifyCutClipboardAndCaret(
 		{ tag: 'strong', text: cut.text },
 	]);
 
-	const beforeCaret = await editor.evaluate((element) => {
+	expect(await textBeforeBoldCaret(editor)).toBe(expectedBeforeCaret);
+}
+
+function textBeforeBoldCaret(editor: Locator) {
+	return editor.evaluate((element) => {
 		const selection = window.getSelection();
 		if (!selection?.focusNode || !selection.isCollapsed || !element.contains(selection.focusNode)) {
 			return null;
@@ -1743,7 +1760,103 @@ async function verifyCutClipboardAndCaret(
 		range.setEnd(selection.focusNode, selection.focusOffset);
 		return range.toString();
 	});
-	expect(beforeCaret).toBe(expectedBeforeCaret);
+}
+
+type DeletionProbe = {
+	key: 'Backspace' | 'Delete';
+	position: 'start' | 'boundary' | 'range';
+	startOffset: number;
+	length: number;
+};
+
+async function selectForDeletion(editor: Locator, probe: DeletionProbe): Promise<number> {
+	return editor.evaluate(async (element, { key, position, startOffset }) => {
+		const [first, second] = element.querySelectorAll('p strong');
+		if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
+			throw new Error('Expected the formatted paragraph to cross an automatic page boundary.');
+		}
+		const selection = window.getSelection()!;
+		const split = first.textContent!.length;
+		if (position === 'range') {
+			selection.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, split - 5);
+		} else if (position === 'boundary') {
+			const backward = key === 'Backspace';
+			const fragment = backward ? second : first;
+			selection.collapse(fragment.firstChild!, backward ? 0 : split);
+		} else {
+			selection.collapse(first.firstChild!, startOffset);
+		}
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+		);
+		return split;
+	}, probe);
+}
+
+for (const scale of [2, 16]) {
+	test(`viewport restart records keyboard deletion within a split paragraph at ${scale} chapters`, async ({
+		page,
+	}) => {
+		const targetIndex = scale === 16 ? scale - 1 : 0;
+		const combined = 'e\u0301';
+		const emoji = '👩🏽‍💻';
+		const opening =
+			`${combined}${emoji} The lantern still lights the harbor. ${'The road was dark. '.repeat(45)}`.trimEnd();
+		const { editor, outline, expected } = await openSplitParagraphTrial(
+			page,
+			scale,
+			targetIndex,
+			opening,
+		);
+		const probes: DeletionProbe[] = [
+			{
+				key: 'Backspace',
+				position: 'start',
+				startOffset: combined.length,
+				length: combined.length,
+			},
+			{ key: 'Delete', position: 'start', startOffset: 0, length: emoji.length },
+			{ key: 'Backspace', position: 'boundary', startOffset: 0, length: 1 },
+			{ key: 'Delete', position: 'boundary', startOffset: 0, length: 1 },
+			{ key: 'Backspace', position: 'range', startOffset: 0, length: 10 },
+			{ key: 'Delete', position: 'range', startOffset: 0, length: 10 },
+		];
+		let text = opening;
+		for (const probe of probes) {
+			const split = await selectForDeletion(editor, probe);
+			const from =
+				probe.position === 'start'
+					? 0
+					: split - (probe.position === 'range' ? 5 : probe.key === 'Backspace' ? 1 : 0);
+			const beforeCaret = text.slice(0, from);
+			text = beforeCaret + text.slice(from + probe.length);
+			await page.keyboard.press(probe.key);
+			await expect(page.getByRole('alert')).toHaveCount(0);
+			const visible = (await editor.locator('p strong').allTextContents()).join('');
+			expect(visible, `${probe.key} at ${probe.position}`).toBe(text);
+			expect(await textBeforeBoldCaret(editor)).toBe(beforeCaret);
+		}
+
+		await editor.evaluate(async (element) => {
+			const last = Array.from(element.querySelectorAll('p strong')).at(-1)!;
+			window.getSelection()!.collapse(last.lastChild!, last.lastChild!.textContent!.length);
+			await new Promise<void>((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+			);
+		});
+		await page.keyboard.press('Delete');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		expect(await textBeforeBoldCaret(editor)).toBe(text);
+
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		await expect(page.getByTestId('git-trial-current')).toHaveText(
+			'Current: new3 · Saved: bbbb2222',
+		);
+		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		expected[targetIndex].content[0] = boldParagraph(text);
+		expect(capture.outline).toEqual(outline);
+		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+	});
 }
 
 test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
