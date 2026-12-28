@@ -355,7 +355,9 @@ Three packaged **debug** runs per size on an Apple M2 Max with macOS 27.0.1 and 
 | 8        |                                       17–18 |                                         53–54 |                 36 |
 | 16       |                                       22–25 |                                       161–172 |                 68 |
 
-The replacement timing starts when the new job is queued. It does not measure when a keystroke reaches the screen. These are two scripted edits with a known authored result, not a sustained typing test. The fixture verifies each changed layout step and stops if it cannot verify the draft. This mode does not change the interactive trial or qualify the 8 GB target.
+The replacement timing starts when the new job is queued. It does not measure when a keystroke reaches the screen. The packaged workload uses two scripted edits. The fixture verifies each changed layout step and stops if it cannot verify the draft.
+
+A separate Chromium and WebKit regression sends twelve text inserts into a generated 16-chapter draft. It waits for the first insertion to split across pages, then lets the browser deliver an animation frame between later inputs. At the end of the manuscript, layout finishes and Record captures the exact chapter bodies. Before an explicit page break, one case produces a split marker without its matching continuation. The guard rolls back the failed layout step and stops that pass. The caret and every edit remain intact, and Record still captures the exact draft. These browser tests use a mocked desktop bridge. They are not physical typing or latency measurements. Neither test changes the interactive trial or qualifies the 8 GB target.
 
 ## Benchmark lifecycle
 

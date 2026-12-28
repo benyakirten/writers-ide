@@ -117,7 +117,12 @@ async function installBranchingHistory(
 							'trialRecordWasLocked',
 							editor?.getAttribute('contenteditable') === 'false',
 						);
-						const id = revisions.size === 1 ? 'bbbb2222' : 'cccc3333';
+						const id =
+							revisions.size === 1
+								? 'bbbb2222'
+								: revisions.size === 2
+									? 'cccc3333'
+									: `new${revisions.size}`;
 						current = { id, parent: current.id, snapshot: { title, outline, documents } };
 						revisions.set(id, current);
 						Reflect.set(window, 'recordedTrialSnapshot', current.snapshot);
@@ -1335,6 +1340,128 @@ for (const scenario of [
 		await expect(page.getByTestId('git-trial-current')).toHaveText(
 			'Current: bbbb2222 · Saved: bbbb2222',
 		);
+	});
+}
+
+for (const beforeBreak of [false, true]) {
+	test(`viewport restart records the exact typing burst ${beforeBreak ? 'when layout fails before an explicit break' : 'after layout catches up at the manuscript end'}`, async ({
+		page,
+	}) => {
+		const lastParagraph = 'End of the sixteenth chapter.';
+		const lastInput = 'Last note in the burst. ';
+		const firstTail = 'After the explicit break in Chapter 1.';
+		const opening = 'The lantern swung above the empty road. '.repeat(10).trimEnd();
+		const outline = Array.from({ length: 16 }, (_, index) => ({
+			id: String(index + 1),
+			title: `Chapter ${index + 1}`,
+		}));
+		const documents = outline.map(({ title }, index) =>
+			clipboardChapter([
+				{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: title }] },
+				clipboardParagraph(opening),
+				{ type: 'pageEnd' },
+				clipboardParagraph(
+					index === outline.length - 1 ? lastParagraph : `After the explicit break in ${title}.`,
+				),
+			]),
+		);
+		const base = { ...sample, outline, documents };
+		const branch = (label: 'B' | 'C') => ({
+			...base,
+			title: `Generated branch ${label}`,
+			documents: [documents[0].replace(firstTail, `${label} ${firstTail}`), ...documents.slice(1)],
+		});
+		await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
+		await page.addInitScript((lastInput) => {
+			let afterLastInput = false;
+			document.addEventListener(
+				'beforeinput',
+				(event) => {
+					if (event instanceof InputEvent && event.data === lastInput) {
+						afterLastInput = true;
+					}
+				},
+				{ capture: true },
+			);
+			document.addEventListener('viewport-tail-settled', (event) => {
+				if (afterLastInput && event instanceof CustomEvent && event.detail.status !== 'cancelled') {
+					Reflect.set(window, 'layoutAfterBurst', event.detail);
+				}
+			});
+		}, lastInput);
+		await page.goto('/?case=git-history-workspace&contiguous=1&scale=16&switch=viewport-restart');
+		const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
+		await expect.poll(readReport).toMatchObject({
+			strategy: 'git-workspace-scale-viewport-restart-16',
+			viewportSwitch: { restarted: { finished: { status: 'completed' } } },
+		});
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		const target = editor
+			.locator('p')
+			.filter({ hasText: beforeBreak ? 'The lantern swung above the empty road.' : lastParagraph })
+			.first();
+		const chunks = [
+			'The opening passage now fills an extra page. '.repeat(16),
+			...Array.from({ length: 10 }, (_, index) => `Note ${index + 1} adds another line of text. `),
+			lastInput,
+		];
+		await editor.focus();
+		await target.evaluate((block) => {
+			const start = block.firstChild!;
+			window.getSelection()!.setBaseAndExtent(start, 0, start, 0);
+		});
+		const frame = () =>
+			page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+		await frame();
+		await page.keyboard.insertText(chunks[0]);
+		const moved = editor.locator('p[data-peer="true"]').filter({ hasText: 'The opening passage' });
+		await expect(moved.first()).toBeAttached();
+		for (const chunk of chunks.slice(1)) {
+			await frame();
+			await page.keyboard.insertText(chunk);
+		}
+		const layoutAfterBurst = () => page.evaluate(() => Reflect.get(window, 'layoutAfterBurst'));
+		await expect.poll(layoutAfterBurst).toBeDefined();
+		const layout = await layoutAfterBurst();
+		if (beforeBreak) {
+			expect(layout).toMatchObject({
+				status: 'failed',
+				error: expect.stringContaining('Outgoing layout token has no match'),
+			});
+		} else {
+			expect(layout.status, JSON.stringify(layout)).toBe('completed');
+		}
+		await expect(editor).toHaveAttribute('contenteditable', 'true');
+		await expect
+			.poll(() =>
+				editor.evaluate((element) => {
+					const caret = window.getSelection();
+					if (!caret?.focusNode || !caret.isCollapsed || !element.contains(caret.focusNode)) {
+						return false;
+					}
+					const before = document.createRange();
+					before.selectNodeContents(element);
+					before.setEnd(caret.focusNode, caret.focusOffset);
+					return before.toString().trimEnd().endsWith('Last note in the burst.');
+				}),
+			)
+			.toBe(true);
+
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		await expect(page.getByTestId('git-trial-current')).toHaveText(
+			'Current: new3 · Saved: bbbb2222',
+		);
+		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		const expected = documents.map((body) => JSON.parse(body));
+		if (beforeBreak) {
+			expected[0].content[1].content[0].text = `${chunks.join('')}${opening}`;
+		} else {
+			expected[expected.length - 1].content[3].content[0].text =
+				`${chunks.join('')}${lastParagraph}`;
+		}
+		expected[0].content[3].content[0].text = `${'New paragraph text spans the page. '.repeat(22)}Second edit. B ${firstTail}`;
+		expect(capture.outline).toEqual(outline);
+		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
 	});
 }
 

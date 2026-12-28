@@ -1404,7 +1404,7 @@
 				pendingTail = undefined;
 			}
 			const elapsedMs = performance.now() - start;
-			return {
+			const report: ViewportTailReport = {
 				status: outcome.status,
 				elapsedMs,
 				from,
@@ -1412,6 +1412,10 @@
 				longestStepMs: tail.longestStepMs,
 				...(outcome.status === 'failed' && { error: String(outcome.error) }),
 			};
+			viewport?.dispatchEvent(
+				new CustomEvent('viewport-tail-settled', { detail: report, bubbles: true }),
+			);
+			return report;
 		});
 	}
 

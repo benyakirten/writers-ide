@@ -26,6 +26,8 @@ The [viewport-first benchmark](../browser-performance/context.md#measure-viewpor
 
 The [viewport restart benchmark](../browser-performance/context.md#resume-viewport-layout-after-editing) keeps the verified prefix and cancels obsolete work. It invalidates from the affected page's predecessor and schedules the replacement only after input verification. It defers replacement during composition. Two wrapping edits cancelled the original and first replacement in Chromium, WebKit, and the packaged debug bundle. The final pass preserved both edits, the caret, and explicit breaks. The cancel-only comparison and interactive switch are unchanged.
 
+A longer viewport-restart browser sequence now checks twelve inserts across frames. At the manuscript end the restarted layout completes. Before an explicit break it reproduces a mismatch between the two ends of a marked split. The failed step rolls back and stops instead of repairing or dropping a marker. The draft and caret survive. The [benchmark guide](../browser-performance/context.md#resume-viewport-layout-after-editing) records both outcomes. The paginator and scheduler are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence
