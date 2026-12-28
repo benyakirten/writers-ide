@@ -529,6 +529,29 @@ Report the Mac model, RAM, OS, build profile, and result line for each key. The 
 
 Both final layout jobs completed. These are single local observations, not thresholds or measurements of when the edit reached the screen. A physical release run on the 8 GB target is still open.
 
+##### Leave verified leading pages out of the hidden stage
+
+The opt-in `pasteStage=local` mode also leaves the verified leading pages out of the hidden editor. It keeps the same starting boundary as full staging. That boundary is before the affected pages and does not split an authored block. The paginator starts at page zero of the hidden editor. The trial then reattaches the unchanged leading pages, restores absolute page indexes, and verifies the whole manuscript before applying the edit. If there is no verified leading prefix, there are no leading pages to omit. If there is no later explicit break, the hidden editor still mounts the remaining suffix.
+
+The late edit in the 100-page sample omits 87 leading pages and one trailing block. Across three runs per mode and browser, all modes took eight synchronous paginator steps. The settled pages contained the same blocks and text in the same order. The report also verifies the caret, exact recorded bodies, chapter IDs, explicit breaks, and unchanged Saved pointer. Tests cover missing later breaks and failures before or after the edit is applied.
+
+| Late Paste staging mode              | Chromium handler / geometry reads (ms) | WebKit handler / geometry reads (ms) |
+| ------------------------------------ | -------------------------------------: | -----------------------------------: |
+| Full                                 |                             13.9 / 3.6 |                               17 / 6 |
+| Stop only at the next explicit break |                             14.6 / 3.9 |                               17 / 7 |
+| Omit verified leading pages too      |                             10.6 / 1.9 |                               13 / 4 |
+
+These are medians from the same Mac and browser setup as the earlier comparison. The experiment does not show a consistent reduction in background layout time. It changes what the hidden editor mounts, not the live editor, the scheduler, or the paginator. It is not evidence for arbitrary layout boundaries or native input latency.
+
+```sh
+VIEWPORT_PASTE_BREAKDOWN=1 PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/viewport-paste-local-stage.json \
+  pnpm exec playwright test --config playwright.word-processing.config.ts \
+  word-processing-git-history.test.ts -g 'formatted paste across an automatic page boundary.*near the manuscript end' \
+  --grep-invert 'with a (stage|tail) failure|without a later break' --workers=1 --repeat-each=3 --reporter=json
+```
+
+Compare the `settledPages` in the `paste-profile` attachments within each browser to check the recorded page-by-page layout.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

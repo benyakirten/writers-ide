@@ -1609,7 +1609,7 @@ function boldParagraph(text: string) {
 type SplitParagraphTrialOptions = {
 	profilePaste?: boolean | 'breakdown' | 'trace';
 	extraParagraphs?: number;
-	stageThroughBreak?: boolean;
+	pasteStage?: 'through-break' | 'local';
 	omitTargetBreak?: boolean;
 };
 
@@ -1621,7 +1621,7 @@ async function openSplitParagraphTrial(
 	{
 		profilePaste = false,
 		extraParagraphs = 0,
-		stageThroughBreak = false,
+		pasteStage,
 		omitTargetBreak = false,
 	}: SplitParagraphTrialOptions = {},
 ) {
@@ -1654,7 +1654,7 @@ async function openSplitParagraphTrial(
 			: profilePaste
 				? '&profilePaste=1'
 				: '';
-	const stageQuery = stageThroughBreak ? '&pasteStage=through-break' : '';
+	const stageQuery = pasteStage ? `&pasteStage=${pasteStage}` : '';
 	await page.goto(
 		`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart${profileQuery}${stageQuery}`,
 	);
@@ -2191,7 +2191,11 @@ async function startPasteTrace(page: Page) {
 	};
 }
 
-for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTargetBreak } of [
+const pasteCases: (SplitParagraphTrialOptions & {
+	scale: number;
+	late?: boolean;
+	failure?: 'stage' | 'tail';
+})[] = [
 	{ scale: 2 },
 	{ scale: 8 },
 	{ scale: 16 },
@@ -2199,18 +2203,24 @@ for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTarge
 	{ scale: 16, extraParagraphs: 3 },
 	{ scale: 16, failure: 'stage' as const },
 	{ scale: 16, failure: 'tail' as const },
-	{ scale: 16, stageThroughBreak: true },
-	{ scale: 16, stageThroughBreak: true, late: true },
-	{ scale: 16, stageThroughBreak: true, late: true, omitTargetBreak: true },
-	{ scale: 16, stageThroughBreak: true, extraParagraphs: 3 },
-	{ scale: 16, stageThroughBreak: true, failure: 'stage' as const },
-	{ scale: 16, stageThroughBreak: true, failure: 'tail' as const },
-]) {
+	{ scale: 16, pasteStage: 'through-break' },
+	{ scale: 16, pasteStage: 'through-break', late: true },
+	{ scale: 16, pasteStage: 'through-break', late: true, omitTargetBreak: true },
+	{ scale: 16, pasteStage: 'through-break', extraParagraphs: 3 },
+	{ scale: 16, pasteStage: 'through-break', failure: 'stage' },
+	{ scale: 16, pasteStage: 'through-break', failure: 'tail' },
+	{ scale: 16, pasteStage: 'local', late: true },
+	{ scale: 16, pasteStage: 'local', late: true, omitTargetBreak: true },
+	{ scale: 16, pasteStage: 'local', late: true, failure: 'stage' },
+	{ scale: 16, pasteStage: 'local', late: true, failure: 'tail' },
+];
+for (const { scale, late, failure, extraParagraphs, pasteStage, omitTargetBreak } of pasteCases) {
 	const scenario = [
 		late && 'near the manuscript end',
 		failure && `with a ${failure} failure`,
 		extraParagraphs && 'with extra paragraphs',
-		stageThroughBreak && 'with limited staging',
+		pasteStage === 'through-break' && 'with limited staging',
+		pasteStage === 'local' && 'with local staging',
 		omitTargetBreak && 'without a later break',
 	]
 		.filter(Boolean)
@@ -2231,7 +2241,7 @@ for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTarge
 			{
 				profilePaste: trace ? 'trace' : breakdown ? 'breakdown' : !failure,
 				extraParagraphs,
-				stageThroughBreak,
+				pasteStage,
 				omitTargetBreak,
 			},
 		);
@@ -2327,6 +2337,7 @@ for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTarge
 				stageFrom: expect.any(Number),
 				stageSteps: expect.any(Number),
 				unmountedBlocks: expect.any(Number),
+				unmountedLeadingPages: expect.any(Number),
 				phasesMs: {
 					input: expect.any(Number),
 					draft: expect.any(Number),
@@ -2338,10 +2349,16 @@ for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTarge
 					publish: expect.any(Number),
 				},
 			});
-			if (stageThroughBreak && !omitTargetBreak) {
+			if (pasteStage && !omitTargetBreak) {
 				expect(profile.unmountedBlocks).toBeGreaterThan(0);
 			} else {
 				expect(profile.unmountedBlocks).toBe(0);
+			}
+			if (pasteStage === 'local') {
+				expect(profile.unmountedLeadingPages).toBeGreaterThan(40);
+				expect(profile.stageFrom).toBe(0);
+			} else {
+				expect(profile.unmountedLeadingPages).toBe(0);
 			}
 			if (breakdown) {
 				expect(profile.paginatorSteps).toHaveLength(profile.stageSteps);
@@ -2354,8 +2371,18 @@ for (const { scale, late, failure, extraParagraphs, stageThroughBreak, omitTarge
 				expect(dispatches).toBeGreaterThan(0);
 				expect(reads).toBeGreaterThan(0);
 			}
+			const settledPages = await editor.evaluate((element) => {
+				const pages = element.querySelectorAll(':scope > .prosemirror-page');
+				return Array.from(pages, (page) =>
+					Array.from(page.children, (block) => ({
+						tag: block.tagName,
+						text: block.textContent,
+						divider: block.hasAttribute('data-trial-chapter-boundary'),
+					})),
+				);
+			});
 			await testInfo.attach('paste-profile', {
-				body: JSON.stringify({ corpus, profile, tail: await readTail() }),
+				body: JSON.stringify({ corpus, profile, tail: await readTail(), settledPages }),
 				contentType: 'application/json',
 			});
 		}

@@ -754,11 +754,13 @@
 		stageFrom?: number;
 		stageSteps?: number;
 		unmountedBlocks?: number;
+		unmountedLeadingPages?: number;
 		paginatorSteps?: PaginatorStepSample[];
 		tracePaginator?: boolean;
 	};
 	let viewportPasteProfiling: 'phases' | 'breakdown' | 'trace' | undefined;
-	let limitViewportPasteStage = false;
+	type PasteStage = 'through-break' | 'local';
+	let viewportPasteStage: PasteStage | undefined;
 
 	function finishPastePhase(profile: PasteProfile | undefined, phase: PastePhase): void {
 		if (profile) {
@@ -786,12 +788,12 @@
 			const supported = manuscriptClipboardSlice(slice);
 			const replacement = state.tr.replaceSelection(supported);
 			const { $from: from, $to: to } = state.selection;
-			const stopStageAtBreak = limitViewportPasteStage && from.sameParent(to);
+			const pasteStage = from.sameParent(to) ? viewportPasteStage : undefined;
 			finishPastePhase(pasteProfile, 'input');
 			applyManuscriptEdit(view, replacement, {
 				retiredId,
 				viewportLayout: stagedSwitch === 'viewport-restart',
-				stopStageAtBreak,
+				pasteStage,
 				pasteProfile,
 			});
 			if (pasteProfile && start !== undefined) {
@@ -801,6 +803,7 @@
 					stageFrom,
 					stageSteps,
 					unmountedBlocks,
+					unmountedLeadingPages,
 					paginatorSteps,
 					phaseStart: end,
 				} = pasteProfile;
@@ -812,6 +815,7 @@
 							stageFrom,
 							stageSteps,
 							unmountedBlocks,
+							unmountedLeadingPages,
 							paginatorSteps,
 							handlerMs: end - start,
 						},
@@ -851,7 +855,7 @@
 
 	type ViewportEditOptions = {
 		writeCutClipboard?: () => void;
-		stopStageAtBreak?: boolean;
+		pasteStage?: PasteStage;
 		pasteProfile?: PasteProfile;
 	};
 	type ManuscriptEditOptions = ViewportEditOptions & {
@@ -931,8 +935,8 @@
 	function seedViewportEditLayout(
 		view: EditorView,
 		transaction: Transaction,
-		stopStageAtBreak: boolean,
-	): { initial: Node; from: number; unmounted: Fragment } {
+		pasteStage?: PasteStage,
+	): { initial: Node; from: number; leading: Fragment; unmounted: Fragment } {
 		const { doc, selection } = view.state;
 		const validTo = tailResume?.view === view ? tailResume.validTo : 0;
 		let from = Math.min(validTo, Math.max(0, selection.$from.index(0) - 1));
@@ -961,16 +965,37 @@
 		for (let index = 0; index < retainedBlocks; index++) {
 			suffixOffset += authoredPage.child(index).nodeSize;
 		}
-		const end = stopStageAtBreak
+		const end = pasteStage
 			? pasteStageEndAtBreak(authoredPage, transaction.selection.head)
 			: authoredPage.content.size;
 		const mounted = authoredPage.content.cut(suffixOffset, end);
 		const unmounted = authoredPage.content.cut(end);
-		pages.push(markerSchema.nodes.page.createChecked({ index: from }, mounted));
-		return { initial: markerSchema.nodes.doc.createChecked(null, pages), from, unmounted };
+		// The retained prefix already ends at a complete block. The paginator starts
+		// after it and only looks forward, so the hidden view need not render it.
+		const leading = pasteStage === 'local' ? Fragment.fromArray(pages) : Fragment.empty;
+		const stageFrom = from - leading.childCount;
+		const stagePage = markerSchema.nodes.page.createChecked({ index: stageFrom }, mounted);
+		const stagePages = leading.childCount ? [stagePage] : [...pages, stagePage];
+		const initial = markerSchema.nodes.doc.createChecked(null, stagePages);
+		return { initial, from: stageFrom, leading, unmounted };
 	}
 
-	function restoreUnmountedPasteContent(doc: Node, unmounted: Fragment): Node {
+	function restoreUnmountedPasteContent(
+		stageDoc: Node,
+		leading: Fragment,
+		unmounted: Fragment,
+	): Node {
+		let doc = stageDoc;
+		if (leading.childCount) {
+			// Preserve the retained model nodes and restore the measured pages' absolute indexes.
+			const measuredPages: Node[] = [];
+			stageDoc.forEach((page, _offset, index) => {
+				const attrs = { ...page.attrs, index: leading.childCount + index };
+				measuredPages.push(page.type.create(attrs, page.content));
+			});
+			const content = leading.append(Fragment.fromArray(measuredPages));
+			doc = stageDoc.copy(content);
+		}
 		if (unmounted.childCount === 0) {
 			return doc;
 		}
@@ -986,12 +1011,12 @@
 		transaction: Transaction,
 		outline: OutlineChapter[],
 		expected: Node,
-		{ pasteProfile, stopStageAtBreak = false }: ViewportEditOptions,
+		{ pasteProfile, pasteStage }: ViewportEditOptions,
 	) {
-		const { initial, from, unmounted } = seedViewportEditLayout(
+		const { initial, from, leading, unmounted } = seedViewportEditLayout(
 			view,
 			transaction,
-			stopStageAtBreak,
+			pasteStage,
 		);
 		const stage = createTrialStage(initial);
 		finishPastePhase(pasteProfile, 'stageMount');
@@ -1002,7 +1027,7 @@
 			const stagedPages = samples
 				? observePaginatorSteps(stage.view, pages, samples, pasteProfile?.tracePaginator)
 				: pages;
-			for (const readyTo of stagedPages) {
+			for (const stageReadyTo of stagedPages) {
 				finishPastePhase(pasteProfile, 'paginator');
 				try {
 					steps++;
@@ -1011,10 +1036,11 @@
 							'The edit could not lay out the caret within the trial pagination limit.',
 						);
 					}
-					if (readyTo <= from) {
+					if (stageReadyTo <= from) {
 						continue;
 					}
-					const doc = restoreUnmountedPasteContent(stage.view.state.doc, unmounted);
+					const readyTo = stageReadyTo + leading.childCount;
+					const doc = restoreUnmountedPasteContent(stage.view.state.doc, leading, unmounted);
 					const { head } = projectSelectionToLayout(doc, transaction.doc, transaction.selection);
 					if (doc.resolve(head).index(0) >= readyTo) {
 						continue;
@@ -1026,6 +1052,7 @@
 						pasteProfile.stageFrom = from;
 						pasteProfile.stageSteps = steps;
 						pasteProfile.unmountedBlocks = unmounted.childCount;
+						pasteProfile.unmountedLeadingPages = leading.childCount;
 					}
 					return { doc, head, readyTo };
 				} finally {
@@ -2814,7 +2841,9 @@
 		if (scalingChapters && stagedSwitch === 'viewport-restart') {
 			const params = new URLSearchParams(window.location.search);
 			const profile = params.get('profilePaste');
-			limitViewportPasteStage = params.get('pasteStage') === 'through-break';
+			const pasteStage = params.get('pasteStage');
+			viewportPasteStage =
+				pasteStage === 'through-break' || pasteStage === 'local' ? pasteStage : undefined;
 			viewportPasteProfiling =
 				profile === 'breakdown' || profile === 'trace'
 					? profile
