@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { Node } from 'prosemirror-model';
+import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
+import { history, undo } from 'prosemirror-history';
 import { decodeChapter } from './document';
 import {
+	appendPagedChapter,
 	chapterPaginationProvenance,
+	copyPagedSelection,
 	paginateChapterFrom,
 	pagedChapterSchema,
 	readPagedChapter,
+	readPagedChapterWindow,
+	repairConsumedContinuation,
 } from './paged-chapter-model';
 
 const { doc, page, paragraph, heading, pageEnd } = pagedChapterSchema.nodes;
@@ -65,6 +71,30 @@ describe('paged chapter projection', () => {
 		).toBe(true);
 	});
 
+	it('copies marked text through a page split and leaves a paragraph break between chapters', () => {
+		const first = paragraph.create(
+			{ layoutOut: 'same' },
+			pagedChapterSchema.text('abc', [bold.create()]),
+		);
+		const continuation = paragraph.create({ layoutIn: 'same', indent: 0, peer: true }, text('def'));
+		const next = paragraph.create(null, pagedChapterSchema.text('ghi', [italic.create()]));
+		const paged = doc.createChecked(null, [
+			page.createChecked(null, first),
+			page.createChecked(null, continuation),
+			page.createChecked({ chapterStart: 'second' }, next),
+		]);
+		const lastPage = paged.child(0).nodeSize + paged.child(1).nodeSize;
+		const selection = TextSelection.create(paged, lastPage + 4, 3);
+		const slice = copyPagedSelection(selection);
+		expect(slice?.openStart).toBe(1);
+		expect(slice?.openEnd).toBe(1);
+		expect(slice?.content.textBetween(0, slice.content.size, '\n\n')).toBe('bcdef\n\ngh');
+		const [firstBlock, secondBlock] = slice!.content.content;
+		expect(firstBlock.attrs.layoutOut).toBeNull();
+		expect(firstBlock.firstChild?.marks.map(({ type }) => type.name)).toEqual(['bold']);
+		expect(secondBlock.firstChild?.marks.map(({ type }) => type.name)).toEqual(['italic']);
+	});
+
 	it('refuses unmatched continuations and does not guess across pages', () => {
 		const left = paragraph.create({ layoutOut: 'a' }, text('One'));
 		const right = paragraph.create({ layoutIn: 'b', peer: true, indent: 0 }, text('Two'));
@@ -74,6 +104,55 @@ describe('paged chapter projection', () => {
 			[paragraph.create(null, text('Two'))],
 		);
 		expect(readPagedChapter(independent).childCount).toBe(2);
+	});
+
+	it('adds a page boundary without adding a break to either authored chapter', () => {
+		const firstBody = decodeChapter(
+			'{"type":"doc","content":[{"type":"paragraph"},{"type":"pageEnd"}]}',
+		);
+		const nextBody = decodeChapter('{"type":"doc","content":[{"type":"paragraph"}]}');
+		const state = EditorState.create({ doc: paginateChapterFrom(firstBody) });
+		const append = appendPagedChapter(state.tr, 'second', nextBody);
+		expect(append.getMeta('addToHistory')).toBe(false);
+		expect(append.doc.childCount).toBe(2);
+		expect(append.doc.child(1).attrs.chapterStart).toBe('second');
+		const projection = readPagedChapterWindow(append.doc, 'second');
+		expect(projection.first.eq(firstBody)).toBe(true);
+		expect(projection.next?.eq(nextBody)).toBe(true);
+		const removedBoundary = append.setNodeAttribute(
+			append.doc.child(0).nodeSize,
+			'chapterStart',
+			null,
+		);
+		expect(() => readPagedChapterWindow(removedBoundary.doc, 'second')).toThrow(
+			'Missing chapter boundary',
+		);
+	});
+
+	it('repairs a consumed history continuation, but not an ordinary deletion', () => {
+		const body = decodeChapter(
+			'{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"original"}]}]}',
+		);
+		const initial = EditorState.create({ doc: paginateChapterFrom(body), plugins: [history()] });
+		const edited = initial.apply(initial.tr.insertText('added text ', 2));
+		const splitAt = 7;
+		const layout = edited.tr.split(splitAt, 2).setMeta('addToHistory', false);
+		const nextPosition = layout.doc.child(0).nodeSize + 1;
+		chapterPaginationProvenance().recordSplit(layout, 1, nextPosition);
+		const paged = edited.apply(layout);
+		const inverse: Transaction[] = [];
+		undo(paged, (transaction) => inverse.push(transaction));
+		const [undone] = inverse;
+		expect(() => readPagedChapter(undone.doc)).toThrow('Missing page continuation');
+		const repair = repairConsumedContinuation(undone);
+		expect(repair).toBeDefined();
+		const fixed = repair?.apply(undone.doc).doc;
+		expect(fixed && readPagedChapter(fixed).eq(body)).toBe(true);
+		const ordinary = paged.tr;
+		for (const step of undone.steps) {
+			ordinary.step(step);
+		}
+		expect(repairConsumedContinuation(ordinary)).toBeUndefined();
 	});
 
 	it('refuses unrepresentable formatting instead of stripping it', () => {

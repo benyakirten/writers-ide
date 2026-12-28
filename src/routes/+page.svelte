@@ -41,6 +41,7 @@
 	let projectChapterEditor = $state(false);
 	let manuscriptPaginationTrial = $state(false);
 	let pagedChapterTrial = $state(false);
+	let pagedNeighborTrial = $state(false);
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -145,10 +146,12 @@
 					import.meta.env.DEV &&
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
+				const developmentProject = import.meta.env.DEV && localProjectsAvailable;
+				pagedNeighborTrial =
+					developmentProject && Reflect.get(window, '__writersIdePagedNeighborTrial') === true;
 				pagedChapterTrial =
-					import.meta.env.DEV &&
-					localProjectsAvailable &&
-					Reflect.get(window, '__writersIdePagedChapterTrial') === true;
+					pagedNeighborTrial ||
+					(developmentProject && Reflect.get(window, '__writersIdePagedChapterTrial') === true);
 				if (pagedChapterTrial) {
 					const top = HorizontalBarPosition.WindowBlockStart;
 					const formatting = HorizontalBars.add({}, top);
@@ -255,6 +258,7 @@
 				{projectChapterEditor}
 				{manuscriptPaginationTrial}
 				{pagedChapterTrial}
+				{pagedNeighborTrial}
 			/>
 		{/if}
 	{:catch}

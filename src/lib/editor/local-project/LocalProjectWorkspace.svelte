@@ -42,6 +42,7 @@
 		manuscriptMergeTrial = false,
 		manuscriptPaginationTrial = false,
 		pagedChapterTrial = false,
+		pagedNeighborTrial = false,
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
@@ -49,6 +50,7 @@
 		manuscriptMergeTrial?: boolean;
 		manuscriptPaginationTrial?: boolean;
 		pagedChapterTrial?: boolean;
+		pagedNeighborTrial?: boolean;
 	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
@@ -442,6 +444,46 @@
 		putDraft(id, { doc, saved: doc });
 	}
 
+	function pagedNeighbor(id: string, index: number) {
+		const next = chapters[index + 1];
+		if (!pagedNeighborTrial || !next) {
+			return;
+		}
+		const generation = readGeneration;
+		function canAdmit() {
+			return (
+				generation === readGeneration &&
+				selectedId === id &&
+				!!base &&
+				!closePrompt &&
+				operation !== 'close'
+			);
+		}
+		return {
+			id: next.id,
+			canAdmit,
+			async read() {
+				const existing = drafts.get(next.id);
+				if (existing) {
+					return existing.doc;
+				}
+				const document = await readChapter(next.id);
+				return canAdmit() ? decodeChapter(document) : null;
+			},
+			onLoaded(doc: Node) {
+				if (canAdmit() && !drafts.has(next.id)) {
+					admitManuscriptBody(next.id, doc);
+				}
+			},
+			onEdit(doc: Node) {
+				const existing = drafts.get(next.id);
+				if (canAdmit() && existing) {
+					putDraft(next.id, { doc, saved: existing.saved });
+				}
+			},
+		};
+	}
+
 	function editManuscript(outline: readonly Chapter[], bodies: ReadonlyMap<string, Node>): void {
 		const updated = new Map(drafts);
 		for (const [id, doc] of bodies) {
@@ -687,7 +729,7 @@
 			chapters,
 			currentId: incremental ? manuscriptCurrentId : selectedId,
 			locked: !base || !!manuscript || (incremental ? incrementalNavigationLocked : outlineLocked),
-			organize: !!base && !manuscript,
+			organize: !!base && !manuscript && !pagedNeighborTrial,
 			canDrag: !!incremental,
 			canExtendSelection: !!incremental,
 			organizationLocked: !!incremental && incrementalOrganizationLocked,
@@ -860,6 +902,7 @@
 								<PagedChapterTrial
 									title={selectedChapter.title}
 									doc={selectedDraft.doc}
+									neighbor={pagedNeighbor(id, selectedIndex)}
 									onEdit={(doc) => editChapter(id, doc)}
 									onComposition={(active) => (composing = active)}
 								/>

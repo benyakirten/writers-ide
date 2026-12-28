@@ -151,6 +151,8 @@ export const PAGE_SIZES_MM = {
 
 // The normal page editor uses no provenance hooks. Trials can supply a marked schema.
 export interface PageLayoutProvenance {
+	startsSection?(page: ProseMirrorNode): boolean;
+	continuationPageAttrs?(page: ProseMirrorNode): ProseMirrorNode['attrs'];
 	createFiller(paragraph: NodeType): ProseMirrorNode;
 	isUntouchedFiller(block: ProseMirrorNode): boolean;
 	recordSplit(tr: Transaction, left: number, right: number): void;
@@ -385,7 +387,10 @@ export class PageLayoutManager {
 
 		// Split through the enclosing blocks as well as the page when cutting text.
 		// Only wrapper tokens change, so selection and history maps retain the content.
-		this.splitPage(tr, splitPosition, nextPage ?? pageNode, shouldDedent);
+		const continuationAttrs = nextPage
+			? undefined
+			: this.provenance?.continuationPageAttrs?.(pageNode);
+		this.splitPage(tr, splitPosition, nextPage ?? pageNode, shouldDedent, continuationAttrs);
 
 		return hasNextPage ? 0 : 1;
 	}
@@ -429,13 +434,14 @@ export class PageLayoutManager {
 		position: number,
 		page: ProseMirrorNode,
 		shouldDedent: boolean,
+		attrs = page.attrs,
 	): void {
 		const at = tr.doc.resolve(position);
 		const { depth } = at;
 		if (this.provenance && depth > BLOCK_DEPTH) {
 			throw new Error('Layout provenance only supports splits through a direct block');
 		}
-		tr.split(position, depth, [{ type: page.type, attrs: page.attrs }]);
+		tr.split(position, depth, [{ type: page.type, attrs }]);
 		const right = position + depth + 1;
 		if (shouldDedent) {
 			this.setPeer(tr, right);
@@ -720,7 +726,12 @@ export class PageLayoutManager {
 			return null;
 		}
 
-		const nextPage = this.getPage(view, pageNumber + 1);
+		const adjacentPage = this.getPage(view, pageNumber + 1);
+		// Treat a section start as the end of this section, in both directions of reflow.
+		const nextPage =
+			adjacentPage && !this.provenance?.startsSection?.(adjacentPage.pageNode)
+				? adjacentPage
+				: null;
 		if (this.isEmptyPage(pageDetails) && !nextPage) {
 			this.deletePage(view, pageDetails);
 			return -1;
@@ -768,7 +779,7 @@ export class PageLayoutManager {
 		const boundary = tr.mapping.map(nextPageDetails.pageOffset);
 		const page = tr.doc.nodeAt(tr.mapping.map(pageDetails.pageOffset));
 		const nextPage = tr.doc.nodeAt(boundary);
-		if (!page || !nextPage) {
+		if (!page || !nextPage || this.provenance?.startsSection?.(nextPage)) {
 			return;
 		}
 		const left = this.boundaryBlock(page, 'end');

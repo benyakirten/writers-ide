@@ -119,7 +119,7 @@ Launch with `WIDE_PROJECT_CHAPTER_EDITOR=1` to use the [legacy chapter editor](m
 
 The [development-only workspace pagination trial](manuscript-editor-plan.md#development-only-workspace-pagination-trial) uses the normal Open, Save, and Close commands. It measures loaded chapter bodies with the original paginator without saving automatic layout. It does not enable the Git trial's history controls or change the default editor.
 
-The separate [development-only paged chapter trial](manuscript-editor-plan.md#development-only-paged-chapter-trial) uses the original editable pages and Basic Menu for one selected chapter. It still uses the normal project Save path. It does not replace the default continuous editor, load all chapter bodies, or provide durable history.
+The separate [development-only paged chapter trial](manuscript-editor-plan.md#development-only-paged-chapter-trial) uses the original editable pages and Basic Menu for one selected chapter. It still uses the normal project Save path. It does not replace the default continuous editor, load all chapter bodies, or provide durable history. The [paged neighbor trial](manuscript-editor-plan.md#development-only-paged-neighbor-trial) is a separate opt-in. It can load one adjacent body into a new page of the same editor. The chapter boundary does not add a saved page break.
 
 ### Folder, save, and close rules
 

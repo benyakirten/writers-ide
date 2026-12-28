@@ -280,6 +280,15 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
                 ""
             },
         )
+        .append_invoke_initialization_script(
+            if cfg!(debug_assertions)
+                && std::env::var("WIDE_PROJECT_PAGED_NEIGHBOR_TRIAL").as_deref() == Ok("1")
+            {
+                "Object.defineProperty(window, '__writersIdePagedNeighborTrial', { value: true });"
+            } else {
+                ""
+            },
+        )
         .invoke_handler(tauri::generate_handler![
             super::greet,
             local_project_create,

@@ -6,6 +6,7 @@ import {
 	type Call,
 	type FileAction,
 } from './fixtures/local-project';
+import { placeCaretAtParagraphStart, selectTextRange } from './fixtures/pagination-selection';
 
 const firstId = '11111111111111111111111111111111';
 const secondId = '22222222222222222222222222222222';
@@ -108,6 +109,28 @@ async function pasteHtml(editor: Locator, html: string): Promise<void> {
 			new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
 		);
 	}, html);
+}
+
+async function placeCaretAtTextEnd(element: Locator): Promise<void> {
+	await element.evaluate(async (root) => {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		let text: Node | null = null;
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			text = node;
+		}
+		const selection = window.getSelection();
+		if (!(text instanceof Text) || !selection) {
+			throw new Error('Expected selectable text');
+		}
+		const end = text.length;
+		if (selection.isCollapsed && selection.anchorNode === text && selection.anchorOffset === end) {
+			return;
+		}
+		await new Promise<void>((resolve) => {
+			document.addEventListener('selectionchange', () => queueMicrotask(resolve), { once: true });
+			selection.setBaseAndExtent(text, end, text, end);
+		});
+	});
 }
 
 async function collectClipboard(editor: Locator, action: 'copy' | 'cut') {
@@ -1183,13 +1206,9 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	).toBeDisabled();
 	await bold.click();
 	await expect(editor.locator('strong')).toHaveText('Format me');
-	await editor.locator('strong').evaluate(async (bold) => {
-		const selection = window.getSelection();
-		selection?.selectAllChildren(bold);
-		selection?.collapseToEnd();
-		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-	});
+	await placeCaretAtTextEnd(editor.locator('strong'));
 	await pasteHtml(editor, '<p><em>!pasted</em></p>');
+	await expect(firstParagraph).toHaveText('Format me!pasted');
 	await expect(editor.locator('em')).toHaveText('!pasted');
 	await page.keyboard.press('Meta+z');
 	await expect(editor.locator('em')).toHaveCount(0);
@@ -1241,11 +1260,7 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await expect(italic).toBeEnabled();
 	await page.keyboard.press('Meta+i');
 	await expect(editor.locator('strong em, em strong')).toHaveText('Format me');
-	await editor.locator('strong').evaluate((element) => {
-		const selection = window.getSelection();
-		selection?.selectAllChildren(element);
-		selection?.collapseToEnd();
-	});
+	await placeCaretAtTextEnd(editor.locator('strong'));
 	const activeBold = page.getByRole('button', { name: 'Remove Bold from text.', exact: true });
 	const activeItalic = page.getByRole('button', { name: 'Remove Italic from text.', exact: true });
 	await expect(activeBold).toHaveCSS('--inversion', '100%');
@@ -1261,6 +1276,299 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await page.keyboard.insertText('Y');
 	await expect(firstParagraph).toHaveText('Format meXY!pasted');
 	await expect(editor.locator('em')).toHaveText(['Format me', 'X', '!pasted']);
+});
+
+test('development pagination trial keeps a short opening chapter saveable while an adjacent chapter is unread', async ({
+	page,
+}, testInfo) => {
+	test.skip(!testInfo.config.metadata.manuscriptPaginationTrial, 'Requires the development server');
+	const thirdId = '33333333333333333333333333333333';
+	const outline = [...original.chapters, { id: thirdId, title: 'Third' }];
+	let project = { ...original, chapters: outline };
+	const opening = 'Short opening chapter.';
+	const adjacent = 'Second chapter starts here.';
+	let firstBody = bodyWithText(opening);
+	const reads = () =>
+		calls.filter(({ command }) => command === 'local_project_chapter').map(({ args }) => args?.id);
+	const calls = await mockDesktop(
+		page,
+		({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter':
+					if (args?.id === firstId) {
+						return firstBody;
+					}
+					if (args?.id === secondId) {
+						return bodyWithText(adjacent);
+					}
+					throw new Error('The third body should remain unread');
+				case 'local_project_save': {
+					const { edits } = args as SaveArgs;
+					firstBody = edits[0].document;
+					project = { ...project, commit: receipt.commit };
+					return receipt;
+				}
+				case 'local_project_close':
+					return;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ pagedChapterTrial: true },
+	);
+
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+	const pages = editor.locator(':scope > .prosemirror-page');
+	await expect(pages).toHaveCount(1);
+	await expect(pages.first().getByText(opening, { exact: true })).toBeInViewport();
+	await expect(editor.getByText(adjacent, { exact: true })).toHaveCount(0);
+	expect(reads()).toEqual([firstId]);
+
+	await editor.focus();
+	await editor.getByText(opening).evaluate(async (paragraph) => {
+		const selection = window.getSelection();
+		selection?.selectAllChildren(paragraph);
+		selection?.collapseToEnd();
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	});
+	await page.keyboard.insertText(' Edited.');
+	await expect(editor).toHaveText(`${opening} Edited.`);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [capture] = savedCaptures(calls);
+	expect(capture.chapters).toEqual(outline);
+	expect(capture.edits).toEqual([{ id: firstId, document: bodyWithText(`${opening} Edited.`) }]);
+	expect(reads()).toEqual([firstId]);
+
+	await ui(page).outline.getByRole('button', { name: 'Second', exact: true }).click();
+	await expect(editor.getByText(adjacent, { exact: true })).toBeInViewport();
+	expect(reads()).toEqual([firstId, secondId]);
+	await chooseFile(page, 'Close Project');
+	await chooseFile(page, 'Open Project…');
+	await expect(editor).toHaveText(`${opening} Edited.`);
+	expect(reads()).toEqual([firstId, secondId, firstId]);
+});
+
+test('development pagination trial admits a held neighbor on a new page without changing Undo or Save', async ({
+	page,
+}, testInfo) => {
+	test.skip(!testInfo.config.metadata.manuscriptPaginationTrial, 'Requires the development server');
+	const third = { id: '33333333333333333333333333333333', title: 'Third' };
+	const chapters = [...original.chapters, third];
+	let project = { ...original, chapters };
+	const opening = 'Short opening chapter.';
+	const adjacent = 'Second chapter starts here.';
+	const secondParagraph = { type: 'paragraph', content: [{ type: 'text', text: adjacent }] };
+	const bodies = new Map([
+		[firstId, bodyWithText(opening)],
+		[secondId, JSON.stringify({ type: 'doc', content: [secondParagraph, explicitBreak, tail] })],
+	]);
+	const held = Promise.withResolvers<void>();
+	const calls = await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return project;
+				case 'local_project_chapter': {
+					const id = String(args?.id);
+					if (id === secondId) {
+						await held.promise;
+					}
+					const body = bodies.get(id);
+					if (body === undefined) {
+						throw new Error(`Unexpected chapter read: ${id}`);
+					}
+					return body;
+				}
+				case 'local_project_save': {
+					const { edits } = args as SaveArgs;
+					for (const { id, document } of edits) {
+						bodies.set(id, document);
+					}
+					project = { ...project, commit: receipt.commit };
+					return receipt;
+				}
+				case 'local_project_close':
+					return;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ pagedNeighborTrial: true },
+	);
+	const reads = () =>
+		calls.filter(({ command }) => command === 'local_project_chapter').map(({ args }) => args?.id);
+	await page.setViewportSize({ width: 1200, height: 1480 });
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+	const first = editor.locator('.prosemirror-page').first();
+	const next = editor.locator(`[data-chapter-start="${secondId}"]`);
+	await expect(page.getByText('Loading the next chapter…')).toBeVisible();
+	expect(reads()).toEqual([firstId, secondId]);
+	await expect(first).toHaveText(opening);
+	await expect(next).toHaveCount(0);
+	await editor.focus();
+	await page.keyboard.insertText('Edited ');
+	await expect(first).toHaveText(`Edited ${opening}`);
+	const caret = () =>
+		first.locator('p').evaluate((paragraph) => {
+			const selection = window.getSelection();
+			return selection?.isCollapsed && paragraph.contains(selection.anchorNode)
+				? selection.anchorOffset
+				: -1;
+		});
+	await expect.poll(caret).toBe(7);
+	const openingTop = (await first.locator('p').boundingBox())?.y;
+	held.resolve();
+	await expect(next.getByText(adjacent)).toBeInViewport();
+	await expect(first).not.toContainText(adjacent);
+	await expect(next).toHaveAttribute('data-index', '1');
+	await expect.poll(caret).toBe(7);
+	await expect.poll(async () => (await first.locator('p').boundingBox())?.y).toBe(openingTop);
+	await page.keyboard.press('Meta+z');
+	await expect(first).toHaveText(opening);
+	await expect(next).toContainText(adjacent);
+	await page.keyboard.press('Meta+y');
+	await expect(first).toHaveText(`Edited ${opening}`);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(1);
+	const [openingSave] = savedCaptures(calls);
+	expect(openingSave.chapters).toEqual(chapters);
+	expect(openingSave.edits).toEqual([{ id: firstId, document: bodyWithText(`Edited ${opening}`) }]);
+	await page.setViewportSize({ width: 1200, height: 640 });
+	await expect(next.getByText(adjacent)).not.toBeInViewport();
+	await next.getByText(adjacent).scrollIntoViewIfNeeded();
+	await expect(next.getByText(adjacent)).toBeInViewport();
+	await next.getByText(adjacent).evaluate(async (paragraph) => {
+		const editor = paragraph.closest<HTMLElement>('[contenteditable]');
+		const text = paragraph.firstChild;
+		if (!editor || !(text instanceof Text)) {
+			throw new Error('Expected editable adjacent text');
+		}
+		editor.focus();
+		await new Promise<void>((resolve) => {
+			document.addEventListener('selectionchange', () => queueMicrotask(resolve), { once: true });
+			window.getSelection()?.collapse(text, 0);
+		});
+	});
+	await page.keyboard.press('Backspace');
+	await expect(page.getByRole('alert')).toContainText('This edit could not be verified');
+	await expect(next).toContainText(adjacent);
+	await expect(first).toHaveText(`Edited ${opening}`);
+	await page.keyboard.insertText('Also edited. ');
+	await expect(next).toContainText(`Also edited. ${adjacent}`);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(2);
+	const [, adjacentSave] = savedCaptures(calls);
+	expect(adjacentSave.chapters).toEqual(chapters);
+	expect(adjacentSave.edits.map(({ id }) => id)).toEqual([secondId]);
+	expect(JSON.parse(adjacentSave.edits[0].document)).toEqual({
+		type: 'doc',
+		content: [
+			{ type: 'paragraph', content: [{ type: 'text', text: `Also edited. ${adjacent}` }] },
+			explicitBreak,
+			tail,
+		],
+	});
+	expect(reads()).toEqual([firstId, secondId]);
+	await chooseFile(page, 'Close Project');
+	await chooseFile(page, 'Open Project…');
+	await expect(first).toHaveText(`Edited ${opening}`);
+	await expect(next).toContainText(`Also edited. ${adjacent}`);
+	expect(reads()).toEqual([firstId, secondId, firstId, secondId]);
+
+	await page.setViewportSize({ width: 1200, height: 1480 });
+	await editor.focus();
+	const firstText = `Edited ${opening}`;
+	await selectTextRange(editor, firstText.length + 'Also'.length, 'Edited Short '.length);
+	const copiedAcrossChapters = await collectClipboard(editor, 'copy');
+	expect(copiedAcrossChapters.text).toBe('opening chapter.\n\nAlso');
+	expect(copiedAcrossChapters.html).toContain('opening chapter.');
+	expect(copiedAcrossChapters.html).toContain('Also');
+	expect(copiedAcrossChapters.html).not.toMatch(/data-chapter-start|prosemirror-page/);
+	await expect(first).toHaveText(firstText);
+	await expect(next).toContainText(`Also edited. ${adjacent}`);
+	await placeCaretAtParagraphStart(editor, first.locator('p').first());
+	const overflow = 'The harbor filled with boats at sunrise. '.repeat(100);
+	await pasteHtml(editor, `<p>${overflow}</p>`);
+	await expect.poll(async () => Number(await next.getAttribute('data-index'))).toBeGreaterThan(1);
+	await expect(next.getByText(`Also edited. ${adjacent}`, { exact: true })).toBeAttached();
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	const firstChapterText = () =>
+		editor.evaluate((element) => {
+			const pages = Array.from(element.children);
+			const boundary = pages.findIndex((page) => page.hasAttribute('data-chapter-start'));
+			return pages
+				.slice(0, boundary)
+				.map((page) => page.textContent)
+				.join('');
+		});
+	const pastedText = await firstChapterText();
+	expect(pastedText.startsWith(overflow.trimEnd())).toBe(true);
+	expect(pastedText.endsWith(`Edited ${opening}`)).toBe(true);
+	await page.keyboard.press('Meta+z');
+	await expect(first).toHaveText(`Edited ${opening}`);
+	await expect(next).toHaveAttribute('data-index', '1');
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await page.keyboard.press('Meta+y');
+	await expect.poll(async () => Number(await next.getAttribute('data-index'))).toBeGreaterThan(1);
+	await expect.poll(firstChapterText).toBe(pastedText);
+	await expect(next.getByText(`Also edited. ${adjacent}`, { exact: true })).toBeAttached();
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await chooseFile(page, 'Save Project');
+	await expect.poll(() => savedCaptures(calls).length).toBe(3);
+	const [, , redoneSave] = savedCaptures(calls);
+	expect(redoneSave.edits).toEqual([{ id: firstId, document: bodyWithText(pastedText) }]);
+});
+
+test('development pagination trial ignores a late neighboring chapter after Close', async ({
+	page,
+}, testInfo) => {
+	test.skip(!testInfo.config.metadata.manuscriptPaginationTrial, 'Requires the development server');
+	const held = Promise.withResolvers<void>();
+	const returned = Promise.withResolvers<void>();
+	await mockDesktop(
+		page,
+		async ({ command, args }) => {
+			switch (command) {
+				case 'local_project_open':
+					return original;
+				case 'local_project_chapter':
+					if (args?.id === secondId) {
+						await held.promise;
+						returned.resolve();
+						return bodyWithText('Late neighbor');
+					}
+					return bodyWithText('Short opening chapter.');
+				case 'local_project_close':
+					return;
+				default:
+					throw new Error(`Unexpected command: ${command}`);
+			}
+		},
+		{ pagedNeighborTrial: true },
+	);
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	await expect(page.getByText('Loading the next chapter…')).toBeVisible();
+	await chooseFile(page, 'Close Project');
+	await expect(page.getByRole('heading', { name: 'No project open' })).toBeVisible();
+	held.resolve();
+	await returned.promise;
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+			),
+	);
+	await expect(page.getByRole('textbox', { name: 'Paged chapter', exact: true })).toHaveCount(0);
+	await expect(page.getByText('Late neighbor')).toHaveCount(0);
 });
 
 async function openManuscriptTrial(page: Page): Promise<Locator> {

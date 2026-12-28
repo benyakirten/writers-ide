@@ -11,6 +11,7 @@ type DesktopOptions = {
 	manuscriptMergeTrial?: boolean;
 	manuscriptPaginationTrial?: boolean;
 	pagedChapterTrial?: boolean;
+	pagedNeighborTrial?: boolean;
 	nativeFileMenu?: boolean;
 };
 
@@ -34,6 +35,7 @@ export async function mockDesktop(
 			manuscriptMergeTrial,
 			manuscriptPaginationTrial,
 			pagedChapterTrial,
+			pagedNeighborTrial,
 			nativeFileMenu,
 		}) => {
 			const callbacks = new Map<number, (event: unknown) => void>();
@@ -74,6 +76,7 @@ export async function mockDesktop(
 					__writersIdeManuscriptPaginationTrial: { value: true },
 				}),
 				...(pagedChapterTrial && { __writersIdePagedChapterTrial: { value: true } }),
+				...(pagedNeighborTrial && { __writersIdePagedNeighborTrial: { value: true } }),
 				...(nativeFileMenu && { __writersIdeNativeProjectFileMenu: { value: true } }),
 				__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
 				__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
