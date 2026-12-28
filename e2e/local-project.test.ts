@@ -1138,19 +1138,6 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	const papers = editor.locator(':scope > .prosemirror-page');
 	await expect(papers.first().locator('.prosemirror-page-end')).toBeAttached();
 	await expect(papers.nth(1)).toContainText('Early boats');
-	const continuation = editor.locator('p[data-peer="true"]').first();
-	await expect(continuation).toBeAttached();
-	const continuedText = await continuation.textContent();
-	await editor.focus();
-	await continuation.evaluate(async (paragraph) => {
-		const selection = window.getSelection();
-		selection?.selectAllChildren(paragraph);
-		selection?.collapseToStart();
-		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-	});
-	await page.keyboard.press('Enter');
-	await expect(page.getByRole('alert')).toContainText('This edit could not be verified');
-	await expect(continuation).toHaveText(continuedText!);
 
 	const firstPage = papers.first();
 	const firstParagraph = firstPage.locator('p').first();
@@ -1283,6 +1270,92 @@ test('development pagination trial uses original pages and Basic Menu for one ch
 	await expect(firstParagraph).toHaveText('Format meXY!pasted');
 	await expect(editor.locator('em')).toHaveText(['Format me', 'X', '!pasted']);
 });
+
+for (const caret of [
+	'short paragraph end',
+	'first fragment interior',
+	'continuation start',
+	'final fragment end',
+] as const) {
+	test(`development pagination trial can type after Enter at a ${caret}`, async ({
+		page,
+	}, testInfo) => {
+		test.skip(
+			!testInfo.config.metadata.manuscriptPaginationTrial,
+			'Requires the development server',
+		);
+		const long = 'Early boats travel past the harbor wall. '.repeat(100).trim();
+		const text = caret === 'short paragraph end' ? 'Opening sentence.' : long;
+		const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+		let body = JSON.stringify({ type: 'doc', content: [paragraph(text), explicitBreak, tail] });
+		const calls = await mockDesktop(
+			page,
+			({ command, args }) => {
+				switch (command) {
+					case 'local_project_open':
+						return original;
+					case 'local_project_chapter':
+						return body;
+					case 'local_project_save':
+						body = (args as SaveArgs).edits[0].document;
+						return receipt;
+					case 'local_project_close':
+						return;
+					default:
+						throw new Error(`Unexpected command: ${command}`);
+				}
+			},
+			{ pagedChapterTrial: true },
+		);
+		await page.goto('/');
+		await chooseFile(page, 'Open Project…');
+		const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
+		const first = editor.locator('p').first();
+		await editor.focus();
+		const peer = editor.locator('p[data-peer="true"]').first();
+		let offset = text.length;
+		if (caret === 'short paragraph end') {
+			await placeCaretAtTextEnd(first);
+		} else {
+			await expect(peer).toBeAttached();
+			if (caret === 'first fragment interior') {
+				offset = 'Early '.length;
+				await selectTextRange(editor, offset, offset);
+			} else if (caret === 'continuation start') {
+				offset = ((await first.textContent()) ?? '').length;
+				await placeCaretAtParagraphStart(editor, peer);
+			} else {
+				await placeCaretAtTextEnd(
+					editor.locator('p[data-peer="true"]:has(+ .prosemirror-page-end)'),
+				);
+			}
+		}
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await page.keyboard.press('Meta+z');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await page.keyboard.press('Meta+y');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await page.keyboard.insertText('New text: ');
+		await expect(editor).toContainText('New text: ');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		await chooseFile(page, 'Save Project');
+		await expect.poll(() => savedCaptures(calls).length).toBe(1);
+		expect(JSON.parse(body)).toEqual({
+			type: 'doc',
+			content: [
+				paragraph(text.slice(0, offset)),
+				paragraph(`New text: ${text.slice(offset)}`),
+				explicitBreak,
+				tail,
+			],
+		});
+		await chooseFile(page, 'Close Project');
+		await chooseFile(page, 'Open Project…');
+		await expect(editor).toContainText('New text: ');
+		await expect(editor.locator('.prosemirror-page-end')).toHaveCount(1);
+	});
+}
 
 test('development pagination trial keeps a short opening chapter saveable while an adjacent chapter is unread', async ({
 	page,
@@ -1540,6 +1613,14 @@ for (const action of [
 	'pastes plain paragraphs across',
 	'pastes overflowing paragraphs across',
 	'pastes rich paragraphs across',
+	'cuts from a continued paragraph across',
+	'types from a continued paragraph across',
+	'pastes from a continued paragraph across',
+	'cuts from an earlier fragment across',
+	'pastes into a split ending paragraph across',
+	'cuts to the final fragment of a split paragraph across',
+	'cuts between two split paragraphs across',
+	'pastes between two split paragraphs across',
 ] as const) {
 	test(`development pagination trial ${action} a chapter boundary and restores it with Undo`, async ({
 		page,
@@ -1549,10 +1630,25 @@ for (const action of [
 			'Requires the development server',
 		);
 		let project = original;
-		const first = { type: 'paragraph', content: [{ type: 'text', text: 'First stays.' }] };
+		const continued = action.includes('continued paragraph');
+		const bothSplit = action.includes('two split paragraphs');
+		const earlierStart = action.includes('earlier fragment') || bothSplit;
+		const lastEnd = action.includes('final fragment of a split paragraph');
+		const splitEnd = action.includes('split ending paragraph') || bothSplit || lastEnd;
+		const longStart = continued || earlierStart;
+		const prefix = longStart ? 'The harbor filled with boats at sunrise. '.repeat(70) : '';
+		const opening = `${prefix}First stays.`;
+		const startOffset = earlierStart ? 'The harbor '.length : prefix.length + 'First '.length;
+		const openingKept = opening.slice(0, startOffset);
+		const closing = splitEnd
+			? `Second joins. ${'The tide was still rising. '.repeat(110).trim()}`
+			: 'Second joins.';
+		const endOffset = lastEnd ? closing.length - 'rising.'.length : 'Second '.length;
+		const selectionText = `${opening.slice(startOffset)}\n\n${closing.slice(0, endOffset)}`;
+		const first = { type: 'paragraph', content: [{ type: 'text', text: opening }] };
 		const second = {
 			type: 'paragraph',
-			content: [{ type: 'text', text: 'Second joins.', marks: [{ type: 'italic' }] }],
+			content: [{ type: 'text', text: closing, marks: [{ type: 'italic' }] }],
 		};
 		const body = (content: object[]) => JSON.stringify({ type: 'doc', content });
 
@@ -1593,25 +1689,46 @@ for (const action of [
 		const { outline } = ui(page);
 		const next = editor.locator(`[data-chapter-start="${secondId}"]`);
 		const nextText = editor.getByText('Second joins.', { exact: true });
+		if (longStart) {
+			const lastFragment = editor
+				.locator('p[data-peer="true"]')
+				.filter({ hasText: 'First stays.' });
+			await lastFragment.scrollIntoViewIfNeeded();
+		}
 		await expect(next).toBeAttached();
+		const chapterPageIndex = (await next.getAttribute('data-index')) ?? '';
+		if (longStart) {
+			expect(Number(chapterPageIndex)).toBeGreaterThan(1);
+		}
+		if (splitEnd) {
+			await expect(
+				editor.locator('[data-chapter-start] ~ .prosemirror-page p[data-peer="true"]').first(),
+			).toBeAttached();
+		}
 		await editor.focus();
 		const rangeEdit = action !== 'deliberately merges';
 		const richPaste = action === 'pastes rich text across';
-		const richParagraphs = action === 'pastes rich paragraphs across';
+		const richParagraphs =
+			action === 'pastes rich paragraphs across' ||
+			action === 'pastes from a continued paragraph across' ||
+			action === 'pastes into a split ending paragraph across' ||
+			action === 'pastes between two split paragraphs across';
 		const overflowing = action === 'pastes overflowing paragraphs across';
 		const plainParagraphs = action === 'pastes plain paragraphs across' || overflowing;
 		const intervening = overflowing ? Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`) : [''];
 		const paragraphs = ['one', ...intervening, 'last:'];
-		const insertion = action === 'types across' ? 'x' : action === 'pastes across' ? 'still ' : '';
+		const typing =
+			action === 'types across' || action === 'types from a continued paragraph across';
+		const insertion = typing ? 'x' : action === 'pastes across' ? 'still ' : '';
 		if (rangeEdit) {
-			await selectTextRange(editor, 'First stays.Second '.length, 'First '.length);
+			await selectTextRange(editor, opening.length + endOffset, startOffset);
 		}
-		if (action === 'cuts across') {
+		if (action.startsWith('cuts')) {
 			const clipboard = await collectClipboard(editor, 'cut');
-			expect(clipboard.text).toBe('stays.\n\nSecond ');
-			expect(clipboard.html).toContain('<em>Second </em>');
+			expect(clipboard.text).toBe(selectionText);
+			expect(clipboard.html).toContain('<em>Second ');
 			expect(clipboard.html).not.toMatch(/data-chapter-start|prosemirror-page/);
-		} else if (action === 'types across') {
+		} else if (typing) {
 			await page.keyboard.press(insertion);
 		} else if (action === 'pastes across' || plainParagraphs) {
 			await pasteHtml(editor, '<p>One paragraph</p><h2>A heading</h2>');
@@ -1648,16 +1765,17 @@ for (const action of [
 		if (overflowing) {
 			await expect.poll(async () => editor.locator('.prosemirror-page').count()).toBeGreaterThan(2);
 		}
-		const remaining = rangeEdit ? 'joins.' : 'Second joins.';
-		const italicText = richPaste || richParagraphs ? ['italic', remaining] : [remaining];
-		await expect(editor.locator('em')).toHaveText(italicText);
+		const remaining = rangeEdit ? closing.slice(endOffset) : closing;
+		const italicText = richPaste || richParagraphs ? `italic${remaining}` : remaining;
+		const readItalics = async () => (await editor.locator('em').allTextContents()).join('');
+		await expect.poll(readItalics).toBe(italicText);
 		await page.keyboard.press('Meta+z');
-		await expect(next).toHaveAttribute('data-index', '1');
+		await expect(next).toHaveAttribute('data-index', chapterPageIndex);
 		await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
-		await expect(next.locator('em')).toHaveText('Second joins.');
+		await expect(next.locator('em').first()).toContainText('Second joins.');
 		if (rangeEdit) {
 			const restoredSelection = await collectClipboard(editor, 'copy');
-			expect(restoredSelection.text).toBe('stays.\n\nSecond ');
+			expect(restoredSelection.text).toBe(selectionText);
 			await page.keyboard.press('Meta+y');
 		} else {
 			await placeCaretAtParagraphStart(editor, nextText);
@@ -1683,7 +1801,7 @@ for (const action of [
 		let expected: object[] = [first, second];
 		if (richParagraphs) {
 			expected = [
-				paragraph(plain('First '), marked('bold', 'bold')),
+				paragraph(plain(openingKept), marked('bold', 'bold')),
 				paragraph(marked('next', 'bold'), marked('italic', 'italic')),
 				paragraph(),
 				paragraph(plain('last:'), retained),
@@ -1692,7 +1810,9 @@ for (const action of [
 			const middle = intervening.map((line) => (line ? paragraph(plain(line)) : paragraph()));
 			expected = [paragraph(plain('First one')), ...middle, paragraph(plain('last:'), retained)];
 		} else if (rangeEdit) {
-			expected = [paragraph(plain(`First ${insertion}`), ...(richPaste ? rich : []), retained)];
+			expected = [
+				paragraph(plain(`${openingKept}${insertion}`), ...(richPaste ? rich : []), retained),
+			];
 		}
 		expect(JSON.parse(merged.edits[0].document)).toEqual({
 			type: 'doc',
@@ -1700,7 +1820,7 @@ for (const action of [
 		});
 		await editor.focus();
 		await page.keyboard.press('Meta+z');
-		await expect(next).toHaveAttribute('data-index', '1');
+		await expect(next).toHaveAttribute('data-index', chapterPageIndex);
 		await expect(outline.getByRole('listitem')).toHaveText(['First', 'Second']);
 		await chooseFile(page, 'Save Project');
 		await expect.poll(() => savedCaptures(calls).length).toBe(2);
@@ -1721,7 +1841,7 @@ for (const action of [
 		expect(redone.retiredChapterIds).toEqual([secondId]);
 		await chooseFile(page, 'Close Project');
 		await chooseFile(page, 'Open Project…');
-		await expect(editor.locator('em')).toHaveText(italicText);
+		await expect.poll(readItalics).toBe(italicText);
 		if (richPaste || richParagraphs) {
 			await expect(editor.locator('strong')).toHaveText(
 				richParagraphs ? ['bold', 'next'] : ['bold'],

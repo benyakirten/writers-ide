@@ -85,13 +85,13 @@ export async function selectTextRange(editor: Locator, anchor: number, focus: nu
 		);
 	}
 	// Reflow can replace endpoint nodes while selectionchange is being delivered.
-	// Repeat only range setup, resolving against the current DOM on each attempt.
+	// Repeat only selection setup, resolving against the current DOM on each attempt.
 	await expect
 		.poll(async () => {
 			await setRange();
 			return selectionOffsets(editor);
 		})
-		.toEqual({ anchor, focus, collapsed: false });
+		.toEqual({ anchor, focus, collapsed: anchor === focus });
 }
 
 export async function placeCaretAtParagraphStart(editor: Locator, paragraph: Locator) {

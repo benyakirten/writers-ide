@@ -3,7 +3,7 @@
 	import type { Node, Slice } from 'prosemirror-model';
 	import { Plugin, PluginKey, type Transaction } from 'prosemirror-state';
 	import { closeHistory, isHistoryTransaction } from 'prosemirror-history';
-	import type { AttrStep } from 'prosemirror-transform';
+	import { Transform, type AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
 	import { createView } from '../prosemirror/view/editor';
@@ -28,6 +28,9 @@
 		readPagedChapterWindow,
 		verifiesPagedChapterRangeHistory,
 		repairConsumedContinuation,
+		repairPagedChapterRangeHistory,
+		repairPagedParagraphHistory,
+		splitPagedContinuation,
 		type PagedChapterWindow,
 	} from './paged-chapter-model';
 
@@ -65,6 +68,7 @@
 		const admissionKey = new PluginKey('paged-chapter-admission');
 		const mergeKey = new PluginKey('paged-chapter-merge');
 		const rangeEditProjections = new WeakMap<Transaction, Node>();
+		const continuationSplits = new WeakSet<Transaction>();
 		let verified = doc;
 		let nextVerified: Node | undefined;
 		let waiting: Node | undefined;
@@ -73,7 +77,7 @@
 		const projections = new WeakMap<Node, PagedChapterWindow>();
 		const historyRepairs = new WeakMap<
 			Transaction,
-			{ step: AttrStep; projection: PagedChapterWindow }
+			{ steps: readonly AttrStep[]; projection: PagedChapterWindow }
 		>();
 		let layoutStopped = false;
 		let compositionFrame = 0;
@@ -195,6 +199,31 @@
 				return false;
 			}
 			view.dispatch(closeHistory(merge).setMeta(mergeKey, true));
+			return true;
+		}
+
+		function handlePagedKeyDown(view: EditorView, event: KeyboardEvent): boolean {
+			if (event.key !== 'Enter') {
+				return mergeBoundary(view, event);
+			}
+			if (
+				!view.editable ||
+				composing ||
+				view.composing ||
+				event.isComposing ||
+				event.altKey ||
+				event.ctrlKey ||
+				event.metaKey ||
+				event.shiftKey
+			) {
+				return false;
+			}
+			const split = splitPagedContinuation(view.state.tr);
+			if (!split) {
+				return false;
+			}
+			continuationSplits.add(split);
+			view.dispatch(closeHistory(split));
 			return true;
 		}
 
@@ -335,10 +364,68 @@
 			return template.innerHTML;
 		}
 
+		function verifyHistoryRepair(
+			transaction: Transaction,
+			nextId: string | undefined,
+			expectedNext: string | undefined,
+		): boolean {
+			if (!isHistoryTransaction(transaction)) {
+				return false;
+			}
+			const chapterChange = expectedNext !== nextId ? neighborTarget?.id : undefined;
+			try {
+				let steps: readonly AttrStep[] | undefined;
+				if (chapterChange) {
+					steps = repairPagedChapterRangeHistory(transaction, expectedNext !== undefined);
+				} else if (expectedNext === nextId) {
+					const repair = repairConsumedContinuation(transaction);
+					steps = repair ? [repair] : undefined;
+					if (!steps) {
+						const before =
+							projections.get(transaction.before) ??
+							readPagedChapterWindow(transaction.before, nextId);
+						const paragraphRepair = repairPagedParagraphHistory(transaction, before, nextId);
+						if (paragraphRepair) {
+							historyRepairs.set(transaction, paragraphRepair);
+							return true;
+						}
+					}
+				}
+				if (!steps?.length) {
+					return false;
+				}
+				const repair = new Transform(transaction.doc);
+				for (const step of steps) {
+					repair.step(step);
+				}
+				const projection = readPagedChapterWindow(repair.doc, expectedNext);
+				if (chapterChange) {
+					const before =
+						projections.get(transaction.before) ??
+						readPagedChapterWindow(transaction.before, nextId);
+					if (
+						!verifiesPagedChapterRangeHistory(
+							transaction,
+							chapterChange,
+							before,
+							projection,
+							repair.doc,
+						)
+					) {
+						return false;
+					}
+				}
+				historyRepairs.set(transaction, { steps, projection });
+				return true;
+			} catch {
+				return false;
+			}
+		}
+
 		const verification = new Plugin({
 			props: {
 				attributes: { role: 'textbox', 'aria-label': 'Paged chapter', 'aria-multiline': 'true' },
-				handleKeyDown: mergeBoundary,
+				handleKeyDown: handlePagedKeyDown,
 				handleTextInput: (view, from, to, text) => replaceAcrossChapters(view, text, from, to),
 				handlePaste: pasteAcrossChapters,
 				transformPastedHTML: keepClipboardLineBreaks,
@@ -360,7 +447,10 @@
 			},
 			appendTransaction(transactions, _before, after) {
 				const [root] = transactions;
-				if (root && (root.getMeta(mergeKey) || rangeEditProjections.has(root))) {
+				if (
+					root &&
+					(root.getMeta(mergeKey) || rangeEditProjections.has(root) || continuationSplits.has(root))
+				) {
 					return closeHistory(after.tr);
 				}
 				const repair = root && historyRepairs.get(root);
@@ -368,7 +458,11 @@
 					return;
 				}
 				// An appended step is part of the history reversal, so Redo also reverses the repair.
-				const fix = after.tr.step(repair.step).setStoredMarks(after.storedMarks);
+				const fix = after.tr;
+				for (const step of repair.steps) {
+					fix.step(step);
+				}
+				fix.setStoredMarks(after.storedMarks);
 				projections.set(fix.doc, repair.projection);
 				if (!layoutStopped) {
 					issue = '';
@@ -429,17 +523,8 @@
 					}
 					return true;
 				} catch {
-					const step =
-						expectedNext === nextId ? repairConsumedContinuation(transaction) : undefined;
-					const candidate = step?.apply(transaction.doc).doc;
-					if (step && candidate) {
-						try {
-							const projection = readPagedChapterWindow(candidate, nextId);
-							historyRepairs.set(transaction, { step, projection });
-							return true;
-						} catch {
-							// The narrow repair did not produce a valid authored draft.
-						}
+					if (verifyHistoryRepair(transaction, nextId, expectedNext)) {
+						return true;
 					}
 					if (automatic) {
 						stopLayout();

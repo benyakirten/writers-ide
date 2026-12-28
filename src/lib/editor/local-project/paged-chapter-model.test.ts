@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Node } from 'prosemirror-model';
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
-import { history, undo } from 'prosemirror-history';
+import { history, redo, undo } from 'prosemirror-history';
 import { decodeChapter } from './document';
 import {
 	appendPagedChapter,
@@ -14,6 +14,7 @@ import {
 	readPagedChapter,
 	readPagedChapterWindow,
 	repairConsumedContinuation,
+	splitPagedContinuation,
 } from './paged-chapter-model';
 
 const { doc, page, paragraph, heading, pageEnd } = pagedChapterSchema.nodes;
@@ -73,7 +74,7 @@ describe('paged chapter projection', () => {
 		).toBe(true);
 	});
 
-	it('copies across a split endpoint and chapter boundary but refuses to cut that range', () => {
+	it('cuts across a split endpoint and removes only the consumed outgoing marker', () => {
 		const first = paragraph.create(
 			{ layoutOut: 'same' },
 			pagedChapterSchema.text('abc', [bold.create()]),
@@ -97,10 +98,59 @@ describe('paged chapter projection', () => {
 		expect(secondBlock.firstChild?.marks.map(({ type }) => type.name)).toEqual(['italic']);
 		const state = EditorState.create({ doc: paged, selection });
 		const before = readPagedChapterWindow(paged, 'second');
-		const transaction = state.tr;
-		expect(preparePagedChapterCut(transaction, 'second', before)).toBeUndefined();
-		expect(transaction.docChanged).toBe(false);
+		const cut = preparePagedChapterCut(state.tr, 'second', before);
+		expect(cut?.slice.eq(slice!)).toBe(true);
+		expect(cut?.transaction.doc.firstChild?.firstChild?.attrs.layoutOut).toBeNull();
+		expect(cut?.expected.toJSON()).toEqual({
+			type: 'doc',
+			content: [
+				{
+					type: 'paragraph',
+					content: [
+						{ type: 'text', text: 'a', marks: [{ type: 'bold' }] },
+						{ type: 'text', text: 'i', marks: [{ type: 'italic' }] },
+					],
+				},
+			],
+		});
 	});
+
+	it.each(['inside the head', 'at the continuation start'] as const)(
+		'splits an authored paragraph %s without losing marks or adding a page break',
+		(where) => {
+			const boldText = pagedChapterSchema.text('abc', [bold.create()]);
+			const italicText = pagedChapterSchema.text('def', [italic.create()]);
+			const head = paragraph.create({ layoutOut: 'split' }, boldText);
+			const peer = paragraph.create({ layoutIn: 'split', peer: true, indent: 0 }, italicText);
+			const paged = model([head], [peer]);
+			const continuation = where === 'at the continuation start';
+			const position = continuation ? paged.child(0).nodeSize + 2 : 3;
+			const selection = TextSelection.create(paged, position);
+			const before = EditorState.create({ doc: paged, selection, plugins: [history()] });
+			const enter = splitPagedContinuation(before.tr);
+			expect(enter).toBeDefined();
+			const split = before.apply(enter!);
+			const authored = readPagedChapter(split.doc);
+			const left = { type: 'text', text: continuation ? 'abc' : 'a', marks: [{ type: 'bold' }] };
+			const right = { type: 'text', text: 'def', marks: [{ type: 'italic' }] };
+			const tail = continuation ? [right] : [{ ...left, text: 'bc' }, right];
+			expect(authored.toJSON()).toEqual({
+				type: 'doc',
+				content: [
+					{ type: 'paragraph', content: [left] },
+					{ type: 'paragraph', content: tail },
+				],
+			});
+			let current = split;
+			const dispatch = (transaction: Transaction) => {
+				current = current.apply(transaction);
+			};
+			expect(undo(current, dispatch)).toBe(true);
+			expect(current.doc.eq(before.doc)).toBe(true);
+			expect(redo(current, dispatch)).toBe(true);
+			expect(current.doc.eq(split.doc)).toBe(true);
+		},
+	);
 
 	it('refuses unmatched continuations and does not guess across pages', () => {
 		const left = paragraph.create({ layoutOut: 'a' }, text('One'));

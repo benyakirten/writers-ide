@@ -150,6 +150,30 @@ export function mergeAtPagedChapterBoundary(
 	return transaction.join(boundary).scrollIntoView();
 }
 
+export function splitPagedContinuation(transaction: Transaction): Transaction | undefined {
+	const { selection } = transaction;
+	if (!(selection instanceof TextSelection) || !selection.$cursor) {
+		return;
+	}
+	const cursor = selection.$cursor;
+	const paragraph = pagedChapterSchema.nodes.paragraph;
+	const { layoutIn, layoutOut } = cursor.parent.attrs;
+	if (
+		cursor.depth !== 2 ||
+		cursor.parent.type !== paragraph ||
+		(layoutIn == null && layoutOut == null)
+	) {
+		return;
+	}
+	const position = cursor.before(2);
+	// At a continuation start the empty left fragment still joins the preceding page's paragraph.
+	transaction.split(cursor.pos, 1, [{ type: paragraph, attrs: { layoutOut } }]);
+	if (layoutOut != null) {
+		transaction.setNodeAttribute(position, 'layoutOut', null);
+	}
+	return transaction.scrollIntoView();
+}
+
 export function crossesPagedChapter(selection: Selection, id: string): boolean {
 	const { $from, $to } = selection;
 	for (let index = $from.index(0) + 1; index <= $to.index(0); index++) {
@@ -160,22 +184,33 @@ export function crossesPagedChapter(selection: Selection, id: string): boolean {
 	return false;
 }
 
-function authoredBlockIndex(endpoint: ResolvedPos): number {
+function authoredParagraphPosition(endpoint: ResolvedPos): { index: number; offset: number } {
 	let blocks = 0;
+	let precedingTextSize = 0;
 	for (let index = 0; index <= endpoint.index(0); index++) {
 		const page = endpoint.doc.child(index);
 		if (page.attrs.chapterStart != null) {
 			blocks = 0;
+			precedingTextSize = 0;
 		}
 		const limit = index === endpoint.index(0) ? endpoint.index(1) : page.childCount;
 		for (let blockIndex = 0; blockIndex < limit; blockIndex++) {
 			const block = page.child(blockIndex);
-			if (!block.eq(filler) && block.attrs.layoutIn == null) {
+			if (block.eq(filler)) {
+				continue;
+			}
+			if (block.attrs.layoutIn == null) {
 				blocks++;
+				precedingTextSize = block.content.size;
+			} else {
+				precedingTextSize += block.content.size;
 			}
 		}
 	}
-	return blocks;
+	if (endpoint.parent.attrs.layoutIn != null) {
+		return { index: blocks - 1, offset: precedingTextSize + endpoint.parentOffset };
+	}
+	return { index: blocks, offset: endpoint.parentOffset };
 }
 
 function authoredChapterReplacement(
@@ -192,24 +227,23 @@ function authoredChapterReplacement(
 		return;
 	}
 	const { $from, $to } = selection;
+
 	for (const endpoint of [$from, $to]) {
 		const block = endpoint.parent;
 		if (
 			endpoint.depth !== 2 ||
 			block.type !== pagedChapterSchema.nodes.paragraph ||
-			block.attrs.layoutIn != null ||
-			block.attrs.layoutOut != null ||
 			block.attrs.layoutFiller
 		) {
 			return;
 		}
 	}
-	const leftIndex = authoredBlockIndex($from);
-	const rightIndex = authoredBlockIndex($to);
-	const left = before.first.child(leftIndex);
-	const right = before.next.child(rightIndex);
-	const prefix = left.content.cut(0, $from.parentOffset);
-	const suffix = right.content.cut($to.parentOffset);
+	const start = authoredParagraphPosition($from);
+	const end = authoredParagraphPosition($to);
+	const left = before.first.child(start.index);
+	const right = before.next.child(end.index);
+	const prefix = left.content.cut(0, start.offset);
+	const suffix = right.content.cut(end.offset);
 	const inserted: Node[] = [];
 	insertion.content.forEach((node) => inserted.push(authoredSchema.nodeFromJSON(node.toJSON())));
 	let replacement: Node[];
@@ -225,8 +259,8 @@ function authoredChapterReplacement(
 		const text = Fragment.fromArray(inserted);
 		replacement = [left.copy(prefix.append(text).append(suffix))];
 	}
-	const preceding = before.first.children.slice(0, leftIndex);
-	const following = before.next.children.slice(rightIndex + 1);
+	const preceding = before.first.children.slice(0, start.index);
+	const following = before.next.children.slice(end.index + 1);
 	return before.first.copy(Fragment.fromArray([...preceding, ...replacement, ...following]));
 }
 
@@ -342,10 +376,27 @@ function preparePagedChapterRangeEdit(
 	}
 	const replacement = new ReplaceStep(selection.from, selection.to, insertion);
 	const result = transaction.maybeStep(replacement);
-	if (!result.doc || !readPagedChapter(result.doc).eq(expected)) {
+	if (!result.doc) {
 		return;
 	}
-	transaction.setSelection(TextSelection.create(result.doc, selection.from + insertion.size));
+	const end = selection.from + insertion.size;
+	const markers = chapterRangeMarkers(
+		transaction.doc,
+		selection.from,
+		end,
+		selection.$from,
+		selection.$to,
+	);
+	if (!markers) {
+		return;
+	}
+	for (const marker of markers) {
+		transaction.step(marker);
+	}
+	if (!readPagedChapter(transaction.doc).eq(expected)) {
+		return;
+	}
+	transaction.setSelection(TextSelection.create(transaction.doc, end));
 	return { transaction: transaction.scrollIntoView(), expected };
 }
 
@@ -363,29 +414,246 @@ function isRangeInsertion(slice: Slice): boolean {
 	);
 }
 
+function chapterHistoryReplacement(transaction: Transaction) {
+	const replacementIndex = transaction.steps.findIndex((step) => step instanceof ReplaceStep);
+	const step = transaction.steps[replacementIndex];
+	if (!(step instanceof ReplaceStep)) {
+		return;
+	}
+	const otherSteps = transaction.steps.filter((_, index) => index !== replacementIndex);
+	const allowed = otherSteps.every(
+		(step) => step instanceof AttrStep && (step.attr === 'index' || step.attr === 'layoutOut'),
+	);
+	if (!allowed) {
+		return;
+	}
+	return { step, beforeStep: transaction.docs[replacementIndex] };
+}
+
+function chapterRangeMarkers(
+	doc: Node,
+	from: number,
+	to: number,
+	oldStart: ResolvedPos | undefined,
+	oldEnd: ResolvedPos,
+): AttrStep[] | undefined {
+	const start = doc.resolve(from);
+	const end = doc.resolve(to);
+	const paragraph = pagedChapterSchema.nodes.paragraph;
+	if (
+		start.parent.type !== paragraph ||
+		end.parent.type !== paragraph ||
+		oldEnd.parent.type !== paragraph
+	) {
+		return;
+	}
+	const markers: AttrStep[] = [];
+	const startMarker = oldStart?.parent.attrs.layoutOut;
+	// The surviving prefix keeps its incoming marker, but loses any outgoing split consumed by the edit.
+	if (
+		startMarker != null &&
+		!start.sameParent(end) &&
+		start.parent.attrs.layoutOut === startMarker
+	) {
+		markers.push(new AttrStep(start.before(), 'layoutOut', null));
+	}
+	const endMarker = oldEnd.parent.attrs.layoutOut;
+	if (end.parent.attrs.layoutOut !== endMarker) {
+		markers.push(new AttrStep(end.before(), 'layoutOut', endMarker));
+	}
+	return markers;
+}
+
+export function repairPagedParagraphHistory(
+	transaction: Transaction,
+	before: PagedChapterWindow,
+	nextId: string | undefined,
+): { steps: AttrStep[]; projection: PagedChapterWindow } | undefined {
+	const change = chapterHistoryReplacement(transaction);
+	if (!change) {
+		return;
+	}
+	const { step } = change;
+	const from = transaction.before.resolve(step.from);
+	const to = transaction.before.resolve(step.to);
+	const paragraph = pagedChapterSchema.nodes.paragraph;
+	if (from.parent.type !== paragraph || to.parent.type !== paragraph) {
+		return;
+	}
+	const selection = new TextSelection(from, to);
+	if (nextId && crossesPagedChapter(selection, nextId)) {
+		return;
+	}
+	const inNext =
+		!!nextId &&
+		transaction.before.children
+			.slice(0, from.index(0) + 1)
+			.some((page) => page.attrs.chapterStart === nextId);
+	const body = inNext ? before.next : before.first;
+	if (!body) {
+		return;
+	}
+	const start = authoredParagraphPosition(from);
+	const first = body.child(start.index);
+	let expected: Node;
+	let steps: AttrStep[] | undefined;
+	if (step.slice.size === 0 && step.from < step.to) {
+		const end = authoredParagraphPosition(to);
+		const second = body.child(end.index);
+		if (
+			end.index !== start.index + 1 ||
+			start.offset !== first.content.size ||
+			end.offset !== 0 ||
+			first.type !== second.type
+		) {
+			return;
+		}
+		const joined = first.copy(first.content.append(second.content));
+		expected = replaceAuthoredParagraphs(body, start.index, 2, [joined]);
+		steps = chapterRangeMarkers(transaction.doc, step.from, step.from, undefined, to);
+	} else if (isParagraphSplitStep(step)) {
+		const left = first.copy(first.content.cut(0, start.offset));
+		const right = first.copy(first.content.cut(start.offset));
+		expected = replaceAuthoredParagraphs(body, start.index, 1, [left, right]);
+		steps = chapterRangeMarkers(transaction.doc, step.from, step.from + step.slice.size, from, to);
+		const incoming = from.parent.attrs.layoutIn;
+		if (steps && typeof incoming === 'string') {
+			const predecessor = precedingParagraphFragment(from, incoming);
+			const block = predecessor === undefined ? undefined : transaction.doc.nodeAt(predecessor);
+			if (
+				predecessor !== undefined &&
+				block?.type === paragraph &&
+				block.attrs.layoutOut !== incoming
+			) {
+				// An inverse history repair may have targeted this marker before reflow moved the split.
+				steps.push(new AttrStep(predecessor, 'layoutOut', incoming));
+			}
+		}
+	} else {
+		return;
+	}
+	if (!steps?.length) {
+		return;
+	}
+	let candidate = transaction.doc;
+	for (const step of steps) {
+		const result = step.apply(candidate);
+		if (!result.doc) {
+			return;
+		}
+		candidate = result.doc;
+	}
+	const projection = readPagedChapterWindow(candidate, nextId);
+	const firstMatches = projection.first.eq(inNext ? before.first : expected);
+	const next = inNext ? expected : before.next;
+	const nextMatches = next ? projection.next?.eq(next) : !projection.next;
+	if (firstMatches && nextMatches) {
+		return { steps, projection };
+	}
+}
+
+function precedingParagraphFragment(cursor: ResolvedPos, token: string): number | undefined {
+	let pageStart = cursor.before(1);
+	for (let index = cursor.index(0); index >= 0; index--) {
+		const page = cursor.doc.child(index);
+		const limit = index === cursor.index(0) ? cursor.index(1) : page.childCount;
+		let position = index === cursor.index(0) ? cursor.before() : pageStart + page.nodeSize - 1;
+		for (let blockIndex = limit - 1; blockIndex >= 0; blockIndex--) {
+			const block = page.child(blockIndex);
+			position -= block.nodeSize;
+			if (!block.eq(filler)) {
+				return block.attrs.layoutOut === token && canReunite(block, cursor.parent)
+					? position
+					: undefined;
+			}
+		}
+		if (page.attrs.chapterStart != null || !index) {
+			return;
+		}
+		pageStart -= cursor.doc.child(index - 1).nodeSize;
+	}
+}
+
+function isParagraphSplitStep(step: ReplaceStep): boolean {
+	const { slice } = step;
+	if (
+		step.from !== step.to ||
+		slice.openStart !== slice.openEnd ||
+		slice.content.childCount !== 2
+	) {
+		return false;
+	}
+	const emptyParagraph = (node: Node | null) =>
+		node?.type === pagedChapterSchema.nodes.paragraph && !node.content.size;
+	if (slice.openStart === 1) {
+		return slice.content.content.every(emptyParagraph);
+	}
+	// Undo can join the page wrappers as well as the paragraphs. Redo then restores both.
+	return (
+		slice.openStart === 2 &&
+		!slice.content.lastChild?.attrs.chapterStart &&
+		slice.content.content.every(
+			(page) =>
+				page.type === pagedChapterSchema.nodes.page &&
+				page.childCount === 1 &&
+				emptyParagraph(page.firstChild),
+		)
+	);
+}
+
+function replaceAuthoredParagraphs(
+	body: Node,
+	index: number,
+	count: number,
+	blocks: readonly Node[],
+): Node {
+	const prefix = body.children.slice(0, index);
+	const suffix = body.children.slice(index + count);
+	return body.copy(Fragment.fromArray([...prefix, ...blocks, ...suffix]));
+}
+
+export function repairPagedChapterRangeHistory(
+	transaction: Transaction,
+	restoresChapter: boolean,
+): AttrStep[] | undefined {
+	const change = chapterHistoryReplacement(transaction);
+	if (!change) {
+		return;
+	}
+	const { step } = change;
+	const oldStart = restoresChapter ? undefined : transaction.before.resolve(step.from);
+	const oldEnd = transaction.before.resolve(step.to);
+	// Reflow can assign a different continuation marker to the surviving suffix before Undo or Redo.
+	return chapterRangeMarkers(
+		transaction.doc,
+		step.from,
+		step.from + step.slice.size,
+		oldStart,
+		oldEnd,
+	);
+}
+
 export function verifiesPagedChapterRangeHistory(
 	transaction: Transaction,
 	id: string,
 	before: PagedChapterWindow,
 	after: PagedChapterWindow,
+	resultDoc = transaction.doc,
 ): boolean {
-	const steps = transaction.steps.filter(
-		(step) => !(step instanceof AttrStep && step.attr === 'index'),
-	);
-	const [step] = steps;
-	if (steps.length !== 1 || !(step instanceof ReplaceStep)) {
+	const change = chapterHistoryReplacement(transaction);
+	if (!change) {
 		return false;
 	}
 	// Verify in the forward direction for both Undo and Redo.
-	const forward = after.next ? step.invert(transaction.before) : step;
-	const mergedDoc = after.next ? transaction.before : transaction.doc;
+	const forward = after.next ? change.step.invert(change.beforeStep) : change.step;
+	const mergedDoc = after.next ? transaction.before : resultDoc;
 	const insertion = rangeHistoryInsertion(forward, mergedDoc);
 	if (!insertion || !isRangeInsertion(insertion)) {
 		return false;
 	}
 	const split = after.next ? after : before;
 	const merged = after.next ? before : after;
-	const splitDoc = after.next ? transaction.doc : transaction.before;
+	const splitDoc = after.next ? resultDoc : transaction.before;
 	const from = splitDoc.resolve(forward.from);
 	const to = splitDoc.resolve(forward.to);
 	if (!from.parent.inlineContent || !to.parent.inlineContent) {
