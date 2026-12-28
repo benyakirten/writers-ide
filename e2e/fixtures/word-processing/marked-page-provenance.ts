@@ -2,7 +2,7 @@ import type { Node, NodeType } from 'prosemirror-model';
 import type { Transaction } from 'prosemirror-state';
 import { INDENT_MIN } from '$lib/editor/prosemirror/view/constants';
 import type { PageLayoutProvenance } from '$lib/editor/state/page-layout.svelte';
-import { markerSchema } from './layout-marker-model';
+import { isUntouchedLayoutFiller, markerSchema } from './layout-marker-model';
 
 const { paragraph, heading } = markerSchema.nodes;
 
@@ -56,6 +56,12 @@ export function createMarkedPageProvenance() {
 		tr.setNodeAttribute(left, 'layoutOut', right.attrs.layoutOut);
 	}
 
-	const hooks: PageLayoutProvenance = { createFiller, recordSplit, canReunite, recordReunion };
+	const hooks: PageLayoutProvenance = {
+		createFiller,
+		isUntouchedFiller: isUntouchedLayoutFiller,
+		recordSplit,
+		canReunite,
+		recordReunion,
+	};
 	return { hooks, counts };
 }

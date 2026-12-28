@@ -718,9 +718,8 @@ const recordCases = [
 		error: 'Injected Record measurement failure',
 	},
 	{
-		name: 'keeps the draft when a split heading fails verification',
+		name: 'records intact split headings across marked filler',
 		split: true,
-		error: 'Outgoing layout token has no match at the next direct page boundary',
 	},
 ];
 for (const { name, inject, split, error } of recordCases) {
@@ -774,6 +773,11 @@ for (const { name, inject, split, error } of recordCases) {
 			await expect(pointer).toHaveText('Current: bbbb2222 · Saved: aaaa1111');
 			const locked = await page.evaluate(() => Reflect.get(window, 'trialRecordWasLocked'));
 			expect(locked).toBe(true);
+			const receipt = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+			const expected = [documents[0].replace(tail, `B ${tail}`), documents[1]];
+			expect(receipt.documents.map((body: string) => JSON.parse(body))).toEqual(
+				expected.map((body) => JSON.parse(body)),
+			);
 		}
 	});
 }
@@ -1344,7 +1348,7 @@ for (const scenario of [
 }
 
 for (const beforeBreak of [false, true]) {
-	test(`viewport restart records the exact typing burst ${beforeBreak ? 'when layout fails before an explicit break' : 'after layout catches up at the manuscript end'}`, async ({
+	test(`viewport restart finishes layout and records a typing burst ${beforeBreak ? 'before an explicit break' : 'at the manuscript end'}`, async ({
 		page,
 	}) => {
 		const lastParagraph = 'End of the sixteenth chapter.';
@@ -1423,14 +1427,7 @@ for (const beforeBreak of [false, true]) {
 		const layoutAfterBurst = () => page.evaluate(() => Reflect.get(window, 'layoutAfterBurst'));
 		await expect.poll(layoutAfterBurst).toBeDefined();
 		const layout = await layoutAfterBurst();
-		if (beforeBreak) {
-			expect(layout).toMatchObject({
-				status: 'failed',
-				error: expect.stringContaining('Outgoing layout token has no match'),
-			});
-		} else {
-			expect(layout.status, JSON.stringify(layout)).toBe('completed');
-		}
+		expect(layout.status, JSON.stringify(layout)).toBe('completed');
 		await expect(editor).toHaveAttribute('contenteditable', 'true');
 		await expect
 			.poll(() =>

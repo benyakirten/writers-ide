@@ -132,7 +132,7 @@ The [viewport-first benchmark](../browser-performance/context.md#measure-viewpor
 
 A [separate viewport restart benchmark](../browser-performance/context.md#resume-viewport-layout-after-editing) preserves both quick edits and the caret while replacing stale pagination work. It verifies the authored result and does not record a new Git revision. All nine packaged samples completed the replacement. This does not change the regular trial's revision switch or Record path.
 
-The viewport-restart browser regression verifies that Record captures every edit after a typing burst in a generated 16-chapter draft. The check covers both complete background layout and a layout step that rolls back before an explicit break. The recorded bodies match the expected text and explicit breaks, and the saved pointer stays on B.
+The viewport-restart browser regression verifies that Record captures every edit after a typing burst in a generated 16-chapter draft. It finishes layout both at the end of the manuscript and before an explicit break. The marked paginator now rejoins matching fragments across untouched edge filler before moving the page boundary. The recorded bodies match the expected text and explicit breaks, and the saved pointer stays on B. The write protocol and default editor are unchanged.
 
 ## Merged PRs
 

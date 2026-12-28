@@ -152,6 +152,7 @@ export const PAGE_SIZES_MM = {
 // The app uses no provenance hooks. The browser probe supplies a separate marked schema.
 export interface PageLayoutProvenance {
 	createFiller(paragraph: NodeType): ProseMirrorNode;
+	isUntouchedFiller(block: ProseMirrorNode): boolean;
 	recordSplit(tr: Transaction, left: number, right: number): void;
 	canReunite(left: ProseMirrorNode, right: ProseMirrorNode): boolean;
 	recordReunion(tr: Transaction, left: number, right: ProseMirrorNode): void;
@@ -765,33 +766,59 @@ export class PageLayoutManager {
 		nextPageDetails: PageDetails,
 	): void {
 		const boundary = tr.mapping.map(nextPageDetails.pageOffset);
+		const page = tr.doc.nodeAt(tr.mapping.map(pageDetails.pageOffset));
 		const nextPage = tr.doc.nodeAt(boundary);
-		const lastChild = tr.doc.nodeAt(tr.mapping.map(pageDetails.pageOffset))?.lastChild;
-		const potentialPeer = nextPage?.firstChild;
-		if (!nextPage || !lastChild || !potentialPeer) {
+		if (!page || !nextPage) {
+			return;
+		}
+		const left = this.boundaryBlock(page, 'end');
+		const right = this.boundaryBlock(nextPage, 'start');
+		if (!left || !right) {
 			return;
 		}
 		const canReunite =
-			this.provenance?.canReunite(lastChild, potentialPeer) ??
-			(lastChild.type.name === 'paragraph' &&
-				potentialPeer.type.name === 'paragraph' &&
-				potentialPeer.attrs.peer === true);
+			this.provenance?.canReunite(left.block, right.block) ??
+			(left.block.type.name === 'paragraph' &&
+				right.block.type.name === 'paragraph' &&
+				right.block.attrs.peer === true);
 		if (!canReunite) {
 			return;
 		}
 
-		const afterPeer = boundary + 1 + potentialPeer.nodeSize;
-		if (nextPage.childCount === 1) {
+		// A page can retain filler from an earlier reunion. Consume only the filler
+		// between a verified pair, before either fragment can move to another page.
+		if (right.fillerSize > 0) {
+			tr.delete(boundary + 1, boundary + 1 + right.fillerSize);
+		}
+		const cleanBoundary = boundary - left.fillerSize;
+		if (left.fillerSize > 0) {
+			tr.delete(cleanBoundary - 1, boundary - 1);
+		}
+		const afterPeer = cleanBoundary + 1 + right.block.nodeSize;
+		if (right.index === nextPage.childCount - 1) {
 			// Keep the next page valid until the normal pagination step can remove it.
 			tr.insert(afterPeer, this.createFiller(nextPage));
 		}
 
 		// Join across both paragraph and page boundaries, then restore the page
 		// boundary after the reunited paragraph without deleting any of its content.
-		tr.join(boundary, 2);
+		tr.join(cleanBoundary, 2);
 		tr.split(afterPeer - 4, 1, [{ type: nextPage.type, attrs: nextPage.attrs }]);
-		this.provenance?.recordReunion(tr, boundary - lastChild.nodeSize - 1, potentialPeer);
+		this.provenance?.recordReunion(tr, cleanBoundary - left.block.nodeSize - 1, right.block);
 		tr.setMeta(PEERED_TRANSACTION_META_KEY, PEERED_TRANSACTION_REUNITE_PEERS_META_VALUE);
+	}
+
+	private boundaryBlock(page: ProseMirrorNode, edge: 'start' | 'end') {
+		const stride = edge === 'start' ? 1 : -1;
+		const first = edge === 'start' ? 0 : page.childCount - 1;
+		let fillerSize = 0;
+		for (let index = first; index >= 0 && index < page.childCount; index += stride) {
+			const block = page.child(index);
+			if (!this.provenance?.isUntouchedFiller(block)) {
+				return { block, index, fillerSize };
+			}
+			fillerSize += block.nodeSize;
+		}
 	}
 
 	/**

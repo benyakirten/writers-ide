@@ -1,6 +1,9 @@
 import { Fragment, type Attrs, type Node } from 'prosemirror-model';
+import { EditorState } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import { schema } from '$lib/editor/prosemirror/view/schema';
+import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+import { createMarkedPageProvenance } from '../../../e2e/fixtures/word-processing/marked-page-provenance';
 import {
 	decodeAuthoredContent,
 	encodeAuthoredContent,
@@ -45,9 +48,24 @@ function baseline(doc: Node): string {
 	return encodeAuthoredContent(schema.nodeFromJSON(doc.toJSON()));
 }
 
+function reuniteFirstPair(
+	input: Node,
+	manager = new PageLayoutManager(createMarkedPageProvenance().hooks),
+): Node {
+	const { tr } = EditorState.create({ doc: input });
+	const left = input.child(0);
+	manager.reunitePeeredParagraphs(
+		tr,
+		{ pageNode: left, pageOffset: 0, pageEl: document.createElement('div') },
+		{ pageNode: input.child(1), pageOffset: left.nodeSize, pageEl: document.createElement('div') },
+	);
+	return tr.doc;
+}
+
 describe('layout marker model', () => {
-	it('keeps production schema ordering and defaults except for the fixture attrs', () => {
-		expect(Object.keys(markerSchema.nodes)).toEqual(Object.keys(schema.nodes));
+	it('keeps production schema ordering and defaults with only trial markers added', () => {
+		const expectedNodes = [...Object.keys(schema.nodes), 'chapterBoundary'];
+		expect(Object.keys(markerSchema.nodes)).toEqual(expectedNodes);
 		expect(Object.keys(markerSchema.marks)).toEqual(Object.keys(schema.marks));
 		expect(paragraph.createAndFill()?.attrs).toEqual({
 			...schema.nodes.paragraph.createAndFill()?.attrs,
@@ -153,6 +171,42 @@ describe('layout marker model', () => {
 		expect(() => encodeMarkedContent(withAuthoredBlank)).toThrow(/no match/);
 		const withLeadingBlank = markedDoc(onPage(head()), onPage(blank, tail()));
 		expect(() => encodeMarkedContent(withLeadingBlank)).toThrow(/no match/);
+	});
+
+	it('reunites a matched pair through untouched edge fillers without moving the explicit break', () => {
+		const input = markedDoc(
+			onPage(blank, head(), filler, filler),
+			onPage(filler, tail(), end),
+			onPage(prose('After the break.')),
+		);
+		const reunited = reuniteFirstPair(input);
+		expect(reunited.child(0).content.eq(onPage(blank, prose('Head tail')).content)).toBe(true);
+		expect(reunited.child(1).content.eq(onPage(end).content)).toBe(true);
+		expect(reunited.child(2)).toBe(input.child(2));
+		expect(encodeMarkedContent(reunited)).toBe(encodeMarkedContent(input));
+		expect(reuniteFirstPair(input, new PageLayoutManager())).toBe(input);
+	});
+
+	it('keeps a page valid when reunion consumes its only authored block', () => {
+		const input = markedDoc(onPage(head(), filler), onPage(filler, tail()));
+		const reunited = reuniteFirstPair(input);
+		expect(reunited.child(0).content.eq(onPage(prose('Head tail')).content)).toBe(true);
+		expect(reunited.child(1).content.eq(onPage(filler).content)).toBe(true);
+		expect(encodeMarkedContent(reunited)).toBe(encodeMarkedContent(input));
+	});
+
+	it.each([
+		['an authored blank', blank],
+		['a changed filler', prose('Edited filler', { layoutFiller: true })],
+		['an explicit break', end],
+	] as const)('does not reunite through %s', (_label, barrier) => {
+		const input = markedDoc(onPage(head(), barrier, filler), onPage(filler, tail()));
+		expect(reuniteFirstPair(input)).toBe(input);
+	});
+
+	it('does not remove edge fillers when the split tokens disagree', () => {
+		const input = markedDoc(onPage(head('a'), filler), onPage(filler, tail('b')));
+		expect(reuniteFirstPair(input)).toBe(input);
 	});
 
 	it('rejects an all-filler snapshot instead of inventing an authored blank', () => {

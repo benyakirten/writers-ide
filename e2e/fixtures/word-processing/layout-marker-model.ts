@@ -40,6 +40,10 @@ export const markerSchema = new Schema({ ...schema.spec, nodes });
 const markerNodes = markerSchema.nodes;
 const untouchedFiller = markerNodes.paragraph.create({ layoutFiller: true });
 
+export function isUntouchedLayoutFiller(block: Node): boolean {
+	return block.eq(untouchedFiller);
+}
+
 type AuthoredBlock = { head: Node; tails?: Node[] };
 type BlockJSON = { type: string; attrs?: Record<string, unknown>; content?: BlockJSON[] };
 
@@ -123,7 +127,7 @@ function blockToJSON({ head, tails }: AuthoredBlock): BlockJSON {
 
 function firstContentIndex(page: Node): number {
 	let index = 0;
-	while (index < page.childCount && page.child(index).eq(untouchedFiller)) {
+	while (index < page.childCount && isUntouchedLayoutFiller(page.child(index))) {
 		index++;
 	}
 	return index;
@@ -131,7 +135,7 @@ function firstContentIndex(page: Node): number {
 
 function lastContentIndex(page: Node): number {
 	let index = page.childCount - 1;
-	while (index >= 0 && page.child(index).eq(untouchedFiller)) {
+	while (index >= 0 && isUntouchedLayoutFiller(page.child(index))) {
 		index--;
 	}
 	return index;
@@ -159,7 +163,7 @@ export function encodeMarkedContent(doc: Node): string {
 			const block = page.child(blockIndex);
 			checkAuthoredBlock(block);
 			if (block.attrs.layoutFiller === true) {
-				if (!block.eq(untouchedFiller)) {
+				if (!isUntouchedLayoutFiller(block)) {
 					throw new Error('Marked layout filler has changed');
 				}
 				continue;
