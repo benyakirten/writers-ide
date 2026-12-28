@@ -359,6 +359,12 @@ The replacement timing starts when the new job is queued. It does not measure wh
 
 A separate Chromium and WebKit regression sends twelve text inserts into a generated 16-chapter draft. It waits for the first insertion to split across pages, then lets the browser deliver an animation frame between later inputs. Layout finishes both at the end of the manuscript and before an explicit page break. In both cases, Record captures the exact chapter bodies, and every edit and the caret remain intact. The trial [reunites exact split pairs across untouched layout filler](../persistence/pagination-provenance-design.md#markers-with-the-original-paginator). It still rejects a pair it cannot verify. These browser tests use a mocked desktop bridge. They are not physical typing or latency measurements. Neither test changes the interactive trial or qualifies the 8 GB target.
 
+#### Cut across an automatic page boundary
+
+Chromium and WebKit tests select text backward across an automatic page boundary inside one bold paragraph. At two chapters, Cut puts only the selected text and its bold formatting on the clipboard. It leaves the caret at the start of the removed text. Record captures the exact edited bodies, chapter IDs, and explicit breaks without moving Saved. The tests use synthetic clipboard events and a mocked desktop bridge. They do not verify the system clipboard or ordinary Backspace and Delete.
+
+At 16 chapters, the same selection copies and removes the correct text, but Cut runs synchronous layout from the first page and hits the trial's 40-step limit. The edited text stays visible. Record refuses the draft and leaves Current and Saved unchanged. This happens after the background layout from the revision switch has finished. The 16-chapter success test is marked `fixme` until Cut can complete safely at that size.
+
 ## Benchmark lifecycle
 
 [src/lib/testing/browser-benchmark.ts](../../src/lib/testing/browser-benchmark.ts) provides the generic story-only bridge:

@@ -28,6 +28,8 @@ The [viewport restart benchmark](../browser-performance/context.md#resume-viewpo
 
 A longer viewport-restart browser sequence now checks twelve inserts across frames. The restarted layout completes at the manuscript end and before an explicit break. Previously, a filler left by an earlier reunion could hide a matched continuation. Moving the page boundary then put the filler between two fragments on the same page. The marked paginator now removes only untouched edge filler after finding a verified matching pair, then rejoins the fragments before moving content. Model tests reject reunion through an authored blank, a changed filler, an explicit break, or mismatched tokens. Both browser bursts preserve the caret and exact authored output. All 73 marker model and transaction tests and 275 word-processing browser cases passed, with one intentional browser skip. Packaged viewport-restart and history restart smoke checks passed. The unmarked paginator and scheduler are unchanged.
 
+The [viewport-restart Cut check](../browser-performance/context.md#cut-across-an-automatic-page-boundary) isolates a separate limit. Cut starts a synchronous layout pass at the first page after replacing the live document. The two-chapter case preserves the caret and records the exact formatted deletion. The 16-chapter case reaches the 40-step limit and cannot be recorded. No paginator or edit behavior changed in this check.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

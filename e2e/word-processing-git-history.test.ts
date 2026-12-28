@@ -1558,6 +1558,111 @@ test('continuous clipboard copies across automatic pages and records a formatted
 	await expect(editor.locator('strong')).toHaveText('PORT');
 });
 
+for (const scale of [2, 16]) {
+	test(`viewport restart cuts across an automatic page boundary at ${scale} chapters`, async ({
+		page,
+	}) => {
+		test.fixme(
+			scale === 16,
+			'Cut hits the synchronous layout limit after changing the live draft.',
+		);
+		const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+		const formattedParagraph = (text: string) => ({
+			type: 'paragraph',
+			content: [{ type: 'text', text, marks: [{ type: 'bold' }] }],
+		});
+		const firstTail = 'After the explicit break in Chapter 1.';
+		const pageEnd = { type: 'pageEnd' };
+		const outline = Array.from({ length: scale }, (_, index) => ({
+			id: String(index + 1),
+			title: `Chapter ${index + 1}`,
+		}));
+		const documents = outline.map(({ title }, index) =>
+			clipboardChapter([
+				index === 0 ? formattedParagraph(opening) : clipboardParagraph(opening),
+				pageEnd,
+				clipboardParagraph(`After the explicit break in ${title}.`),
+			]),
+		);
+		const base = { ...sample, outline, documents };
+		const branch = (label: 'B' | 'C') => ({
+			...base,
+			title: `Generated branch ${label}`,
+			documents: [documents[0].replace(firstTail, `${label} ${firstTail}`), ...documents.slice(1)],
+		});
+		await installBranchingHistory(page, base, { b: branch('B'), c: branch('C') });
+		await page.goto(
+			`/?case=git-history-workspace&contiguous=1&scale=${scale}&switch=viewport-restart`,
+		);
+		const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
+		await expect.poll(readReport).toMatchObject({
+			strategy: `git-workspace-scale-viewport-restart-${scale}`,
+			viewportSwitch: { restarted: { finished: { status: 'completed' } } },
+		});
+		const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
+		await editor.focus();
+		const split = await editor.evaluate((element) => {
+			const [first, second] = element.querySelectorAll('p strong');
+			if (first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
+				throw new Error('The formatted paragraph did not cross an automatic page boundary.');
+			}
+			const at = first.textContent!.length;
+			window.getSelection()!.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, at - 5);
+			return at;
+		});
+		const cut = await clipboardEvent(editor, 'cut');
+		expect(cut.text).toBe(opening.slice(split - 5, split + 5));
+		const markup = await page.evaluate((html) => {
+			const body = new DOMParser().parseFromString(html, 'text/html').body;
+			return [...body.querySelectorAll('*')].map((element) => ({
+				tag: element.localName,
+				text: element.textContent,
+			}));
+		}, cut.html);
+		expect(markup).toEqual([
+			{ tag: 'p', text: cut.text },
+			{ tag: 'strong', text: cut.text },
+		]);
+
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		const beforeCaret = await editor.evaluate((element) => {
+			const selection = window.getSelection();
+			if (
+				!selection?.focusNode ||
+				!selection.isCollapsed ||
+				!element.contains(selection.focusNode)
+			) {
+				return null;
+			}
+			const range = document.createRange();
+			range.setStart(element.querySelector('p strong')!.firstChild!, 0);
+			range.setEnd(selection.focusNode, selection.focusOffset);
+			return range.toString();
+		});
+		expect(beforeCaret).toBe(opening.slice(0, split - 5));
+
+		await page.getByRole('button', { name: 'Record revision' }).click();
+		await expect(page.getByTestId('git-trial-current')).toHaveText(
+			'Current: new3 · Saved: bbbb2222',
+		);
+		const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+		const expected = [
+			clipboardChapter([
+				formattedParagraph(opening.slice(0, split - 5) + opening.slice(split + 5)),
+				pageEnd,
+				clipboardParagraph(
+					`${'New paragraph text spans the page. '.repeat(22)}Second edit. B ${firstTail}`,
+				),
+			]),
+			...documents.slice(1),
+		];
+		expect(capture.outline).toEqual(outline);
+		expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(
+			expected.map((body) => JSON.parse(body)),
+		);
+	});
+}
+
 test('continuous clipboard cuts across one chapter divider and pastes plain text at the caret', async ({
 	page,
 }) => {

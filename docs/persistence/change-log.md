@@ -134,6 +134,8 @@ A [separate viewport restart benchmark](../browser-performance/context.md#resume
 
 The viewport-restart browser regression verifies that Record captures every edit after a typing burst in a generated 16-chapter draft. It finishes layout both at the end of the manuscript and before an explicit break. The marked paginator now rejoins matching fragments across untouched edge filler before moving the page boundary. The recorded bodies match the expected text and explicit breaks, and the saved pointer stays on B. The write protocol and default editor are unchanged.
 
+At two chapters, the [viewport-restart Cut check](../browser-performance/context.md#cut-across-an-automatic-page-boundary) verifies that cutting inside one paragraph across an automatic page boundary preserves chapter IDs and explicit breaks. Record captures the exact formatted draft without moving Saved. At 16 chapters, the text is removed before layout fails. Record writes nothing and leaves both revision pointers unchanged. The larger success case remains open and blocks default-editor promotion.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture
