@@ -2389,6 +2389,279 @@ for (const { scale, late, failure, extraParagraphs, pasteStage, omitTargetBreak 
 	});
 }
 
+type PastePageGeometry = { width: number; height: number; padding: number };
+
+async function useFixedPastePageGeometry(page: Page, geometry: PastePageGeometry) {
+	await page.addInitScript(({ width, height, padding }) => {
+		document.addEventListener(
+			'DOMContentLoaded',
+			() => {
+				const style = document.createElement('style');
+				// Apply the same geometry to live and hidden views before the fixture opens.
+				style.textContent = `[data-testid="project-page-viewport"] .prosemirror-page {
+				width: ${width}px !important;
+				height: ${height}px !important;
+				padding: ${padding}px !important;
+			}`;
+				document.head.append(style);
+			},
+			{ once: true },
+		);
+	}, geometry);
+}
+
+function readPastePageLayout(editor: Locator) {
+	return editor.evaluate((element) => {
+		const pages = Array.from(element.querySelectorAll(':scope > .prosemirror-page'));
+		const round = (value: number) => Math.round(value * 2) / 2;
+		const selection = window.getSelection();
+		const caret = selection?.getRangeAt(0);
+		if (!caret?.collapsed || !element.contains(caret.startContainer)) {
+			throw new Error('Expected a caret in the settled manuscript.');
+		}
+		const caretPage = pages.findIndex((page) => page.contains(caret.startContainer));
+		const caretRect = caret.getBoundingClientRect();
+		const caretPageRect = pages[caretPage].getBoundingClientRect();
+		const layout = pages.map((page) => {
+			const rect = page.getBoundingClientRect();
+			const blocks = Array.from(page.children, (block) => {
+				const bounds = block.getBoundingClientRect();
+				return {
+					tag: block.tagName,
+					text: block.textContent,
+					explicitBreak: block.classList.contains('prosemirror-page-end'),
+					top: round(bounds.top - rect.top),
+					bottom: round(bounds.bottom - rect.top),
+				};
+			});
+			return { width: rect.width, height: rect.height, blocks };
+		});
+		return {
+			caret: {
+				page: caretPage,
+				x: round(caretRect.left - caretPageRect.left),
+				y: round(caretRect.top - caretPageRect.top),
+			},
+			pages: layout,
+		};
+	});
+}
+
+async function pasteAtFixedGeometry(
+	page: Page,
+	geometry: PastePageGeometry,
+	local: boolean,
+	omitTargetBreak: boolean,
+	resize?: 'window' | { initialPageWidth: number },
+) {
+	const openingGeometry =
+		typeof resize === 'object' ? { ...geometry, width: resize.initialPageWidth } : geometry;
+	await useFixedPastePageGeometry(page, openingGeometry);
+	const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+	const { editor, outline, expected } = await openSplitParagraphTrial(page, 16, 15, opening, {
+		pasteStage: local ? 'local' : undefined,
+		profilePaste: true,
+		omitTargetBreak,
+	});
+	const firstPage = editor.locator(':scope > .prosemirror-page').first();
+	await expect(firstPage).toHaveCSS('width', `${openingGeometry.width}px`);
+	if (resize === 'window') {
+		await page.setViewportSize({ width: 1000, height: 650 });
+	} else if (resize) {
+		const readReflow = await observeClipboardLayout(page, 'paste');
+		await page.addStyleTag({
+			content: `[data-testid="project-page-viewport"] .prosemirror-page { width: ${geometry.width}px !important; }`,
+		});
+		await expect
+			.poll(async () => (await readReflow()) ?? {})
+			.toMatchObject({ status: 'completed', from: 0 });
+	}
+	await expect(firstPage).toHaveCSS('width', `${geometry.width}px`);
+	const split = await editor.evaluate((element) => {
+		const [first, second] = element.querySelectorAll('p strong');
+		if (!second || first.closest('.prosemirror-page') === second.closest('.prosemirror-page')) {
+			throw new Error('Expected the late paragraph to cross an automatic page boundary.');
+		}
+		const at = first.textContent!.length;
+		window.getSelection()!.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, at - 5);
+		document.addEventListener(
+			'viewport-paste-profile',
+			(event) => {
+				if (event instanceof CustomEvent) {
+					Reflect.set(window, 'fixedGeometryPasteProfile', event.detail);
+				}
+			},
+			{ once: true },
+		);
+		return at;
+	});
+	const before = opening.slice(0, split - 5);
+	const after = opening.slice(split + 5);
+	const paste = { text: 'HARBOR CHECK', html: '<p><em>HARBOR CHECK</em></p>' };
+	const readTail = await observeClipboardLayout(page, 'paste');
+	await clipboardEvent(editor, 'paste', paste);
+	await expect.poll(async () => (await readTail()) ?? {}).toMatchObject({ status: 'completed' });
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	expect(await textBeforeBoldCaret(editor)).toBe(before + paste.text);
+	const profile = await page.evaluate(() => Reflect.get(window, 'fixedGeometryPasteProfile'));
+	if (local) {
+		expect(profile.unmountedLeadingPages).toBeGreaterThan(0);
+		expect(profile.unmountedBlocks).toBe(omitTargetBreak ? 0 : 1);
+	} else {
+		expect(profile.unmountedLeadingPages).toBe(0);
+	}
+	const layout = await readPastePageLayout(editor);
+	const explicitBreaks = layout.pages.filter(({ blocks }) => blocks.at(-1)?.explicitBreak);
+	expect(explicitBreaks).toHaveLength(omitTargetBreak ? 15 : 16);
+	expect(
+		layout.pages.every(
+			({ width, height }) => width === geometry.width && height === geometry.height,
+		),
+	).toBe(true);
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByTestId('git-trial-current')).toHaveText('Current: new3 · Saved: bbbb2222');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expected[15].content[0] = {
+		type: 'paragraph',
+		content: [
+			boldParagraph(before).content[0],
+			{ type: 'text', text: paste.text, marks: [{ type: 'italic' }] },
+			boldParagraph(after).content[0],
+		],
+	};
+	expect(capture.outline).toEqual(outline);
+	expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+	return { split, layout, leadingPages: profile.unmountedLeadingPages };
+}
+
+for (const change of ['window', 'page'] as const) {
+	test(`local Paste matches fresh layout after changing the ${change} width`, async ({
+		page,
+		context,
+	}, testInfo) => {
+		const geometry = { width: 220, height: 250, padding: 12 };
+		const fresh = await pasteAtFixedGeometry(page, geometry, true, false);
+		const resizedPage = await context.newPage();
+		const resize = change === 'window' ? 'window' : { initialPageWidth: 340 };
+		const resized = await pasteAtFixedGeometry(resizedPage, geometry, true, false, resize);
+		const freshFirstPage = fresh.layout.pages[0];
+		const resizedFirstPage = resized.layout.pages[0];
+		await testInfo.attach('paste-after-resize', {
+			body: JSON.stringify({
+				fresh: {
+					split: fresh.split,
+					pages: fresh.layout.pages.length,
+					leading: fresh.leadingPages,
+					firstPage: freshFirstPage,
+				},
+				resized: {
+					split: resized.split,
+					pages: resized.layout.pages.length,
+					leading: resized.leadingPages,
+					firstPage: resizedFirstPage,
+				},
+			}),
+			contentType: 'application/json',
+		});
+		expect(resizedFirstPage).toEqual(freshFirstPage);
+		expect(resized.split).toBe(fresh.split);
+		expect(resized.layout).toEqual(fresh.layout);
+	});
+}
+
+test('a page width change cancels pending Paste layout and keeps the accepted draft recordable', async ({
+	page,
+}) => {
+	await useFixedPastePageGeometry(page, { width: 340, height: 250, padding: 12 });
+	const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+	const { editor, outline, expected } = await openSplitParagraphTrial(page, 16, 15, opening, {
+		pasteStage: 'local',
+	});
+	const split = await editor.evaluate((element) => {
+		const [first, second] = element.querySelectorAll('p strong');
+		const at = first.textContent!.length;
+		window.getSelection()!.setBaseAndExtent(second.firstChild!, 5, first.firstChild!, at - 5);
+		const outcomes: { status: string; from: number }[] = [];
+		Reflect.set(window, 'geometryPasteOutcomes', outcomes);
+		document.addEventListener('viewport-tail-settled', (event) => {
+			if (event instanceof CustomEvent) {
+				outcomes.push(event.detail);
+			}
+		});
+		// Change the width after the first Paste has queued layout, but before that job runs.
+		document.addEventListener(
+			'paste',
+			() => {
+				const style = document.createElement('style');
+				style.textContent =
+					'[data-testid="project-page-viewport"] .prosemirror-page { width: 220px !important; }';
+				document.head.append(style);
+				const data = new DataTransfer();
+				data.setData('text/plain', 'Must not be pasted');
+				element.dispatchEvent(
+					new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }),
+				);
+			},
+			{ once: true },
+		);
+		return at;
+	});
+	const paste = { text: 'HARBOR CHECK', html: '<p><em>HARBOR CHECK</em></p>' };
+	await clipboardEvent(editor, 'paste', paste);
+	await expect(page.getByRole('alert')).toHaveText('Wait for the new page layout before pasting.');
+	const readOutcomes = () => page.evaluate(() => Reflect.get(window, 'geometryPasteOutcomes'));
+	await expect
+		.poll(readOutcomes)
+		.toEqual([
+			expect.objectContaining({ status: 'cancelled', from: expect.any(Number) }),
+			expect.objectContaining({ status: 'completed', from: 0 }),
+		]);
+	const [cancelled] = await readOutcomes();
+	expect(cancelled.from).toBeGreaterThan(0);
+	await expect(editor).not.toContainText('Must not be pasted');
+	await page.getByRole('button', { name: 'Record revision' }).click();
+	await expect(page.getByTestId('git-trial-current')).toHaveText('Current: new3 · Saved: bbbb2222');
+	const capture = await page.evaluate(() => Reflect.get(window, 'recordedTrialSnapshot'));
+	expected[15].content[0] = {
+		type: 'paragraph',
+		content: [
+			boldParagraph(opening.slice(0, split - 5)).content[0],
+			{ type: 'text', text: paste.text, marks: [{ type: 'italic' }] },
+			boldParagraph(opening.slice(split + 5)).content[0],
+		],
+	};
+	expect(capture.outline).toEqual(outline);
+	expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
+});
+
+for (const { geometry, omitTargetBreak } of [
+	{ geometry: { width: 220, height: 250, padding: 12 }, omitTargetBreak: false },
+	{ geometry: { width: 300, height: 210, padding: 18 }, omitTargetBreak: false },
+	{ geometry: { width: 340, height: 260, padding: 24 }, omitTargetBreak: true },
+]) {
+	const { width, height, padding } = geometry;
+	test(`local Paste matches full staging at ${width}×${height} with ${padding}px page padding`, async ({
+		page,
+		context,
+	}, testInfo) => {
+		const full = await pasteAtFixedGeometry(page, geometry, false, omitTargetBreak);
+		const localPage = await context.newPage();
+		const local = await pasteAtFixedGeometry(localPage, geometry, true, omitTargetBreak);
+		expect(local.split).toBe(full.split);
+		expect(local.layout).toEqual(full.layout);
+		await testInfo.attach('fixed-page-paste-comparison', {
+			body: JSON.stringify({
+				geometry,
+				omitTargetBreak,
+				pages: local.layout.pages.length,
+				caret: local.layout.caret,
+				leadingPages: local.leadingPages,
+			}),
+			contentType: 'application/json',
+		});
+	});
+}
+
 test('continuous clipboard copies and cuts across one chapter divider and pastes plain text at the caret', async ({
 	page,
 }) => {

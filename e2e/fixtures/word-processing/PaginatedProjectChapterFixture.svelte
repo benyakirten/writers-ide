@@ -143,6 +143,11 @@
 	type ViewportResume = { view: EditorView; validTo: number; queued: boolean };
 	let pendingTail: ViewportTail | undefined;
 	let tailResume: ViewportResume | undefined;
+	let observedPage: HTMLElement | undefined;
+	let observedGeometry: string | undefined;
+	let observedView: EditorView | undefined;
+	let pageGeometryObserver: ResizeObserver | undefined;
+	let geometryReflow: ViewportTail | undefined;
 	let tailResult: Promise<ViewportTailReport> | undefined;
 	let report = $state('');
 	let source = $state('');
@@ -783,6 +788,10 @@
 						tracePaginator: viewportPasteProfiling === 'trace',
 					};
 		try {
+			checkViewportPageGeometry(view);
+			if (geometryReflow?.view === view) {
+				throw new Error('Wait for the new page layout before pasting.');
+			}
 			const state = clipboardState(view, false);
 			const retiredId = manuscriptClipboardRetirement(state);
 			const supported = manuscriptClipboardSlice(slice);
@@ -1883,7 +1892,73 @@
 		});
 	}
 
-	function startViewportTail(view: EditorView, expected: Node, from: number): void {
+	function firstViewportPage(view: EditorView): HTMLElement | undefined {
+		const page = view.dom.firstElementChild;
+		return page instanceof HTMLElement && page.classList.contains('prosemirror-page')
+			? page
+			: undefined;
+	}
+
+	function readViewportPageGeometry(page: HTMLElement): string {
+		const style = getComputedStyle(page);
+		return [style.width, style.height, style.boxSizing, style.padding, style.borderWidth].join('|');
+	}
+
+	function watchViewportPageGeometry(view: EditorView): void {
+		if (viewportPasteStage !== 'local' || view.isDestroyed) {
+			return;
+		}
+		const page = firstViewportPage(view);
+		if (!page || (observedView === view && observedPage === page)) {
+			return;
+		}
+		pageGeometryObserver ??= new ResizeObserver(() => {
+			if (observedView) {
+				checkViewportPageGeometry(observedView);
+			}
+		});
+		pageGeometryObserver.disconnect();
+		if (observedView !== view) {
+			observedView = view;
+			observedGeometry = readViewportPageGeometry(page);
+		}
+		observedPage = page;
+		pageGeometryObserver.observe(page);
+	}
+
+	function checkViewportPageGeometry(view: EditorView): void {
+		if (observedView !== view || view.isDestroyed || Editors.get(id)?.view !== view) {
+			return;
+		}
+		const page = firstViewportPage(view);
+		if (!page) {
+			return;
+		}
+		const geometry = readViewportPageGeometry(page);
+		if (geometry === observedGeometry) {
+			return;
+		}
+		pendingTail?.controller.abort();
+		tailResume = { view, validTo: 0, queued: false };
+		if (!view.editable || view.composing || composition) {
+			return;
+		}
+		try {
+			const expected = verifyCopyCandidate(view.state.doc);
+			observedGeometry = geometry;
+			startViewportTail(view, expected, 0, true);
+		} catch (error) {
+			trialError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	function startViewportTail(
+		view: EditorView,
+		expected: Node,
+		from: number,
+		geometryChanged = false,
+	): void {
+		watchViewportPageGeometry(view);
 		const tail: ViewportTail = {
 			view,
 			controller: new AbortController(),
@@ -1893,6 +1968,9 @@
 		};
 		const start = performance.now();
 		pendingTail = tail;
+		if (geometryChanged) {
+			geometryReflow = tail;
+		}
 		const tasks = createTaskService({
 			queue: workQueue,
 			ownerId: id,
@@ -1909,6 +1987,10 @@
 			tasks.dispose();
 			if (pendingTail === tail) {
 				pendingTail = undefined;
+				watchViewportPageGeometry(view);
+			}
+			if (geometryReflow === tail) {
+				geometryReflow = undefined;
 			}
 			const elapsedMs = performance.now() - start;
 			const report: ViewportTailReport = {
@@ -2168,6 +2250,7 @@
 	}
 
 	function installTrialInput(view: EditorView): void {
+		watchViewportPageGeometry(view);
 		view.setProps({
 			editable: () => true,
 			handleDOMEvents: {
@@ -2865,6 +2948,7 @@
 			: undefined;
 		return () => {
 			fixtureLifetime.abort();
+			pageGeometryObserver?.disconnect();
 			discardStage?.();
 			stopTail?.();
 			stop();

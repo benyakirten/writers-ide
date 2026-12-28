@@ -550,7 +550,30 @@ VIEWPORT_PASTE_BREAKDOWN=1 PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/viewport-pas
   --grep-invert 'with a (stage|tail) failure|without a later break' --workers=1 --repeat-each=3 --reporter=json
 ```
 
-Compare the `settledPages` in the `paste-profile` attachments within each browser to check the recorded page-by-page layout.
+Compare the `settledPages` in the `paste-profile` attachments within each browser to check the settled page-by-page layout.
+
+A paired browser test checks three additional fixed page sizes. Each pair uses the same 16-chapter manuscript and pastes at the same automatic boundary near the end. The test applies the size and padding to both the live and hidden editors before opening the draft. It compares the settled block order, text, and vertical bounds within each page, plus the caret's page and coordinates. It also checks that every explicit break ends a page and that Record captures the exact authored draft without moving Saved. Position comparisons use half a CSS pixel. The table shows the results in both Chromium and WebKit.
+
+| Page size (CSS px)                 | Padding (CSS px) | Settled pages | Leading pages omitted by local staging |
+| ---------------------------------- | ---------------: | ------------: | -------------------------------------: |
+| 220 × 250                          |               12 |            85 |                                     74 |
+| 300 × 210                          |               18 |            86 |                                     75 |
+| 340 × 260, no later explicit break |               24 |            68 |                                     59 |
+
+```sh
+pnpm exec playwright test --config playwright.word-processing.config.ts \
+  word-processing-git-history.test.ts -g 'local Paste matches full staging'
+```
+
+These are separate fixed-size runs. The next check changes geometry in an open draft. Local staging remains opt-in.
+
+##### Change page width before Paste
+
+The browser check compares a fresh 220 × 250 px layout with a draft that opened at a different size. The test changes the page width from 340 to 220 CSS pixels after layout settles and before a late Paste. It uses a fixture stylesheet to change the width in both the live and hidden editors. This is not a production page-size command and does not create an undo entry. A control resizes only the browser viewport and keeps the pages at 220 × 250 px.
+
+The local staging trial watches the first live page and checks its geometry before Paste. If the geometry changes, it marks all pages unverified for layout and cancels any pending layout pass. The existing cooperative job reflows from the first page. Paste waits for that reflow rather than reusing old measurements. This is separate from authored verification, which checks content rather than page geometry.
+
+The viewport-only control and the changed-width run both match the fresh layout in Chromium and WebKit. Both record the exact edit without moving Saved. A separate test changes the width while the first paste's layout is queued. It verifies that the old job cancels, a second paste is refused while the new job is pending, and the first paste stays recordable. A window resize at fixed page geometry still allows reuse. These tests use uniform page geometry and do not cover font changes or the history behavior of a future page-size command.
 
 ## Benchmark lifecycle
 
