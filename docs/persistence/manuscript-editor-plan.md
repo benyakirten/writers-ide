@@ -150,7 +150,7 @@ Run the Chromium and WebKit checks with `pnpm exec playwright test --config play
 
 **Before enabling this workspace by default:**
 
-1. Run the [desktop clipboard and input-method check](#check-the-system-clipboard-and-input-method). Automated clipboard events and simulated composition do not cover those native routes.
+1. The owner confirmed the small macOS [Clipboard Check](#check-the-system-clipboard-and-input-method). The larger native clipboard check and system input-method check remain open. Automated clipboard events and simulated composition do not cover those native routes.
 2. Verify editing and formatting with Basic Menu and move Project Outline between docks in the desktop app. Chromium and WebKit already check that moving Project Outline into the right dock keeps the same editor mounted. They also verify that Basic Menu bold formatting records one Git revision and Undo reverses it. Adding, renaming, and reordering are still disabled in this mode. The placement of Revision History and the default switch remain open.
 3. Measure retained chapter data and pagination on a long project. The trial retains loaded bodies. It does not yet qualify the 8 GB target or choose when to unload them.
 
@@ -172,7 +172,7 @@ The command prints the folder containing **Clipboard Check** and **Clipboard Str
 4. With a real input method, compose a candidate in an ordinary paragraph. Check whether Save and Undo act while the candidate is still active. Confirm one candidate and cancel a second. Check that the confirmed text appears once in a recorded revision and the canceled text is absent. The browser regression exercises these rules with simulated composition. Only the desktop check covers the system input method.
 5. To check a visibly large Cut or Paste, open **Clipboard Stress**. Load Chapters 1–16 in order. Use the `KEEP LEFT` and `KEEP RIGHT` labels as the selection endpoints. Report any pause, lost formatting, extra deletion, or verification message. This is a manual responsiveness check, not a timing benchmark.
 
-The two projects have been generated and verified after reopening through native storage. System clipboard and input-method results for this workspace are not yet verified.
+The two projects have been generated and verified after reopening through native storage. The owner confirmed **Clipboard Check** in the macOS desktop trial. There are no separate results yet for **Clipboard Stress** or the system input-method check.
 
 #### Development-only workspace pagination trial
 
