@@ -129,7 +129,7 @@ At a fixed 32 chapters, increasing compact input JSON from 57 kB to 1.46 MB by g
 
 Prior Git snapshot verification is the largest cost that grows with chapter count. The reader copies each loose Git object into an app-owned temporary repository before libgit2 reads it. This keeps libgit2 away from a project's Git configuration and paths. The timed `sync_all()` calls on those temporary copies took 539 ms at 128 chapters. The four visible-file scans together took 46 ms, index work took 9 ms, and moving `main` took about 0.5 ms. The prior Git totals already include the scratch sync timings. The test prints the separate phases and maxima.
 
-The [private-copy A/B benchmark](#compare-save-with-and-without-flushing-private-git-copies) tests whether this temporary flush is worth removing before changing the one-file-per-chapter format.
+This scaling benchmark uses a test-only switch to reproduce the original flushed-reader baseline. The [private-copy A/B benchmark](#compare-save-with-and-without-flushing-private-git-copies) compares that baseline with the reader now used for Save.
 
 ### Compare Save with and without flushing private Git copies
 
@@ -141,18 +141,18 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --offline --release --l
   -- --exact --ignored --nocapture --test-threads=1
 ```
 
-Both variants run the full native Save on fresh generated projects after recording the same one-chapter edit. Both read, copy, and validate the same saved Git objects in a private scratch repository. During verification of the previous revision, the test variant skips `sync_all()` on those disposable copies. It still flushes the real project writes. It does not change object validation, outside-change checks, or the app's normal Save behavior. The benchmark alternates which variant runs first in each pair. It verifies the reopened revision, outline, and every chapter body. A separate regression checks that both variants refuse an outside edit to an unchanged chapter before publishing anything.
+Both variants run the full native Save on fresh generated projects after recording the same one-chapter edit. Both read, copy, and validate the same saved Git objects in a private scratch repository. The current reader skips `sync_all()` on the disposable copies used to verify the previous revision. The comparison variant restores the earlier flush in tests only. Both variants still flush the real project writes and run the same validation and outside-change checks. The benchmark alternates which variant runs first in each pair. It verifies the reopened revision, outline, and every chapter body. Separate regressions check that Save refuses an outside edit to an unchanged chapter or a changed saved Git object before publishing anything.
 
-On the same M2 Max, five pairs at each size gave these medians:
+On the same M2 Max, five pairs at each size gave these medians after integrating the reader into the shared Save path:
 
-| Chapters | Save, normal | Save, no scratch flush | Prior verification, normal | Prior verification, no scratch flush |
-| -------: | -----------: | ---------------------: | -------------------------: | -----------------------------------: |
-|        2 |       145 ms |                 118 ms |                      39 ms |                                12 ms |
-|        8 |       173 ms |                 125 ms |                      68 ms |                                20 ms |
-|       32 |       319 ms |                 130 ms |                     201 ms |                                37 ms |
-|      128 |       913 ms |                 190 ms |                     764 ms |                                74 ms |
+| Chapters | Save, earlier flush | Save, current reader | Prior verification, earlier flush | Prior verification, current reader |
+| -------: | ------------------: | -------------------: | --------------------------------: | ---------------------------------: |
+|        2 |              141 ms |               118 ms |                             37 ms |                              12 ms |
+|        8 |              174 ms |               122 ms |                             69 ms |                              20 ms |
+|       32 |              322 ms |               131 ms |                            207 ms |                              35 ms |
+|      128 |              860 ms |               188 ms |                            719 ms |                              75 ms |
 
-The test variant made Save about 4.8 times as fast at 128 chapters. It still grew with chapter count and did not reach 100 ms at any tested size. At 128 chapters, the prior verification step still took 74 ms. Reading source objects, making private copies, and reopening the scratch repository were among the remaining costs. Preparing objects and resolving the selected commit during publication took another 25 ms. These measurements support reducing temporary Git read work before changing the project layout. They do not qualify a new production reader. The benchmark excludes Record, the WebView, and bridge time from its Save measurements.
+Save still grew with chapter count and did not reach 100 ms at any tested size. At 128 chapters, prior verification still took 75 ms. It still reads source objects, makes private copies, and reopens the scratch repository. The results support reducing temporary Git read work before changing the project layout. The benchmark times native Git-history Save only. The regular writer uses the same previous-revision verification, but the benchmark does not time the regular Save command, Record, the WebView, or the bridge.
 
 ### Compare two distant-jump paths
 

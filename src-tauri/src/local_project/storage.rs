@@ -26,7 +26,7 @@ use self::write_profile::{Phase, PriorDetails};
 use self::{
     disk::{Identity, Staged, Writer},
     format::{Manifest, DOCUMENT_LIMIT, MANIFEST, MANIFEST_LIMIT, MARKER, MARKER_BYTES},
-    git::{Files, Layout, Scratch, INDEX_LIMIT},
+    git::{Files, Layout, Scratch, ScratchReader, INDEX_LIMIT},
 };
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -249,7 +249,11 @@ impl Project {
     }
 
     fn read_chapter(&self, scratch: &Scratch, oid: Oid) -> Result<Vec<u8>> {
-        let bytes = scratch.read(&self.objects, oid, ObjectType::Blob, DOCUMENT_LIMIT)?;
+        self.read_chapter_with(&scratch.reader(), oid)
+    }
+
+    fn read_chapter_with(&self, reader: &ScratchReader<'_>, oid: Oid) -> Result<Vec<u8>> {
+        let bytes = reader.read(&self.objects, oid, ObjectType::Blob, DOCUMENT_LIMIT)?;
         #[cfg(test)]
         let _phase = Phase::prior_detail("prior_detail_validate_authored_json");
         format::validate_document(&bytes)?;
@@ -526,20 +530,21 @@ impl Project {
     fn verify_saved_objects(&self, scratch: &Scratch) -> Result<()> {
         #[cfg(test)]
         let _details = PriorDetails::enter();
-        let files = Files::read(scratch, &self.objects, self.saved.commit)?;
+        let reader = scratch.prior_snapshot_reader();
+        let files = Files::read_with(&reader, &self.objects, self.saved.commit)?;
         if files.manifest != self.saved.files.manifest
             || files.chapters != self.saved.files.chapters
         {
             return Err("The saved Git objects changed outside the app.".into());
         }
-        scratch.read(
+        reader.read(
             &self.objects,
             files.manifest,
             ObjectType::Blob,
             MANIFEST_LIMIT,
         )?;
         for &oid in files.chapters.values() {
-            self.read_chapter(scratch, oid)?;
+            self.read_chapter_with(&reader, oid)?;
         }
         Ok(())
     }

@@ -602,7 +602,7 @@ mod history_benchmark {
         let edit_bytes = edits.iter().map(|edit| edit.document.len()).sum();
         let record_base = saved.commit.clone();
         let record_outline = outline.clone();
-        let record_profile = profile.map(|_| PriorScratchSync::Sync);
+        let record_profile = profile.map(|_| PriorScratchSync::AppDefault);
         let (recorded, record, record_phases) = time_write(record_profile, || {
             project.record_history(record_base, record_outline, edits, &retired)
         });
@@ -820,7 +820,11 @@ mod history_benchmark {
         for round in 0..ROUNDS {
             for offset in 0..cases.len() {
                 let index = (offset + round) % cases.len();
-                timings[index].push(scaling_sample(cases[index], PriorScratchSync::Sync));
+                // Reproduce the synced path used in the original scaling profile.
+                timings[index].push(scaling_sample(
+                    cases[index],
+                    PriorScratchSync::ForceSyncForBenchmark,
+                ));
             }
         }
         for (case, samples) in cases.into_iter().zip(timings) {
@@ -838,7 +842,10 @@ mod history_benchmark {
 
     #[test]
     fn both_scratch_sync_modes_refuse_external_chapter_changes() {
-        for sync in [PriorScratchSync::Sync, PriorScratchSync::SkipForBenchmark] {
+        for sync in [
+            PriorScratchSync::ForceSyncForBenchmark,
+            PriorScratchSync::AppDefault,
+        ] {
             let (_temp, folder, mut project) = merge_fixture();
             let base = project.summary();
             let untouched = folder.join(CHAPTERS).join(format::filename(SECOND));
@@ -856,7 +863,7 @@ mod history_benchmark {
             let (result, phases) = write_profile::collect_with_prior_scratch_sync(sync, || {
                 project.save_history("outside edit".into(), base.commit.clone(), selected.clone())
             });
-            assert_prior_scratch_sync(&phases, sync == PriorScratchSync::Sync);
+            assert_prior_scratch_sync(&phases, sync == PriorScratchSync::ForceSyncForBenchmark);
             let error = result.err().unwrap().to_string();
             assert!(error.contains("changed outside the app"), "{error}");
             assert_eq!(read_ref(&folder), base.commit);
@@ -867,8 +874,8 @@ mod history_benchmark {
     }
 
     fn scratch_sync_pair(case: ScalingCase, skip_first: bool) -> (Sample, Sample) {
-        let baseline = PriorScratchSync::Sync;
-        let variant = PriorScratchSync::SkipForBenchmark;
+        let baseline = PriorScratchSync::ForceSyncForBenchmark;
+        let variant = PriorScratchSync::AppDefault;
         let (synced, unsynced) = if skip_first {
             let unsynced = scaling_sample(case, variant);
             (scaling_sample(case, baseline), unsynced)
@@ -1229,6 +1236,29 @@ fn keeps_changed_or_replaced_retirement_files_after_publication() {
         assert_merge_body(&copy, first);
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn save_refuses_a_changed_saved_blob_even_when_visible_files_match() {
+    let (_temp, folder, mut project) = merge_fixture();
+    let before = project.summary();
+    let first = &before.chapters[0].id;
+    let object_path = |id: &str| {
+        let oid = project.saved.files.chapters[id].to_string();
+        let (prefix, name) = oid.split_at(2);
+        folder.join(".git/objects").join(prefix).join(name)
+    };
+    // Both files contain valid loose objects, but the copied bytes belong to a different ID.
+    let unrelated_bytes = fs::read(object_path(first)).unwrap();
+    fs::write(object_path(SECOND), unrelated_bytes).unwrap();
+    let index_path = folder.join(".git/index");
+    let original_index = fs::read(&index_path).unwrap();
+    let visible_path = folder.join(CHAPTERS).join(format::filename(first));
+    let original_visible = fs::read(&visible_path).unwrap();
+    assert!(save_first(&mut project, "wrong saved object").is_err());
+    assert_eq!(read_ref(&folder), before.commit);
+    assert_eq!(fs::read(index_path).unwrap(), original_index);
+    assert_eq!(fs::read(visible_path).unwrap(), original_visible);
 }
 
 #[test]

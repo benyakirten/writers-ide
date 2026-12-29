@@ -10,7 +10,7 @@ use git2::{Config, Index, IndexEntry, IndexTime, ObjectType, Oid, Repository};
 #[cfg(test)]
 use super::write_profile::Phase;
 use super::{
-    disk::{self, Identity, Staged},
+    disk::{self, Identity, ScratchReadCopy, Staged},
     format, Result,
 };
 
@@ -130,6 +130,11 @@ pub(super) struct Scratch {
     objects: Dir,
 }
 
+pub(super) struct ScratchReader<'a> {
+    scratch: &'a Scratch,
+    sync_copy: bool,
+}
+
 impl Scratch {
     pub(super) fn new() -> Result<Self> {
         let parent_path = std::env::temp_dir().canonicalize()?;
@@ -167,6 +172,37 @@ impl Scratch {
         Ok(repo)
     }
 
+    pub(super) fn reader(&self) -> ScratchReader<'_> {
+        ScratchReader {
+            scratch: self,
+            sync_copy: true,
+        }
+    }
+
+    pub(super) fn prior_snapshot_reader(&self) -> ScratchReader<'_> {
+        // Save never needs these process-owned read copies after returning or after a crash.
+        #[cfg(test)]
+        let sync_copy = super::write_profile::force_prior_scratch_sync();
+        #[cfg(not(test))]
+        let sync_copy = false;
+        ScratchReader {
+            scratch: self,
+            sync_copy,
+        }
+    }
+
+    pub(super) fn read(
+        &self,
+        objects: &Dir,
+        oid: Oid,
+        kind: ObjectType,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        self.reader().read(objects, oid, kind, limit)
+    }
+}
+
+impl ScratchReader<'_> {
     pub(super) fn read(
         &self,
         objects: &Dir,
@@ -185,22 +221,15 @@ impl Scratch {
 
         #[cfg(test)]
         let phase = Phase::prior_detail("prior_detail_prepare_scratch_bucket");
-        let private = bucket(&self.objects, prefix)?;
+        let private = bucket(&self.scratch.objects, prefix)?;
         #[cfg(test)]
         drop(phase);
 
-        #[cfg(not(test))]
-        let _file = Staged::new(&private, name.to_owned(), &compressed)?;
-        #[cfg(test)]
-        let _file = if super::write_profile::skip_prior_scratch_sync() {
-            Staged::scratch_without_sync_for_benchmark(&private, name.to_owned(), &compressed)?
-        } else {
-            Staged::new(&private, name.to_owned(), &compressed)?
-        };
+        let _file = ScratchReadCopy::new(&private, name.to_owned(), &compressed, self.sync_copy)?;
 
         #[cfg(test)]
         let phase = Phase::prior_detail("prior_detail_open_scratch_repo_and_odb");
-        let repo = self.repo()?;
+        let repo = self.scratch.repo()?;
         let odb = repo.odb()?;
         #[cfg(test)]
         drop(phase);
@@ -232,7 +261,9 @@ impl Scratch {
         drop(phase);
         Ok(object.data().to_vec())
     }
+}
 
+impl Scratch {
     pub(super) fn store(&self, objects: &Dir, kind: ObjectType, bytes: &[u8]) -> Result<Oid> {
         let oid = Oid::hash_object(kind, bytes)?;
         let name = oid.to_string();
@@ -367,7 +398,11 @@ pub(super) fn parent(scratch: &Scratch, objects: &Dir, commit: Oid) -> Result<Op
 
 impl Files {
     pub(super) fn read(scratch: &Scratch, objects: &Dir, pin: Oid) -> Result<Self> {
-        let commit = scratch.read(objects, pin, ObjectType::Commit, COMMIT_LIMIT)?;
+        Self::read_with(&scratch.reader(), objects, pin)
+    }
+
+    pub(super) fn read_with(reader: &ScratchReader<'_>, objects: &Dir, pin: Oid) -> Result<Self> {
+        let commit = reader.read(objects, pin, ObjectType::Commit, COMMIT_LIMIT)?;
         let line = commit.split(|&b| b == b'\n').next().unwrap_or_default();
         let oid = line
             .strip_prefix(b"tree ")
@@ -376,7 +411,7 @@ impl Files {
         if !format::hex(oid, 40) {
             return Err("Invalid saved commit tree ID.".into());
         }
-        let tree = scratch.read(objects, Oid::from_str(oid)?, ObjectType::Tree, TREE_LIMIT)?;
+        let tree = reader.read(objects, Oid::from_str(oid)?, ObjectType::Tree, TREE_LIMIT)?;
         let mut tree = tree.as_slice();
         let (name, chapters) = read_entry(&mut tree, DIRECTORY)?;
         if name != format::CHAPTERS {
@@ -386,7 +421,7 @@ impl Files {
         if name != format::MANIFEST || !tree.is_empty() {
             return Err("Unexpected saved project tree.".into());
         }
-        let chapter_tree = scratch.read(objects, chapters, ObjectType::Tree, TREE_LIMIT)?;
+        let chapter_tree = reader.read(objects, chapters, ObjectType::Tree, TREE_LIMIT)?;
         let mut tree = chapter_tree.as_slice();
         let mut chapters = BTreeMap::<String, Oid>::new();
         while !tree.is_empty() {

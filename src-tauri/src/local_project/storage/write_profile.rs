@@ -6,8 +6,8 @@ use std::{
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) enum PriorScratchSync {
     #[default]
-    Sync,
-    SkipForBenchmark,
+    AppDefault,
+    ForceSyncForBenchmark,
 }
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ thread_local! {
 
 // The storage call runs synchronously on this thread. Separate calls get separate samples.
 pub(super) fn collect<T>(run: impl FnOnce() -> T) -> (T, Vec<(&'static str, Duration)>) {
-    collect_with_prior_scratch_sync(PriorScratchSync::Sync, run)
+    collect_with_prior_scratch_sync(PriorScratchSync::AppDefault, run)
 }
 
 pub(super) fn collect_with_prior_scratch_sync<T>(
@@ -49,11 +49,10 @@ pub(super) fn collect_with_prior_scratch_sync<T>(
     (result, phases)
 }
 
-pub(super) fn skip_prior_scratch_sync() -> bool {
+pub(super) fn force_prior_scratch_sync() -> bool {
     PROFILE.with_borrow(|profile| {
         profile.as_ref().is_some_and(|profile| {
-            profile.measuring_prior
-                && profile.prior_scratch_sync == PriorScratchSync::SkipForBenchmark
+            profile.prior_scratch_sync == PriorScratchSync::ForceSyncForBenchmark
         })
     })
 }
@@ -226,7 +225,6 @@ fn record_and_save_report_separate_ordered_phases() {
             "prior_detail_read_source_loose_object",
             "prior_detail_prepare_scratch_bucket",
             "prior_detail_create_and_write_scratch_object",
-            "prior_detail_sync_scratch_object",
             "prior_detail_open_scratch_repo_and_odb",
             "prior_detail_read_object_header",
             "prior_detail_read_object",

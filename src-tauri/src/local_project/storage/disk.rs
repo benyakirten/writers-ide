@@ -231,15 +231,6 @@ impl<'a> Staged<'a> {
         Ok(staged)
     }
 
-    #[cfg(test)]
-    pub(super) fn scratch_without_sync_for_benchmark(
-        dir: &'a Dir,
-        name: String,
-        bytes: &[u8],
-    ) -> Result<Self> {
-        Self::write_bytes(dir, name, bytes)
-    }
-
     fn write_bytes(dir: &'a Dir, name: String, bytes: &[u8]) -> Result<Self> {
         #[cfg(test)]
         let _phase = super::write_profile::Phase::prior_detail(
@@ -294,6 +285,22 @@ impl<'a> Staged<'a> {
         self.dir.rename(&self.name, self.dir, destination)?;
         self.renamed = true;
         Ok(())
+    }
+}
+
+// A read copy is removed when the reader finishes. Unlike Staged, it cannot publish files.
+pub(super) struct ScratchReadCopy<'a> {
+    _staged: Staged<'a>,
+}
+
+impl<'a> ScratchReadCopy<'a> {
+    pub(super) fn new(dir: &'a Dir, name: String, bytes: &[u8], sync: bool) -> Result<Self> {
+        let staged = if sync {
+            Staged::new(dir, name, bytes)?
+        } else {
+            Staged::write_bytes(dir, name, bytes)?
+        };
+        Ok(Self { _staged: staged })
     }
 }
 
