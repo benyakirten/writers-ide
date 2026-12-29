@@ -89,7 +89,52 @@ The benchmark times scrolling the outline button into view separately from click
 
 The Git Undo trial shows an inline layout status instead of the [pagination catch-up modal](../pagination/context.md#pagination-jobs). The benchmark fails if the modal appears during an action. It records whether the status is visible when the browser delivers the click.
 
-Both workloads passed on the 64 GiB Mac. In each run, the cached jump succeeded while the status was visible. The second frame arrived 18–32 ms after click delivery. The automated click interval took 1.1 seconds with 64 shorter chapters mounted and 2.8 seconds with 32 denser chapters mounted. These figures exclude the separately timed scroll to the button. The longest frame gaps during activation were about 100 and 233 ms, respectively. Chromium spent more time on browser layout than on JavaScript in both activation intervals. That does not identify which geometry operations caused the longest gaps. Profile those operations before choosing an unloading policy.
+Both workloads passed on the 64 GiB Mac. In each run, the cached jump succeeded while the status was visible. The second frame arrived 18–32 ms after click delivery. The automated click interval took 1.1 seconds with 64 shorter chapters mounted and 2.8 seconds with 32 denser chapters mounted. These figures exclude the separately timed scroll to the button. The longest frame gaps during activation were about 100 and 233 ms, respectively. Chromium spent more time on browser layout than on JavaScript in both activation intervals.
+
+#### Trace the remaining layout work
+
+Run these from the repository root. The second run moves focus to the current outline button without scrolling before it starts tracing. Both still use a real pointer click to open the cached destination. The focus change is a diagnostic, not an editor behavior.
+
+```sh
+PAGED_GIT_RETENTION_TRACE=1 pnpm exec playwright test \
+  --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2
+PAGED_GIT_RETENTION_TRACE=outline-focus pnpm exec playwright test \
+  --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2 \
+  --output=test-results/paged-git-retention-outline-focus
+```
+
+Each run attaches `cached-jump-trace.json`. Use the `retention:before-outline-reveal` and `retention:click-delivered` marks to inspect work before click delivery. The trace includes Chromium layout events and their JavaScript stacks when available. Trace timing is diagnostic and can include tracing overhead.
+
+| Focus before the cached jump | Full layouts before the click | Total in those layouts | Longest layout |
+| ---------------------------- | ----------------------------- | ---------------------- | -------------- |
+| Editor                       | 47                            | 6.34–6.37 s            | 151–157 ms     |
+| Outline button               | 46                            | 6.13–6.18 s            | about 146 ms   |
+
+With editor focus, the full layouts ran inside ProseMirror's browser selection update after pagination dispatched a page change. Chromium reported about 25,000 dirty layout objects per pass. With outline focus, the selection-update stacks disappeared, but about the same amount of layout remained. Most passes then had no JavaScript stack. The focus change did not remove the cost of laying out the page changes. It also did not change which chapters were read. The next comparison tests whether the browser can lay out a smaller part of the mounted editor after each change without unloading chapters.
+
+#### Compare page containment without unloading chapters
+
+Run from the repository root. The three modes use the same dense, 32-chapter workload. `control` uses the app styles. `layout` adds CSS `contain: layout` to each page. `offscreen` adds CSS `content-visibility: auto`, which lets the browser skip rendering offscreen page contents. The benchmark adds the styles to the test page only. All chapters and pages remain mounted.
+
+```sh
+for mode in control layout offscreen; do
+  PAGED_GIT_RETENTION_TRACE=1 PAGED_GIT_RETENTION_CONTAINMENT="$mode" pnpm exec playwright test \
+    --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2 \
+    --output="test-results/paged-git-containment-$mode" || break
+done
+```
+
+Use `cached-jump-trace.json` to measure layout from `retention:before-outline-reveal` to `retention:click-delivered`. The browser report also measures the click action separately from the outline reveal. Both repeats passed in each mode on the 64 GiB Mac.
+
+| Mode                | Layout passes before click | Total layout before click | Longest layout pass | Automated click interval | Longest frame gap during click interval |
+| ------------------- | -------------------------: | ------------------------: | ------------------: | -----------------------: | --------------------------------------: |
+| Control             |                         46 |               6.18–6.29 s |          153–158 ms |              2.79–2.89 s |                                  233 ms |
+| Layout containment  |                         46 |               6.16–6.42 s |          154–167 ms |              2.72–2.87 s |                              233–250 ms |
+| Offscreen rendering |                    432–434 |               2.66–2.71 s |         about 24 ms |              1.14–1.16 s |                                  200 ms |
+
+Layout containment alone did not help in this workload. Offscreen rendering ran many more layout passes, but each pass had less work. Chromium's median dirty object count per pass fell from about 25,100 to 972. The cached chapter remained in view after the jump. After returning to Chapters 1 and 2, all modes reported the same page dimensions and opening text offsets on Chapter 2. All copied the same 72,709 characters with italic formatting and no internal page wrappers. The copy uses a synthetic clipboard event. It does not qualify native clipboard behavior.
+
+Offscreen rendering reduced layout cost, but the 200 ms frame gap shows that a short individual layout pass does not guarantee a responsive frame. The experiment does not establish edit parity under offscreen rendering or performance in WebKit. The app still uses its normal rendering. No chapter eviction policy is selected.
 
 ### Measure bulk edits and writes in the paged Git Undo trial
 

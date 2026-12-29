@@ -1,5 +1,14 @@
-import { expect, test, type CDPSession, type Locator, type Page } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
+import {
+	expect,
+	test,
+	type CDPSession,
+	type Locator,
+	type Page,
+	type TestInfo,
+} from '@playwright/test';
 import { chooseFile, mockDesktop, type Call } from '../e2e/fixtures/local-project';
+import { selectTextRange } from '../e2e/fixtures/pagination-selection';
 import { attachReport, measure, memoryAt, passage } from './manuscript-benchmark-helpers';
 
 const chapterCount = 96;
@@ -8,6 +17,13 @@ const chapters = Array.from({ length: chapterCount }, (_, index) => ({
 	title: `Chapter ${index + 1}`,
 }));
 const destination = chapters.at(-1)!;
+const containmentStyles = {
+	control: '',
+	layout: 'contain: layout;',
+	offscreen: 'content-visibility: auto;',
+} as const;
+type Containment = keyof typeof containmentStyles;
+
 const workloads = [
 	{ adjacent: 64, paragraphs: 48 },
 	{ adjacent: 32, paragraphs: 192 },
@@ -17,7 +33,7 @@ function opening(title: string): string {
 	return `Opening of ${title}.`;
 }
 
-function chapterBody(title: string, count: number): string {
+function chapterDocument(title: string, count: number) {
 	const content = Array.from({ length: count }, (_, index) => ({
 		type: 'paragraph',
 		content:
@@ -29,7 +45,7 @@ function chapterBody(title: string, count: number): string {
 						{ type: 'text', text: ` ${passage}` },
 					],
 	}));
-	return JSON.stringify({ type: 'doc', content });
+	return { type: 'doc', content };
 }
 
 function readIds(calls: readonly Call[]) {
@@ -38,7 +54,9 @@ function readIds(calls: readonly Call[]) {
 }
 
 async function prepareWorkspace(page: Page, paragraphs: number) {
-	const documents = new Map(chapters.map(({ id, title }) => [id, chapterBody(title, paragraphs)]));
+	const documents = new Map(
+		chapters.map(({ id, title }) => [id, JSON.stringify(chapterDocument(title, paragraphs))]),
+	);
 	const calls = await mockDesktop(
 		page,
 		({ command, args }) => {
@@ -98,67 +116,120 @@ function rendererDelta(before: ReadonlyMap<string, number>, after: ReadonlyMap<s
 	);
 }
 
+async function traceCachedJump<T>(
+	cdp: CDPSession,
+	testInfo: TestInfo,
+	measureJump: () => Promise<T>,
+): Promise<T> {
+	const traceEvents: unknown[] = [];
+	function collect({ value }: { value: unknown[] }): void {
+		for (const event of value) {
+			traceEvents.push(event);
+		}
+	}
+	cdp.on('Tracing.dataCollected', collect);
+	const finished = new Promise<void>((resolve) =>
+		cdp.once('Tracing.tracingComplete', () => resolve()),
+	);
+	await cdp.send('Tracing.start', {
+		categories: 'devtools.timeline,blink.user_timing,disabled-by-default-devtools.timeline.stack',
+	});
+	try {
+		return await measureJump();
+	} finally {
+		await cdp.send('Tracing.end');
+		await finished;
+		cdp.off('Tracing.dataCollected', collect);
+		const path = testInfo.outputPath('cached-jump-trace.json');
+		await writeFile(path, JSON.stringify({ traceEvents }));
+		await testInfo.attach('cached-jump-trace', { path, contentType: 'application/json' });
+	}
+}
+
 async function measureDestinationJump(
 	page: Page,
 	cdp: CDPSession,
 	editor: Locator,
 	outline: Locator,
 	label: string,
+	trace = false,
 ) {
 	const button = outline.getByRole('button', { name: destination.title, exact: true });
+	if (trace) {
+		await editor.evaluate((element) => {
+			performance.mark('retention:before-outline-reveal', {
+				detail: {
+					editorFocused: element === element.ownerDocument.activeElement,
+					pages: element.childElementCount,
+				},
+			});
+		});
+	}
 	const beforeReveal = await rendererMetrics(cdp);
 	const reveal = await measure(page, 'Scroll the outline button into view', () =>
 		button.scrollIntoViewIfNeeded(),
 	);
 	const afterReveal = await rendererMetrics(cdp);
-	await button.evaluate((element, id) => {
-		const document = element.ownerDocument;
-		let clicked: { time: number; inlineCatchUp: boolean } | undefined;
-		const samples = Promise.withResolvers<{
-			clickToMountMs: number;
-			clickToSecondFrameMs: number;
-			inlineCatchUpAtClick: boolean;
-		}>();
-		Reflect.set(window, 'pagedGitDestinationJump', samples.promise);
+	await button.evaluate(
+		(element, { id, trace }) => {
+			if (trace) {
+				performance.mark('retention:after-outline-reveal');
+			}
+			const document = element.ownerDocument;
+			let clicked: { time: number; inlineCatchUp: boolean } | undefined;
+			const samples = Promise.withResolvers<{
+				clickToMountMs: number;
+				clickToSecondFrameMs: number;
+				inlineCatchUpAtClick: boolean;
+			}>();
+			Reflect.set(window, 'pagedGitDestinationJump', samples.promise);
 
-		const observer = new MutationObserver(() => {
-			if (clicked === undefined) {
-				return;
-			}
-			const openingPage = document.querySelector('[aria-label="Paged chapter"] > :first-child');
-			if (openingPage?.getAttribute('data-chapter-start') !== id) {
-				return;
-			}
-			const { time: start, inlineCatchUp } = clicked;
-			const clickToMountMs = performance.now() - start;
-			observer.disconnect();
-			requestAnimationFrame(() =>
-				requestAnimationFrame(() => {
-					samples.resolve({
-						clickToMountMs,
-						clickToSecondFrameMs: performance.now() - start,
-						inlineCatchUpAtClick: inlineCatchUp,
-					});
-				}),
-			);
-		});
-		const workspace = document.querySelector('[aria-label="Local project workspace"]');
-		if (!workspace) {
-			throw new Error('Expected the project workspace.');
-		}
-		observer.observe(workspace, { childList: true, subtree: true });
-		element.addEventListener(
-			'click',
-			() => {
-				const statuses = [...workspace.querySelectorAll('[role="status"]')];
-				const inlineCatchUp = statuses.some((status) =>
-					status.textContent?.includes('Catching up with document layout'),
+			const observer = new MutationObserver(() => {
+				if (clicked === undefined) {
+					return;
+				}
+				const openingPage = document.querySelector('[aria-label="Paged chapter"] > :first-child');
+				if (openingPage?.getAttribute('data-chapter-start') !== id) {
+					return;
+				}
+				if (trace) {
+					performance.mark('retention:destination-mounted');
+				}
+				const { time: start, inlineCatchUp } = clicked;
+				const clickToMountMs = performance.now() - start;
+				observer.disconnect();
+				requestAnimationFrame(() =>
+					requestAnimationFrame(() => {
+						samples.resolve({
+							clickToMountMs,
+							clickToSecondFrameMs: performance.now() - start,
+							inlineCatchUpAtClick: inlineCatchUp,
+						});
+					}),
 				);
-				clicked = { time: performance.now(), inlineCatchUp };
-			},
-			{ capture: true, once: true },
-		);
-	}, destination.id);
+			});
+			const workspace = document.querySelector('[aria-label="Local project workspace"]');
+			if (!workspace) {
+				throw new Error('Expected the project workspace.');
+			}
+			observer.observe(workspace, { childList: true, subtree: true });
+			element.addEventListener(
+				'click',
+				() => {
+					const statuses = [...workspace.querySelectorAll('[role="status"]')];
+					const inlineCatchUp = statuses.some((status) =>
+						status.textContent?.includes('Catching up with document layout'),
+					);
+					clicked = { time: performance.now(), inlineCatchUp };
+					if (trace) {
+						performance.mark('retention:click-delivered');
+					}
+				},
+				{ capture: true, once: true },
+			);
+		},
+		{ id: destination.id, trace },
+	);
 
 	const timing = await measure(page, label, async () => {
 		await openChapter(editor, outline, destination);
@@ -216,11 +287,68 @@ async function checkpoint(
 	};
 }
 
+async function verifyContainmentCopy(
+	editor: Locator,
+	paragraphs: number,
+	containment: Containment,
+) {
+	const [first, second] = chapters;
+	const firstOpening = opening(first.title);
+	const secondOpening = opening(second.title);
+	const geometry = await editor.getByText(secondOpening, { exact: true }).evaluate((paragraph) => {
+		const page = paragraph.closest('.prosemirror-page')!;
+		const bounds = page.getBoundingClientRect();
+		const text = paragraph.getBoundingClientRect();
+		return {
+			contain: getComputedStyle(page).contain,
+			contentVisibility: getComputedStyle(page).contentVisibility,
+			width: bounds.width,
+			height: bounds.height,
+			openingX: text.left - bounds.left,
+			openingY: text.top - bounds.top,
+		};
+	});
+	expect(geometry.contain).toBe(containment === 'layout' ? 'layout' : 'none');
+	expect(geometry.contentVisibility).toBe(containment === 'offscreen' ? 'auto' : 'visible');
+	const end = await editor.getByText(secondOpening, { exact: true }).evaluate((paragraph) => {
+		const root = paragraph.closest('[contenteditable]')!;
+		const range = new Range();
+		range.selectNodeContents(root);
+		range.setEnd(paragraph, paragraph.childNodes.length);
+		return range.toString().length;
+	});
+	await expect(editor.getByText(firstOpening, { exact: true })).toBeAttached();
+	await selectTextRange(editor, end, 0);
+	const copied = await editor.evaluate((node) => {
+		const clipboard = new DataTransfer();
+		node.dispatchEvent(
+			new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: clipboard }),
+		);
+		return { text: clipboard.getData('text/plain'), html: clipboard.getData('text/html') };
+	});
+	const firstParagraphs = chapterDocument(first.title, paragraphs).content;
+	const firstText = firstParagraphs.map((paragraph) =>
+		paragraph.content.map(({ text }) => text).join(''),
+	);
+	const expected = [...firstText, secondOpening].join('\n\n');
+	expect(copied.text).toBe(expected);
+	expect(copied.html).toContain(`<em>${passage}</em>`);
+	expect(copied.html).not.toMatch(/prosemirror-page|data-chapter-start/);
+	return { geometry, copiedCharacters: copied.text.length };
+}
+
 for (const { adjacent, paragraphs } of workloads) {
 	test(`${adjacent} adjacent chapters with ${paragraphs} paragraphs each`, async ({
 		page,
 	}, testInfo) => {
 		const { calls, documents } = await prepareWorkspace(page, paragraphs);
+		const containment = process.env.PAGED_GIT_RETENTION_CONTAINMENT;
+		if (containment === 'layout' || containment === 'offscreen') {
+			const declarations = containmentStyles[containment];
+			await page.addStyleTag({
+				content: `[aria-label="Paged chapter"] > .prosemirror-page { ${declarations} }`,
+			});
+		}
 		const progressDialog = page.getByRole('dialog', { name: 'Catching up with document layout' });
 		await page.addLocatorHandler(progressDialog, () => {
 			throw new Error('Git Undo pagination should not open a catch-up modal.');
@@ -263,17 +391,30 @@ for (const { adjacent, paragraphs } of workloads) {
 		const expectedReads = [chapters[0].id, destination.id, ...loadedIds];
 		expect(readIds(calls)).toEqual(expectedReads);
 
-		const cachedJump = await measureDestinationJump(
-			page,
-			cdp,
-			editor,
-			outline,
-			'Return to cached destination',
-		);
+		const traceMode = process.env.PAGED_GIT_RETENTION_TRACE;
+		const trace = traceMode === '1' || traceMode === 'outline-focus';
+		if (traceMode === 'outline-focus') {
+			const current = outline.getByRole('button', {
+				name: chapters[adjacent - 1].title,
+				exact: true,
+			});
+			await current.evaluate((button) => button.focus({ preventScroll: true }));
+			await expect(current).toBeFocused();
+		}
+		const measureCachedJump = () =>
+			measureDestinationJump(page, cdp, editor, outline, 'Return to cached destination', trace);
+		const cachedJump = trace
+			? await traceCachedJump(cdp, testInfo, measureCachedJump)
+			: await measureCachedJump();
 
 		await sample('Same destination after traversal', 1);
 		await openChapter(editor, outline, chapters[adjacent - 1]);
 		await openChapter(editor, outline, chapters[0]);
+		let containmentCheck: Awaited<ReturnType<typeof verifyContainmentCopy>> | undefined;
+		if (containment === 'layout' || containment === 'control' || containment === 'offscreen') {
+			await openChapter(editor, outline, chapters[1]);
+			containmentCheck = await verifyContainmentCopy(editor, paragraphs, containment);
+		}
 		expect(readIds(calls)).toEqual(expectedReads);
 
 		await chooseFile(page, 'Close Project');
@@ -307,6 +448,9 @@ for (const { adjacent, paragraphs } of workloads) {
 			memory,
 			directJump,
 			cachedJump,
+			traceMode,
+			containment,
+			containmentCheck,
 		});
 	});
 }
