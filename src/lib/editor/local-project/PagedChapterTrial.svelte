@@ -121,7 +121,7 @@
 		let outlineDestination: NeighborRequest | undefined;
 		let pauseAtForwardEdge = false;
 		let neighborFrame = 0;
-		let retainedAnchor: { chapter: string; top: number } | undefined;
+		let retainedAnchor: { chapter: string; top: number; kind: 'prepend' | 'outline' } | undefined;
 		let anchorFrame = 0;
 		let anchorComplete = false;
 		let alive = true;
@@ -136,8 +136,9 @@
 		let currentChapter = chapterId;
 
 		function requestOutlineChapter(requested: string): boolean {
+			clearOutlineAnchor();
+			outlineDestination = undefined;
 			if (verified.has(requested)) {
-				outlineDestination = undefined;
 				return jumpToLoadedChapter(requested);
 			}
 			const request = [neighborAt('after'), neighborAt('before')].find(
@@ -162,27 +163,38 @@
 			if (!verified.has(target)) {
 				return false;
 			}
-			const view = Editors.get(id)?.view;
-			if (!view || !alive || composing || view.composing) {
+			const entry = Editors.get(id);
+			if (!entry || !alive || composing || entry.view.composing) {
 				return true;
 			}
+			const { view, viewId } = entry;
 			const destination = pagedChapterDestination(view.state.doc, firstId(), target);
 			if (!destination) {
 				return true;
 			}
 			clearRetainedAnchor();
+			const page = view.nodeDOM(destination.page);
 			if (destination.text === undefined) {
-				const page = view.nodeDOM(destination.page);
 				if (page instanceof HTMLElement) {
 					page.scrollIntoView({ block: 'start', inline: 'nearest' });
 				}
-				return true;
+			} else {
+				const selection = TextSelection.create(view.state.doc, destination.text);
+				const jump = view.state.tr.setSelection(selection).setMeta('addToHistory', false);
+				// ProseMirror skips scrolling when the browser selection is outside the editor.
+				view.focus();
+				view.dispatch(jump.scrollIntoView());
 			}
-			const selection = TextSelection.create(view.state.doc, destination.text);
-			const jump = view.state.tr.setSelection(selection).setMeta('addToHistory', false);
-			// ProseMirror skips scrolling when the browser selection is outside the editor.
-			view.focus();
-			view.dispatch(jump.scrollIntoView());
+			// The initial reveal is not enough when the paginator is still adding pages above it.
+			const progress = PageObserver.map[viewId];
+			if (
+				adjacent &&
+				progress &&
+				page instanceof HTMLElement &&
+				progress.paginatedTo <= Number(page.dataset.index)
+			) {
+				startRetainedAnchor(page, target, 'outline');
+			}
 			return true;
 		}
 
@@ -239,12 +251,20 @@
 			);
 		}
 
-		function startRetainedAnchor(view: EditorView): void {
-			const page = view.nodeDOM(0);
-			if (page instanceof HTMLElement) {
-				retainedAnchor = { chapter: firstId(), top: contentTop(page) };
-				anchorComplete = false;
-				viewport.style.overflowAnchor = 'none';
+		function startRetainedAnchor(
+			page: HTMLElement,
+			chapter: string,
+			kind: 'prepend' | 'outline',
+		): void {
+			clearRetainedAnchor();
+			retainedAnchor = { chapter, top: contentTop(page), kind };
+			anchorComplete = false;
+			viewport.style.overflowAnchor = 'none';
+		}
+
+		function clearOutlineAnchor(): void {
+			if (retainedAnchor?.kind === 'outline') {
+				clearRetainedAnchor();
 			}
 		}
 
@@ -319,7 +339,10 @@
 			const { target, body, direction } = pending;
 			const jumpsHere = outlineDestination?.target.id === target.id;
 			if (direction === 'before' && !jumpsHere) {
-				startRetainedAnchor(view);
+				const page = view.nodeDOM(0);
+				if (page instanceof HTMLElement) {
+					startRetainedAnchor(page, firstId(), 'prepend');
+				}
 			}
 			const transaction =
 				direction === 'before'
@@ -387,6 +410,7 @@
 			}
 			neighborsLocked = locked;
 			if (locked) {
+				clearOutlineAnchor();
 				// Unloaded chapters can change even when the parent keeps this editor mounted.
 				const interrupted = waiting ?? activeRead?.request;
 				if (interrupted) {
@@ -464,6 +488,7 @@
 		}
 
 		function scrollIntent(event: Event): void {
+			clearOutlineAnchor();
 			if (event instanceof PointerEvent && event.target !== viewport) {
 				return;
 			}
@@ -856,6 +881,7 @@
 					cut: cutAcrossChapters,
 
 					compositionstart() {
+						clearOutlineAnchor();
 						cancelAnimationFrame(compositionFrame);
 						composing = true;
 						onComposition(true);
@@ -963,6 +989,9 @@
 							throw new Error('Layout or admission changed the authored manuscript.');
 						}
 					}
+					if (!automatic && !admission) {
+						clearOutlineAnchor();
+					}
 					projections.set(transaction.doc, authored);
 					if (!layoutStopped) {
 						issue = '';
@@ -1058,6 +1087,7 @@
 		viewport.addEventListener('wheel', scrollIntent, { passive: true });
 		viewport.addEventListener('touchmove', scrollIntent, { passive: true });
 		viewport.addEventListener('pointerdown', scrollIntent);
+		viewport.addEventListener('keydown', clearOutlineAnchor, true);
 		retryNeighbor = () => void loadNeighbor(failedRequest);
 		checkNeighbor();
 		return () => {
@@ -1073,6 +1103,7 @@
 			viewport.removeEventListener('wheel', scrollIntent);
 			viewport.removeEventListener('touchmove', scrollIntent);
 			viewport.removeEventListener('pointerdown', scrollIntent);
+			viewport.removeEventListener('keydown', clearOutlineAnchor, true);
 			cancelAnimationFrame(compositionFrame);
 			if (composing) {
 				onComposition(false);

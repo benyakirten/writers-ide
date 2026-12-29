@@ -477,6 +477,69 @@ test.describe('Git-backed project Undo', () => {
 			expect(chapterReads(calls)).toEqual(rangeFrontier);
 		});
 	}
+	for (const scrollAway of [false, true]) {
+		const name = scrollAway
+			? 'an adjacent outline jump releases its anchor on wheel intent'
+			: 'an adjacent outline jump keeps the opening in view while preceding pages reflow';
+		test(name, async ({ page }) => {
+			const prose = 'At sunset the water shone and the boats turned toward the familiar harbor. ';
+			const documents = new Map(
+				[1, 2].map((chapter) => {
+					const paragraphs = Array.from({ length: 191 }, (_, index) =>
+						paragraph(text(`${chapter}.${index + 1} ${prose.repeat(5)}`)),
+					);
+					return [
+						chapters[chapter - 1].id,
+						authoredDocument(paragraph(text(openingText(chapter))), ...paragraphs),
+					];
+				}),
+			);
+			const calls = await mockProjectHistory(page, { documents });
+			await page.goto('/');
+			const project = await openProject(page);
+			await jump(project, 12);
+			await jump(project, 1);
+			const sameEditor = await rememberEditor(project.editor);
+			const viewport = project.editor
+				.locator(
+					'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " viewport ")]',
+				)
+				.first();
+			if (scrollAway) {
+				await viewport.evaluate((node) => {
+					// Send the wheel event while the anchor is active, before the next layout frame.
+					const scroll = new MutationObserver(() => {
+						if (node.style.overflowAnchor !== 'none') {
+							return;
+						}
+						scroll.disconnect();
+						node.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+						node.dataset.wheelReleasedAnchor = String(node.style.overflowAnchor !== 'none');
+						node.scrollTop = 0;
+					});
+					scroll.observe(node, { attributeFilter: ['style'] });
+				});
+			}
+			await project.chapter(2).click();
+			await expect(project.chapter(2)).toHaveAttribute('aria-current', 'true');
+			const opening = project.editor.getByText(openingText(2), { exact: true });
+			if (scrollAway) {
+				await expect(viewport).toHaveAttribute('data-wheel-released-anchor', 'true');
+				await expect(opening).not.toBeInViewport();
+			} else {
+				const pageStart = project.editor.locator(`[data-chapter-start="${chapters[1].id}"]`);
+				await expect
+					.poll(async () => Number(await pageStart.getAttribute('data-index')))
+					.toBeGreaterThan(2);
+				await expect.poll(() => viewport.evaluate((node) => node.style.overflowAnchor)).toBe('');
+				await expect(opening).toBeInViewport();
+			}
+			await sameEditor();
+			expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id, chapters[1].id]);
+			expect(historyWrites(calls)).toEqual([]);
+		});
+	}
+
 	test('keyboard history crosses a distant chapter jump without loading the intervening chapters', async ({
 		page,
 	}) => {

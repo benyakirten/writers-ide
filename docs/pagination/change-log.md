@@ -48,6 +48,8 @@ The [Git Undo workspace trial](../persistence/manuscript-editor-plan.md#developm
 
 The [paged Git Undo trial](../persistence/manuscript-editor-plan.md#development-only-git-undo-trial) now verifies Cut, typed replacement, and text paragraph Paste across several loaded chapters. It keeps the first chapter ID and removes the later markers in the selection. The authored reader compares the surviving text and all unrelated loaded chapter bodies before accepting the transaction. Endpoint mapping starts at the relevant chapter marker. Unsupported content is refused. The local-history neighbor trial still handles one boundary per edit. Native Undo restores the retired chapters from the previous revision. The original paginator and its scheduler did not change.
 
+The paged chapter workspace now anchors an outline destination until the paginator reaches its start page. The initial selection scroll alone could leave the opening offscreen when earlier pages reflowed. Chromium and WebKit verify that the opening remains visible, wheel input releases the anchor, and the adjacent jump keeps the same editor and revision. The default editor and shared scheduler are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

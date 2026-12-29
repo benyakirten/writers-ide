@@ -8,6 +8,7 @@
 		"playwright.manuscript-performance.config.ts",
 		"playwright.manuscript-window.config.ts",
 		"playwright.paged-git-edit-performance.config.ts",
+		"playwright.paged-git-retention.config.ts",
 		".storybook/*.ts",
 		".storybook/performance/*.ts"
 	]

@@ -58,6 +58,31 @@ pnpm exec playwright show-report manuscript-performance-report
 - **Typing:** A real browser keyboard gesture inserts one short phrase with a one-chapter editor and again with 48 chapters loaded. The reported time starts at `beforeinput` and ends at the second animation frame. It is a proxy for how soon the browser can present the edit, not an input-to-display measurement.
 - **Memory:** Chromium reports used JavaScript heap, embedder heap when available, and renderer DOM node counts after requested garbage collection. The benchmark also counts top-level editor blocks. These figures are not process resident memory or whole-app memory. They do not qualify operation on an 8 GB machine.
 
+### Measure retained pages and chapter bodies in the Git Undo trial
+
+Run the [Chromium retention benchmark](../../performance/paged-git-retention.test.ts) from the repository root:
+
+```sh
+pnpm exec playwright test --config playwright.paged-git-retention.config.ts --repeat-each 2
+```
+
+The benchmark opens the development workspace with Git Undo enabled. A mocked native bridge serves 96 generated chapters. The test jumps directly to Chapter 96, then returns to Chapter 1 and opens adjacent chapters one at a time. It jumps back to Chapter 96 so the same one-chapter view can be compared before and after traversal. It verifies that the jump makes no additional reads and that old chapters can be reopened from the in-session cache. After Close, reopening must request the first chapter again. No production instrumentation or storage behavior changes.
+
+Each sample waits four animation frames, then asks Chromium to collect garbage and report JavaScript heap, embedder heap, and renderer DOM node counts. It counts mounted chapter markers and editor elements separately. This is not a measurement of whole-app memory, peak memory, or completed book layout. Embedder heap varied across repeats. The [report](../../playwright.paged-git-retention.config.ts) stores both samples under `test-results/paged-git-retention`.
+
+On the M2 Max with 64 GiB RAM, two repeats per workload gave these ranges for JavaScript heap:
+
+| Stage                       | 64 chapters × 48 paragraphs | 32 chapters × 192 paragraphs |
+| --------------------------- | --------------------------: | ---------------------------: |
+| Chapter 96 before traversal |                    15.0 MiB |                15.4–15.5 MiB |
+| Full adjacent window        |               26.0–26.2 MiB |                35.0–35.5 MiB |
+| Chapter 96 after traversal  |                    18.1 MiB |                     20.2 MiB |
+| After Close                 |               15.5–15.6 MiB |                     15.5 MiB |
+
+The larger window had about 12,500 editor DOM elements before the jump and 386 after it. The same destination used about 5 MiB more JavaScript heap after traversal, with no new chapter reads. This is consistent with retaining authored content for reuse, but the heap difference also includes other browser state. Closing removes the editor. The benchmark does not explain all memory retained by the application shell or qualify the 8 GB target.
+
+The cached jump took 22–32 ms from the browser's click event to the second animation frame after the destination editor mounted. The full Playwright interaction took several seconds and saw large frame gaps before the click. That time is not the jump handler's latency. The memory benchmark checks that each adjacent chapter mounts and becomes current. Only the distant jump checks viewport visibility in this benchmark. The [separate Chromium and WebKit regression](../../e2e/local-project-git-undo.test.ts) checks that an adjacent chapter opening stays visible as earlier pages reflow and that wheel input releases the scroll anchor. Investigate large-window interaction before using the memory results to choose an unloading policy.
+
 ### Measure bulk edits and writes in the paged Git Undo trial
 
 Run the browser and native benchmarks separately. Each creates generated projects. Neither opens an existing manuscript or changes the default editor.
