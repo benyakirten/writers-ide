@@ -8,24 +8,39 @@
 		copyPagedSelection,
 		createPagedManuscriptReader,
 		pagedChapterSchema as schema,
+		pagedChapterAt,
+		pagedChapterDestination,
 	} from '$lib/editor/local-project/paged-chapter-model';
 	import { normalizePageIndexes } from '$lib/editor/prosemirror/view/page-indexes';
 	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
 	import { editMountedPageRange, type RangeEdit } from './mounted-page-window-edits';
 
-	const { windowed, logicalSelection }: { windowed: boolean; logicalSelection: boolean } = $props();
-	const pitch = 516;
+	import {
+		captureEndpoint,
+		matchRevisionEndpoint,
+		restoreEndpoint,
+	} from './mounted-page-endpoints';
+
+	const {
+		windowed,
+		logicalSelection,
+		remapProbe,
+	}: { windowed: boolean; logicalSelection: boolean; remapProbe: boolean } = $props();
+
 	const pageCount = 256;
 	const splitPage = 127;
 	let ids = Array.from({ length: 32 }, (_, index) => String(index + 1));
 	const word = 'lighthouse';
 	const italic = schema.marks.italic.create();
 	const pages = Array.from({ length: pageCount }, (_, page) => {
-		const count = page === splitPage ? 53 : 24;
+		const count = page === splitPage ? (remapProbe ? 1 : 53) : 24;
 		const paragraphs = Array.from({ length: count }, (_, index) =>
 			schema.nodes.paragraph.create(null, [
 				schema.text(`Page ${page + 1}, paragraph ${index + 1}: `),
-				schema.text(word, [italic]),
+				schema.text(
+					remapProbe && page === splitPage ? `${word} harbor wall. `.repeat(220).trimEnd() : word,
+					[italic],
+				),
 			]),
 		);
 		const chapterStart = page % 8 === 0 ? ids[page / 8] : null;
@@ -34,6 +49,16 @@
 	let manuscript = schema.topNodeType.createChecked(null, pages);
 	const read = createPagedManuscriptReader();
 	const original = read(manuscript, ids);
+	const unflowed = manuscript;
+	let paperHeight = $state(500);
+	const pitch = $derived(paperHeight + 16);
+	let remapReport = $state<{
+		height: number;
+		anchorPage: number;
+		fragmentOffset: number;
+		backward: boolean;
+		endpointMs: number;
+	}>();
 	const layout = new PageLayoutManager(chapterPaginationProvenance());
 	let viewport: HTMLDivElement;
 	let host: HTMLDivElement;
@@ -63,8 +88,11 @@
 		body: object;
 		verifyMs: number;
 		mountMs: number;
+		clipboard?: { serializeMs: number; writeMs: number };
+		editMs: number;
 	}>();
 	let issue = $state('');
+	let carriedSelection = $state<{ kind: 'preserved' | 'fallback'; chapter: string }>();
 	let selectionUpdateMs = $state(0);
 
 	function offset(index: number): number {
@@ -160,10 +188,14 @@
 		return true;
 	}
 
-	function writeClipboard(clipboard: DataTransfer, slice: Slice): void {
+	function writeClipboard(clipboard: DataTransfer, slice: Slice) {
+		const started = performance.now();
 		const { dom, text } = view.serializeForClipboard(slice);
+		const html = dom.innerHTML;
+		const serialized = performance.now();
 		clipboard.setData('text/plain', text);
-		clipboard.setData('text/html', dom.innerHTML);
+		clipboard.setData('text/html', html);
+		return { serializeMs: serialized - started, writeMs: performance.now() - serialized };
 	}
 
 	function snapshot(): Revision {
@@ -172,8 +204,8 @@
 
 	function showPosition(scrollTop: number): void {
 		flushSync(() => render(true, scrollTop));
-		viewport.scrollTop = scrollTop;
 		view.focus();
+		viewport.scrollTop = scrollTop;
 	}
 
 	function visitRevision(name: string): void {
@@ -189,6 +221,42 @@
 		showPosition(revision.scrollTop);
 	}
 
+	function carrySelectionToRevision(name: string): void {
+		const revision = revisions.get(name);
+		if (!revision) {
+			return;
+		}
+		const before = read(manuscript, ids);
+		const after = read(revision.doc, revision.ids);
+		const resolve = (position: number) => {
+			const captured = captureEndpoint(manuscript.resolve(position));
+			const matched = captured && matchRevisionEndpoint(captured, before, after);
+			return matched && restoreEndpoint(revision.doc, matched);
+		};
+		const nextAnchor = resolve(anchor);
+		const nextHead = resolve(head);
+		const preserved =
+			nextAnchor !== undefined &&
+			nextHead !== undefined &&
+			Math.sign(nextAnchor - nextHead) === Math.sign(anchor - head);
+		const currentChapter = pagedChapterAt(manuscript.resolve(head), ids[0]);
+		const savedChapter = pagedChapterAt(revision.doc.resolve(revision.head), revision.ids[0]);
+		const fallbackChapter = after.has(currentChapter) ? currentChapter : savedChapter;
+		const destination = pagedChapterDestination(revision.doc, revision.ids[0], fallbackChapter);
+		const fallback = destination?.text ?? revision.head;
+		manuscript = revision.doc;
+		ids = revision.ids;
+		anchor = preserved ? nextAnchor : fallback;
+		head = preserved ? nextHead : fallback;
+		currentRevision = name;
+		const position = manuscript.resolve(head);
+		carriedSelection = {
+			kind: preserved ? 'preserved' : 'fallback',
+			chapter: pagedChapterAt(position, ids[0]),
+		};
+		showPosition(position.index(0) * pitch);
+	}
+
 	function editSelection(edit: RangeEdit, clipboard?: DataTransfer): boolean {
 		const previous = snapshot();
 		const start = performance.now();
@@ -199,9 +267,8 @@
 				return true;
 			}
 			const verifyMs = performance.now() - start;
-			if (clipboard && result.clipboard) {
-				writeClipboard(clipboard, result.clipboard);
-			}
+			const clipboardTiming =
+				clipboard && result.clipboard ? writeClipboard(clipboard, result.clipboard) : undefined;
 			if (!revisions.has('Original')) {
 				revisions.set('Original', previous);
 			}
@@ -222,12 +289,85 @@
 				body: result.body.toJSON(),
 				verifyMs,
 				mountMs,
+				clipboard: clipboardTiming,
+				editMs: performance.now() - start,
 			};
 			issue = '';
 		} catch (error) {
 			issue = String(error);
 		}
 		return true;
+	}
+
+	function seedRemapSelection(): void {
+		anchor = offset(splitPage) + 2 + 2600;
+		head = offset(2) + 2;
+		showPosition(splitPage * pitch);
+	}
+
+	function repaginateSelection(height: number): void {
+		const before = snapshot();
+		const previousHeight = paperHeight;
+		let endpointMs = 0;
+		try {
+			const captureStarted = performance.now();
+			const start = captureEndpoint(manuscript.resolve(anchor));
+			const end = captureEndpoint(manuscript.resolve(head));
+			endpointMs += performance.now() - captureStarted;
+			if (!start || !end) {
+				throw new Error('Both selection endpoints must be in authored text.');
+			}
+			// Rebuild from the same source instead of mapping a transaction from the previous view.
+			manuscript = unflowed;
+			anchor = head = offset(splitPage) + 2;
+			flushSync(() => {
+				paperHeight = height;
+			});
+			showPosition(splitPage * pitch);
+			allowLayout = true;
+			const delta = layout.paginate(view, splitPage - range.from);
+			allowLayout = false;
+			const bodies = read(manuscript, ids);
+			if (
+				delta !== 1 ||
+				!ids.every((id) => {
+					const body = bodies.get(id);
+					return !!body && original.get(id)?.eq(body);
+				})
+			) {
+				throw new Error('The new projection did not preserve the authored chapters.');
+			}
+			const restoreStarted = performance.now();
+			const restoredAnchor = restoreEndpoint(manuscript, start);
+			const restoredHead = restoreEndpoint(manuscript, end);
+			endpointMs += performance.now() - restoreStarted;
+			if (restoredAnchor === undefined || restoredHead === undefined) {
+				throw new Error('The new projection did not contain both selection endpoints.');
+			}
+			anchor = restoredAnchor;
+			head = restoredHead;
+			const position = manuscript.resolve(anchor);
+			const anchorPage = position.index(0);
+			showPosition(anchorPage * pitch);
+			remapReport = {
+				height,
+				anchorPage,
+				fragmentOffset: position.parentOffset,
+				backward: anchor > head,
+				endpointMs,
+			};
+			issue = '';
+		} catch (error) {
+			allowLayout = false;
+			manuscript = before.doc;
+			anchor = before.anchor;
+			head = before.head;
+			flushSync(() => {
+				paperHeight = previousHeight;
+			});
+			showPosition(before.scrollTop);
+			issue = String(error);
+		}
 	}
 
 	function runSplit(): void {
@@ -329,19 +469,30 @@
 <button onclick={runSplit} disabled={!!split || range.from > splitPage || range.to <= splitPage + 1}
 	>Split overflowing page</button
 >
+{#if remapProbe}
+	<button onclick={seedRemapSelection}>Select authored range</button>
+	<button onclick={() => repaginateSelection(340)}>Use shorter pages</button>
+	<button onclick={() => repaginateSelection(500)}>Restore page height</button>
+	<output data-testid="remap-report">{JSON.stringify(remapReport ?? null)}</output>
+{/if}
 <output data-testid="mount-report">{JSON.stringify(range)}</output>
 <output data-testid="split-report">{JSON.stringify(split ?? null)}</output>
 <output data-testid="current-fixture-revision">{currentRevision}</output>
 <output hidden data-testid="selection-update">{selectionUpdateMs}</output>
+<output hidden data-testid="carried-selection">{JSON.stringify(carriedSelection ?? null)}</output>
 <output hidden data-testid="edit-report">{JSON.stringify(editReport ?? null)}</output>
 {#if issue}<p role="alert">{issue}</p>{/if}
 {#each revisionNames as name (name)}
 	<button onclick={() => visitRevision(name)}>Visit {name}</button>
+	{#if logicalSelection}
+		<button onclick={() => carrySelectionToRevision(name)}>Carry selection to {name}</button>
+	{/if}
 {/each}
 <div
 	class="viewport"
 	data-testid="mounted-manuscript-viewport"
 	bind:this={viewport}
+	style:--paper-height={`${paperHeight}px`}
 	onscroll={scroll}
 >
 	<div aria-hidden="true" style:height={`${range.from * pitch}px`}></div>
@@ -362,7 +513,7 @@
 	.viewport :global(.prosemirror-page) {
 		box-sizing: border-box;
 		width: 680px;
-		height: 500px;
+		height: var(--paper-height);
 		padding: 24px;
 		margin: 0 auto 16px;
 		border: 1px solid;

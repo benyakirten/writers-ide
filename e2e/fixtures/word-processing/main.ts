@@ -119,6 +119,7 @@ switch (fixtureCase) {
 				props: {
 					windowed: params.get('windowed') === '1',
 					logicalSelection: params.get('logical') === '1',
+					remapProbe: params.get('remap') === '1',
 				},
 			});
 		});

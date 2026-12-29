@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { Schema } from 'prosemirror-model';
+import { matchRevisionEndpoint } from '../e2e/fixtures/word-processing/mounted-page-endpoints';
 import { attachReport, measure } from './manuscript-benchmark-helpers';
 
 const pitch = 516;
@@ -20,6 +22,57 @@ function expectedCopy(first: number, last: number): string {
 	);
 	return [...paragraphs, ''].join('\n\n');
 }
+
+test('bounded selection keeps authored endpoints after independently repaginating', async ({
+	page,
+}, testInfo) => {
+	await page.goto('/?case=mounted-page-window&windowed=1&logical=1&remap=1');
+	const editor = page.getByRole('textbox', { name: 'Mounted manuscript' });
+	await expect(editor).toBeEditable();
+	await page.getByRole('button', { name: 'Select authored range' }).click();
+	const before = await clipboardEvent(editor, 'copy');
+	const endpoint = `Page 128, paragraph 1: ${'lighthouse harbor wall. '.repeat(220)}`.slice(
+		0,
+		2600,
+	);
+	const expected = expectedCopy(2, 127) + endpoint;
+	expect(before.text).toBe(expected);
+	const reports = [];
+	for (const [label, height] of [
+		['Use shorter pages', 340],
+		['Restore page height', 500],
+		['Use shorter pages', 340],
+	] as const) {
+		await page.getByRole('button', { name: label }).click();
+		await expect(page.getByRole('alert')).toHaveCount(0);
+		const report = await page
+			.getByTestId('remap-report')
+			.evaluate((node) => JSON.parse(node.textContent!));
+		expect(report).toMatchObject({ height, backward: true, anchorPage: 128 });
+		await expect(editor.locator(':scope > .prosemirror-page')).toHaveCount(7);
+		await expect(editor.locator('p[data-peer="true"]')).toBeInViewport();
+		const copied = await clipboardEvent(editor, 'copy');
+		expect(copied).toEqual(before);
+		reports.push(report);
+	}
+	expect(reports[0].fragmentOffset).toBeGreaterThan(reports[1].fragmentOffset);
+	expect(reports[2].fragmentOffset).toBe(reports[0].fragmentOffset);
+	const cut = await clipboardEvent(editor, 'cut');
+	expect(cut).toEqual(before);
+	await expect(page.getByTestId('current-fixture-revision')).toHaveText('Cut');
+	const edit = await page
+		.getByTestId('edit-report')
+		.evaluate((node) => JSON.parse(node.textContent!));
+	expect(edit).toMatchObject({ kind: 'Cut', chapters: 17, survivor: '1' });
+	await page.getByRole('button', { name: 'Visit Original' }).click();
+	await expect(page.getByTestId('current-fixture-revision')).toHaveText('Original');
+	expect(await clipboardEvent(editor, 'copy')).toEqual(before);
+	await attachReport(testInfo, {
+		copiedCharacters: expected.length,
+		reports,
+		cutVerifyMs: edit.verifyMs,
+	});
+});
 
 type Mode = 'full' | 'window' | 'logical';
 
@@ -80,6 +133,90 @@ function clipboardEvent(editor: Locator, kind: 'copy' | 'cut' | 'paste', html?: 
 		{ kind, html },
 	);
 }
+
+test('revision endpoint matching refuses duplicates and changed blocks', () => {
+	const schema = new Schema({
+		nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} },
+	});
+	const chapter = (...paragraphs: string[]) =>
+		new Map([
+			[
+				'chapter',
+				schema.node(
+					'doc',
+					null,
+					paragraphs.map((value) => schema.node('paragraph', null, schema.text(value))),
+				),
+			],
+		]);
+	const endpoint = { chapter: 'chapter', block: 0, offset: 2, affinity: 'after' } as const;
+	const before = chapter('Original', 'Other');
+	expect(matchRevisionEndpoint(endpoint, before, chapter('Other', 'Original'))).toEqual({
+		...endpoint,
+		block: 1,
+	});
+	expect(
+		matchRevisionEndpoint(endpoint, before, chapter('Other', 'Original', 'Original')),
+	).toBeUndefined();
+	expect(
+		matchRevisionEndpoint(endpoint, chapter('Original', 'Original'), chapter('Other', 'Original')),
+	).toBeUndefined();
+	expect(
+		matchRevisionEndpoint(endpoint, before, chapter('Original edited', 'Other')),
+	).toBeUndefined();
+	expect(
+		matchRevisionEndpoint(
+			endpoint,
+			chapter('Original', 'Original'),
+			chapter('Original', 'Original'),
+		),
+	).toEqual(endpoint);
+});
+
+test('carrying a selection to another revision preserves matches or reveals a fallback caret', async ({
+	page,
+}) => {
+	const fixture = await openWindow(page, 'logical');
+	const { editor, opening, viewport, renderedPages } = fixture;
+	const carry = async (name: string, kind: 'preserved' | 'fallback', chapter: string) => {
+		await page.getByRole('button', { name: `Carry selection to ${name}`, exact: true }).click();
+		await expect(page.getByTestId('current-fixture-revision')).toHaveText(name);
+		await expect(page.getByTestId('carried-selection')).toHaveText(
+			JSON.stringify({ kind, chapter }),
+		);
+		await expect(editor).toBeFocused();
+	};
+	await extendRange(page, fixture, 'logical', 2, 36);
+	await clipboardEvent(editor, 'cut');
+	await expect(page.getByTestId('current-fixture-revision')).toHaveText('Cut');
+	const original = page.getByRole('button', { name: 'Visit Original', exact: true });
+	await original.click();
+	await extendRange(page, fixture, 'logical', 42, 56);
+	await carry('Cut', 'preserved', '8');
+	await expect(opening(56)).toBeInViewport();
+	await expect(renderedPages).toHaveCount(7);
+	expect((await clipboardEvent(editor, 'copy')).text).toBe(expectedCopy(42, 56));
+
+	await original.click();
+	await scrollToPage(viewport, 0);
+	await expect(opening(0)).toBeInViewport();
+	await opening(0).click({ position: { x: 1, y: 8 } });
+	await opening(1).click({ position: { x: 1, y: 8 }, modifiers: ['Shift'] });
+	await carry('Cut', 'preserved', '1');
+	expect((await clipboardEvent(editor, 'copy')).text).toBe(expectedCopy(0, 1));
+
+	await original.click();
+	await carry('Cut', 'fallback', '1');
+	await expect(opening(0)).toBeInViewport();
+	const selection = await editor.evaluate((node) => {
+		const selected = node.ownerDocument.getSelection();
+		return {
+			collapsed: selected?.isCollapsed,
+			text: selected?.anchorNode?.parentElement?.closest('p')?.textContent,
+		};
+	});
+	expect(selection).toEqual({ collapsed: true, text: 'Page 1, paragraph 1: lighthouse' });
+});
 
 for (const mode of ['full', 'window', 'logical'] as const) {
 	const windowed = mode !== 'full';
@@ -144,86 +281,110 @@ for (const mode of ['full', 'window', 'logical'] as const) {
 		]);
 	});
 
-	test(`${mode} wide edits and alternate snapshot visits`, async ({ page }, testInfo) => {
-		const fixture = await openWindow(page, mode);
-		const { editor } = fixture;
-		const current = page.getByTestId('current-fixture-revision');
-		const status = page.getByTestId('edit-report');
-		const visit = async (name: string) => {
-			await page.getByRole('button', { name: `Visit ${name}`, exact: true }).click();
-			await expect(current).toHaveText(name);
-		};
-		const readEdit = () => status.evaluate((node) => JSON.parse(node.textContent!));
-		const first = 2;
-		const last = 36;
-		const originalCopy = expectedCopy(first, last);
-		await extendRange(page, fixture, mode, first, last);
-		const cut = await clipboardEvent(editor, 'cut');
-		expect(cut.text).toBe(originalCopy);
-		expect(cut.html).toContain('<em>lighthouse</em>');
-		await expect(current).toHaveText('Cut');
-		const cutReport = await readEdit();
-		expect(cutReport).toMatchObject({ kind: 'Cut', chapters: 28, survivor: '1' });
-		const prefix = expectedCopy(0, first).trimEnd().split('\n\n');
-		const suffix = expectedCopy(last, 40).trimEnd().split('\n\n');
-		const paragraphText = (report: { body: { content: { content: { text: string }[] }[] } }) =>
-			report.body.content.map((paragraph) => paragraph.content.map(({ text }) => text).join(''));
-		expect(paragraphText(cutReport)).toEqual([...prefix, ...suffix]);
+	for (const last of mode === 'logical' ? [36, 96, 224] : [36]) {
+		test(`${mode} wide edits and alternate snapshot visits through page ${last + 1}`, async ({
+			page,
+		}, testInfo) => {
+			const fixture = await openWindow(page, mode);
+			const { editor } = fixture;
+			const current = page.getByTestId('current-fixture-revision');
+			const status = page.getByTestId('edit-report');
+			const visit = async (name: string) => {
+				await page.getByRole('button', { name: `Visit ${name}`, exact: true }).click();
+				await expect(current).toHaveText(name);
+			};
+			const readEdit = () => status.evaluate((node) => JSON.parse(node.textContent!));
+			const first = 2;
+			const retiredChapters = Math.floor(last / 8);
+			const originalCopy = expectedCopy(first, last);
+			await extendRange(page, fixture, mode, first, last);
+			const cut = await clipboardEvent(editor, 'cut');
+			expect(cut.text).toBe(originalCopy);
+			expect(cut.html).toContain('<em>lighthouse</em>');
+			await expect(current).toHaveText('Cut');
+			const cutReport = await readEdit();
+			expect(cutReport).toMatchObject({
+				kind: 'Cut',
+				chapters: 32 - retiredChapters,
+				survivor: '1',
+			});
+			const prefix = expectedCopy(0, first).trimEnd().split('\n\n');
+			const suffix = expectedCopy(last, (retiredChapters + 1) * 8)
+				.trimEnd()
+				.split('\n\n');
+			const paragraphText = (report: { body: { content: { content: { text: string }[] }[] } }) =>
+				report.body.content.map((paragraph) => paragraph.content.map(({ text }) => text).join(''));
+			expect(paragraphText(cutReport)).toEqual([...prefix, ...suffix]);
 
-		await visit('Original');
-		expect((await clipboardEvent(editor, 'copy')).text).toBe(originalCopy);
-		await expect(editor).toBeFocused();
-		await expect
-			.poll(() =>
-				editor.evaluate((element) => ({
-					collapsed: element.ownerDocument.getSelection()?.isCollapsed,
-					inside: element.contains(element.ownerDocument.getSelection()?.anchorNode ?? null),
-				})),
-			)
-			.toEqual({ collapsed: false, inside: true });
-		await page.keyboard.press('x');
-		await expect(current).toHaveText('Replace');
-		const replaceReport = await readEdit();
-		expect(paragraphText(replaceReport)).toEqual([...prefix, `x${suffix[0]}`, ...suffix.slice(1)]);
+			await visit('Original');
+			expect((await clipboardEvent(editor, 'copy')).text).toBe(originalCopy);
+			await expect(editor).toBeFocused();
+			await expect
+				.poll(() =>
+					editor.evaluate((element) => ({
+						collapsed: element.ownerDocument.getSelection()?.isCollapsed,
+						inside: element.contains(element.ownerDocument.getSelection()?.anchorNode ?? null),
+					})),
+				)
+				.toEqual({ collapsed: false, inside: true });
+			await page.keyboard.press('x');
+			await expect(current).toHaveText('Replace');
+			const replaceReport = await readEdit();
+			expect(paragraphText(replaceReport)).toEqual([
+				...prefix,
+				`x${suffix[0]}`,
+				...suffix.slice(1),
+			]);
 
-		await visit('Original');
-		await clipboardEvent(
-			editor,
-			'paste',
-			'<p><strong>Bold insert</strong></p><p><em>Italic insert:</em></p>',
-		);
-		await expect(current).toHaveText('Paste');
-		const pasteReport = await readEdit();
-		expect(paragraphText(pasteReport)).toEqual([
-			...prefix,
-			'Bold insert',
-			`Italic insert:${suffix[0]}`,
-			...suffix.slice(1),
-		]);
-		await expect(editor.locator('strong').getByText('Bold insert', { exact: true })).toBeAttached();
-		await expect(editor.locator('em').getByText('Italic insert:', { exact: true })).toBeAttached();
+			await visit('Original');
+			await clipboardEvent(
+				editor,
+				'paste',
+				'<p><strong>Bold insert</strong></p><p><em>Italic insert:</em></p>',
+			);
+			await expect(current).toHaveText('Paste');
+			const pasteReport = await readEdit();
+			expect(paragraphText(pasteReport)).toEqual([
+				...prefix,
+				'Bold insert',
+				`Italic insert:${suffix[0]}`,
+				...suffix.slice(1),
+			]);
+			await expect(
+				editor.locator('strong').getByText('Bold insert', { exact: true }),
+			).toBeAttached();
+			await expect(
+				editor.locator('em').getByText('Italic insert:', { exact: true }),
+			).toBeAttached();
 
-		const cutOpening = editor.getByText(suffix[0], { exact: true });
-		const replacedOpening = editor.getByText(`x${suffix[0]}`, { exact: true });
-		const pastedOpening = editor.getByText(`Italic insert:${suffix[0]}`, { exact: true });
-		await visit('Cut');
-		await expect(cutOpening).toBeInViewport();
-		await visit('Replace');
-		await expect(replacedOpening).toBeInViewport();
-		await visit('Paste');
-		await expect(pastedOpening).toBeInViewport();
-		await visit('Original');
-		expect((await clipboardEvent(editor, 'copy')).text).toBe(originalCopy);
-		await expect(page.getByRole('alert')).toHaveCount(0);
-		await attachReport(testInfo, {
-			mode,
-			editTimings: [cutReport, replaceReport, pasteReport].map(({ kind, verifyMs, mountMs }) => ({
-				kind,
-				verifyMs,
-				mountMs,
-			})),
+			const cutOpening = editor.getByText(suffix[0], { exact: true });
+			const replacedOpening = editor.getByText(`x${suffix[0]}`, { exact: true });
+			const pastedOpening = editor.getByText(`Italic insert:${suffix[0]}`, { exact: true });
+			await visit('Cut');
+			await expect(cutOpening).toBeInViewport();
+			await visit('Replace');
+			await expect(replacedOpening).toBeInViewport();
+			await visit('Paste');
+			await expect(pastedOpening).toBeInViewport();
+			await visit('Original');
+			expect((await clipboardEvent(editor, 'copy')).text).toBe(originalCopy);
+			await expect(page.getByRole('alert')).toHaveCount(0);
+			await attachReport(testInfo, {
+				mode,
+				last,
+				selectedCharacters: originalCopy.length,
+				editTimings: [cutReport, replaceReport, pasteReport].map(
+					({ kind, verifyMs, mountMs, clipboard, editMs }) => ({
+						kind,
+						verifyMs,
+						mountMs,
+						clipboard,
+						editMs,
+					}),
+				),
+			});
 		});
-	});
+	}
 
 	if (windowed) {
 		test(`${mode} drag selection continues after scrolling past its anchor`, async ({ page }) => {

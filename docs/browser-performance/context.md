@@ -238,7 +238,39 @@ For the larger span, Chromium took 49–52 ms to mount and highlight the expande
 
 All 56 runs passed across Chromium and WebKit. The tests verified Cut, one-key replacement, and formatted paragraph Paste across five chapters. They checked the exact surviving chapter and that unrelated chapter bodies did not change. Each edit began from the same in-memory snapshot. The tests revisited the original and each alternate and checked the restored selection or text. The drag check scrolls the viewport while the mouse button stays down, then moves the pointer to extend the range. It does not test edge-triggered autoscroll. The bounded mode also verified that scrolling through a selection highlights the visible part and that Copy still includes the whole range.
 
-Bounded selection is the stronger candidate for an editable window because wide selections do not undo the mount savings. The fixture only handles the tested edits, at a fixed page size, in generated documents. It does not load or save a Git revision. It does not test system clipboard shortcuts, IME, native WebView behavior, or stable selection endpoints after repagination. An app design needs an explicit mapping between authored positions, current page positions, and the DOM selection. Keep the app's existing editor and Git history unchanged until that design is reviewed.
+Bounded selection is the stronger candidate for an editable window because wide selections do not undo the mount savings. The fixture handles only the tested edits in generated documents. It does not load or save a Git revision or test system clipboard shortcuts, IME, or native WebView behavior.
+
+##### Restore selection after page boundaries change
+
+The same suite captures each selection endpoint as a chapter ID, block number, and offset in the authored text. At a split it also records which side of the boundary owns the endpoint. The fixture rebuilds a page window from the same authored content and verifies the chapter bodies before restoring the selection. It does not carry a transaction map across the rebuild.
+
+The test alternates between 340 px and 500 px pages. The split inside the selected paragraph moves by 600 characters. In both engines, the backward selection still copies the exact same 106,979 characters and HTML, with seven pages mounted. Cut removes the same range. Returning to the original in-memory snapshot restores the selection. Endpoint capture and lookup took 0–1 ms in the four runs. That timing excludes layout, verification, remounting, and clipboard work. The full suite passed 60 runs.
+
+This verifies one continued paragraph at a changing boundary and a selection over unchanged authored content. Block numbers are not durable identifiers across edits. The fixture does not test arbitrary reflow. The next check visits in-memory revisions with different text. The app editor and Git history remain unchanged.
+
+##### Carry a selection into a different revision
+
+The fixture's **Carry selection to** button applies a conservative rule. In an unchanged chapter, it keeps the block number and text offset. In a changed chapter, it accepts a block only if its full content and formatting match exactly once in both revisions. It keeps the range only if both endpoints resolve in the same order. The text between those endpoints comes from the destination revision.
+
+If either endpoint is missing or ambiguous, the fixture collapses to a caret. It uses the opening of the chapter that held the moving end of the selection if that chapter survives. Otherwise it uses the destination snapshot's chapter. If that chapter has no text destination, it uses the snapshot's caret position.
+
+Chromium and WebKit preserved a selection in untouched chapters after earlier chapters were removed. They also preserved a selection in uniquely matching text blocks within a changed chapter. The missing-chapter case revealed the fallback caret. The matcher rejects changed blocks and duplicate candidates in changed chapters. All 34 fixture cases passed. This tests a selection rule between verified in-memory snapshots, not an app or Git integration. Rules for keeping the mounted window in sync during cooperative layout still need app design review.
+
+##### Stress wide edits in the bounded view
+
+Run the fixture with `-g 'logical wide edits' --repeat-each=2` to measure three selections. The largest runs from page 3 to page 225. The view does not mount the selected pages just to apply the edit. Each case checks Cut, one-key replacement, and a two-paragraph formatted Paste. It verifies the surviving chapter and restores the original and alternate in-memory snapshots. The timed part begins before authored verification and ends after updating the view and snapshot. It excludes selection setup, clipboard input parsing, paint, and scheduled pagination. Paste inserts the same small payload at all sizes.
+
+| Selected characters | Chromium Cut | WebKit Cut | WebKit synthetic clipboard writes |
+| ------------------: | -----------: | ---------: | --------------------------------: |
+|              28,086 |     17–19 ms |   32–36 ms |                          19–22 ms |
+|              77,946 |  about 20 ms |   72–73 ms |                             54 ms |
+|             188,358 |     24–25 ms |     152 ms |                            125 ms |
+
+For the largest range, replacement and the small Paste took 6–9 ms across the two browsers. In WebKit Cut, serializing the selected text and HTML took 18 ms. Writing both strings to the synthetic clipboard took another 125 ms. Bounded rendering and model verification do not account for the dominant cost in that Cut. These timings do not measure the operating system clipboard.
+
+The comparison batch also reran the current app's wide edit sweep and both retention workloads in Chromium and WebKit. The app's dense 16-chapter Paste reached the second frame in 47 ms in Chromium and 65 ms in WebKit. It took about 907 ms to find a quiet window in Chromium and reached the one-second observation cap in WebKit. In the dense 32-chapter retention case, the longest gap during the automated cached click was 265–267 ms. These are separate workloads. Do not compare their timings directly with the isolated fixture.
+
+The benchmark results favor bounded mounting with a selection stored in the backing model. They do not support a fixed chapter limit, a smaller queue budget, or shipping the CSS rendering experiments. The next evidence requires an integrated opt-in view. It must connect the page window to verified edits, cooperative reflow, and the real revision lifecycle. Native clipboard, system input methods, and packaged memory remain separate qualification checks.
 
 ### Measure bulk edits and writes in the paged Git Undo trial
 
