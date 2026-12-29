@@ -88,6 +88,14 @@ export function readProjectHistory(): Promise<HistoryRevision[]> {
 	return invoke('local_project_history_revisions');
 }
 
+export function readFileUpdateInterval(): Promise<number | null> {
+	return invoke('local_project_file_update_interval');
+}
+
+export function setFileUpdateInterval(seconds: number | null): Promise<void> {
+	return invoke('local_project_set_file_update_interval', { seconds });
+}
+
 export function saveProjectHistory(
 	capture: SaveCapture,
 	currentCommit: string,

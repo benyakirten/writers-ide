@@ -11,6 +11,7 @@ use git2::{Config, Index, IndexEntry, IndexTime, ObjectType, Oid, Repository};
 use super::write_profile::Phase;
 use super::{
     disk::{self, Identity, ScratchReadCopy, Staged},
+    file_updates::SETTINGS_DIR,
     format, Result,
 };
 
@@ -72,7 +73,14 @@ impl Layout {
         disk::allow_entries(&layout.git, |name| {
             matches!(
                 name,
-                "HEAD" | "config" | "refs" | "objects" | "index" | "index.lock" | disk::WRITER
+                "HEAD"
+                    | "config"
+                    | "refs"
+                    | "objects"
+                    | "index"
+                    | "index.lock"
+                    | disk::WRITER
+                    | SETTINGS_DIR
             )
         })?;
         let refs = disk::directory(&layout.git, "refs")?;

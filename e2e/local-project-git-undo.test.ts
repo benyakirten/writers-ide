@@ -1299,6 +1299,87 @@ test.describe('Git-backed project Undo', () => {
 		expect(argsFor(calls, 'local_project_save')).toEqual([]);
 	});
 
+	test('automatic project file updates are opt-in, serialized, and remembered on reopen', async ({
+		page,
+	}) => {
+		await page.clock.install();
+		const held = Promise.withResolvers<void>();
+		const calls = await mockProjectHistory(page, { holdSave: held.promise });
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, workspace } = project;
+		const settings = workspace.getByText('Automatic Project File Updates', { exact: true });
+		const enabled = workspace.getByRole('checkbox', { name: 'Update files automatically' });
+		const seconds = workspace.getByRole('spinbutton', { name: 'Interval in seconds' });
+		await settings.click();
+		await expect(enabled).not.toBeChecked();
+		await typePrefix(page, editor, 1, 'x');
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+		await page.clock.fastForward(60_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(0);
+
+		try {
+			await enabled.check();
+			await seconds.fill('2');
+			await workspace.getByRole('button', { name: 'Apply File Update Settings' }).click();
+			await expect(
+				workspace.getByText('Automatic file updates check every 2 seconds.'),
+			).toBeVisible();
+			await page.clock.fastForward(2_000);
+			await expect.poll(() => argsFor(calls, commands.save)).toHaveLength(1);
+			await page.clock.fastForward(6_000);
+			expect(argsFor(calls, commands.save)).toHaveLength(1);
+		} finally {
+			held.resolve();
+		}
+		await expect(workspace.getByText('Project files are current.')).toBeVisible();
+		await page.clock.fastForward(6_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+		expect(argsFor(calls, 'local_project_set_file_update_interval')).toEqual([{ seconds: 2 }]);
+
+		await chooseFile(page, 'Close Project');
+		await expect(editor).toHaveCount(0);
+		await openProject(page);
+		await settings.click();
+		await expect(enabled).toBeChecked();
+		await expect(seconds).toHaveValue('2');
+		await jump(project, 2);
+		await typePrefix(page, editor, 2, 'y');
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(2);
+		await expect(workspace.getByText('Project files are out of date.')).toBeVisible();
+		await page.clock.fastForward(2_000);
+		await expect
+			.poll(() => argsFor(calls, commands.save).map((args) => args?.currentCommit))
+			.toEqual([firstEdit, alternate]);
+	});
+
+	test('automatic project file updates pause on conflict and do not retry after a check', async ({
+		page,
+	}) => {
+		await page.clock.install();
+		const calls = await mockProjectHistory(page, {
+			fileUpdateInterval: 2,
+			refuseFileUpdates: true,
+		});
+		await page.goto('/');
+		const { editor, workspace } = await openProject(page);
+		await typePrefix(page, editor, 1, 'x');
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+		await expect(workspace.getByText('Project files are out of date.')).toBeVisible();
+		await page.clock.fastForward(2_000);
+		const check = workspace.getByRole('button', { name: 'Check File Update' });
+		await expect(check).toBeVisible();
+		await check.click();
+		await expect(
+			workspace.getByText('The project files were not updated. You can try again.'),
+		).toBeVisible();
+		await workspace.getByText('Automatic Project File Updates', { exact: true }).click();
+		await expect(workspace.getByText(/Automatic file updates are paused/)).toBeVisible();
+		await page.clock.fastForward(8_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+	});
+
 	test('Update Project Files publishes the active revision after Undo and Redo', async ({
 		page,
 	}) => {

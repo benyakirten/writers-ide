@@ -30,11 +30,13 @@
 		newChapterId,
 		openProject,
 		readChapter,
+		readFileUpdateInterval,
 		readProjectHistory,
 		recordProjectHistory,
 		sameOutline,
 		saveProject,
 		saveProjectHistory,
+		setFileUpdateInterval,
 		type Chapter,
 		type ChapterDraft,
 		type HistoryDirection,
@@ -45,7 +47,13 @@
 		type SaveReceipt,
 	} from './project';
 
-	type Operation = 'picker' | 'save' | 'check' | 'close' | 'manuscript-load';
+	type Operation =
+		| 'picker'
+		| 'save'
+		| 'check'
+		| 'close'
+		| 'manuscript-load'
+		| 'file-update-settings';
 	type CloseAction = 'project' | 'exit';
 	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
 	const {
@@ -81,6 +89,13 @@
 	let operation = $state<Operation>();
 	let uncertain = $state.raw<SaveCapture>();
 	let uncertainHistoryCommit: string | undefined;
+	const DEFAULT_FILE_UPDATE_SECONDS = 30;
+	const MAX_FILE_UPDATE_SECONDS = 3_600;
+	let fileUpdateInterval = $state<number | null>(null);
+	let automaticFileUpdates = $state(false);
+	let fileUpdateSeconds = $state<number | undefined>(DEFAULT_FILE_UPDATE_SECONDS);
+	let fileUpdateSettingsError = $state('');
+	let automaticUpdatesPaused = $state(false);
 	let blocked = $state('');
 	let notice = $state('');
 	let problem = $state('');
@@ -220,6 +235,9 @@
 			!blocked &&
 			!closePrompt,
 	);
+	const fileUpdateSettingsDisabled = $derived(
+		!base || !!operation || !!historyTransitions || !!closePrompt,
+	);
 	const canClose = $derived(
 		!!base &&
 			!operation &&
@@ -341,6 +359,7 @@
 			if (gitUndoTrial) {
 				historyCurrent = result.commit;
 				capturedOutline = result.chapters;
+				await loadFileUpdateSettings();
 			}
 			namingProject = false;
 			projectTitle = '';
@@ -936,6 +955,67 @@
 		}
 	}
 
+	function useFileUpdateInterval(seconds: number | null): void {
+		fileUpdateInterval = seconds;
+		automaticFileUpdates = seconds !== null;
+		fileUpdateSeconds = seconds ?? DEFAULT_FILE_UPDATE_SECONDS;
+		automaticUpdatesPaused = false;
+		fileUpdateSettingsError = '';
+	}
+
+	async function loadFileUpdateSettings(): Promise<void> {
+		try {
+			const seconds = await inProjectOrder(readFileUpdateInterval);
+			useFileUpdateInterval(seconds);
+		} catch (error) {
+			useFileUpdateInterval(null);
+			fileUpdateSettingsError = `Could not load automatic file update settings: ${errorText(error)}`;
+		}
+	}
+
+	async function applyFileUpdateSettings(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		if (fileUpdateSettingsDisabled) {
+			return;
+		}
+		const seconds = automaticFileUpdates ? fileUpdateSeconds : null;
+		if (
+			seconds !== null &&
+			(seconds === undefined ||
+				!Number.isInteger(seconds) ||
+				seconds < 1 ||
+				seconds > MAX_FILE_UPDATE_SECONDS)
+		) {
+			fileUpdateSettingsError = `Enter a whole number from 1 to ${MAX_FILE_UPDATE_SECONDS}.`;
+			return;
+		}
+		operation = 'file-update-settings';
+		try {
+			await inProjectOrder(() => setFileUpdateInterval(seconds));
+			useFileUpdateInterval(seconds);
+		} catch (error) {
+			fileUpdateSettingsError = `Could not change automatic file update settings: ${errorText(error)}`;
+		} finally {
+			operation = undefined;
+		}
+	}
+
+	function updateFilesOnInterval(): void {
+		// Let the normal recorder finish the typing burst before publishing its revision.
+		if (canSave && !historyPending && !automaticUpdatesPaused) {
+			void updateProjectFiles();
+		}
+	}
+
+	$effect(() => {
+		const seconds = fileUpdateInterval;
+		if (seconds === null || automaticUpdatesPaused) {
+			return;
+		}
+		const timer = window.setInterval(updateFilesOnInterval, seconds * 1_000);
+		return () => window.clearInterval(timer);
+	});
+
 	function recordReceipt(capture: SaveCapture, receipt: SaveReceipt): void {
 		if (!base) {
 			return;
@@ -960,7 +1040,11 @@
 		uncertainHistoryCommit = undefined;
 		clearFeedback();
 
-		if (!receipt.visibleFilesCurrent || !receipt.indexCurrent) {
+		const filesCurrent = receipt.visibleFilesCurrent && receipt.indexCurrent;
+		if (gitUndoTrial) {
+			automaticUpdatesPaused = !filesCurrent;
+		}
+		if (!filesCurrent) {
 			const stale =
 				!receipt.visibleFilesCurrent && !receipt.indexCurrent
 					? 'the visible chapter files and the Git staging index are out of date'
@@ -1031,6 +1115,7 @@
 			});
 		} catch (error) {
 			uncertain = capture;
+			automaticUpdatesPaused = true;
 			problem = `Could not confirm the project file update: ${errorText(error)} Recorded revisions are still in history.`;
 		} finally {
 			operation = undefined;
@@ -1224,6 +1309,7 @@
 			uncertainHistoryCommit = undefined;
 			historyFault = '';
 			historyCurrent = '';
+			useFileUpdateInterval(null);
 			pendingHistoryCaret = undefined;
 			revisionCarets.clear();
 			capturedOutline = [];
@@ -1366,6 +1452,46 @@
 						onMove={(direction) =>
 							navigateHistory(direction, boundedPageTrial && direction.kind !== 'visit')}
 					/>
+					<details>
+						<summary>Automatic Project File Updates</summary>
+						<p>
+							Updates the ordinary files for other tools. Your edits are recorded in history either
+							way.
+						</p>
+						<form onsubmit={applyFileUpdateSettings}>
+							<label>
+								<input
+									type="checkbox"
+									bind:checked={automaticFileUpdates}
+									disabled={fileUpdateSettingsDisabled}
+								/>
+								Update files automatically
+							</label>
+							<label>
+								Interval in seconds
+								<input
+									type="number"
+									min="1"
+									max={MAX_FILE_UPDATE_SECONDS}
+									step="1"
+									bind:value={fileUpdateSeconds}
+									required={automaticFileUpdates}
+									disabled={fileUpdateSettingsDisabled || !automaticFileUpdates}
+								/>
+							</label>
+							<button type="submit" disabled={fileUpdateSettingsDisabled}
+								>Apply File Update Settings</button
+							>
+						</form>
+						<p role="status">
+							{#if fileUpdateInterval === null}Automatic file updates are off.
+							{:else if automaticUpdatesPaused}Automatic file updates are paused. Update the files
+								manually to resume.
+							{:else}Automatic file updates check every {fileUpdateInterval} seconds.
+							{/if}
+						</p>
+						{#if fileUpdateSettingsError}<p role="alert">{fileUpdateSettingsError}</p>{/if}
+					</details>
 				{/if}
 				{@render restoreFile()}
 			</header>

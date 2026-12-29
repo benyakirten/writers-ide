@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "storage/disk.rs"]
 mod disk;
+mod file_updates;
 #[path = "storage/format.rs"]
 mod format;
 #[path = "storage/git.rs"]

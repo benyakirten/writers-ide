@@ -397,6 +397,49 @@ fn history_reopens_the_active_record_and_undo_without_publishing_files() {
 }
 
 #[test]
+fn file_update_interval_is_per_project_and_stays_out_of_history() {
+    let (_temp, folder, mut project) = fixture();
+    let (_other_temp, _other_folder, other) = fixture();
+    let root = project.summary();
+    let id = root.chapters[0].id.clone();
+    assert_eq!(project.file_update_interval().unwrap(), None);
+    assert!(project.set_file_update_interval(Some(0)).is_err());
+    assert!(project.set_file_update_interval(Some(3_601)).is_err());
+    project.set_file_update_interval(Some(42)).unwrap();
+    assert_eq!(other.file_update_interval().unwrap(), None);
+    assert_eq!(project.history_summary().commit, root.commit);
+    assert_eq!(history_graph(&project).as_array().unwrap().len(), 1);
+
+    project
+        .record_history(
+            root.commit.clone(),
+            root.chapters,
+            vec![ChapterEdit {
+                id,
+                document: FIRST_BODY.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let active = project.history_summary().commit;
+    project
+        .move_history(&active, HistoryMove::Undo, vec![])
+        .unwrap()
+        .unwrap();
+    assert_eq!(project.file_update_interval().unwrap(), Some(42));
+    drop(project);
+
+    let reopened = Project::open_history(&folder).unwrap();
+    assert_eq!(reopened.file_update_interval().unwrap(), Some(42));
+    reopened.set_file_update_interval(None).unwrap();
+    drop(reopened);
+    let reopened = Project::open_history(&folder).unwrap();
+    assert_eq!(reopened.file_update_interval().unwrap(), None);
+    assert_eq!(reopened.history_summary().commit, root.commit);
+    assert_eq!(read_ref(&folder), root.commit);
+}
+
+#[test]
 fn publishing_history_refuses_an_outside_edit_without_losing_the_active_revision() {
     let (_temp, folder, mut project) = fixture();
     let root = project.summary();

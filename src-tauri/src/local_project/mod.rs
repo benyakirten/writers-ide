@@ -257,6 +257,27 @@ async fn local_project_history_revisions(
     work(move || opened(&guard)?.history_revisions()).await
 }
 
+#[tauri::command]
+async fn local_project_file_update_interval(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<Option<u32>, String> {
+    require_history()?;
+    let guard = session.access(&window)?;
+    work(move || opened(&guard)?.file_update_interval()).await
+}
+
+#[tauri::command]
+async fn local_project_set_file_update_interval(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    seconds: Option<u32>,
+) -> Result<(), String> {
+    require_history()?;
+    let guard = session.access(&window)?;
+    work(move || opened(&guard)?.set_file_update_interval(seconds)).await
+}
+
 #[tauri::command(rename_all = "camelCase")]
 async fn local_project_save_history(
     window: WebviewWindow,
@@ -397,6 +418,8 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
             local_project_record_history,
             local_project_move_history,
             local_project_history_revisions,
+            local_project_file_update_interval,
+            local_project_set_file_update_interval,
             local_project_save_history,
             local_project_check_save,
             local_project_copy_saved,

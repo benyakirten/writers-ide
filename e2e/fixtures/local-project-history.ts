@@ -21,6 +21,8 @@ type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent:
 type HistoryOptions = {
 	holdSave?: Promise<void>;
 	holdMove?: Promise<void>;
+	fileUpdateInterval?: number;
+	refuseFileUpdates?: boolean;
 	loseSaveReply?: boolean;
 	fail?: 'record' | 'move';
 	documents?: ReadonlyMap<string, string>;
@@ -74,6 +76,7 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 	let active: Snapshot = initial;
 	let current: Snapshot | null = null;
 	let saving = false;
+	let fileUpdateInterval = options.fileUpdateInterval ?? null;
 	let lastSave: (CheckSaveArgs & { receipt: SaveReceipt }) | undefined;
 
 	function opened(): Snapshot {
@@ -161,6 +164,9 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		saving = true;
 		try {
 			await options.holdSave;
+			if (options.refuseFileUpdates) {
+				throw new Error('Project files changed outside the app.');
+			}
 			saved = capture;
 			const receipt = { commit: capture.commit, visibleFilesCurrent: true, indexCurrent: true };
 			lastSave = { attempt, baseCommit, receipt };
@@ -208,6 +214,13 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 			case 'local_project_history_revisions':
 				opened();
 				return [...revisions.values()].map(revision);
+			case 'local_project_file_update_interval':
+				opened();
+				return fileUpdateInterval;
+			case 'local_project_set_file_update_interval':
+				opened();
+				fileUpdateInterval = args?.seconds as number | null;
+				return;
 			case 'local_project_save_history':
 				return save(args as SaveArgs);
 			case 'local_project_check_save':

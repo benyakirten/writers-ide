@@ -140,13 +140,17 @@ The optional [bounded page window](manuscript-editor-plan.md#try-the-bounded-pag
 
 In the Git Undo trial, choose **File → Update Project Files** or press `Cmd/Ctrl+S` to write the active revision to the ordinary files. This also works after Undo or Redo. It does not create an Undo step or decide what reopens. The app checks for outside changes and refuses to overwrite a conflict. If the active revision already matches the published revision and no edits are pending, the command is unavailable. The default editor still uses **Save Project**.
 
+Open **Automatic Project File Updates** in the project header to enable a timer. Check **Update files automatically**, enter an interval from 1 to 3600 seconds, and choose **Apply File Update Settings**. The setting is off by default and belongs to this project. Reopening restores it. Undo and Redo do not change it.
+
+At each interval, the timer uses the same checked operation as the manual command. It skips unchanged revisions, pending recordings, and times when a file update cannot start. It does not affect typing groups or overlap a write. Close stops the timer. If a file update fails or cannot be confirmed, the timer pauses for the open session. A confirmed successful update or applying the settings again resumes it. If the app blocks writes after a partial update, the timer cannot bypass that block.
+
 The following work is accepted direction, not implemented:
 
 - **Preview without switching.** A future history preview will not change the active revision or update the ordinary files. The current **Visit revision** action switches the active revision. It does not update the files.
-- **Automatic file updates** are opt-in on a configurable interval. They use the same operation, skip unchanged revisions, and do not overlap writes.
+
 - **Plugin requests** use the same operation. The plugin host must check permission before accepting a request for the active project. The app chooses the destination and retains the write and conflict checks. The capability does not grant filesystem or Git access.
 
-The settings scope and the plugin contract still need decisions.
+The plugin contract still needs a decision.
 
 ### Folder, save, and close rules
 
@@ -168,7 +172,7 @@ Test in a packaged desktop build, not just a browser fixture. The [macOS walkthr
 ## Open decisions before implementation
 
 1. **Folder ownership.** A second writable open should refuse when another process owns the writer lock. It should not fall back to read-only. This rule works in the [desktop workspace trial](prototype-plan.md#refuse-a-competing-writer). The first desktop workflow holds the writer lease from Open or Create through Close. It checks for outside changes before Save. Broader outside-change handling and coordination beyond one local writer remain open. Live collaboration will not depend on multiple apps writing the same folder. The [incremental folder restart trial](prototype-plan.md#incremental-folder-restart-trial) verifies writer handoff and reopen between native processes in a disposable folder. The opt-in [desktop restart smoke](prototype-plan.md#desktop-restart-smoke) also verifies that a second Tauri process reopens the authored editor and preview from an existing test folder. The opt-in [manual sample project workflow](prototype-plan.md#manual-sample-project-workflow) lets a person create and open generated projects using a native command-line path. It does not select the app's normal project-open behavior. The [editable workspace trial](prototype-plan.md#editable-workspace-trial) does not use a project folder.
-2. **Recording and crash recovery.** The Git Undo trial persists the active revision. Define how much unrecorded work may be lost after a crash and how to detect recoverable work after reopening. Normal-close failure handling is distinct from forced exit or power loss. For ordinary file updates, define the interval limits, settings scope, and permission-checked plugin contract.
+2. **Recording and crash recovery.** The Git Undo trial persists the active revision. Define how much unrecorded work may be lost after a crash and how to detect recoverable work after reopening. Normal-close failure handling is distinct from forced exit or power loss. For ordinary file updates, define the permission-checked plugin contract.
 3. **Undo details and explicit removal.** Decide how edits are grouped into undo items, how redo chooses among paths, and what focus to restore when an item no longer exists. Decide whether named checkpoints and structural actions receive different importance. Define who may remove points and how to protect branches, assets and earlier states that other points still reference. Active-branch undo in a single-user session does not yet define multiplayer undo.
 4. **Alternates and review.** Can a chapter alternate exist without a named project branch? Recommend starting with comparison, choosing either whole version, or keeping both as separate chapters. Review how to handle references when a version becomes a new chapter. Accepting individual changes within a chapter can follow.
 5. **Exchange and privacy.** Recommend separate backups and share copies. A share copy can include selected content, the items it needs, and enough identity and ancestry to return edits to the same items. Decide what information may identify a private revision without including its contents. No automatic export of deleted drafts is assumed.
