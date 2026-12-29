@@ -23,9 +23,13 @@
 		captureEndpoint,
 		matchRevisionEndpoint,
 		matchRevisionCaret,
+		nearestRevisionCaret,
 		paragraphSplitOffset,
 		restoreEndpoint,
+		sameCaret,
+		type AuthoredEndpoint,
 		type AuthoredSelection,
+		type HistoryCaret,
 	} from './paged-chapter-endpoints';
 	import { PageLayoutManager, PageLayoutMetaTransactionType } from '../state/page-layout.svelte';
 	import { PageObserver } from '../state/page-observer.svelte';
@@ -82,6 +86,7 @@
 		boundedPages = false,
 		historyNavigationLocked = false,
 		onHistoryBoundary,
+		onHistoryEdit,
 		onHistoryShortcut,
 	}: {
 		chapterId: string;
@@ -95,6 +100,7 @@
 		boundedPages?: boolean;
 		historyNavigationLocked?: boolean;
 		onHistoryBoundary?: () => void;
+		onHistoryEdit?: (caret: HistoryCaret) => void;
 		onHistoryShortcut?: (direction: 'undo' | 'redo') => void;
 	} = $props();
 	let host: HTMLDivElement;
@@ -110,7 +116,9 @@
 	let navigate: ((id: string) => boolean) | undefined;
 	let readLoadedIds: (() => readonly string[]) | undefined;
 	let readSelection: (() => AuthoredSelection | undefined) | undefined;
-	let restoreSelection: ((saved: AuthoredSelection) => boolean) | undefined;
+	let restoreSelection:
+		| ((saved?: AuthoredSelection, from?: AuthoredEndpoint, to?: AuthoredEndpoint) => boolean)
+		| undefined;
 	let updateNeighborLock = $state.raw<((locked: boolean) => void) | undefined>();
 
 	export function navigateChapter(id: string): boolean {
@@ -121,8 +129,12 @@
 		return readSelection?.();
 	}
 
-	export function restoreRevisionSelection(saved: AuthoredSelection): boolean {
-		return restoreSelection?.(saved) ?? false;
+	export function restoreRevisionSelection(
+		saved?: AuthoredSelection,
+		from?: AuthoredEndpoint,
+		to?: AuthoredEndpoint,
+	): boolean {
+		return restoreSelection?.(saved, from, to) ?? false;
 	}
 
 	export function loadedChapterIds(): readonly string[] {
@@ -149,6 +161,7 @@
 		const rangeEdits = new WeakMap<Transaction, { range: ChapterRange; expected: Node }>();
 		const continuationSplits = new WeakSet<Transaction>();
 		const typingSplits = new WeakSet<Node>();
+		const historyEdits = new WeakSet<Node>();
 		let verified: Projection = new Map([[chapterId, doc]]);
 		const admitted = new Map<string, Neighbor>();
 		const knownOrder = [chapterId];
@@ -260,26 +273,52 @@
 			}
 		}
 
-		function restoreMatchedSelection(saved: AuthoredSelection): boolean {
+		function restoreMatchedSelection(
+			saved?: AuthoredSelection,
+			fromBookmark?: AuthoredEndpoint,
+			toBookmark?: AuthoredEndpoint,
+		): boolean {
 			const view = Editors.get(id)?.view;
 			if (!view || !alive || composing || view.composing) {
 				return false;
 			}
 			const { doc } = view.state;
-			const match = saved.direction === 0 ? matchRevisionCaret : matchRevisionEndpoint;
-			const anchor = match(saved.anchor, saved.bodies, verified);
-			const head = saved.direction === 0 ? anchor : match(saved.head, saved.bodies, verified);
-			const from = anchor && restoreEndpoint(doc, anchor);
-			const to = head && restoreEndpoint(doc, head);
-			if (from === undefined || to === undefined || Math.sign(from - to) !== saved.direction) {
-				return false;
+			function reveal(from: number, to = from): boolean {
+				if (!view) {
+					return false;
+				}
+				view.focus();
+				const selection = TextSelection.create(doc, from, to);
+				view.dispatch(
+					view.state.tr.setSelection(selection).setMeta('addToHistory', false).scrollIntoView(),
+				);
+				return true;
 			}
-			view.focus();
-			const selection = TextSelection.create(doc, from, to);
-			view.dispatch(
-				view.state.tr.setSelection(selection).setMeta('addToHistory', false).scrollIntoView(),
-			);
-			return true;
+			const bookmarked = toBookmark && restoreEndpoint(doc, toBookmark);
+			if (
+				bookmarked !== undefined &&
+				(!saved || (saved.direction === 0 && fromBookmark && sameCaret(saved.head, fromBookmark)))
+			) {
+				return reveal(bookmarked);
+			}
+			if (saved) {
+				const match = saved.direction === 0 ? matchRevisionCaret : matchRevisionEndpoint;
+				const anchor = match(saved.anchor, saved.bodies, verified);
+				const head = saved.direction === 0 ? anchor : match(saved.head, saved.bodies, verified);
+				const from = anchor && restoreEndpoint(doc, anchor);
+				const to = head && restoreEndpoint(doc, head);
+
+				if (from !== undefined && to !== undefined && Math.sign(from - to) === saved.direction) {
+					return reveal(from, to);
+				}
+			}
+			if (bookmarked !== undefined) {
+				return reveal(bookmarked);
+			}
+			const nearby = saved && nearestRevisionCaret(saved.head, saved.bodies, verified);
+
+			const position = nearby && restoreEndpoint(doc, nearby);
+			return position !== undefined && reveal(position);
 		}
 
 		function settleComposition(view: EditorView): void {
@@ -931,7 +970,7 @@
 			if (inputType === 'historyUndo' || inputType === 'historyRedo') {
 				event.preventDefault();
 				// Do not navigate in parallel with a native history action we could not cancel.
-				if (event.defaultPrevented && !historyNavigationLocked) {
+				if (event.defaultPrevented) {
 					onHistoryShortcut?.(inputType === 'historyUndo' ? 'undo' : 'redo');
 				}
 				return true;
@@ -1141,6 +1180,9 @@
 						clearOutlineAnchor();
 					}
 					projections.set(transaction.doc, authored);
+					if (onHistoryEdit && !automatic && !admission && !matchesBodies(before, authored)) {
+						historyEdits.add(transaction.doc);
+					}
 					if (
 						ownsGitHistory &&
 						!automatic &&
@@ -1187,6 +1229,12 @@
 									: undefined;
 							boundary?.();
 							try {
+								if (historyEdits.has(view.state.doc)) {
+									onHistoryEdit?.({
+										before: captureEndpoint(previousState.selection.$head),
+										after: captureEndpoint(view.state.selection.$head),
+									});
+								}
 								publishChanges(previous, authored);
 							} finally {
 								boundary?.();

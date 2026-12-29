@@ -795,6 +795,134 @@ test.describe('Git-backed project Undo', () => {
 		await expect.poll(aligned).toBe(true);
 	});
 
+	for (const input of ['shortcut', 'button'] as const) {
+		test(`bounded history restores multi-paragraph caret bookmarks through queued ${input} Undo`, async ({
+			page,
+		}) => {
+			test.skip(
+				process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
+				'Requires the bounded page flag',
+			);
+			const id = chapters[0].id;
+			const original = 'The boats left at dawn.';
+			const split = 'The boats left';
+			const last = 'The harbor was quiet. at dawn.';
+			const typed = 'The harbor was quiet.';
+			const holdMove = Promise.withResolvers<void>();
+			const calls = await mockProjectHistory(page, {
+				holdMove: holdMove.promise,
+				documents: new Map([
+					[
+						id,
+						authoredDocument(
+							paragraph(text('Opening paragraph.')),
+							paragraph(text(original)),
+							paragraph(text('Closing paragraph.')),
+						),
+					],
+				]),
+			});
+			await page.goto('/');
+			const { editor, undo } = await openProject(page);
+			const start = await placeCaretAtParagraphStart(
+				editor,
+				editor.getByText(original, { exact: true }),
+			);
+			await selectTextRange(editor, start + split.length, start + split.length);
+			await page.keyboard.press('Enter');
+			await page.keyboard.insertText('Another paragraph.');
+			await page.keyboard.press('Enter');
+			await page.keyboard.insertText(typed);
+			await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+			await page.keyboard.insertText(' A little more.');
+			await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(2);
+
+			async function requestUndo(): Promise<void> {
+				if (input === 'button') {
+					await expect(undo).toBeEnabled();
+					await undo.click();
+				} else {
+					await page.keyboard.press('ControlOrMeta+z');
+				}
+			}
+			try {
+				await requestUndo();
+				await expect.poll(() => argsFor(calls, commands.move)).toHaveLength(1);
+				await requestUndo();
+				expect(argsFor(calls, commands.move)).toHaveLength(1);
+			} finally {
+				holdMove.resolve();
+			}
+			await expect
+				.poll(() => argsFor(calls, commands.move).map((args) => args?.baseCommit))
+				.toEqual([alternate, firstEdit]);
+			await expect(editor.getByText(original, { exact: true })).toBeVisible();
+			await expect
+				.poll(() => readViewport(editor))
+				.toMatchObject({ paragraph: original, prefix: split, focused: true, collapsed: true });
+
+			await page.keyboard.press('ControlOrMeta+Shift+z');
+			await expect(editor.getByText(last, { exact: true })).toBeVisible();
+			await expect
+				.poll(() => readViewport(editor))
+				.toMatchObject({ paragraph: last, prefix: typed, focused: true, collapsed: true });
+		});
+	}
+
+	test('bounded Undo without a session bookmark stays at the surviving edit boundary', async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
+			'Requires the bounded page flag',
+		);
+		const id = chapters[0].id;
+		const edited = 'Edited paragraph.';
+
+		const calls = await mockProjectHistory(page, {
+			documents: new Map([
+				[
+					id,
+					authoredDocument(
+						paragraph(text('Opening paragraph.')),
+						paragraph(text(edited)),
+						paragraph(text('Closing paragraph.')),
+					),
+				],
+			]),
+		});
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		const start = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(edited, { exact: true }),
+		);
+		await selectTextRange(editor, start + edited.length, start + edited.length);
+		await page.keyboard.press('Enter');
+		await page.keyboard.insertText('First added paragraph.');
+		await page.keyboard.press('Enter');
+		const last = 'Second added paragraph.';
+		await page.keyboard.insertText(last);
+		await page.keyboard.press('ControlOrMeta+s');
+		await expect.poll(() => argsFor(calls, commands.save)).toHaveLength(1);
+		await expect(project.undo).toBeEnabled();
+		await page.reload();
+		await openProject(page);
+		await editor.focus();
+		const lastStart = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(last, { exact: true }),
+		);
+		await selectTextRange(editor, lastStart + last.length - 1, lastStart + last.length - 1);
+		await expect.poll(() => readViewport(editor)).toMatchObject({ paragraph: last, focused: true });
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect(editor.getByText(last, { exact: true })).toHaveCount(0);
+		await expect
+			.poll(() => readViewport(editor))
+			.toMatchObject({ paragraph: edited, prefix: edited, collapsed: true, focused: true });
+	});
+
 	test('bounded Git Undo and Redo keep the caret in the edited paragraph', async ({ page }) => {
 		test.skip(
 			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
@@ -857,7 +985,7 @@ test.describe('Git-backed project Undo', () => {
 		await expect(editor.getByText(`x${openingText(1)}`, { exact: true })).toBeInViewport();
 		await expect
 			.poll(() => selectionOffsets(editor))
-			.toEqual({ anchor: 0, focus: 0, collapsed: true });
+			.toEqual({ anchor: 1, focus: 1, collapsed: true });
 	});
 
 	test('keyboard history crosses a distant chapter jump without loading the intervening chapters', async ({

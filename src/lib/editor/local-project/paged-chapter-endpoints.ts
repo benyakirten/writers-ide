@@ -7,12 +7,21 @@ export type AuthoredEndpoint = {
 	affinity: 'before' | 'after';
 };
 
+export type HistoryCaret = {
+	before: AuthoredEndpoint | undefined;
+	after: AuthoredEndpoint | undefined;
+};
+
 export type AuthoredSelection = {
 	anchor: AuthoredEndpoint;
 	head: AuthoredEndpoint;
 	bodies: ReadonlyMap<string, Node>;
 	direction: number;
 };
+
+export function sameCaret(a: AuthoredEndpoint, b: AuthoredEndpoint): boolean {
+	return a.chapter === b.chapter && a.block === b.block && a.offset === b.offset;
+}
 
 function* textFragments(doc: Node) {
 	let chapter: string | undefined;
@@ -225,4 +234,44 @@ export function matchRevisionCaret(
 			? targetEnd + endpoint.offset - sourceEnd
 			: Math.min(endpoint.offset, start);
 	return { ...endpoint, offset };
+}
+
+// Use a surviving authored boundary when an exact correspondence cannot be established.
+export function nearestRevisionCaret(
+	endpoint: AuthoredEndpoint,
+	before: ReadonlyMap<string, Node>,
+	after: ReadonlyMap<string, Node>,
+): AuthoredEndpoint | undefined {
+	const source = before.get(endpoint.chapter);
+	const target = after.get(endpoint.chapter);
+	if (!source || !target) {
+		return;
+	}
+	const start = source.content.findDiffStart(target.content);
+	if (start === null) {
+		return endpoint;
+	}
+	const atBoundary = target.resolve(start);
+	const block = atBoundary.index(0);
+	const removedCount = source.childCount - target.childCount;
+	const survivingSuffix =
+		removedCount > 0 &&
+		target.children.slice(block).every((node, index) => {
+			return node.eq(source.child(block + removedCount + index));
+		});
+	if (!survivingSuffix && atBoundary.depth === 1 && atBoundary.parent.isTextblock) {
+		return { ...endpoint, block, offset: atBoundary.parentOffset, affinity: 'before' };
+	}
+	for (let distance = 0; distance < target.childCount; distance++) {
+		const leftIndex = block - distance - 1;
+		const left = leftIndex >= 0 ? target.maybeChild(leftIndex) : undefined;
+		if (left?.isTextblock) {
+			return { ...endpoint, block: leftIndex, offset: left.content.size, affinity: 'before' };
+		}
+		const rightIndex = block + distance;
+		const right = target.maybeChild(rightIndex);
+		if (right?.isTextblock) {
+			return { ...endpoint, block: rightIndex, offset: 0, affinity: 'after' };
+		}
+	}
 }

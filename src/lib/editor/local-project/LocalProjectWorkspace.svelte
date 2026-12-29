@@ -11,7 +11,11 @@
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
-	import type { AuthoredSelection } from './paged-chapter-endpoints';
+	import type {
+		AuthoredEndpoint,
+		AuthoredSelection,
+		HistoryCaret,
+	} from './paged-chapter-endpoints';
 	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
 	import { mountProjectFileToolbar } from './project-file-toolbar';
 	import type { InsertElementsSlot } from './insert-elements.svelte';
@@ -107,7 +111,11 @@
 				navigateChapter(id: string): boolean;
 				loadedChapterIds(): readonly string[];
 				captureRevisionSelection(): AuthoredSelection | undefined;
-				restoreRevisionSelection(saved: AuthoredSelection): boolean;
+				restoreRevisionSelection(
+					saved?: AuthoredSelection,
+					from?: AuthoredEndpoint,
+					to?: AuthoredEndpoint,
+				): boolean;
 		  }
 		| undefined = $state();
 	let pagedViewVersion = $state(0);
@@ -119,6 +127,8 @@
 	let historyTail = Promise.resolve();
 	let recordTimer: number | undefined;
 	let recordStarted: number | undefined;
+	let pendingHistoryCaret: HistoryCaret | undefined;
+	const revisionCarets = new Map<string, HistoryCaret & { parent: string }>();
 	let recording = $state(0);
 	let historyTransitions = $state(0);
 	let historyFault = $state('');
@@ -131,14 +141,10 @@
 	const historyNavigationLocked = $derived(
 		gitUndoTrial && (!!historyTransitions || !!historyFault || !!blocked),
 	);
-	const historyControlsLocked = $derived(
-		historyNavigationLocked ||
-			!!operation ||
-			!!uncertain ||
-			!!blocked ||
-			composing ||
-			!!closePrompt,
+	const historyStepLocked = $derived(
+		!!historyFault || !!operation || !!uncertain || !!blocked || composing || !!closePrompt,
 	);
+	const historyControlsLocked = $derived(historyStepLocked || historyNavigationLocked);
 
 	const outlinePanel = $derived(outlineSlot.panel);
 	const onOutlineAction = $derived(outlineActions(outlinePanel, base));
@@ -658,8 +664,16 @@
 		recordTimer = window.setTimeout(flushHistory, delay);
 	}
 
+	function noteHistoryEdit(caret: HistoryCaret): void {
+		pendingHistoryCaret = pendingHistoryCaret
+			? { ...pendingHistoryCaret, after: caret.after }
+			: caret;
+	}
+
 	function captureHistory() {
 		stopRecordingTimer();
+		const caret = pendingHistoryCaret;
+		pendingHistoryCaret = undefined;
 		const bodies = dirtyBodies;
 		if (!bodies.size && sameOutline(chapters, capturedOutline)) {
 			return;
@@ -678,7 +692,7 @@
 		drafts = updated;
 		capturedOutline = chapters;
 		recording++;
-		return { chapters, bodies, retiredChapterIds };
+		return { chapters, bodies, retiredChapterIds, caret };
 	}
 
 	function blockHistory(action: string, error: unknown): void {
@@ -693,7 +707,12 @@
 			if (historyFault) {
 				return;
 			}
-			const revision = await recordProjectHistory({ ...capture, baseCommit: historyCurrent });
+			const { caret, ...edit } = capture;
+			const parent = historyCurrent;
+			const revision = await recordProjectHistory({ ...edit, baseCommit: parent });
+			if (caret && revision.parent === parent && revision.commit !== parent) {
+				revisionCarets.set(revision.commit, { ...caret, parent });
+			}
 			historyCurrent = revision.commit;
 			if (historyOpen && !historyRevisions.some(({ commit }) => commit === revision.commit)) {
 				historyRevisions = [...historyRevisions, revision];
@@ -813,7 +832,10 @@
 		}
 	}
 
-	async function navigateHistory(direction: HistoryDirection): Promise<void> {
+	async function navigateHistory(
+		direction: HistoryDirection,
+		restoreEditor = false,
+	): Promise<void> {
 		if (
 			!gitUndoTrial ||
 			!base ||
@@ -827,36 +849,49 @@
 		) {
 			return;
 		}
-		const hadFocus = document.activeElement?.getAttribute('aria-label') === 'Paged chapter';
-		let remounted: string | undefined;
-		let savedSelection: AuthoredSelection | undefined;
+		const editorFocused = () =>
+			document.activeElement?.getAttribute('aria-label') === 'Paged chapter';
+		const requestedFromEditor = editorFocused();
 		historyTransitions++;
 		try {
 			await inProjectOrder(async () => {
-				if (!(await recordBeforeHistoryTransition())) {
-					return;
-				}
-				const mounted = pagedEditor?.loadedChapterIds() ?? [];
-				if (boundedPageTrial && hadFocus) {
-					savedSelection = pagedEditor?.captureRevisionSelection();
-				}
-				const loaded = [...drafts.keys()];
-				const visit = await moveProjectHistory(historyCurrent, direction, loaded);
-				if (visit) {
-					remounted = await applyHistoryVisit(visit, mounted);
+				try {
+					if (!(await recordBeforeHistoryTransition())) {
+						return;
+					}
+					const restore = restoreEditor || requestedFromEditor || editorFocused();
+					const mounted = pagedEditor?.loadedChapterIds() ?? [];
+					const savedSelection =
+						boundedPageTrial && restore ? pagedEditor?.captureRevisionSelection() : undefined;
+					const loaded = [...drafts.keys()];
+					const fromCommit = historyCurrent;
+					const visit = await moveProjectHistory(fromCommit, direction, loaded);
+					if (!visit) {
+						return;
+					}
+					const remounted = await applyHistoryVisit(visit, mounted);
+					if (!remounted || !restore) {
+						return;
+					}
+					// The next queued move must capture from the restored view, not its initial selection.
+					await tick();
+					const toCommit = visit.current.commit;
+					const undo = direction.kind === 'undo' ? revisionCarets.get(fromCommit) : undefined;
+					const redo = direction.kind === 'redo' ? revisionCarets.get(toCommit) : undefined;
+					const edge =
+						undo?.parent === toCommit ? undo : redo?.parent === fromCommit ? redo : undefined;
+					const from = direction.kind === 'undo' ? edge?.after : edge?.before;
+					const to = direction.kind === 'undo' ? edge?.before : edge?.after;
+					if (!pagedEditor?.restoreRevisionSelection(savedSelection, from, to)) {
+						pagedEditor?.navigateChapter(remounted);
+					}
+				} catch (error) {
+					blockHistory('Could not confirm the revision change', error);
 				}
 			});
-		} catch (error) {
-			blockHistory('Could not confirm the revision change', error);
 		} finally {
 			historyTransitions--;
 			scheduleHistoryRecord();
-		}
-		if (remounted && hadFocus && !historyNavigationLocked) {
-			await tick();
-			if (!savedSelection || !pagedEditor?.restoreRevisionSelection(savedSelection)) {
-				pagedEditor?.navigateChapter(remounted);
-			}
 		}
 		if (historyOpen && !historyRevisions.some(({ commit }) => commit === historyCurrent)) {
 			void refreshHistoryList();
@@ -1163,6 +1198,8 @@
 			uncertainHistoryCommit = undefined;
 			historyFault = '';
 			historyCurrent = '';
+			pendingHistoryCaret = undefined;
+			revisionCarets.clear();
 			capturedOutline = [];
 			historyOpen = false;
 			historyRevisions = [];
@@ -1287,10 +1324,12 @@
 						saved={base.commit}
 						revisions={historyRevisions}
 						locked={historyControlsLocked}
+						stepLocked={historyStepLocked}
 						error={historyListError}
 						onToggle={showHistoryList}
 						onRefresh={refreshHistoryList}
-						onMove={navigateHistory}
+						onMove={(direction) =>
+							navigateHistory(direction, boundedPageTrial && direction.kind !== 'visit')}
 					/>
 				{/if}
 				{@render restoreFile()}
@@ -1420,6 +1459,7 @@
 									boundedPages={boundedPageTrial}
 									{historyNavigationLocked}
 									onHistoryBoundary={flushHistory}
+									onHistoryEdit={boundedPageTrial ? noteHistoryEdit : undefined}
 									onHistoryShortcut={(kind) => navigateHistory({ kind })}
 									onCurrentChapter={pagedNeighborTrial
 										? (currentId) => showPagedChapter(id, currentId)

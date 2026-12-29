@@ -9,6 +9,7 @@
 		saved,
 		revisions,
 		locked,
+		stepLocked,
 		error,
 		onToggle,
 		onRefresh,
@@ -18,6 +19,7 @@
 		saved: string;
 		revisions: readonly HistoryRevision[];
 		locked: boolean;
+		stepLocked: boolean;
 		error: string;
 		onToggle: (open: boolean) => void;
 		onRefresh: () => void;
@@ -64,10 +66,10 @@
 </script>
 
 <div class="history-actions">
-	<button type="button" disabled={locked} onclick={() => onMove({ kind: 'undo' })}
+	<button type="button" disabled={stepLocked} onclick={() => onMove({ kind: 'undo' })}
 		>Undo Revision</button
 	>
-	<button type="button" disabled={locked} onclick={() => onMove({ kind: 'redo' })}
+	<button type="button" disabled={stepLocked} onclick={() => onMove({ kind: 'redo' })}
 		>Redo Revision</button
 	>
 	<details ontoggle={toggle}>

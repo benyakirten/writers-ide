@@ -20,6 +20,7 @@ type SaveArgs = CheckSaveArgs & { currentCommit: string };
 type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent: boolean };
 type HistoryOptions = {
 	holdSave?: Promise<void>;
+	holdMove?: Promise<void>;
 	loseSaveReply?: boolean;
 	fail?: 'record' | 'move';
 	documents?: ReadonlyMap<string, string>;
@@ -111,7 +112,8 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		return revision(next);
 	}
 
-	function move({ baseCommit, direction, loaded }: MoveArgs) {
+	async function move({ baseCommit, direction, loaded }: MoveArgs) {
+		await options.holdMove;
 		const base = opened();
 		if (baseCommit !== base.commit) {
 			throw new Error('The history request does not start at the current revision.');

@@ -168,9 +168,13 @@ Open a disposable project copy. The editor label says **Bounded page window**. T
 
 1. Open several adjacent long chapters with Project Outline. Scroll back and forth, then use the outline to return to an earlier chapter. The chapter's opening page should align at the top of the editor viewport, including for the last chapter. Pages should fill in as you scroll.
 2. Select across several loaded chapters and use Copy, Cut, or formatted Paste. Undo from the editor. Verify the restored text, formatting, and chapter order. A Cut entirely within one chapter is refused if the selection crosses an unrendered page. This prevents copying an incomplete range before deleting it.
-3. Edit one paragraph, wait for it to record, then select text in a different paragraph of that chapter. Press `Cmd+Z` while the editor has focus. The unchanged selection should survive. Also try Undo and Redo with a caret in the edited paragraph. If only that paragraph changed, the caret should stay at the corresponding edit position. A range in altered text still falls back to a caret at the chapter opening when its endpoints cannot be matched.
+3. Edit one paragraph, wait for it to record, then select text in a different paragraph of that chapter. Press `Cmd+Z` while the editor has focus. The unchanged selection should survive. Also try Undo and Redo with a caret in the edited paragraph. If only that paragraph changed, the caret should stay at the corresponding edit position. If a range in altered text cannot be restored, it collapses at the edit location.
 
 4. Press Enter at the end or in the middle of a paragraph. Undo after the edit records. The caret should return to the split point. Try typing a few words and pressing Enter right away. One Undo should remove the new words and the break and put the caret back where you started typing. Try typing immediately after Enter as well. One Undo should remove the break and the new text, then return the caret to the split point.
+
+5. Type across several new paragraphs before the edit records. Make one more edit after that. Press Undo twice quickly. Both edits should be undone in order, and the caret should return to the first edit's starting position. Redo should put it back after the restored edit.
+
+The bounded trial keeps each edit's before and after caret positions while the project is open. Close clears those positions. Undo after reopening still uses the restored text to find a position. Saving the exact positions with revisions is planned but not implemented.
 
 Browser tests cover the viewport, wide Copy and Cut, authored record requests, and restored selections with mocked native storage. Real system clipboard, input methods, long drag selections, and packaged memory are not qualified for this option. Both Git Undo modes group verified paragraph splits with typing. Caret restoration after a revision rebuild is specific to the bounded option. The default editor is unchanged.
 
