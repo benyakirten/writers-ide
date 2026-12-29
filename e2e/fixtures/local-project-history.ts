@@ -259,6 +259,11 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 			case 'local_project_close':
 				current = null;
 				return;
+			case 'local_project_finish_exit':
+				if (current) {
+					throw new Error('Close the project before exiting.');
+				}
+				return;
 			default:
 				throw new Error(`Unexpected command: ${command}`);
 		}

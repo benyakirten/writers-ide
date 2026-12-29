@@ -401,6 +401,40 @@ fn history_reopens_the_active_record_and_undo_without_publishing_files() {
 }
 
 #[test]
+fn reopening_exposes_both_wire_revisions_for_a_file_update() {
+    let (_temp, folder, mut project) = fixture();
+    let root = project.summary();
+    let id = root.chapters[0].id.clone();
+    let path = folder.join(CHAPTERS).join(format::filename(&id));
+    let visible = fs::read(&path).unwrap();
+    let ordinary = serde_json::to_value(&root).unwrap();
+    assert!(ordinary.get("publishedCommit").is_none());
+    let edits = first_edit(&project);
+    project
+        .record_history(root.commit.clone(), root.chapters, edits, &[])
+        .unwrap();
+    let active = project.history_summary().commit;
+    drop(project);
+    assert_eq!(fs::read(&path).unwrap(), visible);
+
+    let mut reopened = Project::open_history(&folder).unwrap();
+    let wire = serde_json::to_value(reopened.history_summary()).unwrap();
+    assert_eq!(wire["commit"], active);
+    assert_eq!(wire["publishedCommit"], root.commit);
+    let published = wire["publishedCommit"].as_str().unwrap().to_owned();
+    let current = wire["commit"].as_str().unwrap().to_owned();
+    let receipt = reopened
+        .save_history("update after reopen".into(), published, current)
+        .unwrap();
+    assert_eq!(receipt.commit, active);
+    assert!(receipt.visible_files_current && receipt.index_current);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        format::encode_document(DOCUMENT.as_bytes()).unwrap()
+    );
+}
+
+#[test]
 fn file_update_interval_is_per_project_and_stays_out_of_history() {
     let (_temp, folder, mut project) = fixture();
     let (_other_temp, _other_folder, other) = fixture();

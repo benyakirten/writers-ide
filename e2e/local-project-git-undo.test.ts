@@ -1688,6 +1688,13 @@ test.describe('Git-backed project Undo', () => {
 		await expectMarker(project.revision(firstEdit), 'Published');
 		expect(argsFor(calls, 'local_project_open')).toHaveLength(2);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
+		await chooseFile(page, 'Update Project Files');
+		await expectMarker(project.revision(alternate), 'Published');
+		expect(argsFor(calls, commands.save).at(-1)).toEqual({
+			attempt: expect.any(String),
+			baseCommit: firstEdit,
+			currentCommit: alternate,
+		});
 	});
 
 	test('adding, renaming, and moving a chapter record separate Undo steps', async ({ page }) => {
@@ -1759,6 +1766,55 @@ test.describe('Git-backed project Undo', () => {
 		await expectMarker(project.revision(root), 'Current');
 		expect(argsFor(calls, commands.save)).toHaveLength(0);
 	});
+
+	for (const laterEdit of [false, true]) {
+		const scenario = laterEdit ? 'with pending edits and a lost reply' : 'after a refused write';
+		test(`exit after an unconfirmed file update closes without prompting ${scenario}`, async ({
+			page,
+		}) => {
+			const held = Promise.withResolvers<void>();
+			const calls = await mockProjectHistory(page, {
+				holdSave: held.promise,
+				refuseFileUpdates: !laterEdit,
+				loseSaveReply: laterEdit,
+			});
+			await page.goto('/');
+			const { editor, workspace } = await openProject(page);
+			await typePrefix(page, editor, 1, 'x');
+			try {
+				await page.keyboard.press('ControlOrMeta+s');
+				await expect(workspace.getByText('Updating project files…', { exact: true })).toBeVisible();
+				if (laterEdit) {
+					await page.keyboard.press('y');
+					await expect(editor.getByText('xy' + openingText(1), { exact: true })).toBeVisible();
+				}
+			} finally {
+				held.resolve();
+			}
+			await expect(workspace.getByRole('alert')).toContainText(
+				'Could not confirm the project file update',
+			);
+			await page.evaluate(() => Reflect.get(window, 'emitLocalProjectExit')());
+			await expect.poll(() => argsFor(calls, 'local_project_finish_exit')).toHaveLength(1);
+			await expect(page.getByRole('dialog')).toHaveCount(0);
+			const lifecycle = calls.filter(({ command }) =>
+				[commands.record, 'local_project_close', 'local_project_finish_exit'].includes(command),
+			);
+			const records = Array.from({ length: laterEdit ? 2 : 1 }, () => commands.record);
+			expect(lifecycle.map(({ command }) => command)).toEqual([
+				...records,
+				'local_project_close',
+				'local_project_finish_exit',
+			]);
+			expect(argsFor(calls, commands.check)).toHaveLength(0);
+			expect(argsFor(calls, commands.save)).toHaveLength(1);
+			const reopened = await openProject(page);
+			const prefix = laterEdit ? 'xy' : 'x';
+			await expect(editor.getByText(prefix + openingText(1), { exact: true })).toBeVisible();
+			await reopened.history.click();
+			await expectMarker(reopened.revision(laterEdit ? firstEdit : root), 'Published');
+		});
+	}
 
 	test('Close keeps the draft open when recording fails', async ({ page }) => {
 		const calls = await mockProjectHistory(page, { fail: 'record' });

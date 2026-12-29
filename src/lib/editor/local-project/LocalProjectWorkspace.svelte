@@ -856,6 +856,10 @@
 		if (!base || composing || historyFault || blocked || uncertain || closePrompt) {
 			return false;
 		}
+		return recordPendingHistory();
+	}
+
+	async function recordPendingHistory(): Promise<boolean> {
 		const capture = captureHistory();
 		if (capture) {
 			await writeHistory(capture);
@@ -1414,7 +1418,16 @@
 			}
 			return;
 		}
-		if ((!gitUndoTrial && dirty) || uncertain || navigationLocked) {
+		if (gitUndoTrial) {
+			if (historyFault) {
+				closePrompt = action;
+				return;
+			}
+			if (renamingChapter) {
+				notice = 'Finish or cancel the chapter rename before closing.';
+				return;
+			}
+		} else if (dirty || uncertain || navigationLocked) {
 			closePrompt = action;
 			return;
 		}
@@ -1428,7 +1441,7 @@
 	}
 
 	async function performClose(action: CloseAction, discard = false): Promise<void> {
-		if (!base || operation || manuscriptReading || (incremental && composing)) {
+		if (!base || operation || manuscriptReading || ((incremental || gitUndoTrial) && composing)) {
 			return;
 		}
 		operation = 'close';
@@ -1438,7 +1451,8 @@
 			if (gitUndoTrial) {
 				stopRecordingTimer();
 				const closed = await inProjectOrder(async () => {
-					if (!discard && !(await recordBeforeHistoryTransition())) {
+					// A file update can be unconfirmed even when the history revision is known.
+					if (!discard && (historyFault || !(await recordPendingHistory()))) {
 						return false;
 					}
 					await closeProject();
@@ -1896,27 +1910,27 @@
 		{@const action = closePrompt}
 		<dialog
 			bind:this={closeDialog}
-			aria-label="Unsaved edits"
+			aria-label={gitUndoTrial ? 'Unconfirmed history' : 'Unsaved edits'}
 			oncancel={(event) => {
 				event.preventDefault();
 				dismissClosePrompt();
 			}}
 		>
-			<h2>Close with unsaved edits?</h2>
 			{#if gitUndoTrial}
-				<p>Reopening restores the last recorded active revision. Unrecorded edits will be lost.</p>
+				<h2>Close after a history error?</h2>
+				<p>
+					Some changes could not be confirmed in history. Stay open to copy any text you need.
+					Closing can lose changes that were not recorded.
+				</p>
 			{:else}
+				<h2>Close with unsaved edits?</h2>
 				<p>Stay open to keep working. Discarding edits cannot be undone.</p>
+				{#if uncertain}<p>The last save is unconfirmed. Stay open to check it.</p>{/if}
 			{/if}
-			{#if uncertain}<p>
-					{gitUndoTrial
-						? 'The last project file update is unconfirmed.'
-						: 'The last save is unconfirmed.'} Stay open to check it.
-				</p>{/if}
 			<div class="actions">
 				<button type="button" onclick={dismissClosePrompt}>Stay Open</button>
 				<button type="button" onclick={() => performClose(action, true)}
-					>Discard Unsaved Edits</button
+					>{gitUndoTrial ? 'Close Anyway' : 'Discard Unsaved Edits'}</button
 				>
 			</div>
 		</dialog>

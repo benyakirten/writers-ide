@@ -128,6 +128,7 @@ pub(super) struct ChapterEdit {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Summary {
     pub(super) commit: String,
     #[serde(skip_serializing_if = "Option::is_none")]
