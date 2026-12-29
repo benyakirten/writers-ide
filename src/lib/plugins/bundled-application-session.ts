@@ -2,6 +2,7 @@ import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { createApplicationComponentHost } from './application-component-host.svelte';
 import { createBundledCatalog, type TrialCommitHistoryRegistration } from './bundled-catalog';
 import { InsertElementsSlot } from '../editor/local-project/insert-elements.svelte';
+import { ProjectFileUpdateSlot } from '../editor/local-project/project-file-updates';
 import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
 import { BundledSessionSource } from './bundled-session-source';
 import { EnablementCoreCoordinator, type EnablementCoreOptions } from './enablement-core';
@@ -19,6 +20,7 @@ function message(error: unknown): string {
 type Assembly = ReturnType<typeof createApplicationComponentHost>;
 type SessionOptions = {
 	trialCommitHistory?: TrialCommitHistoryRegistration;
+	trialProjectFileUpdates?: boolean;
 	createAssembly?: (
 		options: Parameters<EnablementCoreOptions<SveltePresentation>['createAssembly']>[0],
 	) => Assembly;
@@ -40,13 +42,16 @@ export class BundledApplicationSession {
 	readonly management: BundledPluginManagement;
 	readonly outlineSlot = new ProjectOutlineSlot();
 	readonly elementsSlot = new InsertElementsSlot();
+	readonly fileUpdateSlot: ProjectFileUpdateSlot | undefined;
 
 	constructor(options: SessionOptions = {}) {
+		this.fileUpdateSlot = options.trialProjectFileUpdates ? new ProjectFileUpdateSlot() : undefined;
 		const { catalog, entries } = createBundledCatalog(
 			(cleanup) => this.#ownCleanup(cleanup),
 			this.outlineSlot,
 			this.elementsSlot,
 			options.trialCommitHistory,
+			this.fileUpdateSlot,
 		);
 		this.#source = new BundledSessionSource(catalog);
 		this.#coordinator = new EnablementCoreCoordinator({

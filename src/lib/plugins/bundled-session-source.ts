@@ -47,10 +47,11 @@ export class BundledSessionSource implements EnablementSource<BundledPlanningSna
 			windows: [],
 			instances: [],
 			overrides: [],
-			applications: catalog.components.map(({ packageId, componentId }) => ({
+			// Seed explicit choices only for this trusted, session-local bundled catalog.
+			applications: catalog.components.map(({ packageId, componentId, defaultEnabled }) => ({
 				packageId,
 				componentId,
-				choice: 'enabled',
+				choice: defaultEnabled ? 'enabled' : 'disabled',
 			})),
 			prerequisites: catalog.components.map(({ packageId, componentId }) => ({
 				packageId,

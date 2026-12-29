@@ -49,6 +49,13 @@ export const BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID =
 		null,
 	]);
 
+export const BUNDLED_PROJECT_FILE_UPDATE_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/project-file-update-scheduler',
+	componentId: 'scheduler',
+});
+
+export const BUNDLED_PROJECT_FILE_UPDATE_ENTRY = 'bundled-project-file-update-scheduler';
+
 export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
 	'component:' +
 	JSON.stringify([

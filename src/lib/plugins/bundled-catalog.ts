@@ -17,6 +17,10 @@ import {
 	createProjectOutlineFrontendEntry,
 	ProjectOutlineSlot,
 } from '../editor/local-project/project-outline.svelte';
+import {
+	createProjectFileUpdateFrontendEntry,
+	type ProjectFileUpdateSlot,
+} from '../editor/local-project/project-file-updates';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
 import { createFormattingFrontendEntry } from '../editor/prosemirror/menu/basic/menu';
 import { captureBundledPlanningCatalog, type PlanningCatalog } from './enablement-core';
@@ -33,6 +37,8 @@ import {
 	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
 	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
 	BUNDLED_TRIAL_COMMIT_HISTORY_TOOLBAR as historyToolbar,
+	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as fileUpdates,
+	BUNDLED_PROJECT_FILE_UPDATE_ENTRY as fileUpdatesEntry,
 } from './bundled-identities';
 
 export type BundledCatalog = {
@@ -232,9 +238,10 @@ export function createBundledCatalog(
 	outlineSlot = new ProjectOutlineSlot(),
 	elementsSlot = new InsertElementsSlot(),
 	trialCommitHistory?: TrialCommitHistoryRegistration,
+	fileUpdateSlot?: ProjectFileUpdateSlot,
 ): BundledCatalog {
 	const base = captureBundledCatalogStructure(descriptor);
-	const catalog = extendBundledSessionCatalog(base, !!trialCommitHistory);
+	const catalog = extendBundledSessionCatalog(base, !!trialCommitHistory, !!fileUpdateSlot);
 	const entries = base.components.map((component) => createStaticEntry(component, ownCleanup));
 	const implementation = createProjectOutlineFrontendEntry(outlineSlot);
 	entries.push(
@@ -267,6 +274,15 @@ export function createBundledCatalog(
 				...history,
 				entry: historyEntry,
 				implementation: Object.freeze(implementation),
+			}),
+		);
+	}
+	if (fileUpdateSlot) {
+		entries.push(
+			Object.freeze({
+				...fileUpdates,
+				entry: fileUpdatesEntry,
+				implementation: Object.freeze(createProjectFileUpdateFrontendEntry(fileUpdateSlot)),
 			}),
 		);
 	}

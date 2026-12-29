@@ -9,6 +9,8 @@ import {
 	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
 	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
 	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
+	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as fileUpdates,
+	BUNDLED_PROJECT_FILE_UPDATE_ENTRY as fileUpdatesEntry,
 } from './bundled-identities';
 
 const catalogs = new WeakSet<object>();
@@ -225,6 +227,7 @@ export function captureBundledPlanningCatalog(input: unknown): PlanningCatalog {
 export function extendBundledSessionCatalog(
 	base: unknown,
 	includeTrialHistory = false,
+	includeProjectFileUpdates = false,
 ): PlanningCatalog {
 	if (
 		!isBundledPlanningCatalog(base) ||
@@ -265,6 +268,14 @@ export function extendBundledSessionCatalog(
 			description: 'See and revisit retained revisions of the trial copy.',
 		});
 	}
+	if (includeProjectFileUpdates) {
+		registrations.push({
+			...fileUpdates,
+			entry: fileUpdatesEntry,
+			displayName: 'Project File Update Scheduler',
+			description: 'Requests periodic file updates after you allow it in the open project.',
+		});
+	}
 	const packages = registrations.map(({ packageId, displayName, description }) => ({
 		packageId,
 		displayName,
@@ -276,7 +287,7 @@ export function extendBundledSessionCatalog(
 		scope: 'application',
 		styles: [],
 		runtimeProfile: 'bundled',
-		defaultEnabled: true,
+		defaultEnabled: registration.packageId !== fileUpdates.packageId,
 		capabilities:
 			registration.packageId === outline.packageId || registration.packageId === history.packageId
 				? ['contributions.toolbar']

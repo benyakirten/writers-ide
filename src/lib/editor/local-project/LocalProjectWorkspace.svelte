@@ -18,6 +18,7 @@
 	} from './paged-chapter-endpoints';
 	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
 	import { mountProjectFileToolbar } from './project-file-toolbar';
+	import type { ProjectFileUpdateSlot } from './project-file-updates';
 	import type { InsertElementsSlot } from './insert-elements.svelte';
 	import type { OutlineAction, OutlinePanel, ProjectOutlineSlot } from './project-outline.svelte';
 	import {
@@ -55,10 +56,13 @@
 		| 'manuscript-load'
 		| 'file-update-settings';
 	type CloseAction = 'project' | 'exit';
+	type FileUpdatePanel = NonNullable<ProjectFileUpdateSlot['panel']>;
+	type FileUpdateGrant = { panel: FileUpdatePanel; requestUpdate: () => void };
 	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
 	const {
 		outlineSlot,
 		elementsSlot,
+		fileUpdateSlot,
 		projectChapterEditor = false,
 		manuscriptMergeTrial = false,
 		manuscriptPaginationTrial = false,
@@ -69,6 +73,7 @@
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
+		fileUpdateSlot?: ProjectFileUpdateSlot;
 		projectChapterEditor?: boolean;
 		manuscriptMergeTrial?: boolean;
 		manuscriptPaginationTrial?: boolean;
@@ -96,6 +101,8 @@
 	let fileUpdateSeconds = $state<number | undefined>(DEFAULT_FILE_UPDATE_SECONDS);
 	let fileUpdateSettingsError = $state('');
 	let automaticUpdatesPaused = $state(false);
+	let pluginFileUpdateGrant = $state.raw<FileUpdateGrant>();
+	const pluginFileUpdatePanel = $derived(fileUpdateSlot?.panel);
 	let blocked = $state('');
 	let notice = $state('');
 	let problem = $state('');
@@ -1000,7 +1007,33 @@
 		}
 	}
 
-	function updateFilesOnInterval(): void {
+	function setPluginFileUpdateGrant(panel: FileUpdatePanel, allowed: boolean): void {
+		if (!base || !gitUndoTrial || panel !== pluginFileUpdatePanel || operation === 'close') {
+			return;
+		}
+		if (!allowed) {
+			pluginFileUpdateGrant = undefined;
+			return;
+		}
+		const grant: FileUpdateGrant = {
+			panel,
+			requestUpdate() {
+				if (pluginFileUpdateGrant === grant && pluginFileUpdatePanel === panel) {
+					requestBackgroundFileUpdate();
+				}
+			},
+		};
+		pluginFileUpdateGrant = grant;
+	}
+
+	$effect(() => {
+		const grant = pluginFileUpdateGrant;
+		if (grant && grant.panel !== pluginFileUpdatePanel) {
+			pluginFileUpdateGrant = undefined;
+		}
+	});
+
+	function requestBackgroundFileUpdate(): void {
 		// Let the normal recorder finish the typing burst before publishing its revision.
 		if (canSave && !historyPending && !automaticUpdatesPaused) {
 			void updateProjectFiles();
@@ -1012,7 +1045,7 @@
 		if (seconds === null || automaticUpdatesPaused) {
 			return;
 		}
-		const timer = window.setInterval(updateFilesOnInterval, seconds * 1_000);
+		const timer = window.setInterval(requestBackgroundFileUpdate, seconds * 1_000);
 		return () => window.clearInterval(timer);
 	});
 
@@ -1310,6 +1343,7 @@
 			historyFault = '';
 			historyCurrent = '';
 			useFileUpdateInterval(null);
+			pluginFileUpdateGrant = undefined;
 			pendingHistoryCaret = undefined;
 			revisionCarets.clear();
 			capturedOutline = [];
@@ -1400,6 +1434,7 @@
 			});
 		return () => {
 			stopped = true;
+			pluginFileUpdateGrant = undefined;
 			stopRecordingTimer();
 			disconnectOutline();
 			unlisten?.();
@@ -1492,6 +1527,23 @@
 						</p>
 						{#if fileUpdateSettingsError}<p role="alert">{fileUpdateSettingsError}</p>{/if}
 					</details>
+					{#if pluginFileUpdatePanel}
+						{@const panel = pluginFileUpdatePanel}
+						<details>
+							<summary>Project File Update Scheduler</summary>
+							<label>
+								<input
+									type="checkbox"
+									checked={pluginFileUpdateGrant?.panel === panel}
+									onchange={(event) => setPluginFileUpdateGrant(panel, event.currentTarget.checked)}
+								/>
+								Allow this plugin to update this project's files
+							</label>
+							{#if pluginFileUpdateGrant?.panel === panel}
+								<panel.component requestUpdate={pluginFileUpdateGrant.requestUpdate} />
+							{/if}
+						</details>
+					{/if}
 				{/if}
 				{@render restoreFile()}
 			</header>

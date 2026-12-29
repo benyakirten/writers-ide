@@ -3,6 +3,7 @@ import { flushSync } from 'svelte';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { wordProcessingApi, type WordProcessingApi } from '@writers-ide/word-processing';
 import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
+import { ProjectFileUpdateSlot } from '../editor/local-project/project-file-updates';
 
 import { BarItemRegistry } from '../editor/state/bar-item-registry.svelte';
 import { TabStateRegistry } from '../editor/state/tab-state-registry.svelte';
@@ -23,6 +24,7 @@ import {
 	BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID as outlinePlacement,
 	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
 	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
+	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as scheduler,
 	BUNDLED_BASIC_MENU_PLACEMENT_ID as placement,
 } from './bundled-identities';
 
@@ -72,6 +74,25 @@ describe('static bundled catalog and frontend entries', () => {
 			dependencies: [],
 		});
 		expect(trial.entries.at(-1)).toMatchObject(history);
+	});
+
+	it('offers the scheduler only in the trial and seeds a disabled choice without native permissions', () => {
+		const regular = createBundledCatalog();
+		const slot = new ProjectFileUpdateSlot();
+		const trial = createBundledCatalog(undefined, undefined, undefined, undefined, slot);
+		expect(trial.catalog.components.slice(0, -1)).toEqual(regular.catalog.components);
+		expect(trial.catalog.components.at(-1)).toMatchObject({
+			...scheduler,
+			defaultEnabled: false,
+			permissions: [],
+			capabilities: [],
+		});
+		expect(trial.entries.at(-1)).toMatchObject(scheduler);
+		expect(new BundledSessionSource(trial.catalog).read().applications).toContainEqual({
+			...scheduler,
+			choice: 'disabled',
+		});
+		expect(slot.panel).toBeUndefined();
 	});
 
 	it('validates identities rather than using descriptor array positions as roles', () => {

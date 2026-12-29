@@ -17,6 +17,8 @@ The opt-in trial catalog also registers [Commit History](../persistence/authored
 
 **Insert Elements.** The same browser session now owns a fourth, independently disableable toolbar. It requests edits from the mounted project editor through a private slot. The two project tools share the slot lifetime code. No native capability, public API, or native catalog entry was added. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for replacement behavior and validation.
 
+The development Git Undo workspace adds the bundled **Project File Update Scheduler**. The trusted session catalog starts it disabled. Its presentation belongs to the activation. The workspace gives it a private request only with consent for that opening. Closing the project or disabling the activation revokes the request. The app still owns the selected revision and all writes. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for behavior and validation. The external SDK, native grants, registry, and default catalog are unchanged. All 124 focused bundled catalog, session, and enablement tests passed. Chromium and WebKit verify the trial scheduler and the ordinary workspace's Project Outline and File actions.
+
 Basic Menu's Bold and Italic buttons now show inherited or explicitly set formatting at a text caret. The buttons and existing shortcuts change formatting for the next typed text without changing existing text. Other mark commands still require a selection. Focused unit tests and Chromium and WebKit verify both toggles. No public plugin API changed.
 
 ## Merged PRs

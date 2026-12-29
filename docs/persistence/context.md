@@ -144,13 +144,9 @@ Open **Automatic Project File Updates** in the project header to enable a timer.
 
 At each interval, the timer uses the same checked operation as the manual command. It skips unchanged revisions, pending recordings, and times when a file update cannot start. It does not affect typing groups or overlap a write. Close stops the timer. If a file update fails or cannot be confirmed, the timer pauses for the open session. A confirmed successful update or applying the settings again resumes it. If the app blocks writes after a partial update, the timer cannot bypass that block.
 
-The following work is accepted direction, not implemented:
+The Git Undo trial also includes a bundled **Project File Update Scheduler**, disabled by default. Enable it in **Plugins**, then open its panel in the project header and allow it to update files for the current opening. The plugin requests updates every five seconds. It can also make an immediate request from its panel. The app chooses the active revision and destination, checks for conflicts, and runs the same update as the built-in timer. Requests do nothing while recording, while another write is active, or when the files are already current. The built-in timer does not need to be on. Removing consent, disabling the plugin, or closing the project stops new requests. An update already accepted can finish. Reopening or re-enabling the plugin requires fresh consent.
 
-- **Preview without switching.** A future history preview will not change the active revision or update the ordinary files. The current **Visit revision** action switches the active revision. It does not update the files.
-
-- **Plugin requests** use the same operation. The plugin host must check permission before accepting a request for the active project. The app chooses the destination and retains the write and conflict checks. The capability does not grant filesystem or Git access.
-
-The plugin contract still needs a decision.
+The scheduler has no direct filesystem or Git access. Its request is private to this bundled trial. A permission-checked API for external plugins is planned, but its contract and native authorization are not implemented. A future history preview will not change the active revision or update files. The current **Visit revision** action switches the active revision without updating files.
 
 ### Folder, save, and close rules
 

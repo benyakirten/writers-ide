@@ -103,12 +103,20 @@
 					: 'session-startup-diagnostic:v1:frontend:entry:mode-mismatch',
 			);
 		}
+		const localProjectMode =
+			!managedStartup &&
+			!nativeManaged &&
+			!isDesktopSaveTrial() &&
+			(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
+		const developmentProject = import.meta.env.DEV && localProjectMode;
+		const gitUndoEnabled =
+			developmentProject && Reflect.get(window, '__writersIdeGitUndoTrial') === true;
 		const pending =
 			managedStartup !== nativeManaged
 				? Promise.reject(new Error('Workspace startup build mode does not match native mode'))
 				: managedStartup
 					? acquire()
-					: acquireBundledApplicationSession();
+					: acquireBundledApplicationSession({ trialProjectFileUpdates: gitUndoEnabled });
 		void pending
 			.then((acquired) => {
 				owned = acquired;
@@ -123,11 +131,7 @@
 					!nativeManaged &&
 					(isDesktopSaveTrial() ||
 						new URLSearchParams(window.location.search).get('project-workspace-trial') === '1');
-				localProjectsAvailable =
-					!managedStartup &&
-					!nativeManaged &&
-					!isDesktopSaveTrial() &&
-					(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
+				localProjectsAvailable = localProjectMode;
 				if (localProjectsAvailable) {
 					const left = VerticalBarPosition.InlineStart;
 					const outline = VerticalBars.add({ width: 260 }, left);
@@ -148,9 +152,7 @@
 					import.meta.env.DEV &&
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
-				const developmentProject = import.meta.env.DEV && localProjectsAvailable;
-				gitUndoTrial =
-					developmentProject && Reflect.get(window, '__writersIdeGitUndoTrial') === true;
+				gitUndoTrial = gitUndoEnabled;
 				boundedPageTrial =
 					gitUndoTrial && Reflect.get(window, '__writersIdeBoundedPageTrial') === true;
 				pagedNeighborTrial =
@@ -261,6 +263,7 @@
 			<LocalProjectWorkspace
 				outlineSlot={lease.session.outlineSlot}
 				elementsSlot={lease.session.elementsSlot}
+				fileUpdateSlot={lease.session.fileUpdateSlot}
 				{manuscriptMergeTrial}
 				{projectChapterEditor}
 				{manuscriptPaginationTrial}

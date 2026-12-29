@@ -1299,6 +1299,90 @@ test.describe('Git-backed project Undo', () => {
 		expect(argsFor(calls, 'local_project_save')).toEqual([]);
 	});
 
+	test('the bundled scheduler needs fresh project consent and stops when revoked', async ({
+		page,
+	}) => {
+		await page.clock.install();
+		const held = Promise.withResolvers<void>();
+		const calls = await mockProjectHistory(page, { holdSave: held.promise });
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, workspace } = project;
+		const name = 'Project File Update Scheduler';
+		const scheduler = workspace.getByText(name, { exact: true });
+		const consent = workspace.getByRole('checkbox', {
+			name: "Allow this plugin to update this project's files",
+		});
+		const outOfDate = workspace.getByText('Project files are out of date.', { exact: true });
+		const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+		const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+
+		async function toggleScheduler(enabled: boolean): Promise<void> {
+			await launcher.click();
+			await manager
+				.getByRole('button', { name: `${enabled ? 'Enable' : 'Disable'} ${name}`, exact: true })
+				.click();
+			const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
+			await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
+			const entry = manager.getByRole('article', { name, exact: true });
+			await expect(entry.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
+			await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+			await expect(manager).not.toBeVisible();
+		}
+
+		await expect(scheduler).toHaveCount(0);
+		await typePrefix(page, editor, 1, 'x');
+		await expect(outOfDate).toBeVisible();
+		await toggleScheduler(true);
+		await scheduler.click();
+		await expect(consent).not.toBeChecked();
+		await page.clock.fastForward(5_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(0);
+
+		await consent.check();
+		try {
+			await page.clock.fastForward(5_000);
+			await expect.poll(() => argsFor(calls, commands.save)).toHaveLength(1);
+			await workspace.getByRole('button', { name: 'Request File Update Now', exact: true }).click();
+			await page.clock.fastForward(5_000);
+			expect(argsFor(calls, commands.save)).toHaveLength(1);
+		} finally {
+			held.resolve();
+		}
+		await expect(workspace.getByText('Project files are current.', { exact: true })).toBeVisible();
+		expect(argsFor(calls, commands.save)).toEqual([
+			{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit },
+		]);
+		await workspace.getByRole('button', { name: 'Request File Update Now', exact: true }).click();
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+
+		await consent.uncheck();
+		await jump(project, 2);
+		await typePrefix(page, editor, 2, 'y');
+		await expect(outOfDate).toBeVisible();
+		await page.clock.fastForward(5_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+
+		await consent.check();
+		await toggleScheduler(false);
+		await expect(scheduler).toHaveCount(0);
+		await page.clock.fastForward(5_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+		await toggleScheduler(true);
+		await scheduler.click();
+		await expect(consent).not.toBeChecked();
+		await consent.check();
+		await chooseFile(page, 'Close Project');
+		await expect(editor).toHaveCount(0);
+		await page.clock.fastForward(5_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+		await openProject(page);
+		await scheduler.click();
+		await expect(consent).not.toBeChecked();
+		await page.clock.fastForward(5_000);
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+	});
+
 	test('automatic project file updates are opt-in, serialized, and remembered on reopen', async ({
 		page,
 	}) => {
