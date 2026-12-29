@@ -304,7 +304,7 @@ fn history_forks_from_legacy_parent_and_reopens_at_selected_save() {
     );
     drop(project);
 
-    let mut reopened = Project::open(&folder).unwrap();
+    let mut reopened = Project::open_history(&folder).unwrap();
     assert_eq!(reopened.summary().commit, chosen);
     assert_eq!(reopened.summary().chapters, outline);
     assert_eq!(reopened.chapter(&first).unwrap().as_bytes(), chosen_body);
@@ -322,6 +322,90 @@ fn history_forks_from_legacy_parent_and_reopens_at_selected_save() {
     );
     assert_eq!(read_ref(&folder), chosen);
     assert_eq!(fs::read(&chapter_path).unwrap(), chosen_body);
+}
+
+#[test]
+fn history_reopens_the_active_record_and_undo_without_publishing_files() {
+    let (_temp, folder, mut project) = fixture();
+    let root = project.summary();
+    let id = root.chapters[0].id.clone();
+    let filename = folder.join("chapters").join(format!("{id}.json"));
+    let visible = fs::read(&filename).unwrap();
+    let index_path = folder.join(".git/index");
+    let index = fs::read(&index_path).unwrap();
+    let record = project
+        .record_history(
+            root.commit.clone(),
+            root.chapters.clone(),
+            vec![ChapterEdit {
+                id: id.clone(),
+                document: FIRST_BODY.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let recorded_id = serde_json::to_value(record).unwrap()["commit"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(project);
+
+    let ordinary = Project::open(&folder).unwrap();
+    assert_eq!(ordinary.summary().commit, root.commit);
+    assert_eq!(ordinary.chapter(&id).unwrap().as_bytes(), visible);
+    drop(ordinary);
+
+    let mut project = Project::open_history(&folder).unwrap();
+    let active = project.history_summary();
+    assert_eq!(active.commit, recorded_id);
+    assert_eq!(
+        active.published_commit.as_deref(),
+        Some(root.commit.as_str())
+    );
+    assert_eq!(
+        project.chapter(&id).unwrap().as_bytes(),
+        format::encode_document(FIRST_BODY.as_bytes()).unwrap()
+    );
+    project
+        .move_history(&recorded_id, HistoryMove::Undo, vec![])
+        .unwrap()
+        .unwrap();
+    assert_eq!(project.history_summary().commit, root.commit);
+    project
+        .move_history(&root.commit, HistoryMove::Redo, vec![])
+        .unwrap()
+        .unwrap();
+    drop(project);
+    let mut project = Project::open_history(&folder).unwrap();
+    assert_eq!(project.history_summary().commit, recorded_id);
+    project
+        .move_history(&recorded_id, HistoryMove::Undo, vec![])
+        .unwrap()
+        .unwrap();
+    drop(project);
+
+    let project = Project::open_history(&folder).unwrap();
+    assert_eq!(project.history_summary().commit, root.commit);
+    assert!(history_graph(&project)
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|revision| revision["commit"] == recorded_id));
+    assert_eq!(read_ref(&folder), root.commit);
+    assert_eq!(fs::read(&filename).unwrap(), visible);
+    assert_eq!(fs::read(index_path).unwrap(), index);
+}
+
+#[test]
+fn history_refuses_an_invalid_active_revision_instead_of_opening_main() {
+    let (_temp, folder, project) = fixture();
+    let saved = project.summary().commit;
+    drop(project);
+    let refs = folder.join(".git/refs/writers-ide-history");
+    fs::create_dir(&refs).unwrap();
+    fs::write(refs.join("active"), b"invalid\n").unwrap();
+    assert!(Project::open_history(&folder).is_err());
+    assert_eq!(Project::open(&folder).unwrap().summary().commit, saved);
 }
 
 #[test]
@@ -568,7 +652,7 @@ fn history_saves_and_undoes_a_merge_across_four_loaded_chapters() {
     }
     drop(project);
 
-    let mut reopened = Project::open(&folder).unwrap();
+    let mut reopened = Project::open_history(&folder).unwrap();
     assert_eq!(reopened.summary().commit, merged_commit);
     assert_eq!(reopened.summary().chapters, outline);
     let merged = format::encode_document(merged_document().as_bytes()).unwrap();

@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, FilePath};
-use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
+use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use self::storage::{
     Chapter, ChapterEdit, HistoryMove, HistoryRevision, HistoryVisit, Project, Receipt, Summary,
@@ -143,11 +143,17 @@ async fn select(
         return Ok(None);
     };
     work(move || {
+        let history = history_enabled();
         let project = match selection {
             Selection::Create(title) => Project::create(&folder, &title)?,
+            Selection::Open if history => Project::open_history(&folder)?,
             Selection::Open => Project::open(&folder)?,
         };
-        let summary = project.summary();
+        let summary = if history {
+            project.history_summary()
+        } else {
+            project.summary()
+        };
         guard.project = Some(project);
         Ok(Some(summary))
     })

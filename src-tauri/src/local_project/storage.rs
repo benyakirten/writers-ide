@@ -127,6 +127,8 @@ pub(super) struct ChapterEdit {
 #[derive(Serialize)]
 pub(super) struct Summary {
     pub(super) commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) published_commit: Option<String>,
     pub(super) title: String,
     pub(super) chapters: Vec<Chapter>,
 }
@@ -160,6 +162,7 @@ pub(super) struct Project {
     writer: Writer,
     saved: Snapshot,
     history: Option<Snapshot>,
+    active_ref: Option<Oid>,
     redo: BTreeMap<Oid, Oid>,
     last_save: Option<SavedAttempt>,
     blocked: bool,
@@ -188,16 +191,27 @@ impl Project {
     }
 
     pub(super) fn open(folder: &Path) -> Result<Self> {
+        Self::open_session(folder, false)
+    }
+
+    pub(super) fn open_history(folder: &Path) -> Result<Self> {
+        Self::open_session(folder, true)
+    }
+
+    fn open_session(folder: &Path, resume_history: bool) -> Result<Self> {
         let root = disk::native_dir(folder)?;
         let layout = Layout::open(&root)?;
         let writer = Writer::acquire(&layout.git)?;
         let (commit, _, _) = layout.main()?;
         let scratch = Scratch::new()?;
         let snapshot = read_saved_snapshot(&layout, &scratch, commit)?;
-        let project = Self::session(folder.to_owned(), &root, layout, writer, snapshot)?;
+        let mut project = Self::session(folder.to_owned(), &root, layout, writer, snapshot)?;
         let current = Layout::open(&project.root()?)?;
         project.require_layout(&current)?;
         project.require_main(&current, commit)?;
+        if resume_history {
+            project.resume_history(&current, &scratch)?;
+        }
         Ok(project)
     }
 
@@ -216,6 +230,7 @@ impl Project {
             writer,
             saved,
             history: None,
+            active_ref: None,
             redo: BTreeMap::new(),
             last_save: None,
             blocked: false,
@@ -229,6 +244,7 @@ impl Project {
     pub(super) fn summary(&self) -> Summary {
         Summary {
             commit: self.saved.commit.to_string(),
+            published_commit: None,
             title: self.saved.manifest.title.clone(),
             chapters: self.saved.manifest.chapters.clone(),
         }

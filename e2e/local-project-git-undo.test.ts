@@ -1266,13 +1266,15 @@ test.describe('Git-backed project Undo', () => {
 		await expect(check).toHaveCount(0);
 		await expectMarker(project.revision(firstEdit), 'Saved');
 		expect(argsFor(calls, commands.check)).toEqual([{ attempt: save?.attempt, baseCommit: root }]);
-		await expect(workspace.getByText('There are unsaved edits.', { exact: true })).toBeVisible();
+		await expect(
+			workspace.getByText('Project files are out of date.', { exact: true }),
+		).toBeVisible();
 		await expect(editor.getByText('xy' + opening, { exact: true })).toBeVisible();
 
 		await project.undo.click();
 		await expect(editor.getByText('x' + opening, { exact: true })).toBeVisible();
 		await expectMarker(project.revision(firstEdit), 'Current');
-		await expect(workspace.getByText('There are no unsaved edits.', { exact: true })).toBeVisible();
+		await expect(workspace.getByText('Project files are current.', { exact: true })).toBeVisible();
 		expect(argsFor(calls, commands.record)).toEqual([
 			{
 				baseCommit: root,
@@ -1290,14 +1292,14 @@ test.describe('Git-backed project Undo', () => {
 		await project.redo.click();
 		await expect(editor.getByText('xy' + opening, { exact: true })).toBeVisible();
 		await expectMarker(project.revision(firstEdit), 'Saved');
-		await expect(workspace.getByText('There are unsaved edits.', { exact: true })).toBeVisible();
+		await expect(
+			workspace.getByText('Project files are out of date.', { exact: true }),
+		).toBeVisible();
 		expect(argsFor(calls, commands.save)).toEqual([save]);
 		expect(argsFor(calls, 'local_project_save')).toEqual([]);
 	});
 
-	test('visiting a retained alternate and saving selects that exact revision for reopen', async ({
-		page,
-	}) => {
+	test('reopening restores the active alternate without publishing it', async ({ page }) => {
 		const calls = await mockProjectHistory(page);
 		await page.goto('/');
 		const project = await openProject(page);
@@ -1329,26 +1331,52 @@ test.describe('Git-backed project Undo', () => {
 		await expect(editor.getByText('y' + openingText(1), { exact: true })).toBeVisible();
 		await expectMarker(project.revision(firstEdit), 'Saved');
 		await chooseFile(page, 'Close Project');
-		const discard = project.workspace.getByRole('button', { name: 'Discard Unsaved Edits' });
-		// A visited revision may make Close ask to discard the unsaved current selection.
-		const closed = project.workspace.getByRole('button', { name: 'Open Project', exact: true });
-		await expect(discard.or(closed)).toBeVisible();
-		if (await discard.isVisible()) {
-			await discard.click();
-		}
 		await expect(editor).toHaveCount(0);
 		await openProject(page);
-		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
-		if (!(await project.revision(firstEdit).isVisible())) {
-			await project.history.click();
-		}
-		await expectMarker(project.revision(firstEdit), 'Current');
-		await expectMarker(project.revision(firstEdit), 'Saved');
-		await project.revision(alternate).click();
 		await expect(editor.getByText('y' + openingText(1), { exact: true })).toBeVisible();
+		await project.history.click();
+		await expectMarker(project.revision(alternate), 'Current');
 		await expectMarker(project.revision(firstEdit), 'Saved');
 		expect(argsFor(calls, 'local_project_open')).toHaveLength(2);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
+	});
+
+	test('Close records pending edits and reopens after Undo without publishing files', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		await typePrefix(page, editor, 1, 'x');
+		await chooseFile(page, 'Close Project');
+		await expect(editor).toHaveCount(0);
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+		await openProject(page);
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+		await project.undo.click();
+		await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
+		await chooseFile(page, 'Close Project');
+		await expect(editor).toHaveCount(0);
+		await openProject(page);
+		await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
+		await project.history.click();
+		await expect(project.revision(firstEdit)).toBeVisible();
+		await expectMarker(project.revision(root), 'Current');
+		expect(argsFor(calls, commands.save)).toHaveLength(0);
+	});
+
+	test('Close keeps the draft open when recording fails', async ({ page }) => {
+		const calls = await mockProjectHistory(page, { fail: 'record' });
+		await page.goto('/');
+		const { editor, workspace } = await openProject(page);
+		const opening = editor.getByText(openingText(1), { exact: true });
+		await placeCaretAtParagraphStart(editor, opening);
+		await page.keyboard.insertText('x');
+		await page.keyboard.press('ControlOrMeta+k');
+		await expect(workspace.getByText(/Could not confirm recording the revision/)).toBeVisible();
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+		expect(argsFor(calls, 'local_project_close')).toHaveLength(0);
 	});
 
 	for (const failure of ['record', 'move'] as const) {

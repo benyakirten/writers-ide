@@ -4,6 +4,7 @@ import type { Node } from 'prosemirror-model';
 export type Chapter = Readonly<{ id: string; title: string }>;
 export type ProjectOutline = Readonly<{
 	commit: string;
+	publishedCommit?: string;
 	title: string;
 	chapters: readonly Chapter[];
 }>;

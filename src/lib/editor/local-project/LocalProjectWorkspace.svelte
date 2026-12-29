@@ -163,15 +163,16 @@
 		}
 		return changed;
 	});
+	const historyPending = $derived(
+		Boolean(
+			recording || historyFault || !sameOutline(chapters, capturedOutline) || dirtyBodies.size,
+		),
+	);
 	const dirty = $derived(
 		Boolean(
 			base &&
 			(gitUndoTrial
-				? historyCurrent !== base.commit ||
-					!!recording ||
-					!!historyFault ||
-					!sameOutline(chapters, capturedOutline) ||
-					dirtyBodies.size
+				? historyCurrent !== base.commit || historyPending
 				: !sameOutline(chapters, base.chapters) || dirtyBodies.size),
 		),
 	);
@@ -329,8 +330,9 @@
 			if (!result) {
 				return;
 			}
-			base = result;
-			chapters = result.chapters;
+			const { publishedCommit, ...outline } = result;
+			base = gitUndoTrial ? { ...outline, commit: publishedCommit ?? outline.commit } : outline;
+			chapters = outline.chapters;
 			if (gitUndoTrial) {
 				historyCurrent = result.commit;
 				capturedOutline = result.chapters;
@@ -1159,7 +1161,7 @@
 			}
 			return;
 		}
-		if (dirty || uncertain || navigationLocked) {
+		if ((!gitUndoTrial && dirty) || uncertain || navigationLocked) {
 			closePrompt = action;
 			return;
 		}
@@ -1172,7 +1174,7 @@
 		scheduleHistoryRecord();
 	}
 
-	async function performClose(action: CloseAction): Promise<void> {
+	async function performClose(action: CloseAction, discard = false): Promise<void> {
 		if (!base || operation || manuscriptReading || (incremental && composing)) {
 			return;
 		}
@@ -1182,7 +1184,16 @@
 		try {
 			if (gitUndoTrial) {
 				stopRecordingTimer();
-				await inProjectOrder(closeProject);
+				const closed = await inProjectOrder(async () => {
+					if (!discard && !(await recordBeforeHistoryTransition())) {
+						return false;
+					}
+					await closeProject();
+					return true;
+				});
+				if (!closed) {
+					return;
+				}
 			} else {
 				await closeProject();
 			}
@@ -1314,6 +1325,10 @@
 					{#if operation === 'save'}Saving…
 					{:else if operation === 'check'}Checking Save…
 					{:else if uncertain}The last save is unconfirmed.
+					{:else if gitUndoTrial && historyFault}Some edits could not be confirmed in history.
+					{:else if gitUndoTrial && historyPending}Recording edits…
+					{:else if gitUndoTrial && dirty}Project files are out of date.
+					{:else if gitUndoTrial}Project files are current.
 					{:else if dirty}There are unsaved edits.
 					{:else}There are no unsaved edits.
 					{/if}
@@ -1511,17 +1526,16 @@
 		>
 			<h2>Close with unsaved edits?</h2>
 			{#if gitUndoTrial}
-				<p>
-					Reopening starts at Saved. Recorded revisions remain in Revision History. Unrecorded edits
-					will be lost.
-				</p>
+				<p>Reopening restores the last recorded active revision. Unrecorded edits will be lost.</p>
 			{:else}
 				<p>Stay open to keep working. Discarding edits cannot be undone.</p>
 			{/if}
 			{#if uncertain}<p>The last save is unconfirmed. Stay open to check it.</p>{/if}
 			<div class="actions">
 				<button type="button" onclick={dismissClosePrompt}>Stay Open</button>
-				<button type="button" onclick={() => performClose(action)}>Discard Unsaved Edits</button>
+				<button type="button" onclick={() => performClose(action, true)}
+					>Discard Unsaved Edits</button
+				>
 			</div>
 		</dialog>
 	{/if}

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::write_profile::Phase;
 use super::{
     disk,
-    disk::Staged,
+    disk::{Identity, Staged},
     format::{self, Manifest, MANIFEST_LIMIT},
     git::{self, Layout, Scratch, HISTORY_REFS},
     read_saved_snapshot, Chapter, ChapterEdit, Project, Receipt, Result, Snapshot, Summary,
@@ -35,7 +35,57 @@ pub(in crate::local_project) struct HistoryVisit {
     bodies: BTreeMap<String, String>,
 }
 
+const ACTIVE_REF: &str = "active";
+
 impl Project {
+    pub(super) fn resume_history(&mut self, layout: &Layout, scratch: &Scratch) -> Result<()> {
+        let Some(dir) = refs(layout, false)? else {
+            return Ok(());
+        };
+        let Some((id, _, _)) = read_active(&dir)? else {
+            return Ok(());
+        };
+        if id != self.saved.commit {
+            if !valid_ref(&dir, id)? {
+                return Err("The active revision is not retained in the project.".into());
+            }
+            let snapshot = read_saved_snapshot(layout, scratch, id)?;
+            if snapshot.manifest.project_id != self.saved.manifest.project_id {
+                return Err("The active revision belongs to a different project.".into());
+            }
+            self.history = Some(snapshot);
+        }
+        self.active_ref = Some(id);
+        Ok(())
+    }
+
+    pub(in crate::local_project) fn history_summary(&self) -> Summary {
+        let current = self.current();
+        Summary {
+            commit: current.commit.to_string(),
+            published_commit: Some(self.saved.commit.to_string()),
+            title: current.manifest.title.clone(),
+            chapters: current.manifest.chapters.clone(),
+        }
+    }
+
+    fn select_history_revision(&mut self, layout: &Layout, id: Oid) -> Result<()> {
+        let dir = refs(layout, true)?.ok_or("Could not open the project's history references.")?;
+        let active = read_active(&dir)?;
+        if active.as_ref().map(|(id, _, _)| *id) != self.active_ref {
+            return Err("The active revision changed outside the app.".into());
+        }
+        let bytes = format!("{id}\n");
+        let staged = Staged::temporary(&dir, bytes.as_bytes())?;
+        if let Some((_, old, identity)) = active {
+            staged.replace(ACTIVE_REF, &old, identity, bytes.as_bytes())?;
+        } else {
+            staged.publish_new(ACTIVE_REF, bytes.as_bytes())?;
+        }
+        self.active_ref = Some(id);
+        Ok(())
+    }
+
     pub(super) fn current(&self) -> &Snapshot {
         self.history.as_ref().unwrap_or(&self.saved)
     }
@@ -95,6 +145,7 @@ impl Project {
         #[cfg(test)]
         let phase = Phase::start("retain_history_revision");
         retain(&layout, commit)?;
+        self.select_history_revision(&layout, commit)?;
         #[cfg(test)]
         drop(phase);
 
@@ -167,19 +218,25 @@ impl Project {
             }
             changed.push(id.clone());
         }
+        let previous_id = current.commit;
         let visit = HistoryVisit {
             current: Summary {
                 commit: target_id.to_string(),
+                published_commit: None,
                 title: target.manifest.title.clone(),
                 chapters: target.manifest.chapters.clone(),
             },
             changed,
             bodies,
         };
-        if matches!(direction, HistoryMove::Undo) {
+        let undo = matches!(direction, HistoryMove::Undo);
+        if undo {
             // Make a visited legacy parent available to the graph without walking older history.
             retain(&layout, target_id)?;
-            self.redo.insert(target_id, current.commit);
+        }
+        self.select_history_revision(&layout, target_id)?;
+        if undo {
+            self.redo.insert(target_id, previous_id);
         }
         self.history = Some(target);
         Ok(Some(visit))
@@ -196,9 +253,10 @@ impl Project {
                 let name = entry.file_name();
                 let name = name.to_str().ok_or("Invalid history ref name.")?;
                 // A stopped writer can leave a staging file that was never published as a ref.
-                if name
-                    .strip_prefix(".wide-stage-")
-                    .is_some_and(|suffix| format::hex(suffix, 32))
+                if name == ACTIVE_REF
+                    || name
+                        .strip_prefix(".wide-stage-")
+                        .is_some_and(|suffix| format::hex(suffix, 32))
                 {
                     continue;
                 }
@@ -283,6 +341,19 @@ fn refs(layout: &Layout, create: bool) -> Result<Option<Dir>> {
         refs.create_dir(HISTORY_REFS)?;
     }
     Ok(Some(disk::directory(&refs, HISTORY_REFS)?))
+}
+
+fn read_active(dir: &Dir) -> Result<Option<(Oid, Vec<u8>, Identity)>> {
+    if disk::absent(dir, ACTIVE_REF)? {
+        return Ok(None);
+    }
+    let (bytes, identity) = disk::read_identified(dir, ACTIVE_REF, 41)?;
+    let value = std::str::from_utf8(&bytes)?;
+    let id = value
+        .strip_suffix('\n')
+        .filter(|id| format::hex(id, 40))
+        .ok_or("Invalid active history reference.")?;
+    Ok(Some((Oid::from_str(id)?, bytes, identity)))
 }
 
 fn valid_ref(dir: &Dir, id: Oid) -> Result<bool> {

@@ -71,6 +71,7 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 	const revisions = new Map<string, Snapshot>([[initial.commit, initial]]);
 	const redo = new Map<string, string>();
 	let saved: Snapshot = initial;
+	let active: Snapshot = initial;
 	let current: Snapshot | null = null;
 	let saving = false;
 	let lastSave: (CheckSaveArgs & { receipt: SaveReceipt }) | undefined;
@@ -108,6 +109,7 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		const next = { commit, parent: base.commit, chapters, documents };
 		revisions.set(commit, next);
 		redo.delete(base.commit);
+		active = next;
 		current = next;
 		return revision(next);
 	}
@@ -146,6 +148,7 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		if (direction.kind === 'undo') {
 			redo.set(next.commit, base.commit);
 		}
+		active = next;
 		current = next;
 		return { current: summary(next), changed, bodies };
 	}
@@ -187,10 +190,10 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		}
 		switch (command) {
 			case 'local_project_open':
-				current = saved;
+				current = active;
 				lastSave = undefined;
 				redo.clear();
-				return summary(saved);
+				return { ...summary(active), publishedCommit: saved.commit };
 			case 'local_project_chapter': {
 				const document = opened().documents.get(args?.id as string);
 				if (document === undefined) {
