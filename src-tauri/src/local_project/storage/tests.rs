@@ -466,6 +466,388 @@ fn history_publication_retains_both_tips_before_moving_main() {
     assert_merge_body(&reopened, &first.id);
 }
 
+mod history_benchmark {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const ROUNDS: usize = 5;
+    const STOP_AT: Duration = Duration::from_millis(900);
+    const CHANGED_CHAPTERS: [usize; 10] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
+    const PARAGRAPHS: usize = 24;
+    const WORDS_PER_PARAGRAPH: usize = 64;
+    const WORDS: &[&str] = &[
+        "across", "again", "alley", "apple", "behind", "birds", "bridge", "carry", "clouds",
+        "distant", "door", "early", "field", "garden", "glass", "green", "inside", "island",
+        "lantern", "leaves", "morning", "night", "open", "paper", "quiet", "rain", "river",
+        "shadow", "slowly", "stairs", "stone", "summer",
+    ];
+
+    fn paragraph(seed: usize) -> Value {
+        // Deterministic variation keeps each chapter distinct without using manuscript data.
+        let mut state = seed as u32;
+        let mut words = Vec::with_capacity(WORDS_PER_PARAGRAPH);
+        for _ in 0..WORDS_PER_PARAGRAPH {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            words.push(WORDS[((state >> 16) as usize) % WORDS.len()]);
+        }
+        serde_json::json!({
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": words.join(" ") }]
+        })
+    }
+
+    fn document(blocks: &[Value]) -> String {
+        serde_json::json!({ "type": "doc", "content": blocks }).to_string()
+    }
+
+    type Phases = Vec<(&'static str, Duration)>;
+
+    struct Sample {
+        seed_bytes: usize,
+        edit_bytes: usize,
+        record: Duration,
+        save: Duration,
+        record_phases: Phases,
+        save_phases: Phases,
+    }
+
+    fn time_write<T>(profile: bool, write: impl FnOnce() -> T) -> (T, Duration, Phases) {
+        let start = Instant::now();
+        let (result, phases) = if profile {
+            write_profile::collect(write)
+        } else {
+            (write(), Vec::new())
+        };
+        (result, start.elapsed(), phases)
+    }
+
+    fn sample(project_chapters: usize, changed_chapters: usize, merge: bool) -> Sample {
+        let bodies: Vec<Vec<_>> = (0..project_chapters)
+            .map(|chapter| {
+                let first = chapter * PARAGRAPHS;
+                (first..first + PARAGRAPHS).map(paragraph).collect()
+            })
+            .collect();
+        sample_bodies(
+            bodies,
+            changed_chapters,
+            merge,
+            project_chapters * PARAGRAPHS,
+            false,
+        )
+    }
+
+    fn sample_bodies(
+        bodies: Vec<Vec<Value>>,
+        changed_chapters: usize,
+        merge: bool,
+        replacement_seed: usize,
+        profile: bool,
+    ) -> Sample {
+        let (_temp, folder, mut project) = fixture();
+        let project_chapters = bodies.len();
+        let base = project.summary();
+        let mut outline = base.chapters;
+        outline.extend((2..=project_chapters).map(|index| Chapter {
+            id: format!("{index:032x}"),
+            title: format!("Chapter {index}"),
+        }));
+        let seed: Vec<_> = outline
+            .iter()
+            .zip(&bodies)
+            .map(|(chapter, blocks)| ChapterEdit {
+                id: chapter.id.clone(),
+                document: document(blocks),
+            })
+            .collect();
+        let seed_bytes = seed.iter().map(|edit| edit.document.len()).sum();
+        let mut expected: Vec<_> = seed.iter().map(|edit| edit.document.clone()).collect();
+        let saved = project
+            .save(
+                "seed benchmark".into(),
+                base.commit,
+                outline.clone(),
+                seed,
+                &[],
+            )
+            .unwrap();
+        assert!(saved.visible_files_current && saved.index_current);
+
+        let mut retired = Vec::new();
+        if merge {
+            let mut merged = bodies[0].clone();
+            merged.extend_from_slice(&bodies[1]);
+            expected = vec![document(&merged)];
+            retired.push(outline.pop().unwrap().id);
+        } else {
+            for index in 0..changed_chapters {
+                let mut edited = bodies[index].clone();
+                edited[0] = paragraph(replacement_seed + index);
+                assert_ne!(edited[0], bodies[index][0]);
+                expected[index] = document(&edited);
+            }
+        }
+        let edits: Vec<_> = outline
+            .iter()
+            .zip(&expected)
+            .take(changed_chapters)
+            .map(|(chapter, document)| ChapterEdit {
+                id: chapter.id.clone(),
+                document: document.clone(),
+            })
+            .collect();
+        let edit_bytes = edits.iter().map(|edit| edit.document.len()).sum();
+        let record_base = saved.commit.clone();
+        let record_outline = outline.clone();
+        let (recorded, record, record_phases) = time_write(profile, || {
+            project.record_history(record_base, record_outline, edits, &retired)
+        });
+        let recorded = serde_json::to_value(recorded.unwrap()).unwrap();
+        let selected = recorded["commit"].as_str().unwrap();
+        assert_ne!(selected, saved.commit);
+        assert_eq!(recorded["parent"], saved.commit);
+        assert_eq!(read_ref(&folder), saved.commit);
+
+        let attempt = "publish benchmark revision".into();
+        let save_base = saved.commit;
+        let save_target = selected.to_owned();
+        let (receipt, save, save_phases) = time_write(profile, || {
+            project.save_history(attempt, save_base, save_target)
+        });
+        let receipt = receipt.unwrap();
+        assert!(receipt.visible_files_current && receipt.index_current);
+        assert_eq!(receipt.commit, selected);
+        assert_eq!(read_ref(&folder), selected);
+        drop(project);
+
+        let reopened = Project::open(&folder).unwrap();
+        let summary = reopened.summary();
+        assert_eq!(summary.commit, selected);
+        assert_eq!(summary.chapters, outline);
+        let manifest = fs::read(folder.join(MANIFEST)).unwrap();
+        assert_eq!(manifest, reopened.saved.manifest.encode().unwrap());
+        for (chapter, body) in outline.iter().zip(expected) {
+            let bytes = format::encode_document(body.as_bytes()).unwrap();
+            let version = reopened.chapter(&chapter.id).unwrap();
+            assert!(
+                version.as_bytes() == bytes,
+                "Git body differs: {}",
+                chapter.title
+            );
+            let visible =
+                fs::read(folder.join(CHAPTERS).join(format::filename(&chapter.id))).unwrap();
+            assert!(visible == bytes, "Visible body differs: {}", chapter.title);
+        }
+        for id in retired {
+            assert!(reopened.chapter(&id).is_err());
+            let path = folder.join(CHAPTERS).join(format::filename(&id));
+            assert!(!path.try_exists().unwrap());
+        }
+
+        Sample {
+            seed_bytes,
+            edit_bytes,
+            record,
+            save,
+            record_phases,
+            save_phases,
+        }
+    }
+
+    fn ms(duration: Duration) -> f64 {
+        duration.as_secs_f64() * 1_000.0
+    }
+
+    fn stats(mut times: Vec<Duration>) -> (f64, f64) {
+        times.sort_unstable();
+        let low = times[(times.len() - 1) / 2];
+        let high = times[times.len() / 2];
+        ((ms(low) + ms(high)) / 2.0, ms(*times.last().unwrap()))
+    }
+
+    fn measure(project_chapters: usize, changed_chapters: usize, merge: bool) -> bool {
+        let workload = if merge { "merge" } else { "edit" };
+        let mut samples = Vec::new();
+        let mut stop = false;
+        for round in 1..=ROUNDS {
+            let sample = sample(project_chapters, changed_chapters, merge);
+            let total = sample.record + sample.save;
+            println!(
+                "{workload} project={project_chapters} changed={changed_chapters} retired={} round={round} seed_bytes={} edit_bytes={} record_ms={:.3} save_ms={:.3} total_ms={:.3}",
+                usize::from(merge), sample.seed_bytes, sample.edit_bytes,
+                ms(sample.record), ms(sample.save), ms(total),
+            );
+            samples.push(sample);
+            if total >= STOP_AT {
+                stop = true;
+                break;
+            }
+        }
+        let (record_p50, record_max) = stats(samples.iter().map(|sample| sample.record).collect());
+        let (save_p50, save_max) = stats(samples.iter().map(|sample| sample.save).collect());
+        let (total_p50, total_max) = stats(
+            samples
+                .iter()
+                .map(|sample| sample.record + sample.save)
+                .collect(),
+        );
+        println!(
+            "{workload} project={project_chapters} changed={changed_chapters} n={} record_ms(p50/max)={record_p50:.3}/{record_max:.3} save_ms(p50/max)={save_p50:.3}/{save_max:.3} total_ms(p50/max)={total_p50:.3}/{total_max:.3}",
+            samples.len(),
+        );
+        stop
+    }
+
+    #[derive(Clone, Copy)]
+    struct ScalingCase {
+        chapters: usize,
+        unchanged_paragraphs: usize,
+        edited_paragraphs: usize,
+    }
+
+    const SCALING_BASELINE: ScalingCase = ScalingCase {
+        chapters: 32,
+        unchanged_paragraphs: 768,
+        edited_paragraphs: PARAGRAPHS,
+    };
+
+    fn scaling_sample(case: ScalingCase) -> Sample {
+        let count = case.chapters - 1;
+        let mut bodies = vec![(0..case.edited_paragraphs).map(paragraph).collect()];
+        // Keep the exact same unchanged paragraphs across the chapter-count sweep.
+        // Only their distribution among chapter files and the JSON document wrappers differ.
+        for index in 0..count {
+            let first = index * case.unchanged_paragraphs / count;
+            let end = (index + 1) * case.unchanged_paragraphs / count;
+            bodies.push((10_000 + first..10_000 + end).map(paragraph).collect());
+        }
+        sample_bodies(bodies, 1, false, 1_000_000, true)
+    }
+
+    fn print_phase_stats(name: &str, samples: &[Sample], phases: impl Fn(&Sample) -> &Phases) {
+        for (index, (label, _)) in phases(&samples[0]).iter().enumerate() {
+            let times = samples.iter().map(|sample| {
+                let (actual, elapsed) = phases(sample)[index];
+                assert_eq!(*label, actual);
+                elapsed
+            });
+            let (median, max) = stats(times.collect());
+            println!("  {name} {label} ms(p50/max)={median:.3}/{max:.3}");
+        }
+    }
+
+    fn phase_sum(phases: &Phases, select: impl Fn(&str) -> bool) -> Duration {
+        phases
+            .iter()
+            .filter(|(label, _)| select(label))
+            .map(|(_, time)| *time)
+            .sum()
+    }
+
+    fn print_scaling_stats(case: ScalingCase, samples: &[Sample]) {
+        let (record, record_max) = stats(samples.iter().map(|sample| sample.record).collect());
+        let (save, save_max) = stats(samples.iter().map(|sample| sample.save).collect());
+        let (visible, _) = stats(
+            samples
+                .iter()
+                .map(|sample| {
+                    phase_sum(&sample.save_phases, |label| label.contains("scan_visible_"))
+                })
+                .collect(),
+        );
+        let (prior_git, _) = stats(
+            samples
+                .iter()
+                .map(|sample| {
+                    phase_sum(&sample.save_phases, |label| {
+                        label == "verify_prior_git_snapshot"
+                    })
+                })
+                .collect(),
+        );
+        let (index, _) = stats(
+            samples
+                .iter()
+                .map(|sample| {
+                    phase_sum(&sample.save_phases, |label| {
+                        matches!(
+                            label,
+                            "prepare_next_index_and_lock"
+                                | "verify_previous_index"
+                                | "recheck_previous_index_and_lock"
+                                | "replace_index"
+                        )
+                    })
+                })
+                .collect(),
+        );
+        let sample = &samples[0];
+        println!(
+            "chapters={} unchanged_paragraphs={} edited_paragraphs={} seed_bytes={} edit_bytes={} n={} record_ms(p50/max)={record:.3}/{record_max:.3} save_ms(p50/max)={save:.3}/{save_max:.3} save_phase_p50_ms(visible/prior_git/index)={visible:.3}/{prior_git:.3}/{index:.3}",
+            case.chapters, case.unchanged_paragraphs, case.edited_paragraphs,
+            sample.seed_bytes, sample.edit_bytes, samples.len(),
+        );
+        print_phase_stats("record", samples, |sample| &sample.record_phases);
+        print_phase_stats("save", samples, |sample| &sample.save_phases);
+    }
+
+    #[test]
+    #[ignore = "opt-in one-chapter history scaling profile; run in release with --ignored --nocapture"]
+    fn benchmark_one_chapter_write_scaling() {
+        let layouts = [2, 8, 32, 128].map(|chapters| ScalingCase {
+            chapters,
+            ..SCALING_BASELINE
+        });
+        let sizes = [96, 384, 3_072].map(|unchanged_paragraphs| ScalingCase {
+            unchanged_paragraphs,
+            ..SCALING_BASELINE
+        });
+        let edited_sizes = [96, 384, 768].map(|edited_paragraphs| ScalingCase {
+            edited_paragraphs,
+            ..SCALING_BASELINE
+        });
+        let cases: Vec<_> = layouts
+            .into_iter()
+            .chain(sizes)
+            .chain(edited_sizes)
+            .collect();
+        let mut timings: Vec<_> = cases.iter().map(|_| Vec::with_capacity(ROUNDS)).collect();
+        // Rotate the case order so each size runs at several points in the sweep.
+        for round in 0..ROUNDS {
+            for offset in 0..cases.len() {
+                let index = (offset + round) % cases.len();
+                timings[index].push(scaling_sample(cases[index]));
+            }
+        }
+        for (case, samples) in cases.into_iter().zip(timings) {
+            print_scaling_stats(case, &samples);
+        }
+    }
+
+    #[test]
+    #[ignore = "opt-in native history benchmark; run in release with --ignored --nocapture"]
+    fn benchmark_record_and_save_history() {
+        // Bytes in the report are compact chapter JSON, excluding the outline.
+        // The intervals exclude fixture setup, input preparation, and verification.
+        println!("{ROUNDS} fresh projects per workload; {PARAGRAPHS} paragraphs × {WORDS_PER_PARAGRAPH} words per seeded chapter; stop after one pair reaches {} ms", STOP_AT.as_millis());
+        if !measure(2, 1, true) {
+            for changed in CHANGED_CHAPTERS {
+                if measure(changed.max(32), changed, false) {
+                    println!("Stopped escalation at {changed} changed chapters.");
+                    return;
+                }
+            }
+            println!(
+                "Reached workload cap: {} changed chapters.",
+                CHANGED_CHAPTERS.last().unwrap()
+            );
+        } else {
+            println!("Stopped before chapter-count sweep after the merge reached the time limit.");
+        }
+    }
+}
+
 fn merged_document() -> String {
     let first: Value = serde_json::from_str(FIRST_BODY).unwrap();
     let second: Value = serde_json::from_str(DOCUMENT).unwrap();

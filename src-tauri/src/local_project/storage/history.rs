@@ -4,6 +4,8 @@ use cap_std::fs::Dir;
 use git2::{ObjectType, Oid};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use super::write_profile::Phase;
 use super::{
     disk,
     disk::Staged,
@@ -52,6 +54,8 @@ impl Project {
         if self.blocked {
             return Err("Further project writes are blocked after the last Save.".into());
         }
+        #[cfg(test)]
+        let phase = Phase::start("prepare_recorded_catalog_and_bodies");
         let parent_id = parent.commit;
         let manifest = Manifest {
             version: parent.manifest.version,
@@ -62,18 +66,38 @@ impl Project {
         let bytes = manifest.encode()?;
         let (files, edited) =
             Self::prepare_files(&parent.files, &manifest, &bytes, edits, retired)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("open_layout_and_check_main");
         let scratch = Scratch::new()?;
         let (_, layout) = self.write_layout()?;
         self.require_main(&layout, self.saved.commit)?;
+        #[cfg(test)]
+        drop(phase);
+
         if files.manifest == parent.files.manifest && files.chapters == parent.files.chapters {
+            #[cfg(test)]
+            let _phase = Phase::start("read_unchanged_history_revision");
             return revision(&scratch, &layout, parent_id);
         }
+        #[cfg(test)]
+        let phase = Phase::start("store_recorded_blobs_and_commit");
         scratch.store(&layout.objects, ObjectType::Blob, &bytes)?;
         for bytes in edited.values() {
             scratch.store(&layout.objects, ObjectType::Blob, bytes)?;
         }
         let commit = files.commit(&scratch, &layout.objects, Some(parent_id))?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("retain_history_revision");
         retain(&layout, commit)?;
+        #[cfg(test)]
+        drop(phase);
+
         self.redo.remove(&parent_id);
         self.history = Some(Snapshot {
             commit,
@@ -208,7 +232,14 @@ impl Project {
             );
         }
         let selected = self.current().clone();
+        #[cfg(test)]
+        let phase = Phase::start("open_scratch_for_selected_revision");
         let scratch = Scratch::new()?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("prepare_selected_catalog_and_changed_bodies");
         let bytes = scratch.read(
             &self.objects,
             selected.files.manifest,
@@ -221,6 +252,9 @@ impl Project {
                 changed.insert(id.clone(), self.read_chapter(&scratch, oid)?);
             }
         }
+        #[cfg(test)]
+        drop(phase);
+
         self.publish(
             attempt,
             base,

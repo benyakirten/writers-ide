@@ -7,6 +7,8 @@ use std::{
 use cap_std::fs::Dir;
 use git2::{Config, Index, IndexEntry, IndexTime, ObjectType, Oid, Repository};
 
+#[cfg(test)]
+use super::write_profile::Phase;
 use super::{
     disk::{self, Identity, Staged},
     format, Result,
@@ -174,23 +176,53 @@ impl Scratch {
     ) -> Result<Vec<u8>> {
         let name = oid.to_string();
         let (prefix, name) = name.split_at(2);
+        #[cfg(test)]
+        let phase = Phase::prior_detail("prior_detail_read_source_loose_object");
         let source = disk::directory(objects, prefix)?;
         let compressed = disk::read(&source, name, LOOSE_LIMIT)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::prior_detail("prior_detail_prepare_scratch_bucket");
         let private = bucket(&self.objects, prefix)?;
+        #[cfg(test)]
+        drop(phase);
+
         let _file = Staged::new(&private, name.to_owned(), &compressed)?;
+
+        #[cfg(test)]
+        let phase = Phase::prior_detail("prior_detail_open_scratch_repo_and_odb");
         let repo = self.repo()?;
         let odb = repo.odb()?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::prior_detail("prior_detail_read_object_header");
         let (size, actual_kind) = odb.read_header(oid)?;
         if size > limit || actual_kind != kind {
             return Err("Saved Git object has an unexpected type or size.".into());
         }
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::prior_detail("prior_detail_read_object");
         let object = odb.read(oid)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::prior_detail("prior_detail_verify_object_and_hash");
         if object.len() != size
             || object.kind() != kind
             || Oid::hash_object(kind, object.data())? != oid
         {
             return Err("Saved Git object does not match its identity.".into());
         }
+        #[cfg(test)]
+        drop(phase);
         Ok(object.data().to_vec())
     }
 

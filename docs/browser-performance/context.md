@@ -58,6 +58,79 @@ pnpm exec playwright show-report manuscript-performance-report
 - **Typing:** A real browser keyboard gesture inserts one short phrase with a one-chapter editor and again with 48 chapters loaded. The reported time starts at `beforeinput` and ends at the second animation frame. It is a proxy for how soon the browser can present the edit, not an input-to-display measurement.
 - **Memory:** Chromium reports used JavaScript heap, embedder heap when available, and renderer DOM node counts after requested garbage collection. The benchmark also counts top-level editor blocks. These figures are not process resident memory or whole-app memory. They do not qualify operation on an 8 GB machine.
 
+### Measure bulk edits and writes in the paged Git Undo trial
+
+Run the browser and native benchmarks separately. Each creates generated projects. Neither opens an existing manuscript or changes the default editor.
+
+```sh
+pnpm exec playwright test --config playwright.paged-git-edit-performance.config.ts
+```
+
+The [browser benchmark](../../performance/paged-git-edit.test.ts) opens the development app route with Git Undo enabled and native storage mocked. It selects almost all the text in two loaded chapters. Cut captures the selected text. Replace types one character. Paste inserts twice the per-chapter paragraph count as bold HTML. All three cases verify the merged chapter and the exact authored content sent for recording. Separate checks confirm that edits across **two** chapter boundaries are refused without recording a revision. Those refusals are not performance samples.
+
+Chromium and WebKit run one at a time. Each case warms up once and records up to three samples per size. The timer starts at keydown for Replace and at clipboard event dispatch for Cut and Paste. The second animation frame is a proxy for an update the browser can show. It does not measure display latency. The quiet-window timer looks for three consecutive animation frames without an editor DOM content change. It does not certify that every offscreen page has been laid out. The report also includes synchronous clipboard dispatch time, the longest animation-frame gap, and the time to send the mocked record request. It excludes chapter loading, selection setup, the system clipboard, real Git writes, and the Tauri WebView. Stop escalating after an observed checkpoint reaches 900 ms, or after 1,536 paragraphs per chapter. The timer cannot interrupt a running edit. See `test-results/paged-git-edit/report.json` for the attached raw samples.
+
+On an Apple M2 Max with 64 GiB RAM and macOS 27.0.1, the worst of three samples in each browser was:
+
+| Operation and scale                     | Chromium: second frame / quiet | WebKit: second frame / quiet |
+| --------------------------------------- | -----------------------------: | ---------------------------: |
+| Cut, 3,072 paragraphs selected          |                 24.7 / 56.3 ms |                 162 / 205 ms |
+| One-key Replace, 3,072 selected         |                 13.5 / 45.3 ms |                   43 / 78 ms |
+| Formatted Paste, 48 paragraphs inserted |                 33.2 / 82.7 ms |                   38 / 98 ms |
+| Formatted Paste, 768 inserted           |                78.2 / 254.1 ms |                 125 / 324 ms |
+| Formatted Paste, 3,072 inserted         |               292.6 / 827.2 ms |                 315 / 888 ms |
+
+At the largest size, synchronous Cut reached 18.2 ms in Chromium and 134 ms in WebKit. Synchronous Paste reached 139 ms and 162 ms. The largest animation-frame gaps during Paste were 158.1 ms and 169 ms, respectively. The largest paste sent 1.26 MB of authored chapter JSON. These timings describe the tested two-chapter edit shape. They are not a limit on manuscript size or a result for edits that span three or more chapters.
+
+For the [native storage benchmark](../../src-tauri/src/local_project/storage/tests.rs), run:
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline --release --lib \
+  local_project::storage::tests::history_benchmark::benchmark_record_and_save_history \
+  -- --exact --ignored --nocapture --test-threads=1
+```
+
+Each sample starts with a fresh project on local storage. Chapters contain 24 paragraphs of 64 generated words. The edit sweep replaces one paragraph per changed chapter and passes the whole changed bodies to the writer. The merge combines two chapter bodies and retires one chapter. **Record** writes and retains a revision. **Save** publishes that exact revision with the normal visible-file and index checks. The benchmark verifies the saved revision and bodies after reopening. It measures both native storage calls separately in an optimized Rust build. It excludes project setup, the editor, the Tauri bridge, and post-timing verification. It does not simulate a cold disk.
+
+| Native workload        | Samples | Record p50 / max | Save p50 / max | Record + Save p50 / max |
+| ---------------------- | ------: | ---------------: | -------------: | ----------------------: |
+| Merge 2 chapters       |       5 |       58 / 63 ms |   141 / 146 ms |            200 / 209 ms |
+| Edit 1 of 32 chapters  |       5 |       59 / 74 ms |   339 / 360 ms |            396 / 434 ms |
+| Edit 2 of 32 chapters  |       5 |       65 / 69 ms |   352 / 358 ms |            418 / 426 ms |
+| Edit 4 of 32 chapters  |       5 |       80 / 92 ms |   398 / 414 ms |            482 / 506 ms |
+| Edit 8 of 32 chapters  |       5 |     112 / 116 ms |   458 / 476 ms |            571 / 593 ms |
+| Edit 16 of 32 chapters |       5 |     182 / 203 ms |   630 / 658 ms |            808 / 853 ms |
+| Edit 32 of 32 chapters |       1 |           319 ms |         932 ms |                1,251 ms |
+
+The first 32-chapter sample exceeded the 900 ms stopping point, so the sweep did not run another sample at that size. **Save** was above 100 ms in every workload. **Record** first crossed 100 ms at eight changed chapters. Do not add these numbers to the browser results. The workloads differ, layout can overlap recording, and the browser measures no native work. The [one-chapter scaling profile](#separate-chapter-count-from-content-size-in-native-save) isolates the native Save phases.
+
+### Separate chapter count from content size in native Save
+
+Run the [one-chapter scaling benchmark](../../src-tauri/src/local_project/storage/tests.rs) in an optimized Rust test build:
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline --release --lib \
+  local_project::storage::tests::history_benchmark::benchmark_one_chapter_write_scaling \
+  -- --exact --ignored --nocapture --test-threads=1
+```
+
+Every sample replaces one paragraph in the first chapter and saves the recorded revision. The chapter-count sweep redistributes the same 768 unchanged paragraphs among the remaining files. The edited chapter and the text are identical across those cases. The per-file JSON wrappers add a small amount of extra data. The size sweep fixes the project at 32 chapters and grows only the unchanged bodies. A third sweep grows only the edited chapter at that same chapter count. Each case runs five times in fresh temporary projects. The order rotates between rounds. Every sample checks the saved revision and chapter files after reopening. These timings exclude setup, the editor, and the desktop bridge. They do not simulate a cold disk. Timing probes compile only in tests and do not change how Save works.
+
+On the same Apple M2 Max with 64 GiB RAM and macOS 27.0.1, the chapter-count sweep gave these medians:
+
+| Chapters | Compact input JSON | Record |   Save | Prior Git snapshot verification | Syncing private copies within verification |
+| -------: | -----------------: | -----: | -----: | ------------------------------: | -----------------------------------------: |
+|        2 |             374 kB |  56 ms | 151 ms |                           40 ms |                                      25 ms |
+|        8 |             374 kB |  58 ms | 197 ms |                           79 ms |                                      50 ms |
+|       32 |             375 kB |  58 ms | 356 ms |                          230 ms |                                     159 ms |
+|      128 |             377 kB |  50 ms | 897 ms |                          750 ms |                                     539 ms |
+
+At a fixed 32 chapters, increasing compact input JSON from 57 kB to 1.46 MB by growing the unchanged bodies increased median Save from 323 to 392 ms. The scratch sync phase was 147 and 155 ms at those endpoints. In the third sweep, growing the edited JSON from 11 to 363 kB moved median Record from 58 to 59 ms and median Save from 356 to 374 ms. Intermediate values varied. These are measurements of generated prose on one system, not scaling guarantees or maximum project sizes.
+
+Prior Git snapshot verification is the largest cost that grows with chapter count. The reader copies each loose Git object into an app-owned temporary repository before libgit2 reads it. This keeps libgit2 away from a project's Git configuration and paths. The timed `sync_all()` calls on those temporary copies took 539 ms at 128 chapters. The four visible-file scans together took 46 ms, index work took 9 ms, and moving `main` took about 0.5 ms. The prior Git totals already include the scratch sync timings. The test prints the separate phases and maxima.
+
+Test an alternative to synchronously flushing each temporary read copy before changing the one-file-per-chapter format. Preserve the isolation boundary, object and document checks, outside-change checks, and durability of real project writes. The profile shows the opportunity. It does not measure the speedup from a different reader.
+
 ### Compare two distant-jump paths
 
 The same command runs a matched Chapter 1 → 32 comparison. Each case starts in a fresh page. It begins with either no edit history, an unsaved edit in Chapter 1, or an edit that was undone and can still be redone. The app reads only the destination in the first case. In the other two cases, it loads the span so Undo and Redo still work. A return trip verifies the edit or history before the project closes.

@@ -224,6 +224,10 @@ pub(super) struct Staged<'a> {
 
 impl<'a> Staged<'a> {
     pub(super) fn new(dir: &'a Dir, name: String, bytes: &[u8]) -> Result<Self> {
+        #[cfg(test)]
+        let phase = super::write_profile::Phase::prior_detail(
+            "prior_detail_create_and_write_scratch_object",
+        );
         let file = create_file(dir, &name)?;
         let id = regular(&file.metadata()?)?;
         let mut staged = Self {
@@ -234,6 +238,10 @@ impl<'a> Staged<'a> {
             renamed: false,
         };
         staged._file.write_all(bytes)?;
+        #[cfg(test)]
+        drop(phase);
+        #[cfg(test)]
+        let _phase = super::write_profile::Phase::prior_detail("prior_detail_sync_scratch_object");
         staged._file.sync_all()?;
         Ok(staged)
     }

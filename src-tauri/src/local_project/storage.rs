@@ -18,7 +18,11 @@ pub(super) use history::{HistoryMove, HistoryRevision, HistoryVisit};
 #[cfg(test)]
 #[path = "storage/tests.rs"]
 mod tests;
+#[cfg(test)]
+mod write_profile;
 
+#[cfg(test)]
+use self::write_profile::{Phase, PriorDetails};
 use self::{
     disk::{Identity, Staged, Writer},
     format::{Manifest, DOCUMENT_LIMIT, MANIFEST, MANIFEST_LIMIT, MARKER, MARKER_BYTES},
@@ -246,6 +250,8 @@ impl Project {
 
     fn read_chapter(&self, scratch: &Scratch, oid: Oid) -> Result<Vec<u8>> {
         let bytes = scratch.read(&self.objects, oid, ObjectType::Blob, DOCUMENT_LIMIT)?;
+        #[cfg(test)]
+        let _phase = Phase::prior_detail("prior_detail_validate_authored_json");
         format::validate_document(&bytes)?;
         Ok(bytes)
     }
@@ -300,6 +306,8 @@ impl Project {
         changed: BTreeMap<String, Vec<u8>>,
         recorded: Option<Oid>,
     ) -> Result<Receipt> {
+        #[cfg(test)]
+        let phase = Phase::start("open_layout_and_check_main");
         let scratch = Scratch::new()?;
         let (root, layout) = self.write_layout()?;
         let (disk_main, main_bytes, main_id) = layout.main()?;
@@ -310,10 +318,20 @@ impl Project {
             return Err("The saved main branch is locked.".into());
         }
 
+        #[cfg(test)]
+        drop(phase);
+
         // Take the ordinary Git staging lock before comparing the actual index.
         // A stat-only refresh is not a staged edit, but unsupported flags and layouts are refused.
+        #[cfg(test)]
+        let phase = Phase::start("prepare_next_index_and_lock");
         let next_index = scratch.index(&files)?;
         let index_lock = Staged::new(&layout.git, "index.lock".to_owned(), &next_index)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("verify_previous_index");
         let previous_index = scratch.index(&self.saved.files)?;
         let (disk_index, index_id) = disk::read_identified(&layout.git, "index", INDEX_LIMIT)?;
         if !scratch.index_matches(&disk_index, &previous_index, &self.saved.files)? {
@@ -321,9 +339,23 @@ impl Project {
                 "The Git index changed outside the app or uses an unsupported layout.".into(),
             );
         }
-        self.verify_saved_objects(&scratch)?;
-        let before = visible(&root, &layout, &self.saved.files)?;
+        #[cfg(test)]
+        drop(phase);
 
+        #[cfg(test)]
+        let phase = Phase::start("verify_prior_git_snapshot");
+        self.verify_saved_objects(&scratch)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("scan_visible_before_publish");
+        let before = visible(&root, &layout, &self.saved.files)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("store_blobs_and_resolve_commit");
         scratch.store(&layout.objects, ObjectType::Blob, &manifest_bytes)?;
         for bytes in changed.values() {
             scratch.store(&layout.objects, ObjectType::Blob, bytes)?;
@@ -340,27 +372,56 @@ impl Project {
             }
             None => files.commit(&scratch, &layout.objects, Some(disk_main))?,
         };
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("stage_main_ref");
         let next_main = format!("{commit}\n");
         let branch = Staged::new(&layout.heads, "main.lock".to_owned(), next_main.as_bytes())?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("recheck_layout_before_publish");
         self.write_layout()?;
+        #[cfg(test)]
+        drop(phase);
+
         if recorded.is_some() {
+            #[cfg(test)]
+            let _phase = Phase::start("retain_history_revisions");
             // The selected revision need not descend from Saved. Keep both before moving main.
             history::retain(&layout, disk_main)?;
             if commit != disk_main {
                 history::retain(&layout, commit)?;
             }
         }
+        #[cfg(test)]
+        let phase = Phase::start("rescan_visible_before_publish");
         if visible(&root, &layout, &self.saved.files)? != before {
             return Err("Project files changed during Save.".into());
         }
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("recheck_previous_index_and_lock");
         let (index_now, index_id_now) = disk::read_identified(&layout.git, "index", INDEX_LIMIT)?;
         if index_now != disk_index || index_id_now != index_id {
             return Err("The Git index changed during Save.".into());
         }
         index_lock.verify(&next_index)?;
         #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
         self.test_boundary(tests::Boundary::BeforePublish)?;
+        #[cfg(test)]
+        let phase = Phase::start("publish_main_ref");
         branch.replace("main", &main_bytes, main_id, next_main.as_bytes())?;
+        #[cfg(test)]
+        drop(phase);
 
         // From here on the capture is committed. No refresh failure is a failed save reply.
         self.history = None;
@@ -389,8 +450,15 @@ impl Project {
             && (|| -> Result<()> {
                 #[cfg(test)]
                 self.test_boundary(tests::Boundary::BeforeIndex)?;
+                #[cfg(test)]
+                let phase = Phase::start("check_layout_and_main_before_index");
                 self.write_layout()?;
                 self.require_main(&layout, commit)?;
+                #[cfg(test)]
+                drop(phase);
+
+                #[cfg(test)]
+                let _phase = Phase::start("replace_index");
                 index_lock.replace("index", &disk_index, index_id, &next_index)
             })()
             .is_ok();
@@ -456,6 +524,8 @@ impl Project {
     }
 
     fn verify_saved_objects(&self, scratch: &Scratch) -> Result<()> {
+        #[cfg(test)]
+        let _details = PriorDetails::enter();
         let files = Files::read(scratch, &self.objects, self.saved.commit)?;
         if files.manifest != self.saved.files.manifest
             || files.chapters != self.saved.files.chapters
@@ -485,11 +555,23 @@ impl Project {
     ) -> Result<()> {
         #[cfg(test)]
         self.test_boundary(tests::Boundary::AfterPublish)?;
+        #[cfg(test)]
+        let phase = Phase::start("check_layout_and_main_before_refresh");
         self.write_layout()?;
         self.require_main(layout, self.saved.commit)?;
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("scan_visible_after_publish");
         if visible(root, layout, previous)? != *before {
             return Err("The visible project changed after publication.".into());
         }
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let phase = Phase::start("refresh_changed_files_and_guards");
         for (id, bytes) in changed {
             self.write_layout()?;
             self.require_main(layout, self.saved.commit)?;
@@ -531,6 +613,11 @@ impl Project {
             self.require_main(layout, self.saved.commit)?;
             retire_chapter(&layout.chapters, &name, oid, before.chapters[id])?;
         }
+        #[cfg(test)]
+        drop(phase);
+
+        #[cfg(test)]
+        let _phase = Phase::start("scan_visible_after_refresh");
         visible(root, layout, &self.saved.files)?;
         Ok(())
     }
