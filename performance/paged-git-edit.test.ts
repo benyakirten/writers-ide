@@ -3,14 +3,20 @@ import { chooseFile, mockDesktop, type Call } from '../e2e/fixtures/local-projec
 import { selectTextRange } from '../e2e/fixtures/pagination-selection';
 
 type Action = 'cut' | 'replace' | 'paste';
-type Timing = {
-	dispatchMs?: number;
-	secondFrameMs: number;
+type FrameTiming = {
+	secondFrameMs: number | null;
+	visibleFrameMs: number | null;
 	quietMs: number;
 	longestGapMs: number;
 	timedOut: boolean;
 };
-type Sample = Timing & { recordRequestMs: number; payloadBytes: number };
+type Sample = FrameTiming & {
+	inputMs: number;
+	clipboardWriteMs: number | null;
+	recordRequestMs: number;
+	payloadBytes: number;
+};
+type Workload = { loadedChapters: number; paragraphsPerChapter: number };
 const actions: readonly Action[] = ['cut', 'replace', 'paste'];
 const left = 'Keep left. ';
 const right = ' Keep right.';
@@ -19,8 +25,30 @@ const commit = 'a'.repeat(40);
 const recorded = 'b'.repeat(40);
 const stopMs = 900;
 const quietCapMs = 1_000;
-const sizes = process.env.WIDE_BULK_BENCHMARK_QUICK === '1' ? [24] : [24, 96, 384, 768, 1_536];
-const sampleCount = process.env.WIDE_BULK_BENCHMARK_QUICK === '1' ? 1 : 3;
+const quick = process.env.WIDE_BULK_BENCHMARK_QUICK === '1';
+const baselineSizes = quick ? [24] : [24, 96, 384, 768, 1_536];
+const sampleCount = quick ? 1 : 2;
+const wideWorkloads: Workload[] = [4, 8, 16].map((loadedChapters) => ({
+	loadedChapters,
+	paragraphsPerChapter: 24,
+}));
+if (!quick) {
+	wideWorkloads.push({ loadedChapters: 16, paragraphsPerChapter: 192 });
+}
+const sweeps = [
+	{
+		name: 'two loaded chapters (single-boundary baseline)',
+		workloads: baselineSizes.map((paragraphsPerChapter) => ({
+			loadedChapters: 2,
+			paragraphsPerChapter,
+		})),
+	},
+	{
+		name: '4, 8, or 16 loaded chapters (wide paragraph selection)',
+		// Hold chapter and clipboard size fixed first, then increase both at 16 chapters.
+		workloads: wideWorkloads,
+	},
+];
 
 function text(value: string, bold = false) {
 	return { type: 'text', ...(bold ? { marks: [{ type: 'bold' }] } : {}), text: value };
@@ -58,12 +86,12 @@ function makePaste(count: number) {
 	return { html, blocks };
 }
 
-async function openSample(page: Page, count: number, span: number) {
-	const chapters = Array.from({ length: span }, (_, index) => ({
+async function openSample(page: Page, { loadedChapters, paragraphsPerChapter }: Workload) {
+	const chapters = Array.from({ length: loadedChapters }, (_, index) => ({
 		id: (index + 1).toString(16).padStart(32, '0'),
 		title: `Chapter ${index + 1}`,
 	}));
-	const lines = chapters.map((_, index) => chapter(index, count));
+	const lines = chapters.map((_, index) => chapter(index, paragraphsPerChapter));
 	const documents = new Map<string, string>();
 	for (const [index, { id }] of chapters.entries()) {
 		const content = lines[index].map((line) => paragraph(text(line)));
@@ -98,12 +126,23 @@ async function openSample(page: Page, count: number, span: number) {
 	const content = selection.join('');
 	const end = content.length - right.length;
 	const selected = content.slice(left.length, end);
+	await expect.poll(() => editor.textContent()).toBe(content);
 	await editor.focus();
 	await selectTextRange(editor, left.length, end);
 	await expect
-		.poll(() => editor.evaluate(() => getSelection()?.toString().replace(/\n/g, '')))
-		.toBe(selected);
-	return { editor, outline, calls, chapters, selected, lines };
+		.poll(() =>
+			editor.evaluate((root) => {
+				const selection = root.ownerDocument.getSelection();
+				return {
+					paragraphEndpoints: [selection?.anchorNode, selection?.focusNode].every(
+						(node) => node?.parentElement?.closest('p') && root.contains(node),
+					),
+					text: selection?.toString().replace(/\n/g, ''),
+				};
+			}),
+		)
+		.toEqual({ paragraphEndpoints: true, text: selected });
+	return { editor, outline, calls, chapters, selected };
 }
 
 async function armProbe(editor: Locator, action: Action) {
@@ -113,11 +152,12 @@ async function armProbe(editor: Locator, action: Action) {
 			let lastFrame: number;
 			let frameCount = 0;
 			let longestGapMs = 0;
-			let secondFrameMs = 0;
+			let secondFrameMs: number | null = null;
+			let visibleFrameMs: number | null = null;
+			let firstChangedFrame: number | undefined;
 			let quietFrames = 0;
-			let changed = false;
 			let activity = false;
-			const result = Promise.withResolvers<Timing>();
+			const result = Promise.withResolvers<FrameTiming>();
 			Reflect.set(window, '__pagedGitEditTiming', result.promise);
 			const internals = Reflect.get(window, '__TAURI_INTERNALS__') as {
 				invoke: (...args: unknown[]) => Promise<unknown>;
@@ -125,7 +165,6 @@ async function armProbe(editor: Locator, action: Action) {
 			const invoke = internals.invoke;
 			const observer = new MutationObserver(() => {
 				activity = true;
-				changed = true;
 			});
 
 			internals.invoke = function (command, ...args) {
@@ -145,12 +184,20 @@ async function armProbe(editor: Locator, action: Action) {
 				if (frameCount === 2) {
 					secondFrameMs = elapsed;
 				}
+				if (activity) {
+					firstChangedFrame ??= frameCount;
+				}
+				// A frame after observing a change gives the browser a paint opportunity.
+				if (firstChangedFrame !== undefined && frameCount > firstChangedFrame) {
+					visibleFrameMs ??= elapsed;
+				}
 				quietFrames = activity ? 0 : quietFrames + 1;
 				activity = false;
-				if (frameCount >= 2 && ((changed && quietFrames >= 3) || elapsed >= cap)) {
+				if ((visibleFrameMs !== null && quietFrames >= 3) || elapsed >= cap) {
 					observer.disconnect();
 					result.resolve({
 						secondFrameMs,
+						visibleFrameMs,
 						quietMs: elapsed,
 						longestGapMs,
 						timedOut: elapsed >= cap,
@@ -160,11 +207,19 @@ async function armProbe(editor: Locator, action: Action) {
 				}
 			}
 
+			function endKey(): void {
+				Reflect.set(window, '__pagedGitEditInputMs', performance.now() - start);
+			}
+
 			function begin(): void {
 				start = performance.now();
 				lastFrame = start;
 				observer.observe(root, { childList: true, subtree: true, characterData: true });
 				requestAnimationFrame(frame);
+				if (action === 'replace') {
+					// Measure the browser's keydown-to-keyup gesture, not a synthetic dispatch.
+					root.ownerDocument.addEventListener('keyup', endKey, { capture: true, once: true });
+				}
 			}
 
 			root.addEventListener(action === 'replace' ? 'keydown' : action, begin, {
@@ -184,8 +239,18 @@ async function edit(page: Page, editor: Locator, action: Action, html: string) {
 	return editor.evaluate(
 		(root, { action, html }) => {
 			const data = new DataTransfer();
+			let clipboardWriteMs = 0;
+			let clipboardWrites = 0;
 			if (action === 'paste') {
 				data.setData('text/html', html);
+			} else {
+				const setData = data.setData.bind(data);
+				data.setData = (format, value) => {
+					const before = performance.now();
+					setData(format, value);
+					clipboardWriteMs += performance.now() - before;
+					clipboardWrites++;
+				};
 			}
 			const event = new ClipboardEvent(action, {
 				clipboardData: data,
@@ -194,8 +259,9 @@ async function edit(page: Page, editor: Locator, action: Action, html: string) {
 			});
 			const start = performance.now();
 			root.dispatchEvent(event);
-			const dispatchMs = performance.now() - start;
-			return { dispatchMs, clipboard: data.getData('text/plain') };
+			const inputMs = performance.now() - start;
+			Reflect.set(window, '__pagedGitEditInputMs', inputMs);
+			return { text: data.getData('text/plain'), clipboardWriteMs, clipboardWrites };
 		},
 		{ action, html },
 	);
@@ -208,110 +274,133 @@ function recordingCalls(calls: readonly Call[]) {
 async function sampleInNewPage(
 	context: BrowserContext,
 	action: Action,
-	count: number,
+	workload: Workload,
 ): Promise<Sample> {
 	const page = await context.newPage();
 	try {
-		return await runSample(page, action, count);
+		return await runSample(page, action, workload);
 	} finally {
 		await page.close();
 	}
 }
 
-async function runSample(page: Page, action: Action, count: number): Promise<Sample> {
-	const { editor, outline, calls, chapters, selected } = await openSample(page, count, 2);
-	const paste = action === 'paste' ? makePaste(count) : undefined;
+async function runSample(page: Page, action: Action, workload: Workload): Promise<Sample> {
+	const { editor, outline, calls, chapters, selected } = await openSample(page, workload);
+	const paste = action === 'paste' ? makePaste(workload.paragraphsPerChapter) : undefined;
 	const expected = paste?.blocks ?? [
 		paragraph(text(`${left}${action === 'replace' ? 'x' : ''}${right}`)),
 	];
+	expect(recordingCalls(calls)).toEqual([]);
 	await armProbe(editor, action);
-	const result = await edit(page, editor, action, paste?.html ?? '');
-	if (action === 'cut') {
-		expect(result?.clipboard.replace(/\n/g, '')).toBe(selected);
-	}
-	await expect.poll(() => recordingCalls(calls).length).toBe(1);
-	const [record] = recordingCalls(calls);
-	const [survivor, retired] = chapters;
-	const encoded = JSON.stringify({ type: 'doc', content: expected });
-	expect(record.args).toEqual({
-		baseCommit: commit,
-		chapters: [survivor],
-		edits: [{ id: survivor.id, document: encoded }],
-		retiredChapterIds: [retired.id],
-	});
-	await expect(outline.getByRole('listitem')).toHaveText([survivor.title]);
+	const clipboard = await edit(page, editor, action, paste?.html ?? '');
 	const timing = await page.evaluate(
-		() => Reflect.get(window, '__pagedGitEditTiming') as Promise<Timing>,
+		() => Reflect.get(window, '__pagedGitEditTiming') as Promise<FrameTiming>,
 	);
-	const recordRequestMs = await page.evaluate(
-		() => Reflect.get(window, '__pagedGitEditRecordMs') as number,
-	);
+	let clipboardWriteMs: number | null = null;
+	if (action === 'cut') {
+		expect(clipboard?.text.replace(/\n/g, '')).toBe(selected);
+		expect(clipboard?.clipboardWrites).toBe(2);
+		clipboardWriteMs = clipboard!.clipboardWriteMs;
+	}
+	const [survivor, ...retired] = chapters;
+	const expectedText = expected.flatMap(({ content }) => content.map((node) => node.text)).join('');
+	await expect.poll(() => editor.textContent()).toBe(expectedText);
+	await expect(outline.getByRole('listitem')).toHaveText([survivor.title]);
+	await expect.poll(() => recordingCalls(calls).length).toBeGreaterThan(0);
+	const { inputMs, recordRequestMs } = await page.evaluate(() => ({
+		inputMs: Reflect.get(window, '__pagedGitEditInputMs') as number,
+		recordRequestMs: Reflect.get(window, '__pagedGitEditRecordMs') as number,
+	}));
+	expect(Number.isFinite(inputMs)).toBe(true);
 	expect(Number.isFinite(recordRequestMs)).toBe(true);
+	const encoded = JSON.stringify({ type: 'doc', content: expected });
+	expect(recordingCalls(calls)).toEqual([
+		{
+			command: 'local_project_record_history',
+			args: {
+				baseCommit: commit,
+				chapters: [survivor],
+				edits: [{ id: survivor.id, document: encoded }],
+				retiredChapterIds: retired.map(({ id }) => id),
+			},
+		},
+	]);
 	return {
 		...timing,
-		dispatchMs: result?.dispatchMs,
+		inputMs,
+		clipboardWriteMs,
 		recordRequestMs,
 		payloadBytes: Buffer.byteLength(encoded),
 	};
 }
 
+function reachedCeiling(sample: Sample): boolean {
+	// Frame checkpoints other than quiet occur within its observation window.
+	return Math.max(sample.inputMs, sample.quietMs, sample.recordRequestMs) >= stopMs;
+}
+
 function summarize(samples: readonly Sample[], field: keyof Omit<Sample, 'timedOut'>): string {
 	const values = samples.map((sample) => sample[field]);
-	const times = values.filter((value) => value !== undefined).toSorted((a, b) => a - b);
+	const times = values.filter((value) => value !== null).toSorted((a, b) => a - b);
 	if (!times.length) {
 		return '—';
 	}
-	return `${times[Math.floor(times.length / 2)].toFixed(1)} / ${times.at(-1)?.toFixed(1)}`;
+	const lower = times[Math.floor((times.length - 1) / 2)];
+	const upper = times[Math.floor(times.length / 2)];
+	const median = (lower + upper) / 2;
+	return `${median.toFixed(1)} / ${times.at(-1)?.toFixed(1)}`;
 }
 
 for (const action of actions) {
-	test(`${action}: measure verified edits across one paged chapter boundary`, async ({
-		context,
-		browserName,
-	}, testInfo) => {
-		const rows = [];
-		await sampleInNewPage(context, action, sizes[0]);
-		for (const paragraphsPerChapter of sizes) {
-			const samples: Sample[] = [];
-			for (let index = 0; index < sampleCount; index++) {
-				const sample = await sampleInNewPage(context, action, paragraphsPerChapter);
-				samples.push(sample);
-				if (Math.max(sample.quietMs, sample.recordRequestMs) >= stopMs) {
+	for (const { name, workloads } of sweeps) {
+		test(`${action}: ${name}`, async ({ context, browserName }, testInfo) => {
+			const rows = [];
+			for (const workload of workloads) {
+				const samples: Sample[] = [];
+				const { loadedChapters, paragraphsPerChapter } = workload;
+				const label = `${loadedChapters} chapters × ${paragraphsPerChapter} paragraphs`;
+				for (let index = 0; index < sampleCount; index++) {
+					const sample = await test.step(label, () => sampleInNewPage(context, action, workload));
+					samples.push(sample);
+					if (reachedCeiling(sample)) {
+						break;
+					}
+				}
+				const stopped = samples.some(reachedCeiling);
+				rows.push({ ...workload, samples, stopped });
+				if (stopped) {
 					break;
 				}
 			}
-			rows.push({ paragraphsPerChapter, samples });
-			if (samples.some((sample) => Math.max(sample.quietMs, sample.recordRequestMs) >= stopMs)) {
-				break;
-			}
-		}
-		console.table(
-			rows.map(({ paragraphsPerChapter, samples }) => ({
-				browserName,
-				action,
-				paragraphsPerChapter,
-				samples: samples.length,
-				dispatch: summarize(samples, 'dispatchMs'),
-				secondFrame: summarize(samples, 'secondFrameMs'),
-				quiet: summarize(samples, 'quietMs'),
-				longestGap: summarize(samples, 'longestGapMs'),
-				recordRequest: summarize(samples, 'recordRequestMs'),
-				bytes: samples[0].payloadBytes,
-				capped: samples.some((sample) => sample.timedOut),
-			})),
-		);
-		await testInfo.attach('paged-git-edit-samples', {
-			body: JSON.stringify(rows, null, 2),
-			contentType: 'application/json',
+			console.table(
+				rows.map(({ loadedChapters, paragraphsPerChapter, samples, stopped }) => ({
+					browserName,
+					action,
+					loadedChapters,
+					paragraphsPerChapter,
+					samples: samples.length,
+					inputMs: summarize(samples, 'inputMs'),
+					clipboardWriteMs: summarize(samples, 'clipboardWriteMs'),
+					secondFrameMs: summarize(samples, 'secondFrameMs'),
+					visibleFrameMs: summarize(samples, 'visibleFrameMs'),
+					quietMs: summarize(samples, 'quietMs'),
+					longestGapMs: summarize(samples, 'longestGapMs'),
+					recordRequestMs: summarize(samples, 'recordRequestMs'),
+					bytes: samples[0].payloadBytes,
+					capped: samples.some((sample) => sample.timedOut),
+					stopped,
+				})),
+			);
+			const inputPhase =
+				action === 'replace' ? 'keydown to keyup' : 'synchronous clipboard dispatch';
+			await testInfo.attach('paged-git-edit-samples', {
+				body: JSON.stringify(
+					{ browserName, action, inputPhase, stopMs, quietCapMs, rows },
+					null,
+					2,
+				),
+				contentType: 'application/json',
+			});
 		});
-	});
-
-	test(`${action}: confirm a three-chapter selection is not committed`, async ({ page }) => {
-		const { editor, outline, calls, chapters, lines } = await openSample(page, 6, 3);
-		await edit(page, editor, action, '<p>New text</p>');
-		await expect(page.getByRole('alert')).toContainText('could not be verified');
-		await expect(outline.getByRole('listitem')).toHaveText(chapters.map(({ title }) => title));
-		expect(await editor.textContent()).toBe(lines.flat().join(''));
-		expect(recordingCalls(calls)).toEqual([]);
-	});
+	}
 }

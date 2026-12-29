@@ -46,6 +46,8 @@ The paged neighbor trial now appends chapters one at a time in the same view. It
 
 The [Git Undo workspace trial](../persistence/manuscript-editor-plan.md#development-only-git-undo-trial) records verified authored snapshots without reflow during recording. A history move leaves an unchanged editor mounted. If its loaded chapter bodies change, it opens the active chapter and reuses the normal cooperative paginator. The initial page already has its index when a view mounts during a guarded move. This prevents a cycle in which ProseMirror redraws a page and the observer writes its missing index again. The default editor and the paged chapter and neighbor trials still use ProseMirror history when launched without Git Undo. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for validation.
 
+The [paged Git Undo trial](../persistence/manuscript-editor-plan.md#development-only-git-undo-trial) now verifies Cut, typed replacement, and text paragraph Paste across several loaded chapters. It keeps the first chapter ID and removes the later markers in the selection. The authored reader compares the surviving text and all unrelated loaded chapter bodies before accepting the transaction. Endpoint mapping starts at the relevant chapter marker. Unsupported content is refused. The local-history neighbor trial still handles one boundary per edit. Native Undo restores the retired chapters from the previous revision. The original paginator and its scheduler did not change.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

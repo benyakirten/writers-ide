@@ -8,7 +8,11 @@ import {
 	projectTitle,
 	revisionId,
 } from './fixtures/local-project-history';
-import { placeCaretAtParagraphStart, selectTextRange } from './fixtures/pagination-selection';
+import {
+	placeCaretAtParagraphStart,
+	selectionOffsets,
+	selectTextRange,
+} from './fixtures/pagination-selection';
 
 const root = revisionId(1);
 const firstEdit = revisionId(2);
@@ -144,7 +148,270 @@ async function expectUnchangedViewport(
 	expect(Math.abs(after.caretTop - before.caretTop)).toBeLessThanOrEqual(1);
 }
 
+const rangeFrontier = chapters.slice(0, 5).map(({ id }) => id);
+const survivor = chapters[1].id;
+const retired = rangeFrontier.slice(2);
+const mergedOutline = [chapters[0], chapters[1], ...chapters.slice(5)];
+const leftText = 'Keep left remove.';
+const rightText = 'Right remove; kept.';
+const tailText = 'Heading after the retained break';
+const pageBreak = { type: 'pageEnd' };
+
+function text(value: string, mark?: 'bold' | 'italic') {
+	return { type: 'text', ...(mark && { marks: [{ type: mark }] }), text: value };
+}
+
+function paragraph(...content: ReturnType<typeof text>[]) {
+	return { type: 'paragraph', ...(content.length > 0 && { content }) };
+}
+
+function authoredDocument(...content: object[]) {
+	return JSON.stringify({ type: 'doc', content });
+}
+
+const tail = { type: 'heading', attrs: { level: 2 }, content: [text(tailText)] };
+const rangeDocuments = new Map([
+	[survivor, authoredDocument(paragraph(text('Keep', 'bold'), text(' left remove.')))],
+	[
+		chapters[2].id,
+		authoredDocument(
+			paragraph(text(openingText(3))),
+			pageBreak,
+			paragraph(text('After the cut break.')),
+		),
+	],
+	[chapters[3].id, authoredDocument(paragraph(text(openingText(4), 'bold')))],
+	[chapters[4].id, authoredDocument(paragraph(text(rightText, 'italic')), pageBreak, tail)],
+]);
+
+async function openRangeProject(page: Page) {
+	const calls = await mockProjectHistory(page, { documents: rangeDocuments });
+	await page.goto('/');
+	const project = await openProject(page);
+	await project.history.click();
+	await expectMarker(project.revision(root), 'Current');
+	await loadRangeChapters(project);
+	const markers = project.editor.locator('[data-chapter-start]');
+	await expect(markers).toHaveCount(rangeFrontier.length);
+	expect(
+		await markers.evaluateAll((nodes) =>
+			nodes.map((node) => node.getAttribute('data-chapter-start')),
+		),
+	).toEqual(rangeFrontier);
+	expect(chapterReads(calls)).toEqual(rangeFrontier);
+	const originalBlocks = await rangeBlocks(project.editor);
+	expect(originalBlocks).toHaveLength(8);
+	return { calls, project, originalBlocks };
+}
+
+async function loadRangeChapters(project: ProjectUI) {
+	await jump(project, 2, leftText);
+	await jump(project, 3);
+	await jump(project, 4);
+	await jump(project, 5, rightText);
+}
+
+async function selectChapterRange(editor: Locator, endInHeading = false) {
+	await editor.focus();
+	const left = editor.locator('p').filter({ hasText: leftText });
+	const right = endInHeading
+		? editor.getByRole('heading', { name: tailText })
+		: editor.locator('p').filter({ hasText: rightText });
+	const start = await placeCaretAtParagraphStart(editor, left);
+	const end = await placeCaretAtParagraphStart(editor, right);
+	await selectTextRange(
+		editor,
+		end + (endInHeading ? 3 : 'Right remove; '.length),
+		start + 'Keep left '.length,
+	);
+}
+
+function rangeBlocks(editor: Locator) {
+	const start = `[data-chapter-start="${survivor}"]`;
+	const pages = editor.locator(`${start}, ${start} ~ .prosemirror-page`);
+	return pages.locator(':scope > :is(p, h2, .prosemirror-page-end)').evaluateAll((blocks) => {
+		return blocks.flatMap((block) => {
+			if (block.classList.contains('prosemirror-page-end')) {
+				return ['pageEnd'];
+			}
+			return block.textContent ? [`${block.tagName}:${block.innerHTML}`] : [];
+		});
+	});
+}
+
+async function rangeClipboard(
+	editor: Locator,
+	kind: 'cut' | 'paste',
+	payload?: { text: string; html?: string },
+) {
+	return editor.evaluate(
+		(element, { kind, payload }) => {
+			const clipboardData = new DataTransfer();
+			if (payload) {
+				clipboardData.setData('text/plain', payload.text);
+				if (payload.html !== undefined) {
+					clipboardData.setData('text/html', payload.html);
+				}
+			}
+			const event = new ClipboardEvent(kind, { clipboardData, bubbles: true, cancelable: true });
+			element.dispatchEvent(event);
+			return {
+				text: clipboardData.getData('text/plain'),
+				html: clipboardData.getData('text/html'),
+			};
+		},
+		{ kind, payload },
+	);
+}
+
+async function expectCutClipboard(editor: Locator) {
+	const clipboard = await rangeClipboard(editor, 'cut');
+	expect(clipboard.text).toBe(
+		['remove.', openingText(3), 'After the cut break.', openingText(4), 'Right remove; '].join(
+			'\n\n',
+		),
+	);
+	expect(clipboard.html).toContain(`<strong>${openingText(4)}</strong>`);
+	expect(clipboard.html).toContain('<em>Right remove; </em>');
+	expect(clipboard.html).not.toMatch(/data-chapter-start|class="prosemirror-page[\s"]/);
+	const explicitBreaks = clipboard.html.match(/class="prosemirror-page-end"/g);
+	expect(explicitBreaks).toHaveLength(1);
+}
+
+async function expectOutline(project: ProjectUI, outline: typeof chapters) {
+	const buttons = project.outline.getByRole('button', { name: /^Chapter \d+$/ });
+	const titles = outline.map(({ title }) => title);
+	await expect(buttons).toHaveText(titles);
+}
+
+const leftMark = text('Keep', 'bold');
+const rightMark = text('kept.', 'italic');
+const rangeEdits = [
+	{
+		name: 'Cut',
+		apply: async (_page: Page, editor: Locator) => expectCutClipboard(editor),
+		paragraphs: [paragraph(leftMark, text(' left '), rightMark)],
+	},
+	{
+		name: 'one-key replacement',
+		apply: async (page: Page) => page.keyboard.press('x'),
+		paragraphs: [paragraph(leftMark, text(' left x'), rightMark)],
+	},
+	{
+		name: 'plain paragraph Paste',
+		apply: async (_page: Page, editor: Locator) =>
+			rangeClipboard(editor, 'paste', { text: 'one\r\n\r\nlast:' }),
+		paragraphs: [
+			paragraph(leftMark, text(' left one')),
+			paragraph(),
+			paragraph(text('last:'), rightMark),
+		],
+	},
+	{
+		name: 'formatted paragraph Paste',
+		apply: async (_page: Page, editor: Locator) =>
+			rangeClipboard(editor, 'paste', {
+				text: 'ink\nlast:',
+				html: '<p><strong>ink</strong></p><p><em>last</em>:</p>',
+			}),
+		paragraphs: [
+			paragraph(leftMark, text(' left '), text('ink', 'bold')),
+			paragraph(text('last', 'italic'), text(':'), rightMark),
+		],
+	},
+];
+
 test.describe('Git-backed project Undo', () => {
+	for (const edit of rangeEdits) {
+		test(`${edit.name} across four loaded chapters records one merge and round-trips through Git`, async ({
+			page,
+		}) => {
+			const { calls, project, originalBlocks } = await openRangeProject(page);
+			const { editor } = project;
+			await selectChapterRange(editor);
+			await edit.apply(page, editor);
+
+			await expectMarker(project.revision(firstEdit), 'Current');
+			await expectOutline(project, mergedOutline);
+			await expect(editor.getByText(openingText(1), { exact: true })).toBeAttached();
+			await expect(editor.locator('.prosemirror-page-end')).toHaveCount(1);
+			await expect(editor.getByRole('heading', { name: tailText })).toBeAttached();
+			const mergedBlocks = await rangeBlocks(editor);
+			expect(chapterReads(calls)).toEqual(rangeFrontier);
+
+			await jump(project, 2, 'Keep');
+			await project.undo.click();
+			await expectMarker(project.revision(root), 'Current');
+			await expectOutline(project, chapters);
+			// Retired bodies are not included in the mock's Undo reply. Reopen them through the outline.
+			await loadRangeChapters(project);
+			await expect.poll(() => rangeBlocks(editor)).toEqual(originalBlocks);
+
+			await jump(project, 2, leftText);
+			await project.redo.click();
+			await expectMarker(project.revision(firstEdit), 'Current');
+			await expectOutline(project, mergedOutline);
+			await expect.poll(() => rangeBlocks(editor)).toEqual(mergedBlocks);
+
+			const withoutRetired = rangeFrontier.slice(0, 2);
+			expect(historyWrites(calls)).toEqual([
+				{
+					command: commands.record,
+					args: {
+						baseCommit: root,
+						chapters: mergedOutline,
+						edits: [
+							{ id: survivor, document: authoredDocument(...edit.paragraphs, pageBreak, tail) },
+						],
+						retiredChapterIds: retired,
+					},
+				},
+				{
+					command: commands.move,
+					args: { baseCommit: firstEdit, direction: { kind: 'undo' }, loaded: withoutRetired },
+				},
+				{
+					command: commands.move,
+					args: { baseCommit: root, direction: { kind: 'redo' }, loaded: rangeFrontier },
+				},
+			]);
+			expect(chapterReads(calls)).toEqual([...rangeFrontier, ...retired]);
+		});
+	}
+
+	for (const invalid of [
+		{ name: 'Cut with a heading endpoint', endInHeading: true },
+		{
+			name: 'Paste containing a heading',
+			html: '<p>Valid paragraph</p><h2>Unsupported heading</h2>',
+		},
+		{
+			name: 'Paste containing an explicit page break',
+			html: '<p>Valid paragraph</p><div class="prosemirror-page-end"></div><p>Another paragraph</p>',
+		},
+	]) {
+		test(`rejects ${invalid.name} across four loaded chapters without changing the revision`, async ({
+			page,
+		}) => {
+			const { calls, project, originalBlocks } = await openRangeProject(page);
+			const { editor } = project;
+			await selectChapterRange(editor, invalid.endInHeading);
+			const selection = await selectionOffsets(editor);
+			if (invalid.html) {
+				await rangeClipboard(editor, 'paste', { html: invalid.html, text: 'Valid plain fallback' });
+			} else {
+				expect(await rangeClipboard(editor, 'cut')).toEqual({ text: '', html: '' });
+			}
+			await expect(page.getByRole('alert')).toContainText('could not be verified');
+			await expectOutline(project, chapters);
+			await expectMarker(project.revision(root), 'Current');
+			expect(await rangeBlocks(editor)).toEqual(originalBlocks);
+			expect(await selectionOffsets(editor)).toEqual(selection);
+			await expect(project.revision(firstEdit)).toHaveCount(0);
+			expect(historyWrites(calls)).toEqual([]);
+			expect(chapterReads(calls)).toEqual(rangeFrontier);
+		});
+	}
 	test('keyboard history crosses a distant chapter jump without loading the intervening chapters', async ({
 		page,
 	}) => {

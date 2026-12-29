@@ -22,6 +22,7 @@ type HistoryOptions = {
 	holdSave?: Promise<void>;
 	loseSaveReply?: boolean;
 	fail?: 'record' | 'move';
+	documents?: ReadonlyMap<string, string>;
 };
 
 export const projectTitle = 'Twelve chapters';
@@ -62,7 +63,9 @@ function revision({ commit, parent }: Snapshot): Revision {
 }
 
 export async function mockProjectHistory(page: Page, options: HistoryOptions = {}) {
-	const documents = chapters.map(({ id }, index) => [id, fixtureDocument(index + 1)] as const);
+	const documents = chapters.map(
+		({ id }, index) => [id, options.documents?.get(id) ?? fixtureDocument(index + 1)] as const,
+	);
 	const initial = { commit: revisionId(1), parent: null, chapters, documents: new Map(documents) };
 	const revisions = new Map<string, Snapshot>([[initial.commit, initial]]);
 	const redo = new Map<string, string>();

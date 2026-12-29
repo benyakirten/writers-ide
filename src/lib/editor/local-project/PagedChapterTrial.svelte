@@ -44,6 +44,7 @@
 	};
 
 	type ChapterPair = { left: string; right: string };
+	type ChapterRange = ChapterPair & { retired: ReadonlySet<string> };
 	type Projection = ReadonlyMap<string, Node>;
 	type Direction = 'before' | 'after';
 	const BACKWARD_LOAD_EDGE_PX = 24;
@@ -107,7 +108,7 @@
 		const adjacent = adjacentChapter;
 		const admissionKey = new PluginKey('paged-chapter-admission');
 		const mergeKey = new PluginKey('paged-chapter-merge');
-		const rangeEdits = new WeakMap<Transaction, { pair: ChapterPair; expected: Node }>();
+		const rangeEdits = new WeakMap<Transaction, { range: ChapterRange; expected: Node }>();
 		const continuationSplits = new WeakSet<Transaction>();
 		let verified: Projection = new Map([[chapterId, doc]]);
 		const admitted = new Map<string, Neighbor>();
@@ -474,15 +475,21 @@
 			}
 		}
 
-		function pairAcross(view: EditorView): ChapterPair | undefined {
+		function rangeAcross(view: EditorView): ChapterRange | undefined {
 			const { $from: from, $to: to } = view.state.selection;
 			const left = pagedChapterAt(from, firstId());
 			const right = pagedChapterAt(to, firstId());
 			if (left === right) {
 				return;
 			}
-			const pair = chapterPair(right, verified);
-			return pair?.left === left ? pair : undefined;
+			const ids = [...verified.keys()];
+			const start = ids.indexOf(left);
+			const end = ids.indexOf(right);
+			if (start < 0 || end <= start || (!ownsGitHistory && end !== start + 1)) {
+				return;
+			}
+			const retired = new Set(ids.slice(start + 1, end + 1));
+			return { left, right, retired };
 		}
 
 		function chapterPair(right: string, bodies: Projection): ChapterPair | undefined {
@@ -495,15 +502,24 @@
 			return { first: bodies.get(pair.left)!, next: bodies.get(pair.right) };
 		}
 
-		function readMerged(pair: ChapterPair) {
-			const ids = [...verified.keys()].filter((id) => id !== pair.right);
+		function readMerged(range: ChapterRange) {
+			const ids = [...verified.keys()].filter((id) => !range.retired.has(id));
 			return (doc: Node) => {
 				const bodies = readPagedManuscript(doc, ids);
-				if (!matchesBodies(verified, bodies, pair)) {
+				if (!matchesBodies(verified, bodies, range)) {
 					throw new Error('The edit changed an unrelated chapter.');
 				}
-				return bodies.get(pair.left)!;
+				return bodies.get(range.left)!;
 			};
+		}
+
+		function canEditRange(range: ChapterRange): boolean {
+			for (const id of range.retired) {
+				if (!canEditBoundary(id)) {
+					return false;
+				}
+			}
+			return true;
 		}
 
 		function canEditBoundary(right: string): boolean {
@@ -608,25 +624,19 @@
 		}
 
 		function cutAcrossChapters(view: EditorView, event: ClipboardEvent): boolean {
-			const pair = pairAcross(view);
-			if (!pair) {
+			const range = rangeAcross(view);
+			if (!range) {
 				return false;
 			}
 			event.preventDefault();
 			const clipboard = event.clipboardData;
-			if (
-				!clipboard ||
-				!view.editable ||
-				!canEditBoundary(pair.right) ||
-				composing ||
-				view.composing
-			) {
+			if (!clipboard || !view.editable || !canEditRange(range) || composing || view.composing) {
 				return true;
 			}
-			const before = pairBodies(verified, pair);
+			const before = pairBodies(verified, range);
 			let cut: ReturnType<typeof preparePagedChapterCut>;
 			try {
-				cut = preparePagedChapterCut(view.state.tr, pair.right, before, readMerged(pair));
+				cut = preparePagedChapterCut(view.state.tr, range.right, before, readMerged(range));
 				if (cut) {
 					writeClipboard(view, clipboard, cut.slice);
 				}
@@ -637,7 +647,7 @@
 				issue = 'This cut could not be verified. The chapters were not changed.';
 				return true;
 			}
-			rangeEdits.set(cut.transaction, { pair, expected: cut.expected });
+			rangeEdits.set(cut.transaction, { range, expected: cut.expected });
 			view.dispatch(closeHistory(cut.transaction).setMeta('uiEvent', 'cut'));
 			return true;
 		}
@@ -650,15 +660,15 @@
 			multiline = false,
 		): boolean {
 			const { selection } = view.state;
-			const pair = pairAcross(view);
-			if (!pair) {
+			const range = rangeAcross(view);
+			if (!range) {
 				return false;
 			}
-			if (!view.editable || !canEditBoundary(pair.right) || composing || view.composing) {
+			if (!view.editable || !canEditRange(range) || composing || view.composing) {
 				return true;
 			}
-			const before = pairBodies(verified, pair);
-			const read = readMerged(pair);
+			const before = pairBodies(verified, range);
+			const read = readMerged(range);
 			let replacement: ReturnType<typeof preparePagedChapterTextReplacement>;
 			if (from === selection.from && to === selection.to) {
 				try {
@@ -667,13 +677,13 @@
 						typeof input === 'string'
 							? preparePagedChapterTextReplacement(
 									transaction,
-									pair.right,
+									range.right,
 									before,
 									input,
 									multiline,
 									read,
 								)
-							: preparePagedChapterPaste(transaction, pair.right, before, input, read);
+							: preparePagedChapterPaste(transaction, range.right, before, input, read);
 				} catch {
 					replacement = undefined;
 				}
@@ -682,7 +692,7 @@
 				issue = 'This replacement could not be verified. The chapters were not changed.';
 				return true;
 			}
-			rangeEdits.set(replacement.transaction, { pair, expected: replacement.expected });
+			rangeEdits.set(replacement.transaction, { range, expected: replacement.expected });
 			view.dispatch(closeHistory(replacement.transaction));
 			return true;
 		}
@@ -696,7 +706,7 @@
 		}
 
 		function keepClipboardLineBreaks(html: string, view: EditorView): string {
-			if (!pairAcross(view)) {
+			if (!rangeAcross(view)) {
 				return html;
 			}
 			const template = view.dom.ownerDocument.createElement('template');
@@ -719,9 +729,13 @@
 			return template.innerHTML;
 		}
 
-		function matchesBodies(before: Projection, after: Projection, changed?: ChapterPair): boolean {
+		function matchesBodies(
+			before: Projection,
+			after: Projection,
+			changed?: ChapterPair & { retired?: ReadonlySet<string> },
+		): boolean {
 			for (const [id, body] of before) {
-				if (id === changed?.left || id === changed?.right) {
+				if (id === changed?.left || id === changed?.right || changed?.retired?.has(id)) {
 					continue;
 				}
 				if (!after.get(id)?.eq(body)) {
@@ -896,13 +910,15 @@
 				const history = isHistoryTransaction(transaction);
 				const before = projections.get(state.doc) ?? verified;
 				let expectedIds = [...before.keys()];
-				let pair = deliberateMerge ?? rangeEdit?.pair;
+				let pair = deliberateMerge;
 				if (admission) {
 					if (admission.direction === 'before') {
 						expectedIds.unshift(admission.target.id);
 					} else {
 						expectedIds.push(admission.target.id);
 					}
+				} else if (rangeEdit) {
+					expectedIds = expectedIds.filter((id) => !rangeEdit.range.retired.has(id));
 				} else if (pair) {
 					expectedIds = expectedIds.filter((id) => id !== pair?.right);
 				} else if (history && admitted.size) {
@@ -920,14 +936,21 @@
 						throw new Error('The paged window lost its opening chapter marker.');
 					}
 					const authored = readPagedManuscript(transaction.doc, expectedIds);
-					if (pair) {
+					if (rangeEdit) {
+						const { range, expected } = rangeEdit;
+						if (
+							!authored.get(range.left)?.eq(expected) ||
+							!matchesBodies(before, authored, range)
+						) {
+							throw new Error('Chapter range edit did not match the verified manuscript.');
+						}
+					} else if (pair) {
 						const previous = pairBodies(before, pair);
 						const after = pairBodies(authored, pair);
-						const matchesPair = rangeEdit
-							? after.first.eq(rangeEdit.expected)
-							: joinAuthoredChapters(previous).eq(joinAuthoredChapters(after)) ||
-								(history &&
-									verifiesPagedChapterRangeHistory(transaction, pair.right, previous, after));
+						const matchesPair =
+							joinAuthoredChapters(previous).eq(joinAuthoredChapters(after)) ||
+							(history &&
+								verifiesPagedChapterRangeHistory(transaction, pair.right, previous, after));
 						if (!matchesPair || !matchesBodies(before, authored, pair)) {
 							throw new Error('Chapter boundary edit changed content outside the verified range.');
 						}

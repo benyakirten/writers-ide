@@ -466,6 +466,162 @@ fn history_publication_retains_both_tips_before_moving_main() {
     assert_merge_body(&reopened, &first.id);
 }
 
+#[test]
+fn history_saves_and_undoes_a_merge_across_four_loaded_chapters() {
+    let (_temp, folder, mut project) = fixture();
+    let mut initial = project.summary();
+    initial.chapters.extend((2..=5).map(|number| Chapter {
+        id: format!("{number:032x}"),
+        title: format!("Chapter {number}"),
+    }));
+    let [second, third, unrelated] = [
+        "Cut from chapter two",
+        "Cut from chapter three",
+        "Unrelated",
+    ]
+    .map(|text| {
+        serde_json::json!({
+            "type": "doc",
+            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": text }] }],
+        })
+        .to_string()
+    });
+    let documents = [FIRST_BODY, &second, &third, DOCUMENT, &unrelated];
+    let seed_edits = initial
+        .chapters
+        .iter()
+        .zip(documents)
+        .map(|(chapter, document)| ChapterEdit {
+            id: chapter.id.clone(),
+            document: document.into(),
+        })
+        .collect();
+    let chapters = initial.chapters;
+    let seeded = project
+        .save(
+            "seed wide merge".into(),
+            initial.commit,
+            chapters.clone(),
+            seed_edits,
+            &[],
+        )
+        .unwrap();
+    assert!(seeded.visible_files_current && seeded.index_current);
+
+    let first = &chapters[0].id;
+    let unrelated_id = &chapters[4].id;
+    let chapter_dir = folder.join(CHAPTERS);
+    let unrelated_path = chapter_dir.join(format::filename(unrelated_id));
+    let unrelated_bytes = fs::read(&unrelated_path).unwrap();
+    let retired: Vec<_> = chapters[1..4]
+        .iter()
+        .map(|chapter| chapter.id.clone())
+        .collect();
+    let outline = vec![chapters[0].clone(), chapters[4].clone()];
+    let merge_edit = || ChapterEdit {
+        id: first.clone(),
+        document: merged_document(),
+    };
+    let before = history_graph(&project);
+    let error = project
+        .record_history(
+            seeded.commit.clone(),
+            outline.clone(),
+            vec![merge_edit()],
+            &retired[..2],
+        )
+        .err()
+        .expect("partial retirement must be rejected");
+    assert!(error.to_string().contains("exactly match"));
+    assert_eq!(project.current().commit.to_string(), seeded.commit);
+    assert_eq!(history_graph(&project), before);
+
+    let recorded = project
+        .record_history(
+            seeded.commit.clone(),
+            outline.clone(),
+            vec![merge_edit()],
+            &retired,
+        )
+        .unwrap();
+    let recorded = serde_json::to_value(recorded).unwrap();
+    let merged_commit = recorded["commit"].as_str().unwrap();
+    assert_eq!(recorded["parent"], seeded.commit);
+    assert_eq!(read_ref(&folder), seeded.commit);
+    for id in &retired {
+        assert!(chapter_dir.join(format::filename(id)).is_file());
+    }
+
+    let published = project
+        .save_history(
+            "publish wide merge".into(),
+            seeded.commit.clone(),
+            merged_commit.into(),
+        )
+        .unwrap();
+    assert_eq!(published.commit, merged_commit);
+    assert!(published.visible_files_current && published.index_current);
+    assert_eq!(read_ref(&folder), merged_commit);
+    assert_eq!(fs::read(&unrelated_path).unwrap(), unrelated_bytes);
+    for id in &retired {
+        assert!(!chapter_dir.join(format::filename(id)).exists());
+    }
+    drop(project);
+
+    let mut reopened = Project::open(&folder).unwrap();
+    assert_eq!(reopened.summary().commit, merged_commit);
+    assert_eq!(reopened.summary().chapters, outline);
+    let merged = format::encode_document(merged_document().as_bytes()).unwrap();
+    assert_eq!(reopened.chapter(first).unwrap().as_bytes(), merged);
+    assert_eq!(
+        reopened.chapter(unrelated_id).unwrap().as_bytes(),
+        unrelated_bytes
+    );
+
+    let loaded: Vec<_> = chapters[..4]
+        .iter()
+        .map(|chapter| chapter.id.clone())
+        .collect();
+    let undo = reopened
+        .move_history(merged_commit, HistoryMove::Undo, loaded.clone())
+        .unwrap()
+        .unwrap();
+    let undo = serde_json::to_value(undo).unwrap();
+    assert_eq!(undo["current"]["commit"], seeded.commit);
+    assert_eq!(undo["current"]["chapters"], serde_json::json!(chapters));
+    for (chapter, document) in chapters.iter().zip(documents) {
+        let original = format::encode_document(document.as_bytes()).unwrap();
+        assert_eq!(
+            reopened.chapter(&chapter.id).unwrap().as_bytes(),
+            original,
+            "{}",
+            chapter.title
+        );
+    }
+    let mut changed = loaded.clone();
+    changed.sort();
+    assert_eq!(undo["changed"], serde_json::json!(changed));
+    let restored = undo["bodies"].as_object().unwrap();
+    assert_eq!(restored.len(), loaded.len());
+    for id in &loaded {
+        assert_eq!(restored[id], reopened.chapter(id).unwrap());
+    }
+    assert_eq!(read_ref(&folder), merged_commit);
+
+    let redo = reopened
+        .move_history(&seeded.commit, HistoryMove::Redo, loaded)
+        .unwrap()
+        .unwrap();
+    let redo = serde_json::to_value(redo).unwrap();
+    assert_eq!(redo["current"]["commit"], merged_commit);
+    assert_eq!(redo["current"]["chapters"], serde_json::json!(outline));
+    assert_eq!(redo["changed"], undo["changed"]);
+    assert_eq!(
+        redo["bodies"],
+        serde_json::json!({ (first): String::from_utf8(merged).unwrap() })
+    );
+}
+
 mod history_benchmark {
     use std::time::{Duration, Instant};
 

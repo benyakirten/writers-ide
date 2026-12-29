@@ -186,15 +186,16 @@ export function crossesPagedChapter(selection: Selection, id: string): boolean {
 }
 
 function authoredParagraphPosition(endpoint: ResolvedPos): { index: number; offset: number } {
+	const end = endpoint.index(0);
+	let first = end;
+	while (first > 0 && endpoint.doc.child(first).attrs.chapterStart == null) {
+		first--;
+	}
 	let blocks = 0;
 	let precedingTextSize = 0;
-	for (let index = 0; index <= endpoint.index(0); index++) {
+	for (let index = first; index <= end; index++) {
 		const page = endpoint.doc.child(index);
-		if (page.attrs.chapterStart != null) {
-			blocks = 0;
-			precedingTextSize = 0;
-		}
-		const limit = index === endpoint.index(0) ? endpoint.index(1) : page.childCount;
+		const limit = index === end ? endpoint.index(1) : page.childCount;
 		for (let blockIndex = 0; blockIndex < limit; blockIndex++) {
 			const block = page.child(blockIndex);
 			if (block.eq(filler)) {
@@ -272,12 +273,12 @@ export function preparePagedChapterCut(
 	readMerged = readPagedChapter,
 ) {
 	const { selection } = transaction;
-	const slice = copyPagedSelection(selection);
-	if (!slice) {
+	const cut = preparePagedChapterRangeEdit(transaction, id, before, Slice.empty, readMerged);
+	if (!cut) {
 		return;
 	}
-	const cut = preparePagedChapterRangeEdit(transaction, id, before, Slice.empty, readMerged);
-	return cut && { ...cut, slice };
+	const slice = copyPagedSelection(selection);
+	return slice && { ...cut, slice };
 }
 
 export function preparePagedChapterTextReplacement(

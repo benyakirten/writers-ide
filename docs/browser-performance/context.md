@@ -66,11 +66,11 @@ Run the browser and native benchmarks separately. Each creates generated project
 pnpm exec playwright test --config playwright.paged-git-edit-performance.config.ts
 ```
 
-The [browser benchmark](../../performance/paged-git-edit.test.ts) opens the development app route with Git Undo enabled and native storage mocked. It selects almost all the text in two loaded chapters. Cut captures the selected text. Replace types one character. Paste inserts twice the per-chapter paragraph count as bold HTML. All three cases verify the merged chapter and the exact authored content sent for recording. Separate checks confirm that edits across **two** chapter boundaries are refused without recording a revision. Those refusals are not performance samples.
+The [browser benchmark](../../performance/paged-git-edit.test.ts) opens the development app route with Git Undo enabled and native storage mocked. It selects almost all the text in the loaded chapters. Cut captures the selected text. Replace types one character. Paste inserts twice the per-chapter paragraph count as bold HTML. All three cases verify the merged chapter, the exact authored content sent for recording, and one revision request with all expected chapter retirements.
 
-Chromium and WebKit run one at a time. Each case warms up once and records up to three samples per size. The timer starts at keydown for Replace and at clipboard event dispatch for Cut and Paste. The second animation frame is a proxy for an update the browser can show. It does not measure display latency. The quiet-window timer looks for three consecutive animation frames without an editor DOM content change. It does not certify that every offscreen page has been laid out. The report also includes synchronous clipboard dispatch time, the longest animation-frame gap, and the time to send the mocked record request. It excludes chapter loading, selection setup, the system clipboard, real Git writes, and the Tauri WebView. Stop escalating after an observed checkpoint reaches 900 ms, or after 1,536 paragraphs per chapter. The timer cannot interrupt a running edit. See `test-results/paged-git-edit/report.json` for the attached raw samples.
+Chromium and WebKit run one at a time. Each case records up to two samples per size. The timer starts at keydown for Replace and at clipboard event dispatch for Cut and Paste. The second animation frame is a proxy for an update the browser can show. It does not measure display latency. The quiet-window timer looks for three consecutive animation frames without an editor DOM content change. It does not certify that every offscreen page has been laid out. The report also includes synchronous clipboard dispatch time, the longest animation-frame gap, and the time to send the mocked record request. It excludes chapter loading, selection setup, the system clipboard, real Git writes, and the Tauri WebView. Stop escalating after an observed checkpoint reaches 900 ms, or at the last configured workload. The observation of quiet frames is capped at one second. The timer cannot interrupt a running edit. See `test-results/paged-git-edit/report.json` for the attached raw samples.
 
-On an Apple M2 Max with 64 GiB RAM and macOS 27.0.1, the worst of three samples in each browser was:
+An earlier two-chapter run on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1 reported these worst results from three samples per case:
 
 | Operation and scale                     | Chromium: second frame / quiet | WebKit: second frame / quiet |
 | --------------------------------------- | -----------------------------: | ---------------------------: |
@@ -80,7 +80,17 @@ On an Apple M2 Max with 64 GiB RAM and macOS 27.0.1, the worst of three samples 
 | Formatted Paste, 768 inserted           |                78.2 / 254.1 ms |                 125 / 324 ms |
 | Formatted Paste, 3,072 inserted         |               292.6 / 827.2 ms |                 315 / 888 ms |
 
-At the largest size, synchronous Cut reached 18.2 ms in Chromium and 134 ms in WebKit. Synchronous Paste reached 139 ms and 162 ms. The largest animation-frame gaps during Paste were 158.1 ms and 169 ms, respectively. The largest paste sent 1.26 MB of authored chapter JSON. These timings describe the tested two-chapter edit shape. They are not a limit on manuscript size or a result for edits that span three or more chapters.
+At the largest size, synchronous Cut reached 18.2 ms in Chromium and 134 ms in WebKit. Synchronous Paste reached 139 ms and 162 ms. The largest animation-frame gaps during Paste were 158.1 ms and 169 ms, respectively. The largest paste sent 1.26 MB of authored chapter JSON. These timings are the earlier two-chapter baseline, not a limit on manuscript size.
+
+The wider sweep first holds the chapter size at 24 paragraphs and selects across 4, 8, and 16 chapters. It then selects across 16 chapters of 192 paragraphs each. In that last case the selection contains portions of 3,072 paragraphs. Paste inserts 384 formatted paragraphs. Recent upper observations on the same Mac, in separate Chromium and WebKit runs, were:
+
+| Dense 16-chapter selection | Chromium input / second frame | WebKit input / second frame |
+| -------------------------- | ----------------------------: | --------------------------: |
+| Cut                        |                14.1 / 21.3 ms |                129 / 149 ms |
+| One-key Replace            |                 7.9 / 14.0 ms |                  19 / 32 ms |
+| Formatted Paste            |                23.1 / 46.3 ms |                  37 / 80 ms |
+
+Input time is synchronous dispatch for Cut and Paste, and keydown to keyup for Replace. The last Paste reached the quiet-window checkpoint at 934 ms in Chromium and reached the one-second observation cap in WebKit. Those dense Paste rows have one sample per engine because the sweep stopped at its configured ceiling. A second-frame result under 100 ms does not mean all later layout is finished. The WebKit Cut probe spent up to 106 ms of a 129 ms dispatch in the two synthetic `DataTransfer.setData()` calls that receive plain text and HTML. This measures the test clipboard, not the native system clipboard. It identifies clipboard handling as the next thing to check on desktop before redesigning edit verification.
 
 For the [native storage benchmark](../../src-tauri/src/local_project/storage/tests.rs), run:
 
