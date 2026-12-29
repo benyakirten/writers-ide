@@ -398,6 +398,77 @@ async function moveOutlineToRightDock(page: Page) {
 }
 
 test.describe('Git-backed project Undo', () => {
+	for (const { name, left, right, beforeEnter = '', afterEnter = '' } of [
+		{
+			name: 'Enter followed by typing',
+			left: 'The boats',
+			right: ' left at dawn.',
+			afterEnter: 'All',
+		},
+		{ name: 'Enter alone after a pause', left: 'The boats left at dawn.', right: '' },
+		{
+			name: 'Typing followed by Enter',
+			left: 'The boats',
+			right: '',
+			beforeEnter: ' left at dawn.',
+		},
+		{
+			name: 'Typing on both sides of Enter',
+			left: 'The boats',
+			right: ' at dawn.',
+			beforeEnter: ' left',
+			afterEnter: 'They arrived',
+		},
+	]) {
+		test(`${name} records one revision and Undo removes the break`, async ({ page }) => {
+			const id = chapters[0].id;
+			const opening = paragraph(text('Opening paragraph.'));
+			const ending = paragraph(text('The harbor was quiet.'));
+			const originalText = left + right;
+			const original = authoredDocument(opening, paragraph(text(originalText)), ending);
+			const calls = await mockProjectHistory(page, { documents: new Map([[id, original]]) });
+			await page.goto('/');
+			const { editor } = await openProject(page);
+			const target = editor.getByText(originalText, { exact: true });
+			const start = await placeCaretAtParagraphStart(editor, target);
+			await selectTextRange(editor, start + left.length, start + left.length);
+			if (beforeEnter) {
+				await page.keyboard.insertText(beforeEnter);
+			}
+			await page.keyboard.press('Enter');
+			if (afterEnter) {
+				await page.keyboard.insertText(afterEnter);
+			}
+			const next = afterEnter + right;
+			const expected = authoredDocument(
+				opening,
+				paragraph(text(left + beforeEnter)),
+				next ? paragraph(text(next)) : paragraph(),
+				ending,
+			);
+			await expect
+				.poll(() => argsFor(calls, commands.record).map((args) => args?.edits))
+				.toEqual([[{ id, document: expected }]]);
+			await page.keyboard.press('ControlOrMeta+z');
+			await expect(target).toBeInViewport();
+			await expect(editor.locator('.prosemirror-page').first().locator('p')).toHaveText([
+				'Opening paragraph.',
+				originalText,
+				'The harbor was quiet.',
+			]);
+			if (process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL === '1') {
+				await expect
+					.poll(() => readViewport(editor))
+					.toMatchObject({
+						paragraph: originalText,
+						prefix: left,
+						collapsed: true,
+						focused: true,
+					});
+			}
+		});
+	}
+
 	test('moves the caret and types after Enter at an automatic page split', async ({ page }) => {
 		const prose = 'Early boats travel past the harbor wall. '.repeat(100).trim();
 		const chapter = chapters[0].id;
@@ -430,12 +501,18 @@ test.describe('Git-backed project Undo', () => {
 			tail,
 		);
 		await expect
-			.poll(() => argsFor(calls, commands.record).at(-1)?.edits)
-			.toEqual([{ id: chapter, document: expected }]);
+			.poll(() => argsFor(calls, commands.record).map((args) => args?.edits))
+			.toEqual([[{ id: chapter, document: expected }]]);
 		await expect
 			.poll(() => selectionOffsets(editor))
 			.toEqual(caretAt(offset + 'New text: '.length));
 		await expect(editor.locator('.prosemirror-page-end')).toHaveCount(1);
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect.poll(() => argsFor(calls, commands.move)).toHaveLength(1);
+		await expect(editor.getByText('New text:', { exact: false })).toHaveCount(0);
+		if (process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL === '1') {
+			await expect.poll(() => selectionOffsets(editor)).toEqual(caretAt(offset));
+		}
 	});
 
 	for (const edit of rangeEdits) {
@@ -624,10 +701,16 @@ test.describe('Git-backed project Undo', () => {
 		const placeholders = editor.locator('[data-page-placeholder]');
 		await expect.poll(() => placeholders.count()).toBeGreaterThan(5);
 		await expect(placeholders.first()).toBeEmpty();
-		const second = editor.getByText(openingText(2), { exact: true });
-		await placeCaretAtParagraphStart(editor, second);
-		const firstPage = editor.locator('.prosemirror-page').first();
-		await firstPage.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+		// The outline jump already placed the caret in Chapter 2; leave it there while scrolling.
+		await editor.evaluate((node) => {
+			const viewport = node.closest<HTMLElement>('.viewport');
+			if (!viewport) {
+				throw new Error('Expected a manuscript viewport');
+			}
+			// Signal the same intent as scrolling away from an in-progress outline jump.
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+			viewport.scrollTop = 0;
+		});
 		const first = editor.getByText(start, { exact: true });
 		await expect(first).toBeInViewport();
 		await editor.evaluate(
@@ -671,6 +754,70 @@ test.describe('Git-backed project Undo', () => {
 		await jump(project, 2);
 		await expect(editor.getByText(end, { exact: true })).toBeAttached();
 		await expect(page.getByRole('alert')).toHaveCount(0);
+	});
+
+	test('bounded outline aligns the last chapter at the top of a tall viewport', async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
+			'Requires the bounded page flag',
+		);
+		await page.setViewportSize({ width: 1280, height: 1800 });
+		const prose = 'At sunset the water shone and the boats turned toward the familiar harbor. ';
+		const paragraphs = Array.from({ length: 100 }, () =>
+			paragraph(text(prose.repeat(5).trimEnd())),
+		);
+		await mockProjectHistory(page, {
+			documents: new Map([
+				[chapters[10].id, authoredDocument(paragraph(text(openingText(11))), ...paragraphs)],
+				[chapters[11].id, authoredDocument(paragraph(text(openingText(12))))],
+			]),
+		});
+		await page.goto('/');
+		const project = await openProject(page);
+		await jump(project, 11);
+		await jump(project, 12);
+		const pageStart = project.editor.locator(`[data-chapter-start="${chapters[11].id}"]`);
+		const aligned = () =>
+			pageStart.evaluate((node) => {
+				const viewport = node.closest('.viewport');
+				if (!viewport || !node.closest('.host')) {
+					return false;
+				}
+				const gap = node.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+				const gutter = parseFloat(getComputedStyle(node.closest('.host')!).paddingBlockStart);
+				return Math.abs(gap - gutter) <= 2;
+			});
+		await expect.poll(aligned).toBe(true);
+		await jump(project, 11);
+		await jump(project, 12);
+		await expect.poll(aligned).toBe(true);
+	});
+
+	test('bounded Git Undo and Redo keep the caret in the edited paragraph', async ({ page }) => {
+		test.skip(
+			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
+			'Requires the bounded page flag',
+		);
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		const value = 'Chapter 1, paragraph 12.';
+		const target = editor.getByText(value, { exact: true });
+		const start = await placeCaretAtParagraphStart(editor, target);
+		await selectTextRange(editor, start + 10, start + 10);
+		await page.keyboard.press('x');
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+		const caret = (offset: number) => ({ anchor: offset, focus: offset, collapsed: true });
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect(target).toBeInViewport();
+		await expect.poll(() => selectionOffsets(editor)).toEqual(caret(start + 10));
+		await page.keyboard.press('ControlOrMeta+Shift+z');
+		await expect(
+			editor.getByText(`${value.slice(0, 10)}x${value.slice(10)}`, { exact: true }),
+		).toBeInViewport();
+		await expect.poll(() => selectionOffsets(editor)).toEqual(caret(start + 11));
 	});
 
 	test('bounded Git Undo restores matching endpoints and collapses an unmatched range', async ({

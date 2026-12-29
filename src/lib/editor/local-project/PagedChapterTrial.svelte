@@ -1,9 +1,15 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import type { Node, Slice } from 'prosemirror-model';
-	import { Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
+	import {
+		Plugin,
+		PluginKey,
+		TextSelection,
+		type Selection,
+		type Transaction,
+	} from 'prosemirror-state';
 	import { closeHistory, isHistoryTransaction } from 'prosemirror-history';
-	import { Transform, type AttrStep } from 'prosemirror-transform';
+	import { ReplaceStep, Transform, type AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
 	import { createView } from '../prosemirror/view/editor';
@@ -16,6 +22,8 @@
 	import {
 		captureEndpoint,
 		matchRevisionEndpoint,
+		matchRevisionCaret,
+		paragraphSplitOffset,
 		restoreEndpoint,
 		type AuthoredSelection,
 	} from './paged-chapter-endpoints';
@@ -140,6 +148,7 @@
 		const mergeKey = new PluginKey('paged-chapter-merge');
 		const rangeEdits = new WeakMap<Transaction, { range: ChapterRange; expected: Node }>();
 		const continuationSplits = new WeakSet<Transaction>();
+		const typingSplits = new WeakSet<Node>();
 		let verified: Projection = new Map([[chapterId, doc]]);
 		const admitted = new Map<string, Neighbor>();
 		const knownOrder = [chapterId];
@@ -203,27 +212,33 @@
 				return true;
 			}
 			clearRetainedAnchor();
-			const page = view.nodeDOM(destination.page);
-			if (destination.text === undefined) {
-				if (page instanceof HTMLElement) {
-					page.scrollIntoView({ block: 'start', inline: 'nearest' });
-				}
-			} else {
+			if (destination.text !== undefined) {
 				const selection = TextSelection.create(view.state.doc, destination.text);
 				const jump = view.state.tr.setSelection(selection).setMeta('addToHistory', false);
 				// ProseMirror skips scrolling when the browser selection is outside the editor.
 				view.focus();
-				view.dispatch(jump.scrollIntoView());
+				view.dispatch(pageWindow ? jump : jump.scrollIntoView());
 			}
-			// The initial reveal is not enough when the paginator is still adding pages above it.
+			// Setting the selection can replace a page placeholder with a rendered page.
+			const page = view.nodeDOM(destination.page);
+			if (!(page instanceof HTMLElement)) {
+				return true;
+			}
+			// Keep the opening aligned when earlier pages split after the reveal.
 			const progress = PageObserver.map[viewId];
-			if (
-				adjacent &&
-				progress &&
-				page instanceof HTMLElement &&
-				progress.paginatedTo <= Number(page.dataset.index)
-			) {
+			const pending = !!progress && progress.paginatedTo <= Number(page.dataset.index);
+			if (pageWindow) {
 				startRetainedAnchor(page, target, 'outline');
+				anchorComplete = !pending;
+				alignOutlinePage(page);
+				scheduleAnchorRestore(view);
+			} else {
+				if (destination.text === undefined) {
+					page.scrollIntoView({ block: 'start', inline: 'nearest' });
+				}
+				if (adjacent && pending) {
+					startRetainedAnchor(page, target, 'outline');
+				}
 			}
 			return true;
 		}
@@ -251,8 +266,9 @@
 				return false;
 			}
 			const { doc } = view.state;
-			const anchor = matchRevisionEndpoint(saved.anchor, saved.bodies, verified);
-			const head = matchRevisionEndpoint(saved.head, saved.bodies, verified);
+			const match = saved.direction === 0 ? matchRevisionCaret : matchRevisionEndpoint;
+			const anchor = match(saved.anchor, saved.bodies, verified);
+			const head = saved.direction === 0 ? anchor : match(saved.head, saved.bodies, verified);
 			const from = anchor && restoreEndpoint(doc, anchor);
 			const to = head && restoreEndpoint(doc, head);
 			if (from === undefined || to === undefined || Math.sign(from - to) !== saved.direction) {
@@ -354,6 +370,11 @@
 			return view.dom.querySelector<HTMLElement>(`[data-chapter-start="${chapter}"]`);
 		}
 
+		function alignOutlinePage(page: HTMLElement): void {
+			const gutter = parseFloat(getComputedStyle(host).paddingBlockStart);
+			viewport.scrollTop = contentTop(page) - gutter;
+		}
+
 		function restoreRetainedAnchor(view: EditorView): void {
 			if (!retainedAnchor) {
 				return;
@@ -361,6 +382,10 @@
 			const page = retainedPage(view);
 			if (!page) {
 				clearRetainedAnchor();
+				return;
+			}
+			if (pageWindow && retainedAnchor.kind === 'outline') {
+				alignOutlinePage(page);
 				return;
 			}
 			// Compensate for changes in the height of the inserted content, not for user scrolling.
@@ -835,7 +860,7 @@
 		function matchesBodies(
 			before: Projection,
 			after: Projection,
-			changed?: ChapterPair & { retired?: ReadonlySet<string> },
+			changed?: { left: string; right?: string; retired?: ReadonlySet<string> },
 		): boolean {
 			for (const [id, body] of before) {
 				if (id === changed?.left || id === changed?.right || changed?.retired?.has(id)) {
@@ -918,8 +943,53 @@
 			return false;
 		}
 
+		function isTypingSplit(
+			transaction: Transaction,
+			previousSelection: Selection,
+			before: Projection,
+			after: Projection,
+		): boolean {
+			const oldCursor = previousSelection instanceof TextSelection && previousSelection.$cursor;
+			if (!oldCursor) {
+				return false;
+			}
+			const [step] = transaction.steps;
+			const simpleSplit =
+				transaction.steps.length === 1 &&
+				step instanceof ReplaceStep &&
+				step.from === oldCursor.pos &&
+				step.from === step.to &&
+				step.slice.openStart === 1 &&
+				step.slice.openEnd === 1;
+			if (!simpleSplit && !continuationSplits.has(transaction)) {
+				return false;
+			}
+
+			const selection = transaction.selection;
+			const cursor = selection instanceof TextSelection && selection.$cursor;
+			const from = captureEndpoint(oldCursor);
+			const to = cursor && captureEndpoint(cursor);
+			if (
+				!from ||
+				!to ||
+				to.chapter !== from.chapter ||
+				to.block !== from.block + 1 ||
+				to.offset !== 0
+			) {
+				return false;
+			}
+			const joined = before.get(from.chapter);
+			const split = after.get(from.chapter);
+			return (
+				!!joined &&
+				!!split &&
+				paragraphSplitOffset(joined, split, from.block) === from.offset &&
+				matchesBodies(before, after, { left: from.chapter })
+			);
+		}
+
 		function changesAuthoredStructure(before: Projection, after: Projection): boolean {
-			// A verified merge/range edit removes a chapter; a split/join changes its block count.
+			// A verified merge/range edit removes a chapter; other structural edits change block counts.
 			// Admission only adds a chapter, while automatic layout preserves all authored bodies.
 			for (const [id, body] of before) {
 				if (after.get(id)?.childCount !== body.childCount) {
@@ -1071,6 +1141,14 @@
 						clearOutlineAnchor();
 					}
 					projections.set(transaction.doc, authored);
+					if (
+						ownsGitHistory &&
+						!automatic &&
+						!admission &&
+						isTypingSplit(transaction, state.selection, before, authored)
+					) {
+						typingSplits.add(transaction.doc);
+					}
 					if (!layoutStopped) {
 						issue = '';
 					}
@@ -1103,6 +1181,7 @@
 								ownsGitHistory &&
 								!composing &&
 								!view.composing &&
+								!typingSplits.has(view.state.doc) &&
 								changesAuthoredStructure(previous, authored)
 									? onHistoryBoundary
 									: undefined;
@@ -1224,7 +1303,7 @@
 	</div>
 {/if}
 {#if issue}<p role="alert">{issue}</p>{/if}
-<div class="viewport" bind:this={viewport}>
+<div class="viewport" class:bounded={gitHistory && boundedPages} bind:this={viewport}>
 	<div class="host" bind:this={host}></div>
 </div>
 
@@ -1250,6 +1329,16 @@
 	.host {
 		min-inline-size: calc(var(--editor-width) + 2 * var(--paper-gutter));
 		padding: var(--paper-gutter);
+	}
+	.viewport.bounded {
+		container-type: size;
+	}
+	.bounded .host {
+		/* A tall viewport needs scroll room below the final fixed-size page. */
+		padding-block-end: max(
+			var(--paper-gutter),
+			calc(100cqh - var(--editor-height) - var(--paper-gutter))
+		);
 	}
 	.host :global(.prosemirror-page) {
 		margin-inline: auto;
