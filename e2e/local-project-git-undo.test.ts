@@ -1317,6 +1317,22 @@ test.describe('Git-backed project Undo', () => {
 		expect(argsFor(calls, 'local_project_save')).toEqual([]);
 	});
 
+	test('Settings sits above the top docked formatting toolbar', async ({ page }) => {
+		await mockProjectHistory(page);
+		await page.goto('/');
+		const settings = page.getByRole('button', { name: 'Settings', exact: true });
+		const toolbar = page
+			.locator('[data-dock="WINDOW_BLOCK_START"]')
+			.getByRole('button', { name: /bold/i });
+		await expect(toolbar).toBeVisible();
+		const button = await settings.boundingBox();
+		const formatting = await toolbar.boundingBox();
+		if (!button || !formatting) {
+			throw new Error('Expected the Settings and formatting buttons to have layout boxes.');
+		}
+		expect(button.y + button.height).toBeLessThanOrEqual(formatting.y);
+	});
+
 	test('disabling the docked Revision History plugin keeps Undo and Redo working', async ({
 		page,
 	}) => {

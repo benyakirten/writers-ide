@@ -25,7 +25,7 @@ For example, place the caret at the end of Chapter 1 just before the boundary wi
 
 ## File menu and bundled tools
 
-Open **Settings** from the top bar or press **Cmd/Ctrl+,**. The macOS app menu also has **Settings…**. **General** shows options for the current project when available. **Plugins** is where you enable and disable bundled features.
+Open **Settings** above the docked toolbars or press **Cmd/Ctrl+,**. The macOS app menu also has **Settings…**. **General** shows options for the current project when available. **Plugins** is where you enable and disable bundled features.
 
 On macOS, use **File** in the system menu bar. On Windows and Linux, including Ubuntu, **File** starts in a toolbar at the top left of the app window. The toolbar also appears on macOS if the app cannot connect to the system menu. Drag the toolbar by its grip to move it. If you remove or minimize it, select **Restore File Toolbar** in the main editor. Its position resets on launch. Moving it does not move the project header.
 

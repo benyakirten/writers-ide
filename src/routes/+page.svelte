@@ -425,14 +425,36 @@
 
 <style>
 	dialog {
-		width: min(48rem, calc(100vw - 2rem));
+		box-sizing: border-box;
+		width: 70vw;
+		height: 78vh;
+		max-width: calc(100vw - 2rem);
 		max-height: calc(100vh - 2rem);
-		overflow: auto;
+		overflow: hidden;
 		padding: 1.5rem;
 		border: 1px solid hsl(var(--border));
 		border-radius: 0.5rem;
 		background: hsl(var(--background));
 		color: hsl(var(--foreground));
+	}
+
+	dialog[open] {
+		display: flex;
+		flex-direction: column;
+	}
+
+	@media (max-width: 600px) {
+		dialog {
+			width: calc(100vw - 2rem);
+			padding: 1rem;
+		}
+	}
+
+	[role='tabpanel'] {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+		overscroll-behavior: contain;
 	}
 
 	dialog::backdrop {
@@ -442,6 +464,7 @@
 	.settings-header,
 	[role='tablist'] {
 		display: flex;
+		flex-shrink: 0;
 		align-items: baseline;
 		gap: 0.75rem;
 		margin-bottom: 1rem;

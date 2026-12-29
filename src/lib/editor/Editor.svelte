@@ -358,8 +358,8 @@
 			style:--editor-x-padding={`${PageLayout.pageXMargin}${PageLayout.units}`}
 			style:--editor-y-padding={`${PageLayout.pageYMargin}${PageLayout.units}`}
 		>
-			{@render horizontalDock(HorizontalBarPosition.WindowBlockStart)}
 			<HorizontalBaseBar {onsettings} sampleControls={!projectWorkspace} />
+			{@render horizontalDock(HorizontalBarPosition.WindowBlockStart)}
 			{@render workspaceControls?.()}
 			{#each FloaterBarState.visibleBars as bar, index (bar.id)}
 				<FloaterBar {bar} {index} items={bar.data.items} />
