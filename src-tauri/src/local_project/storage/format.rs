@@ -14,7 +14,7 @@ pub(super) const DOCUMENT_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const MAX_CHAPTERS: usize = 10_000;
 pub(super) const BLANK: &[u8] = b"{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Manifest {
     pub(super) version: u32,

@@ -8,6 +8,7 @@ interface Handle {
 
 type DesktopOptions = {
 	chapterEditor?: boolean;
+	gitUndoTrial?: boolean;
 	manuscriptMergeTrial?: boolean;
 	manuscriptPaginationTrial?: boolean;
 	pagedChapterTrial?: boolean;
@@ -32,6 +33,7 @@ export async function mockDesktop(
 	await page.addInitScript(
 		({
 			chapterEditor,
+			gitUndoTrial,
 			manuscriptMergeTrial,
 			manuscriptPaginationTrial,
 			pagedChapterTrial,
@@ -71,6 +73,7 @@ export async function mockDesktop(
 			Object.defineProperties(window, {
 				__writersIdeLocalProjects: { value: true },
 				...(chapterEditor && { __writersIdeProjectChapterEditor: { value: true } }),
+				...(gitUndoTrial && { __writersIdeGitUndoTrial: { value: true } }),
 				...(manuscriptMergeTrial && { __writersIdeManuscriptMergeTrial: { value: true } }),
 				...(manuscriptPaginationTrial && {
 					__writersIdeManuscriptPaginationTrial: { value: true },

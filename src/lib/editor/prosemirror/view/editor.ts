@@ -20,7 +20,7 @@ import { GuardedEditorView } from './guarded-editor-view';
 import { editorMutationGate } from '../../state/editor-mutation-gate';
 import type { PageLayoutManager } from '../../state/page-layout.svelte';
 
-type ProjectPageView = { layout: PageLayoutManager; verification: Plugin };
+type ProjectPageView = { layout: PageLayoutManager; verification: Plugin; gitHistory?: boolean };
 
 function createProseMirrorState(
 	id: string,
@@ -28,15 +28,15 @@ function createProseMirrorState(
 	projectChapter?: ProjectPageView,
 ) {
 	const plugins = ProseMirrorPlugins.pluginRegistryFunctions.map((fn) => fn(id));
+	const useProseMirrorHistory = !projectChapter?.gitHistory;
 	return EditorState.create({
 		doc: initialState,
 		plugins: [
 			...(projectChapter ? [projectChapter.verification] : []),
-			history(),
+			...(useProseMirrorHistory ? [history()] : []),
 			createShortcuts({
 				splitParagraph: (state, dispatch) => ActionUtilities.splitParagraph(state, dispatch),
-				undo: undo,
-				redo: redo,
+				...(useProseMirrorHistory ? { undo, redo } : {}),
 			}),
 			keymap(projectChapter ? backspaceWithoutOutdentKeymap : backspaceKeymap),
 			keymap(baseKeymap),

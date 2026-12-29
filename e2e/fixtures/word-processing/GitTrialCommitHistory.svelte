@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { CommitHistoryProps } from '$lib/editor/local-project/commit-history';
-	import { commitHistoryGraph, laneX } from './commit-history-graph';
+	import { commitHistoryGraph, laneX } from '$lib/editor/local-project/commit-history-graph';
 
 	const { access }: CommitHistoryProps = $props();
 	const { history, busy } = $derived(access.read());

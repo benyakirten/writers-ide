@@ -42,6 +42,7 @@
 	let manuscriptPaginationTrial = $state(false);
 	let pagedChapterTrial = $state(false);
 	let pagedNeighborTrial = $state(false);
+	let gitUndoTrial = $state(false);
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -147,8 +148,11 @@
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
 				const developmentProject = import.meta.env.DEV && localProjectsAvailable;
+				gitUndoTrial =
+					developmentProject && Reflect.get(window, '__writersIdeGitUndoTrial') === true;
 				pagedNeighborTrial =
-					developmentProject && Reflect.get(window, '__writersIdePagedNeighborTrial') === true;
+					gitUndoTrial ||
+					(developmentProject && Reflect.get(window, '__writersIdePagedNeighborTrial') === true);
 				pagedChapterTrial =
 					pagedNeighborTrial ||
 					(developmentProject && Reflect.get(window, '__writersIdePagedChapterTrial') === true);
@@ -259,6 +263,7 @@
 				{manuscriptPaginationTrial}
 				{pagedChapterTrial}
 				{pagedNeighborTrial}
+				{gitUndoTrial}
 			/>
 		{/if}
 	{:catch}

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { commitHistoryGraph } from '../../../e2e/fixtures/word-processing/commit-history-graph';
+import { commitHistoryGraph } from '../editor/local-project/commit-history-graph';
 
 it('keeps a linear history in one lane regardless of input order', () => {
 	const a = { id: 'a', parent: null, title: 'A' };

@@ -21,6 +21,14 @@ export type SaveReceipt = Readonly<{
 	indexCurrent: boolean;
 }>;
 
+export type HistoryRevision = Readonly<{ commit: string; parent: string | null }>;
+export type HistoryDirection = { kind: 'undo' | 'redo' } | { kind: 'visit'; commit: string };
+export type HistoryVisit = Readonly<{
+	current: ProjectOutline;
+	changed: readonly string[];
+	bodies: Readonly<Record<string, string>>;
+}>;
+
 export function sameOutline(left: readonly Chapter[], right: readonly Chapter[]): boolean {
 	return (
 		left.length === right.length &&
@@ -57,6 +65,34 @@ export function saveProject(capture: SaveCapture): Promise<SaveReceipt> {
 	const edits = Array.from(bodies, ([id, doc]) => ({ id, document: JSON.stringify(doc.toJSON()) }));
 	const retirements = retiredChapterIds.length ? { retiredChapterIds } : {};
 	return invoke('local_project_save', { attempt, baseCommit, chapters, edits, ...retirements });
+}
+
+export function recordProjectHistory(
+	capture: Omit<SaveCapture, 'attempt'>,
+): Promise<HistoryRevision> {
+	const { baseCommit, chapters, bodies, retiredChapterIds } = capture;
+	const edits = Array.from(bodies, ([id, doc]) => ({ id, document: JSON.stringify(doc.toJSON()) }));
+	return invoke('local_project_record_history', { baseCommit, chapters, edits, retiredChapterIds });
+}
+
+export function moveProjectHistory(
+	baseCommit: string,
+	direction: HistoryDirection,
+	loaded: readonly string[],
+): Promise<HistoryVisit | null> {
+	return invoke('local_project_move_history', { baseCommit, direction, loaded });
+}
+
+export function readProjectHistory(): Promise<HistoryRevision[]> {
+	return invoke('local_project_history_revisions');
+}
+
+export function saveProjectHistory(
+	capture: SaveCapture,
+	currentCommit: string,
+): Promise<SaveReceipt> {
+	const { attempt, baseCommit } = capture;
+	return invoke('local_project_save_history', { attempt, baseCommit, currentCommit });
 }
 
 export function checkProjectSave({

@@ -39,10 +39,10 @@ export const pagedChapterSchema = new Schema({
 	marks: authoredSchema.spec.marks,
 });
 
-function chapterPage(doc: Node, chapterStart: string | null = null): Node {
+function chapterPage(doc: Node, chapterStart: string | null, index: number | null = null): Node {
 	const blocks: Node[] = [];
 	doc.forEach((block) => blocks.push(pagedChapterSchema.nodeFromJSON(block.toJSON())));
-	return pagedChapterSchema.nodes.page.createChecked({ chapterStart }, blocks);
+	return pagedChapterSchema.nodes.page.createChecked({ chapterStart, index }, blocks);
 }
 
 export function appendPagedChapter(transaction: Transaction, id: string, body: Node): Transaction {
@@ -56,7 +56,8 @@ export function prependPagedChapter(transaction: Transaction, id: string, body: 
 }
 
 export function paginateChapterFrom(doc: Node, chapterStart: string | null = null): Node {
-	const page = chapterPage(doc, chapterStart);
+	// A restored view can mount while transaction guards are still active.
+	const page = chapterPage(doc, chapterStart, 0);
 	return pagedChapterSchema.topNodeType.createChecked(null, page);
 }
 

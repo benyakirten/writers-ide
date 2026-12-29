@@ -117,11 +117,9 @@ fn create_save_reopen_and_confirm_lost_reply() {
         Some(receipt.clone())
     );
     assert!(project.check_save("different", &first.commit).is_err());
-    assert!(
-        project
-            .check_save("opaque: lost reply", "other base")
-            .is_err()
-    );
+    assert!(project
+        .check_save("opaque: lost reply", "other base")
+        .is_err());
     assert_eq!(project.chapter(&id).unwrap(), blank);
     assert_eq!(read_ref(&folder), receipt.commit);
     let encoded = serde_json::to_value(&receipt).unwrap();
@@ -134,11 +132,9 @@ fn create_save_reopen_and_confirm_lost_reply() {
         serde_json::from_str::<Value>(&reopened.chapter(SECOND).unwrap()).unwrap(),
         serde_json::from_str::<Value>(DOCUMENT).unwrap()
     );
-    assert!(
-        reopened
-            .check_save("opaque: lost reply", &first.commit)
-            .is_err()
-    );
+    assert!(reopened
+        .check_save("opaque: lost reply", &first.commit)
+        .is_err());
     let receipt = save_first(&mut reopened, "save again").unwrap();
     assert!(receipt.index_current);
 }
@@ -172,6 +168,302 @@ fn merge_fixture() -> (TempDir, PathBuf, Project) {
         .unwrap();
     assert!(receipt.visible_files_current && receipt.index_current);
     (temp, folder, project)
+}
+
+fn visit_history(project: &mut Project, commit: &str, loaded: Vec<String>) -> Value {
+    let base = project.current().commit.to_string();
+    let direction = HistoryMove::Visit {
+        commit: commit.into(),
+    };
+    serde_json::to_value(project.move_history(&base, direction, loaded).unwrap()).unwrap()
+}
+
+fn history_graph(project: &Project) -> Value {
+    serde_json::to_value(project.history_revisions().unwrap()).unwrap()
+}
+
+#[test]
+fn history_forks_from_legacy_parent_and_reopens_at_selected_save() {
+    let (_temp, folder, mut project) = fixture();
+    let root = project.summary();
+    let legacy_parent = save_first(&mut project, "legacy parent").unwrap();
+    let old_saved = save_first(&mut project, "legacy tip").unwrap();
+    let first = root.chapters[0].id.clone();
+    let baseline = history_graph(&project);
+    assert_eq!(
+        baseline,
+        serde_json::json!([{ "commit": old_saved.commit, "parent": legacy_parent.commit }])
+    );
+    assert!(project
+        .move_history(&root.commit, HistoryMove::Undo, vec![])
+        .is_err());
+    assert!(project
+        .move_history(
+            &old_saved.commit,
+            HistoryMove::Visit {
+                commit: legacy_parent.commit.clone()
+            },
+            vec![],
+        )
+        .is_err());
+    project
+        .move_history(&old_saved.commit, HistoryMove::Undo, vec![])
+        .unwrap()
+        .unwrap();
+    assert!(history_graph(&project)
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!({ "commit": legacy_parent.commit, "parent": root.commit })));
+    assert!(!history_graph(&project)
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!({ "commit": root.commit, "parent": null })));
+    let redo = project
+        .move_history(&legacy_parent.commit, HistoryMove::Redo, vec![])
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(redo).unwrap()["current"]["commit"],
+        old_saved.commit
+    );
+    project
+        .move_history(&old_saved.commit, HistoryMove::Undo, vec![])
+        .unwrap();
+
+    let mut outline = root.chapters;
+    outline[0].title = "Alternate".into();
+    let branch = project
+        .record_history(
+            legacy_parent.commit.clone(),
+            outline.clone(),
+            vec![ChapterEdit {
+                id: first.clone(),
+                document: FIRST_BODY.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let branch = serde_json::to_value(branch).unwrap();
+    assert_eq!(branch["parent"], legacy_parent.commit);
+    let chosen = branch["commit"].as_str().unwrap();
+    assert_eq!(read_ref(&folder), old_saved.commit);
+    let chapter_path = folder.join(CHAPTERS).join(format::filename(&first));
+    let saved_body = format::encode_document(DOCUMENT.as_bytes()).unwrap();
+    let chosen_body = format::encode_document(FIRST_BODY.as_bytes()).unwrap();
+    assert_eq!(fs::read(&chapter_path).unwrap(), saved_body);
+    assert_eq!(project.chapter(&first).unwrap().as_bytes(), chosen_body);
+    let same = project
+        .record_history(chosen.into(), outline.clone(), vec![], &[])
+        .unwrap();
+    assert_eq!(serde_json::to_value(same).unwrap(), branch);
+
+    visit_history(&mut project, &legacy_parent.commit, vec![]);
+    assert!(project
+        .move_history(&legacy_parent.commit, HistoryMove::Redo, vec![])
+        .unwrap()
+        .is_none());
+    visit_history(&mut project, chosen, vec![]);
+    project
+        .move_history(chosen, HistoryMove::Undo, vec![])
+        .unwrap();
+    visit_history(&mut project, &old_saved.commit, vec![]);
+    project
+        .move_history(&old_saved.commit, HistoryMove::Undo, vec![])
+        .unwrap();
+    let redo = project
+        .move_history(&legacy_parent.commit, HistoryMove::Redo, vec![])
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(redo).unwrap()["current"]["commit"],
+        old_saved.commit
+    );
+    visit_history(&mut project, chosen, vec![]);
+
+    assert!(project
+        .save_history(
+            "stale".into(),
+            old_saved.commit.clone(),
+            legacy_parent.commit.clone()
+        )
+        .is_err());
+    let receipt = project
+        .save_history(
+            "publish chosen".into(),
+            old_saved.commit.clone(),
+            chosen.into(),
+        )
+        .unwrap();
+    assert_eq!(receipt.commit, chosen);
+    assert!(receipt.visible_files_current && receipt.index_current);
+    assert_eq!(read_ref(&folder), chosen);
+    assert_eq!(fs::read(&chapter_path).unwrap(), chosen_body);
+    assert_eq!(
+        project
+            .check_save("publish chosen", &old_saved.commit)
+            .unwrap(),
+        Some(receipt)
+    );
+    drop(project);
+
+    let mut reopened = Project::open(&folder).unwrap();
+    assert_eq!(reopened.summary().commit, chosen);
+    assert_eq!(reopened.summary().chapters, outline);
+    assert_eq!(reopened.chapter(&first).unwrap().as_bytes(), chosen_body);
+    let graph = history_graph(&reopened);
+    let graph = graph.as_array().unwrap();
+    assert!(graph.contains(&branch));
+    assert!(graph.contains(
+        &serde_json::json!({ "commit": old_saved.commit, "parent": legacy_parent.commit })
+    ));
+    let old = visit_history(&mut reopened, &old_saved.commit, vec![first.clone()]);
+    assert_eq!(old["current"]["commit"], old_saved.commit);
+    assert_eq!(
+        old["bodies"][&first].as_str().unwrap().as_bytes(),
+        saved_body
+    );
+    assert_eq!(read_ref(&folder), chosen);
+    assert_eq!(fs::read(&chapter_path).unwrap(), chosen_body);
+}
+
+#[test]
+fn history_move_reads_only_requested_changed_bodies_and_serializes_the_wire_shape() {
+    const THIRD: &str = "33333333333333333333333333333333";
+    let (_temp, folder, mut project) = merge_fixture();
+    let mut initial = project.summary();
+    initial.chapters.push(Chapter {
+        id: THIRD.into(),
+        title: "Unchanged".into(),
+    });
+    let saved = project
+        .save(
+            "seed unchanged chapter".into(),
+            initial.commit,
+            initial.chapters.clone(),
+            vec![ChapterEdit {
+                id: THIRD.into(),
+                document: String::from_utf8(format::BLANK.to_vec()).unwrap(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let first = initial.chapters[0].id.clone();
+    let alternate = project
+        .record_history(
+            saved.commit.clone(),
+            initial.chapters.clone(),
+            vec![
+                ChapterEdit {
+                    id: first.clone(),
+                    document: merged_document(),
+                },
+                ChapterEdit {
+                    id: SECOND.into(),
+                    document: FIRST_BODY.into(),
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+    let alternate = serde_json::to_value(alternate).unwrap();
+    let alternate = alternate["commit"].as_str().unwrap();
+    for id in [SECOND, THIRD] {
+        let oid = project.current().files.chapters[id].to_string();
+        let (prefix, name) = oid.split_at(2);
+        fs::remove_file(folder.join(".git/objects").join(prefix).join(name)).unwrap();
+    }
+    let undo = serde_json::from_value(serde_json::json!({ "kind": "undo" })).unwrap();
+    project.move_history(alternate, undo, vec![]).unwrap();
+    let direction = serde_json::json!({ "kind": "visit", "commit": alternate });
+    let rejected = serde_json::from_value(direction.clone()).unwrap();
+    assert!(project
+        .move_history(&saved.commit, rejected, vec![SECOND.into()])
+        .is_err());
+    let visit = serde_json::from_value(direction).unwrap();
+    let selected = project
+        .move_history(&saved.commit, visit, vec![first.clone(), THIRD.into()])
+        .unwrap();
+    let selected = serde_json::to_value(selected).unwrap();
+    let body =
+        String::from_utf8(format::encode_document(merged_document().as_bytes()).unwrap()).unwrap();
+    let mut changed = vec![first.clone(), SECOND.into()];
+    changed.sort();
+    assert_eq!(
+        selected,
+        serde_json::json!({
+            "current": { "commit": alternate, "title": "Manuscript", "chapters": initial.chapters },
+            "changed": changed,
+            "bodies": { (first): body },
+        })
+    );
+}
+
+#[test]
+fn history_publication_retains_both_tips_before_moving_main() {
+    let (_temp, folder, mut project) = merge_fixture();
+    let saved = project.summary();
+    let first = saved.chapters[0].clone();
+    let alternate = project
+        .record_history(
+            saved.commit.clone(),
+            vec![first.clone()],
+            vec![ChapterEdit {
+                id: first.id.clone(),
+                document: merged_document(),
+            }],
+            &[SECOND.into()],
+        )
+        .unwrap();
+    let alternate = serde_json::to_value(alternate).unwrap();
+    let chosen = alternate["commit"].as_str().unwrap();
+    let refs = folder.join(".git/refs").join(git::HISTORY_REFS);
+    fs::remove_file(refs.join(chosen)).unwrap();
+    let old_ref = refs.join(&saved.commit);
+    fs::write(&old_ref, b"invalid history ref\n").unwrap();
+    let before_index = fs::read(folder.join(".git/index")).unwrap();
+    let before_manifest = fs::read(folder.join(MANIFEST)).unwrap();
+    assert!(project
+        .save_history("bad ref".into(), saved.commit.clone(), chosen.into())
+        .is_err());
+    assert_eq!(fs::read(&old_ref).unwrap(), b"invalid history ref\n");
+    assert_eq!(read_ref(&folder), saved.commit);
+    fs::remove_file(&old_ref).unwrap();
+
+    project.fault = Some(Boundary::BeforePublish);
+    assert!(project
+        .save_history("before".into(), saved.commit.clone(), chosen.into())
+        .is_err());
+    assert_eq!(
+        fs::read_to_string(old_ref).unwrap(),
+        format!("{}\n", saved.commit)
+    );
+    assert_eq!(
+        fs::read_to_string(refs.join(chosen)).unwrap(),
+        format!("{chosen}\n")
+    );
+    assert_eq!(read_ref(&folder), saved.commit);
+    assert_eq!(fs::read(folder.join(".git/index")).unwrap(), before_index);
+    assert_eq!(fs::read(folder.join(MANIFEST)).unwrap(), before_manifest);
+    let retired = folder.join(CHAPTERS).join(format::filename(SECOND));
+    assert!(retired.is_file());
+    assert_eq!(project.check_save("before", &saved.commit).unwrap(), None);
+
+    let restored = visit_history(&mut project, &saved.commit, vec![SECOND.into()]);
+    assert!(restored["bodies"][SECOND].is_string());
+    let merged = visit_history(&mut project, chosen, vec![SECOND.into()]);
+    assert!(merged["changed"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(SECOND)));
+    assert_eq!(merged["bodies"], serde_json::json!({}));
+    let receipt = project
+        .save_history("merge".into(), saved.commit, chosen.into())
+        .unwrap();
+    assert!(receipt.visible_files_current && receipt.index_current);
+    assert!(!retired.exists());
+    drop(project);
+    let reopened = Project::open(&folder).unwrap();
+    assert_eq!(reopened.summary().commit, chosen);
+    assert_eq!(reopened.summary().chapters, vec![first.clone()]);
+    assert_merge_body(&reopened, &first.id);
 }
 
 fn merged_document() -> String {
@@ -816,20 +1108,16 @@ fn manifest_and_documents_refuse_unsupported_input() {
     let decoded = Manifest::decode(&bytes).unwrap();
     assert_eq!(decoded.chapters, m.chapters);
     let error = Manifest::decode(br#"{"version":2}"#).err().unwrap();
-    assert!(
-        error
-            .to_string()
-            .contains("Unsupported Writer's IDE project version")
-    );
+    assert!(error
+        .to_string()
+        .contains("Unsupported Writer's IDE project version"));
     let text = String::from_utf8(bytes).unwrap();
     assert!(Manifest::decode(text.replace(&"a".repeat(32), &"A".repeat(32)).as_bytes()).is_err());
-    assert!(
-        Manifest::decode(
-            text.replace("\"version\": 1", "\"version\": 1, \"extra\": 0")
-                .as_bytes()
-        )
-        .is_err()
-    );
+    assert!(Manifest::decode(
+        text.replace("\"version\": 1", "\"version\": 1, \"extra\": 0")
+            .as_bytes()
+    )
+    .is_err());
     let mut duplicate = m;
     duplicate.chapters.push(duplicate.chapters[0].clone());
     assert!(duplicate.encode().is_err());

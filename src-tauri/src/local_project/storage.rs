@@ -13,6 +13,8 @@ mod disk;
 mod format;
 #[path = "storage/git.rs"]
 mod git;
+mod history;
+pub(super) use history::{HistoryMove, HistoryRevision, HistoryVisit};
 #[cfg(test)]
 #[path = "storage/tests.rs"]
 mod tests;
@@ -139,6 +141,7 @@ struct SavedAttempt {
     receipt: Receipt,
 }
 
+#[derive(Clone)]
 struct Snapshot {
     commit: Oid,
     manifest: Manifest,
@@ -152,6 +155,8 @@ pub(super) struct Project {
     objects: Dir,
     writer: Writer,
     saved: Snapshot,
+    history: Option<Snapshot>,
+    redo: BTreeMap<Oid, Oid>,
     last_save: Option<SavedAttempt>,
     blocked: bool,
     #[cfg(test)]
@@ -206,6 +211,8 @@ impl Project {
             objects: layout.objects,
             writer,
             saved,
+            history: None,
+            redo: BTreeMap::new(),
             last_save: None,
             blocked: false,
             #[cfg(test)]
@@ -228,7 +235,7 @@ impl Project {
             return Err("Invalid chapter ID.".into());
         }
         let oid = self
-            .saved
+            .current()
             .files
             .chapters
             .get(id)
@@ -264,8 +271,35 @@ impl Project {
             chapters,
         };
         let manifest_bytes = manifest.encode()?;
-        let (files, changed) =
-            self.prepare_files(&manifest, &manifest_bytes, edits, retired_chapter_ids)?;
+        let (files, changed) = Self::prepare_files(
+            &self.saved.files,
+            &manifest,
+            &manifest_bytes,
+            edits,
+            retired_chapter_ids,
+        )?;
+        self.publish(
+            attempt,
+            base_commit,
+            manifest,
+            manifest_bytes,
+            files,
+            changed,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish(
+        &mut self,
+        attempt: String,
+        base_commit: String,
+        manifest: Manifest,
+        manifest_bytes: Vec<u8>,
+        files: Files,
+        changed: BTreeMap<String, Vec<u8>>,
+        recorded: Option<Oid>,
+    ) -> Result<Receipt> {
         let scratch = Scratch::new()?;
         let (root, layout) = self.write_layout()?;
         let (disk_main, main_bytes, main_id) = layout.main()?;
@@ -294,10 +328,28 @@ impl Project {
         for bytes in changed.values() {
             scratch.store(&layout.objects, ObjectType::Blob, bytes)?;
         }
-        let commit = files.commit(&scratch, &layout.objects, Some(disk_main))?;
+        let commit = match recorded {
+            Some(commit) => {
+                let selected_files = Files::read(&scratch, &layout.objects, commit)?;
+                if selected_files.manifest != files.manifest
+                    || selected_files.chapters != files.chapters
+                {
+                    return Err("The selected Git objects changed outside the app.".into());
+                }
+                commit
+            }
+            None => files.commit(&scratch, &layout.objects, Some(disk_main))?,
+        };
         let next_main = format!("{commit}\n");
         let branch = Staged::new(&layout.heads, "main.lock".to_owned(), next_main.as_bytes())?;
         self.write_layout()?;
+        if recorded.is_some() {
+            // The selected revision need not descend from Saved. Keep both before moving main.
+            history::retain(&layout, disk_main)?;
+            if commit != disk_main {
+                history::retain(&layout, commit)?;
+            }
+        }
         if visible(&root, &layout, &self.saved.files)? != before {
             return Err("Project files changed during Save.".into());
         }
@@ -311,6 +363,10 @@ impl Project {
         branch.replace("main", &main_bytes, main_id, next_main.as_bytes())?;
 
         // From here on the capture is committed. No refresh failure is a failed save reply.
+        self.history = None;
+        if recorded.is_none() {
+            self.redo.clear();
+        }
         let previous = std::mem::replace(
             &mut self.saved,
             Snapshot {
@@ -353,7 +409,7 @@ impl Project {
     }
 
     fn prepare_files(
-        &self,
+        base: &Files,
         manifest: &Manifest,
         bytes: &[u8],
         edits: Vec<ChapterEdit>,
@@ -361,15 +417,10 @@ impl Project {
     ) -> Result<(Files, BTreeMap<String, Vec<u8>>)> {
         let mut chapters = BTreeMap::new();
         for chapter in &manifest.chapters {
-            chapters.insert(
-                chapter.id.clone(),
-                self.saved.files.chapters.get(&chapter.id).copied(),
-            );
+            chapters.insert(chapter.id.clone(), base.chapters.get(&chapter.id).copied());
         }
         let declared: BTreeSet<_> = retired_chapter_ids.iter().collect();
-        let omitted: BTreeSet<_> = self
-            .saved
-            .files
+        let omitted: BTreeSet<_> = base
             .chapters
             .keys()
             .filter(|id| !chapters.contains_key(*id))

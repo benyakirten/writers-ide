@@ -17,6 +17,7 @@ const HEAD: &[u8] = b"ref: refs/heads/main\n";
 const LOOSE_LIMIT: usize = format::DOCUMENT_LIMIT + 128 * 1024;
 pub(super) const INDEX_LIMIT: usize = 2 * 1024 * 1024;
 const COMMIT_LIMIT: usize = 4096;
+pub(super) const HISTORY_REFS: &str = "writers-ide-history";
 const TREE_LIMIT: usize = format::MAX_CHAPTERS * 80;
 const REGULAR: &[u8] = b"100644";
 const DIRECTORY: &[u8] = b"40000";
@@ -73,7 +74,7 @@ impl Layout {
             )
         })?;
         let refs = disk::directory(&layout.git, "refs")?;
-        disk::allow_entries(&refs, |name| name == "heads")?;
+        disk::allow_entries(&refs, |name| matches!(name, "heads" | HISTORY_REFS))?;
         disk::allow_entries(&layout.heads, |name| matches!(name, "main" | "main.lock"))?;
         disk::allow_entries(&layout.objects, |name| format::hex(name, 2))?;
         verify_head(&layout.git)?;
@@ -306,9 +307,23 @@ fn add_index_entry(index: &mut Index, path: String, id: Oid) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct Files {
     pub(super) manifest: Oid,
     pub(super) chapters: BTreeMap<String, Oid>,
+}
+
+pub(super) fn parent(scratch: &Scratch, objects: &Dir, commit: Oid) -> Result<Option<Oid>> {
+    let bytes = scratch.read(objects, commit, ObjectType::Commit, COMMIT_LIMIT)?;
+    let headers = bytes
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| !line.is_empty());
+    let mut parents = headers.filter_map(|line| line.strip_prefix(b"parent "));
+    let parent = parents.next().map(std::str::from_utf8).transpose()?;
+    if parents.next().is_some() || parent.is_some_and(|id| !format::hex(id, 40)) {
+        return Err("Unsupported project history parent.".into());
+    }
+    Ok(parent.map(Oid::from_str).transpose()?)
 }
 
 impl Files {

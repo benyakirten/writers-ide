@@ -1,7 +1,8 @@
-import type { CommitHistoryRevision } from '$lib/editor/local-project/commit-history';
+import type { CommitHistoryRevision } from './commit-history';
 
-type GraphRow = {
-	revision: CommitHistoryRevision;
+type RevisionLink = Pick<CommitHistoryRevision, 'id' | 'parent'>;
+type GraphRow<T extends RevisionLink> = {
+	revision: T;
 	lane: number;
 	paths: readonly string[];
 };
@@ -11,7 +12,11 @@ export function laneX(lane: number): number {
 }
 
 /** Descendants appear before their parents. Open lines carry parent IDs to later rows. */
-export function commitHistoryGraph(revisions: readonly CommitHistoryRevision[]) {
+export type HistoryGraph<T extends RevisionLink> = { rows: GraphRow<T>[]; width: number };
+
+export function* buildCommitHistoryGraph<T extends RevisionLink>(
+	revisions: readonly T[],
+): Generator<void, HistoryGraph<T>> {
 	const ordered = revisions.toSorted((left, right) => left.id.localeCompare(right.id));
 	const remaining = new Map(ordered.map((revision) => [revision.id, revision]));
 	const childrenLeft = new Map<string, number>();
@@ -20,7 +25,7 @@ export function commitHistoryGraph(revisions: readonly CommitHistoryRevision[]) 
 			childrenLeft.set(parent, (childrenLeft.get(parent) ?? 0) + 1);
 		}
 	}
-	const rows: GraphRow[] = [];
+	const rows: GraphRow<T>[] = [];
 	let lanes: string[] = [];
 	let laneCount = 1;
 	function ready(id: string): boolean {
@@ -64,6 +69,18 @@ export function commitHistoryGraph(revisions: readonly CommitHistoryRevision[]) 
 		}
 		rows.push({ revision, lane, paths });
 		lanes = nextLanes;
+		yield;
 	}
 	return { rows, width: laneCount * 14 };
+}
+
+export function commitHistoryGraph<T extends RevisionLink>(
+	revisions: readonly T[],
+): HistoryGraph<T> {
+	const build = buildCommitHistoryGraph(revisions);
+	let step = build.next();
+	while (!step.done) {
+		step = build.next();
+	}
+	return step.value;
 }

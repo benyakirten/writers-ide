@@ -6,6 +6,7 @@
 	import { isMac } from '$lib/utils/misc';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import PagedChapterTrial from './PagedChapterTrial.svelte';
+	import ProjectRevisionHistory from './ProjectRevisionHistory.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
@@ -20,13 +21,20 @@
 		closeProject,
 		createProject,
 		finishExit,
+		moveProjectHistory,
 		newChapterId,
 		openProject,
 		readChapter,
+		readProjectHistory,
+		recordProjectHistory,
 		sameOutline,
 		saveProject,
+		saveProjectHistory,
 		type Chapter,
 		type ChapterDraft,
+		type HistoryDirection,
+		type HistoryRevision,
+		type HistoryVisit,
 		type ProjectOutline,
 		type SaveCapture,
 		type SaveReceipt,
@@ -43,6 +51,7 @@
 		manuscriptPaginationTrial = false,
 		pagedChapterTrial = false,
 		pagedNeighborTrial = false,
+		gitUndoTrial = false,
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
@@ -51,6 +60,7 @@
 		manuscriptPaginationTrial?: boolean;
 		pagedChapterTrial?: boolean;
 		pagedNeighborTrial?: boolean;
+		gitUndoTrial?: boolean;
 	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
@@ -63,6 +73,7 @@
 	let manuscriptReading = $state(false);
 	let operation = $state<Operation>();
 	let uncertain = $state.raw<SaveCapture>();
+	let uncertainHistoryCommit: string | undefined;
 	let blocked = $state('');
 	let notice = $state('');
 	let problem = $state('');
@@ -88,9 +99,38 @@
 		  }
 		| undefined = $state();
 	let manuscriptCurrentId = $state<string>();
-	let pagedEditor: { navigateChapter(id: string): boolean } | undefined = $state();
+	let pagedEditor:
+		| { navigateChapter(id: string): boolean; loadedChapterIds(): readonly string[] }
+		| undefined = $state();
+	let pagedViewVersion = $state(0);
 	let pagedCurrentId = $state<string>();
 	let pagedOpeningChapter = $state.raw<Chapter>();
+
+	const RECORD_IDLE_MS = 350;
+	const RECORD_MAX_MS = 2_000;
+	let historyTail = Promise.resolve();
+	let recordTimer: number | undefined;
+	let recordStarted: number | undefined;
+	let recording = $state(0);
+	let historyTransitions = $state(0);
+	let historyFault = $state('');
+	let historyCurrent = $state('');
+	let capturedOutline = $state.raw<readonly Chapter[]>([]);
+	let historyOpen = $state(false);
+	let historyRevisions = $state.raw<readonly HistoryRevision[]>([]);
+	let historyListError = $state('');
+	let historyListPending = false;
+	const historyNavigationLocked = $derived(
+		gitUndoTrial && (!!historyTransitions || !!historyFault || !!blocked),
+	);
+	const historyControlsLocked = $derived(
+		historyNavigationLocked ||
+			!!operation ||
+			!!uncertain ||
+			!!blocked ||
+			composing ||
+			!!closePrompt,
+	);
 
 	const outlinePanel = $derived(outlineSlot.panel);
 	const onOutlineAction = $derived(outlineActions(outlinePanel, base));
@@ -110,17 +150,33 @@
 		return changed;
 	});
 	const dirty = $derived(
-		Boolean(base && (!sameOutline(chapters, base.chapters) || dirtyBodies.size)),
+		Boolean(
+			base &&
+			(gitUndoTrial
+				? historyCurrent !== base.commit ||
+					!!recording ||
+					!!historyFault ||
+					!sameOutline(chapters, capturedOutline) ||
+					dirtyBodies.size
+				: !sameOutline(chapters, base.chapters) || dirtyBodies.size),
+		),
 	);
 	const outlineLocked = $derived(
-		composing || !!closePrompt || operation === 'close' || operation === 'manuscript-load',
+		composing ||
+			!!closePrompt ||
+			historyNavigationLocked ||
+			operation === 'close' ||
+			operation === 'manuscript-load',
 	);
 	const incrementalNavigationLocked = $derived(
 		composing || !!operation || !!uncertain || !!closePrompt,
 	);
 	const incrementalOrganizationLocked = $derived(manuscriptReading || !manuscriptCurrentId);
 	const navigationLocked = $derived(
-		composing || (!!outlinePanel && renamingChapter) || operation === 'manuscript-load',
+		composing ||
+			historyNavigationLocked ||
+			(!!outlinePanel && renamingChapter) ||
+			operation === 'manuscript-load',
 	);
 	const canEnterManuscript = $derived(
 		manuscriptMergeTrial &&
@@ -150,7 +206,12 @@
 			!closePrompt,
 	);
 	const canClose = $derived(
-		!!base && !operation && !manuscriptReading && !(incremental && composing) && !closePrompt,
+		!!base &&
+			!operation &&
+			!manuscriptReading &&
+			!historyTransitions &&
+			!((incremental || gitUndoTrial) && composing) &&
+			!closePrompt,
 	);
 	const fileKeys = { new: 'n', open: 'o', save: 's', close: 'k' } as const;
 	type FileAction = keyof typeof fileKeys;
@@ -197,6 +258,10 @@
 	}
 
 	async function selectChapter(id: string): Promise<void> {
+		if (gitUndoTrial && base && selectedId && selectedId !== id) {
+			await jumpInHistoryWorkspace(id);
+			return;
+		}
 		if (!base || navigationLocked || operation === 'close') {
 			return;
 		}
@@ -212,7 +277,7 @@
 		}
 		chapterReads++;
 		try {
-			const document = await readChapter(id);
+			const document = await readWorkspaceChapter(id);
 			if (request !== readGeneration) {
 				return;
 			}
@@ -252,6 +317,10 @@
 			}
 			base = result;
 			chapters = result.chapters;
+			if (gitUndoTrial) {
+				historyCurrent = result.commit;
+				capturedOutline = result.chapters;
+			}
 			namingProject = false;
 			projectTitle = '';
 			const first = chapters[0];
@@ -472,6 +541,7 @@
 		}
 		if (!doc) {
 			chapters = chapters.filter(({ id }) => id !== chapter.id);
+			scheduleHistoryRecord();
 			return;
 		}
 		const existing = drafts.get(chapter.id);
@@ -480,6 +550,7 @@
 			const left = chapters.findIndex(({ id }) => id === precedingId);
 			chapters = [...chapters.slice(0, left + 1), chapter, ...chapters.slice(left + 1)];
 		}
+		scheduleHistoryRecord();
 	}
 
 	function pagedNeighbor(id: string, referenceId: string, direction: 'before' | 'after') {
@@ -507,7 +578,10 @@
 				if (existing) {
 					return existing.doc;
 				}
-				const document = await readChapter(next.id);
+				const document = await readWorkspaceChapter(
+					next.id,
+					() => !historyNavigationLocked && canAdmit(),
+				);
 				return canAdmit() ? decodeChapter(document) : null;
 			},
 			onLoaded(doc: Node) {
@@ -534,6 +608,278 @@
 		chapters = outline;
 	}
 
+	// The native session admits one operation at a time, including lazy reads.
+	function inProjectOrder<T>(run: () => Promise<T>): Promise<T> {
+		const result = historyTail.then(run);
+		historyTail = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return result;
+	}
+
+	function readWorkspaceChapter(id: string, valid = () => true): Promise<string> {
+		if (!gitUndoTrial) {
+			return readChapter(id);
+		}
+		return inProjectOrder(() => {
+			if (historyFault || !valid()) {
+				return Promise.reject(new Error('The chapter request is no longer current.'));
+			}
+			return readChapter(id);
+		});
+	}
+
+	function stopRecordingTimer(): void {
+		window.clearTimeout(recordTimer);
+		recordTimer = undefined;
+		recordStarted = undefined;
+	}
+
+	function scheduleHistoryRecord(): void {
+		if (!gitUndoTrial || !base || historyFault || blocked || uncertain || closePrompt) {
+			return;
+		}
+		window.clearTimeout(recordTimer);
+		if (composing || operation === 'close' || operation === 'check' || historyTransitions) {
+			return;
+		}
+		const now = performance.now();
+		recordStarted ??= now;
+		const delay = Math.max(0, Math.min(RECORD_IDLE_MS, recordStarted + RECORD_MAX_MS - now));
+		recordTimer = window.setTimeout(flushHistory, delay);
+	}
+
+	function captureHistory() {
+		stopRecordingTimer();
+		const bodies = dirtyBodies;
+		if (!bodies.size && sameOutline(chapters, capturedOutline)) {
+			return;
+		}
+		const retired = capturedOutline.filter(({ id }) => !liveIds.has(id));
+		const retiredChapterIds = retired.map(({ id }) => id);
+		const updated = new Map(drafts);
+		for (const [id, doc] of bodies) {
+			updated.set(id, { doc, saved: doc });
+		}
+		for (const id of retiredChapterIds) {
+			updated.delete(id);
+		}
+		// Advance the captured baseline now so new input during the write forms a separate burst.
+		// On a failed or lost reply the editor is frozen, not treated as having a usable baseline.
+		drafts = updated;
+		capturedOutline = chapters;
+		recording++;
+		return { chapters, bodies, retiredChapterIds };
+	}
+
+	function blockHistory(action: string, error: unknown): void {
+		stopRecordingTimer();
+		historyFault = `${action}: ${errorText(error)} The draft is still visible. Close and reopen the project before editing again.`;
+	}
+
+	async function writeHistory(
+		capture: NonNullable<ReturnType<typeof captureHistory>>,
+	): Promise<void> {
+		try {
+			if (historyFault) {
+				return;
+			}
+			const revision = await recordProjectHistory({ ...capture, baseCommit: historyCurrent });
+			historyCurrent = revision.commit;
+			if (historyOpen && !historyRevisions.some(({ commit }) => commit === revision.commit)) {
+				historyRevisions = [...historyRevisions, revision];
+			}
+		} catch (error) {
+			blockHistory('Could not confirm recording the revision', error);
+		} finally {
+			recording--;
+		}
+	}
+
+	function flushHistory(): void {
+		if (
+			!base ||
+			composing ||
+			operation === 'close' ||
+			operation === 'check' ||
+			historyTransitions ||
+			historyFault ||
+			blocked ||
+			uncertain ||
+			closePrompt
+		) {
+			return;
+		}
+		const capture = captureHistory();
+		if (capture) {
+			void inProjectOrder(() => writeHistory(capture));
+		}
+	}
+
+	async function recordBeforeHistoryTransition(): Promise<boolean> {
+		if (!base || composing || historyFault || blocked || uncertain || closePrompt) {
+			return false;
+		}
+		const capture = captureHistory();
+		if (capture) {
+			await writeHistory(capture);
+		}
+		return !historyFault;
+	}
+
+	async function jumpInHistoryWorkspace(id: string): Promise<void> {
+		if (navigationLocked || uncertain || blocked || !liveIds.has(id)) {
+			return;
+		}
+		historyTransitions++;
+		chapterError = '';
+		try {
+			await inProjectOrder(async () => {
+				if (!(await recordBeforeHistoryTransition())) {
+					return;
+				}
+				if (!drafts.has(id)) {
+					const document = await readChapter(id);
+					const doc = decodeChapter(document);
+					putDraft(id, { doc, saved: doc });
+				}
+				showHistoryChapter(id);
+			});
+		} catch (error) {
+			problem = `Could not load this chapter: ${errorText(error)}`;
+		} finally {
+			historyTransitions--;
+			scheduleHistoryRecord();
+		}
+	}
+
+	function showHistoryChapter(id: string): void {
+		readGeneration++;
+		pagedViewVersion++;
+		selectedId = id;
+		pagedOpeningChapter = undefined;
+		pagedCurrentId = undefined;
+		chapterError = '';
+	}
+
+	async function applyHistoryVisit(
+		visit: HistoryVisit,
+		mounted: readonly string[],
+	): Promise<string | undefined> {
+		const outline = visit.current.chapters;
+		const ids = outline.map(({ id }) => id);
+		const changed = new Set(visit.changed);
+		const updated = new Map(drafts);
+		for (const id of changed) {
+			const document = visit.bodies[id];
+			if (document === undefined) {
+				if (mounted.includes(id) && ids.includes(id)) {
+					throw new Error('The revision did not include a changed open chapter.');
+				}
+				updated.delete(id);
+			} else {
+				const doc = decodeChapter(document);
+				updated.set(id, { doc, saved: doc });
+			}
+		}
+		const start = ids.indexOf(mounted[0]);
+		const keepView =
+			mounted.length > 0 &&
+			start >= 0 &&
+			mounted.every((id, index) => !changed.has(id) && ids[start + index] === id);
+		const preferred = pagedCurrentId ?? selectedId;
+		const target = preferred && ids.includes(preferred) ? preferred : ids[0];
+		if (!keepView && target && !updated.has(target)) {
+			const document = await readChapter(target);
+			const doc = decodeChapter(document);
+			updated.set(target, { doc, saved: doc });
+		}
+		drafts = updated;
+		chapters = outline;
+		capturedOutline = outline;
+		historyCurrent = visit.current.commit;
+		if (!keepView && target) {
+			showHistoryChapter(target);
+			return target;
+		}
+	}
+
+	async function navigateHistory(direction: HistoryDirection): Promise<void> {
+		if (
+			!gitUndoTrial ||
+			!base ||
+			composing ||
+			closePrompt ||
+			renamingChapter ||
+			historyFault ||
+			blocked ||
+			uncertain ||
+			operation === 'close'
+		) {
+			return;
+		}
+		const hadFocus = document.activeElement?.getAttribute('aria-label') === 'Paged chapter';
+		let remounted: string | undefined;
+		historyTransitions++;
+		try {
+			await inProjectOrder(async () => {
+				if (!(await recordBeforeHistoryTransition())) {
+					return;
+				}
+				const mounted = pagedEditor?.loadedChapterIds() ?? [];
+				const loaded = [...drafts.keys()];
+				const visit = await moveProjectHistory(historyCurrent, direction, loaded);
+				if (visit) {
+					remounted = await applyHistoryVisit(visit, mounted);
+				}
+			});
+		} catch (error) {
+			blockHistory('Could not confirm the revision change', error);
+		} finally {
+			historyTransitions--;
+			scheduleHistoryRecord();
+		}
+		if (remounted && hadFocus && !historyNavigationLocked) {
+			await tick();
+			pagedEditor?.navigateChapter(remounted);
+		}
+		if (historyOpen && !historyRevisions.some(({ commit }) => commit === historyCurrent)) {
+			void refreshHistoryList();
+		}
+	}
+
+	async function refreshHistoryList(): Promise<void> {
+		if (historyListPending || !base || !historyOpen || historyFault || operation === 'close') {
+			return;
+		}
+		historyListPending = true;
+		historyListError = '';
+		try {
+			await inProjectOrder(async () => {
+				historyRevisions = await readProjectHistory();
+			});
+		} catch (error) {
+			historyListError = `Could not load revision history: ${errorText(error)}`;
+		} finally {
+			historyListPending = false;
+		}
+	}
+
+	function showHistoryList(open: boolean): void {
+		historyOpen = open;
+		if (open) {
+			void refreshHistoryList();
+		}
+	}
+
+	function settlePagedComposition(active: boolean): void {
+		composing = active;
+		if (!active) {
+			scheduleHistoryRecord();
+		}
+	}
+
 	function recordReceipt(capture: SaveCapture, receipt: SaveReceipt): void {
 		if (!base) {
 			return;
@@ -555,6 +901,7 @@
 		}
 		drafts = updated;
 		uncertain = undefined;
+		uncertainHistoryCommit = undefined;
 		clearFeedback();
 
 		if (!receipt.visibleFilesCurrent || !receipt.indexCurrent) {
@@ -570,6 +917,10 @@
 
 	async function save(): Promise<void> {
 		if (!base || !canSave) {
+			return;
+		}
+		if (gitUndoTrial) {
+			await saveFromHistory();
 			return;
 		}
 		const retired =
@@ -594,6 +945,68 @@
 			problem = `Could not confirm Save: ${errorText(error)} Your working draft is still open.`;
 		} finally {
 			operation = undefined;
+		}
+	}
+
+	async function saveFromHistory(): Promise<void> {
+		if (!base) {
+			return;
+		}
+		flushHistory();
+		const capture: SaveCapture = {
+			attempt: crypto.randomUUID(),
+			baseCommit: base.commit,
+			chapters,
+			bodies: new Map(),
+			retiredChapterIds: [],
+		};
+		operation = 'save';
+		clearFeedback();
+		try {
+			await inProjectOrder(async () => {
+				if (historyFault || capture.baseCommit === historyCurrent) {
+					return;
+				}
+				uncertainHistoryCommit = historyCurrent;
+				const receipt = await saveProjectHistory(capture, historyCurrent);
+				confirmSaveReceipt(capture, receipt);
+			});
+		} catch (error) {
+			uncertain = capture;
+			problem = `Could not confirm Save: ${errorText(error)} Your working draft is still open.`;
+		} finally {
+			operation = undefined;
+			scheduleHistoryRecord();
+		}
+	}
+
+	function confirmSaveReceipt(capture: SaveCapture, receipt: SaveReceipt): void {
+		if (gitUndoTrial && receipt.commit !== uncertainHistoryCommit) {
+			throw new Error('The receipt does not match the revision selected for Save.');
+		}
+		recordReceipt(capture, receipt);
+	}
+
+	function historyShortcut(event: KeyboardEvent): void {
+		if (
+			!gitUndoTrial ||
+			!base ||
+			event.defaultPrevented ||
+			event.isComposing ||
+			event.altKey ||
+			event.metaKey === event.ctrlKey ||
+			event.target instanceof HTMLInputElement ||
+			event.target instanceof HTMLTextAreaElement
+		) {
+			return;
+		}
+		const key = event.key.toLowerCase();
+		if (key !== 'z' && (key !== 'y' || event.shiftKey)) {
+			return;
+		}
+		event.preventDefault();
+		if (!event.repeat) {
+			void navigateHistory({ kind: key === 'y' || event.shiftKey ? 'redo' : 'undo' });
 		}
 	}
 
@@ -646,18 +1059,22 @@
 		operation = 'check';
 		clearFeedback();
 		try {
-			const receipt = await checkProjectSave(capture);
+			const receipt = gitUndoTrial
+				? await inProjectOrder(() => checkProjectSave(capture))
+				: await checkProjectSave(capture);
 			if (receipt === null) {
 				uncertain = undefined;
+				uncertainHistoryCommit = undefined;
 				notice = 'The save did not commit. You can try Save again.';
 			} else {
-				recordReceipt(capture, receipt);
+				confirmSaveReceipt(capture, receipt);
 			}
 		} catch (error) {
 			clearFeedback();
 			problem = `Could not check Save: ${errorText(error)} Your working draft is still open.`;
 		} finally {
 			operation = undefined;
+			scheduleHistoryRecord();
 		}
 	}
 
@@ -668,10 +1085,12 @@
 	}
 
 	function requestClose(action: CloseAction): void {
-		if (manuscriptReading || (incremental && composing)) {
+		if (manuscriptReading || ((incremental || gitUndoTrial) && composing) || historyTransitions) {
 			notice = manuscriptReading
 				? 'Wait for the chapter read to finish before closing.'
-				: 'Finish entering text before closing.';
+				: historyTransitions
+					? 'Wait for the revision change before closing.'
+					: 'Finish entering text before closing.';
 			return;
 		}
 		if (operation) {
@@ -701,6 +1120,7 @@
 	function dismissClosePrompt(): void {
 		closeDialog?.close();
 		closePrompt = undefined;
+		scheduleHistoryRecord();
 	}
 
 	async function performClose(action: CloseAction): Promise<void> {
@@ -711,7 +1131,12 @@
 		dismissClosePrompt();
 		clearFeedback();
 		try {
-			await closeProject();
+			if (gitUndoTrial) {
+				stopRecordingTimer();
+				await inProjectOrder(closeProject);
+			} else {
+				await closeProject();
+			}
 			readGeneration++;
 			base = undefined;
 			chapters = [];
@@ -721,6 +1146,13 @@
 			pagedCurrentId = undefined;
 			chapterError = '';
 			uncertain = undefined;
+			uncertainHistoryCommit = undefined;
+			historyFault = '';
+			historyCurrent = '';
+			capturedOutline = [];
+			historyOpen = false;
+			historyRevisions = [];
+			historyListError = '';
 			blocked = '';
 			composing = false;
 			renamingChapter = false;
@@ -735,6 +1167,7 @@
 			problem = `Could not ${base ? 'close the project' : 'finish exiting'}: ${errorText(error)}`;
 		} finally {
 			operation = undefined;
+			scheduleHistoryRecord();
 		}
 	}
 
@@ -804,6 +1237,7 @@
 			});
 		return () => {
 			stopped = true;
+			stopRecordingTimer();
 			disconnectOutline();
 			unlisten?.();
 			nativeFileMenu?.dispose();
@@ -812,7 +1246,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={fileShortcut} />
+<svelte:window onkeydowncapture={historyShortcut} onkeydown={fileShortcut} />
 
 {#snippet restoreFile()}
 	{#if fileToolbar && !fileToolbar.visible}
@@ -833,6 +1267,18 @@
 					{:else}There are no unsaved edits.
 					{/if}
 				</p>
+				{#if gitUndoTrial}
+					<ProjectRevisionHistory
+						current={historyCurrent}
+						saved={base.commit}
+						revisions={historyRevisions}
+						locked={historyControlsLocked}
+						error={historyListError}
+						onToggle={showHistoryList}
+						onRefresh={refreshHistoryList}
+						onMove={navigateHistory}
+					/>
+				{/if}
 				{@render restoreFile()}
 			</header>
 		{/if}
@@ -892,6 +1338,7 @@
 					>
 				{/if}
 				{#if blocked}<p role="alert">{blocked}</p>{/if}
+				{#if historyFault}<p role="alert">{historyFault}</p>{/if}
 			{/if}
 
 			{#if notice}<p role="status">{notice}</p>{/if}
@@ -942,7 +1389,7 @@
 						{@const id = selectedChapter.id}
 						<h2>{(pagedCurrentChapter ?? selectedChapter).title}</h2>
 						{#if selectedDraft && pagedChapterTrial}
-							{#key id}
+							{#key `${id}:${pagedViewVersion}`}
 								{@const openingChapter = selectedChapter}
 								<PagedChapterTrial
 									bind:this={pagedEditor}
@@ -954,7 +1401,11 @@
 										: undefined}
 									onOpeningChange={(doc, precedingId) =>
 										updatePagedBody(id, openingChapter, doc, precedingId)}
-									onComposition={(active) => (composing = active)}
+									onComposition={settlePagedComposition}
+									gitHistory={gitUndoTrial}
+									{historyNavigationLocked}
+									onHistoryBoundary={flushHistory}
+									onHistoryShortcut={(kind) => navigateHistory({ kind })}
 									onCurrentChapter={pagedNeighborTrial
 										? (currentId) => showPagedChapter(id, currentId)
 										: undefined}
@@ -1004,7 +1455,14 @@
 			}}
 		>
 			<h2>Close with unsaved edits?</h2>
-			<p>Stay open to keep working. Discarding edits cannot be undone.</p>
+			{#if gitUndoTrial}
+				<p>
+					Reopening starts at Saved. Recorded revisions remain in Revision History. Unrecorded edits
+					will be lost.
+				</p>
+			{:else}
+				<p>Stay open to keep working. Discarding edits cannot be undone.</p>
+			{/if}
 			{#if uncertain}<p>The last save is unconfirmed. Stay open to check it.</p>{/if}
 			<div class="actions">
 				<button type="button" onclick={dismissClosePrompt}>Stay Open</button>

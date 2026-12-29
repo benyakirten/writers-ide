@@ -8,9 +8,11 @@ use std::{path::PathBuf, sync::Arc};
 
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, FilePath};
-use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
+use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
-use self::storage::{Chapter, ChapterEdit, Project, Receipt, Summary};
+use self::storage::{
+    Chapter, ChapterEdit, HistoryMove, HistoryRevision, HistoryVisit, Project, Receipt, Summary,
+};
 
 const EXIT_REQUESTED: &str = "local-project-exit-requested";
 const MERGE_TRIAL_ENV: &str = "WIDE_MANUSCRIPT_MERGE_TRIAL";
@@ -20,6 +22,19 @@ const CHAPTER_EDITOR_ENV: &str = "WIDE_PROJECT_CHAPTER_EDITOR";
 const CHAPTER_EDITOR_FLAG: &str =
     "Object.defineProperty(window, '__writersIdeProjectChapterEditor', { value: true });";
 const MAIN_WINDOW: &str = "main";
+const HISTORY_TRIAL_ENV: &str = "WIDE_PROJECT_GIT_UNDO_TRIAL";
+
+fn history_enabled() -> bool {
+    cfg!(debug_assertions) && std::env::var(HISTORY_TRIAL_ENV).as_deref() == Ok("1")
+}
+
+fn require_history() -> Result<(), String> {
+    if history_enabled() {
+        Ok(())
+    } else {
+        Err("The Git Undo trial is not enabled.".into())
+    }
+}
 
 #[derive(Default)]
 struct Workspace {
@@ -185,6 +200,77 @@ async fn local_project_save(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+async fn local_project_record_history(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    base_commit: String,
+    chapters: Vec<Chapter>,
+    edits: Vec<ChapterEdit>,
+    retired_chapter_ids: Vec<String>,
+) -> Result<HistoryRevision, String> {
+    require_history()?;
+    let mut guard = session.access(&window)?;
+    work(move || {
+        guard
+            .project
+            .as_mut()
+            .ok_or("No project is open.")?
+            .record_history(base_commit, chapters, edits, &retired_chapter_ids)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn local_project_move_history(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    base_commit: String,
+    direction: HistoryMove,
+    loaded: Vec<String>,
+) -> Result<Option<HistoryVisit>, String> {
+    require_history()?;
+    let mut guard = session.access(&window)?;
+    work(move || {
+        guard
+            .project
+            .as_mut()
+            .ok_or("No project is open.")?
+            .move_history(&base_commit, direction, loaded)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_project_history_revisions(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<Vec<HistoryRevision>, String> {
+    require_history()?;
+    let guard = session.access(&window)?;
+    work(move || opened(&guard)?.history_revisions()).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn local_project_save_history(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    attempt: String,
+    base_commit: String,
+    current_commit: String,
+) -> Result<Receipt, String> {
+    require_history()?;
+    let mut guard = session.access(&window)?;
+    work(move || {
+        guard
+            .project
+            .as_mut()
+            .ok_or("No project is open.")?
+            .save_history(attempt, base_commit, current_commit)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 async fn local_project_check_save(
     window: WebviewWindow,
     session: State<'_, Session>,
@@ -289,12 +375,19 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
                 ""
             },
         )
+        .append_invoke_initialization_script(if history_enabled() {
+            "Object.defineProperty(window, '__writersIdeGitUndoTrial', { value: true });"
+        } else { "" })
         .invoke_handler(tauri::generate_handler![
             super::greet,
             local_project_create,
             local_project_open,
             local_project_chapter,
             local_project_save,
+            local_project_record_history,
+            local_project_move_history,
+            local_project_history_revisions,
+            local_project_save_history,
             local_project_check_save,
             local_project_copy_saved,
             local_project_close,

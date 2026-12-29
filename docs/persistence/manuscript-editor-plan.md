@@ -131,6 +131,21 @@ The merge only handles a single unmodified keypress with no selection at the loa
 
 **Try split paragraphs in both chapters.** Use a disposable project. Make the last paragraph in Chapter 1 and the first paragraph in Chapter 2 each long enough to flow onto another page. Each must be a single paragraph with no manual breaks. Scroll to the end of Chapter 1 so Chapter 2 loads. Select from a few words into the long paragraph on a non-final page in Chapter 1 to a few words into the long paragraph in Chapter 2. Cut or paste over the selection. Check that the text before and after the selection remains, even if it moves to different pages. Undo once to restore both chapters and the selection. Redo, save, close, and reopen to check the merged chapter.
 
+##### Development-only Git Undo trial
+
+Run `WIDE_PROJECT_GIT_UNDO_TRIAL=1 pnpm dev:tauri` from the repository root. Leave the other trial flags unset. This uses the paged neighbor editor with Git revision history instead of the ProseMirror Undo stack. Open a disposable project copy. This mode writes to the folder you open. A normal launch still uses the default editor.
+
+1. Open Chapter 4 in Project Outline and type a word. Do not save. Select Chapter 12 directly. The editor records the pending edit before it opens Chapter 12. It does not read Chapters 5–11 to make that jump.
+2. With Chapter 12 open, press `Cmd/Ctrl+Z`. Chapter 12 stays open. Press `Cmd/Ctrl+Shift+Z` or `Cmd/Ctrl+Y` to redo. Open Chapter 4 to check its text. You can also use **Undo Revision** and **Redo Revision** above the editor.
+3. Undo the edit and type a different word. Open **Revision History** above the editor. The graph shows both paths from the same parent. Select a revision to visit it. **Current** marks the revision in the editor. **Saved** marks the revision that opens next time.
+4. Choose **File → Save Project**. Undo during a Save waits for that Save to finish. Save publishes the selected revision. It does not create another Undo step. Close and reopen the project to see Saved. You can still visit the other recorded path.
+
+Typing is recorded after 350 ms without edits, or after two seconds of continuous editing when no input method is composing text. A verified chapter merge, cross-chapter replacement, or paragraph split or join is recorded separately. Save, a revision visit, and a chapter jump that replaces the editor flush pending verified changes. Selection, scrolling, chapter loading, and automatic reflow are not recorded. If a revision changes the loaded pages, the editor rebuilds the active chapter at its start. An unaffected mounted window keeps its selection and scroll position.
+
+The history panel is part of this trial's workspace header. It is not the dockable plugin in the separate [copy trial](#try-the-original-paginator-in-the-workspace). It does not expose a public history API. The trial still disables adding, renaming, and reordering chapters. It does not qualify desktop input methods, large history graphs, or the 8 GB memory target. See [storage and failure rules](context.md#git-undo-in-the-paged-workspace-trial).
+
+Run the Chromium and WebKit checks with `pnpm exec playwright test --config playwright.manuscript-pagination-trial.config.ts e2e/local-project-git-undo.test.ts`. These tests use the app route and mock native storage calls.
+
 #### Development-only workspace pagination trial
 
 Run `WIDE_MANUSCRIPT_PAGINATION_TRIAL=1 pnpm dev:tauri` from the repository root. Leave the legacy editor flags unset. This enables the trial in the regular desktop workspace for this development launch only. Release builds do not enable it. Normal development launches still use the default editor. Use a disposable copy of a project: **Save Project** writes to the folder you open.

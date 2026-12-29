@@ -5,8 +5,8 @@ const url = 'http://127.0.0.1:4176';
 
 export default defineConfig({
 	...appConfig,
-	testMatch: 'local-project.test.ts',
-	grep: /development pagination trial/,
+	testMatch: ['local-project.test.ts', 'local-project-git-undo.test.ts'],
+	grep: /development pagination trial|Git-backed project Undo/,
 	metadata: { manuscriptPaginationTrial: true },
 	use: { ...appConfig.use, baseURL: url },
 	webServer: {
