@@ -622,6 +622,119 @@ fn history_saves_and_undoes_a_merge_across_four_loaded_chapters() {
     );
 }
 
+mod desktop_clipboard_fixture {
+    use super::*;
+
+    fn paragraph(content: Vec<Value>) -> Value {
+        serde_json::json!({ "type": "paragraph", "content": content })
+    }
+
+    fn text(value: &str) -> Value {
+        serde_json::json!({ "type": "text", "text": value })
+    }
+
+    fn marked(value: &str, kind: &str) -> Value {
+        serde_json::json!({ "type": "text", "text": value, "marks": [{ "type": kind }] })
+    }
+
+    fn small_chapters() -> Vec<Vec<Value>> {
+        vec![
+            vec![paragraph(vec![
+                text("KEEP LEFT "),
+                marked("orange", "bold"),
+            ])],
+            vec![paragraph(vec![marked("violet", "italic")])],
+            vec![paragraph(vec![marked("green", "bold")])],
+            vec![
+                paragraph(vec![marked("indigo", "italic"), text(" KEEP RIGHT")]),
+                serde_json::json!({ "type": "pageEnd" }),
+                paragraph(vec![text("AFTER BREAK")]),
+            ],
+            vec![paragraph(vec![text("UNCHANGED CHAPTER")])],
+        ]
+    }
+
+    fn large_chapters() -> Vec<Vec<Value>> {
+        let passage =
+            "At sunset the water shone and the boats turned toward the familiar harbor. ".repeat(4);
+        (1..=16)
+            .map(|chapter| {
+                (1..=192)
+                    .map(|number| {
+                        let value = match (chapter, number) {
+                            (1, 1) => "KEEP LEFT | Begin selected text.".to_owned(),
+                            (16, 192) => "End selected text. | KEEP RIGHT".to_owned(),
+                            _ => format!(
+                                "Chapter {chapter}, paragraph {number}. {}",
+                                passage.trim_end()
+                            ),
+                        };
+                        paragraph(vec![text(&value)])
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn seed_project(parent: &Path, title: &str, chapters: Vec<Vec<Value>>) {
+        let mut project = Project::create(parent, title).unwrap();
+        let base = project.summary();
+        let mut outline = base.chapters;
+        outline.extend((2..=chapters.len()).map(|number| Chapter {
+            id: format!("{number:032x}"),
+            title: format!("Chapter {number}"),
+        }));
+        let documents: Vec<_> = chapters
+            .into_iter()
+            .map(|content| serde_json::json!({ "type": "doc", "content": content }))
+            .collect();
+        let edits = outline
+            .iter()
+            .zip(&documents)
+            .map(|(chapter, doc)| ChapterEdit {
+                id: chapter.id.clone(),
+                document: doc.to_string(),
+            })
+            .collect();
+        let saved = project
+            .save(
+                "seed clipboard check".into(),
+                base.commit,
+                outline.clone(),
+                edits,
+                &[],
+            )
+            .unwrap();
+        assert!(saved.visible_files_current && saved.index_current);
+        drop(project);
+
+        let reopened = Project::open(&parent.join(title)).unwrap();
+        let summary = reopened.summary();
+        assert_eq!(summary.commit, saved.commit);
+        assert_eq!(summary.chapters, outline);
+        for (chapter, expected) in outline.iter().zip(documents) {
+            let body = reopened.chapter(&chapter.id).unwrap();
+            let actual: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(actual, expected, "{}", chapter.title);
+        }
+    }
+
+    #[test]
+    #[ignore = "generates disposable projects for the interactive desktop clipboard check"]
+    fn prepare_git_undo_clipboard_projects() {
+        let temp = tempfile::Builder::new()
+            .prefix("wide-git-undo-clipboard-")
+            .tempdir()
+            .unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        seed_project(&parent, "Clipboard Check", small_chapters());
+        seed_project(&parent, "Clipboard Stress", large_chapters());
+        // Keep only the generated folder after both projects have reopened successfully.
+        let _ = temp.keep();
+        println!("Generated projects: {}", parent.display());
+    }
+}
+
 mod history_benchmark {
     use std::time::{Duration, Instant};
 

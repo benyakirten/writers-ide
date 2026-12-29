@@ -150,10 +150,29 @@ Run the Chromium and WebKit checks with `pnpm exec playwright test --config play
 
 **Before enabling this workspace by default:**
 
-1. In the desktop trial, load four or more chapters. Cut a backward selection from a paragraph in the last chapter into a paragraph in the first. Paste it into a rich-text app to check the native clipboard. Undo. Paste a sample with bold, italic, and multiple paragraphs across the same range. Save and reopen. Verify the merged chapter, the unselected chapters, and restoration through Undo. Repeat with a large selection to check input pauses.
-2. In the desktop trial, compose text with a system input method. Try Save and Undo while a candidate is active. Confirm one candidate and cancel another. Verify that only confirmed text enters a recorded revision. Browser clipboard and input events do not qualify these native routes.
-3. Verify editing and formatting with Basic Menu and move Project Outline between docks without replacing the manuscript. Adding, renaming, and reordering are still disabled in this mode. These workflows, the final placement of Revision History, and the default switch are not part of the wide edit change.
-4. Measure retained chapter data and pagination on a long project. The trial retains loaded bodies. It does not yet qualify the 8 GB target or choose when to unload them.
+1. Run the [desktop clipboard and input-method check](#check-the-system-clipboard-and-input-method). Automated clipboard events and simulated composition do not cover those native routes.
+2. Verify editing and formatting with Basic Menu and move Project Outline between docks in the desktop app. Chromium and WebKit already check that moving Project Outline into the right dock keeps the same editor mounted. They also verify that Basic Menu bold formatting records one Git revision and Undo reverses it. Adding, renaming, and reordering are still disabled in this mode. The placement of Revision History and the default switch remain open.
+3. Measure retained chapter data and pagination on a long project. The trial retains loaded bodies. It does not yet qualify the 8 GB target or choose when to unload them.
+
+###### Check the system clipboard and input method
+
+From the repository root, generate two disposable projects with the native writer:
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline --release --lib \
+  local_project::storage::tests::desktop_clipboard_fixture::prepare_git_undo_clipboard_projects \
+  -- --exact --ignored --nocapture --test-threads=1
+```
+
+The command prints the folder containing **Clipboard Check** and **Clipboard Stress**. It creates both from generated text and does not open an existing manuscript. Launch with `WIDE_PROJECT_GIT_UNDO_TRIAL=1 pnpm dev:tauri`. In the project picker on macOS, press `Cmd+Shift+G` to go to the printed folder, then open **Clipboard Check**. You can remove the generated folder after closing both projects.
+
+1. Load Chapters 1–4 in the same view by choosing each next chapter in Project Outline. Place the caret just after `indigo` in Chapter 4. Scroll back to Chapter 1 without clicking the outline. Hold Shift and click just before `orange`. The selection should contain `orange`, `violet`, `green`, and `indigo`, in that order. It must not include either `KEEP` label.
+2. Press `Cmd+X`. Paste into a blank rich-text TextEdit document. Expect four paragraphs. `orange` and `green` should be bold. `violet` and `indigo` should be italic. In Writer's IDE only Chapters 1 and 5 should remain, with `KEEP LEFT` and `KEEP RIGHT` joined in Chapter 1. The explicit break before `AFTER BREAK` should remain. Undo once to restore Chapters 2–4. Load them again before selecting across them.
+3. Copy two rich-text paragraphs from TextEdit. Use bold on a word in the first paragraph and italic on a word in the second. Select the same range in Writer's IDE and use ordinary `Cmd+V`, not Paste and Match Style. Verify the marks and the paragraph break. Save, close, and reopen. The merged Chapter 1 and untouched Chapter 5 should remain. Undo should restore the original outline and text.
+4. With a real input method, compose a candidate in an ordinary paragraph. Check whether Save and Undo act while the candidate is still active. Confirm one candidate and cancel a second. Check that the confirmed text appears once in a recorded revision and the canceled text is absent. The browser regression exercises these rules with simulated composition. Only the desktop check covers the system input method.
+5. To check a visibly large Cut or Paste, open **Clipboard Stress**. Load Chapters 1–16 in order. Use the `KEEP LEFT` and `KEEP RIGHT` labels as the selection endpoints. Report any pause, lost formatting, extra deletion, or verification message. This is a manual responsiveness check, not a timing benchmark.
+
+The two projects have been generated and verified after reopening through native storage. System clipboard and input-method results for this workspace are not yet verified.
 
 #### Development-only workspace pagination trial
 

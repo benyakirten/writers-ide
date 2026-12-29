@@ -321,6 +321,71 @@ const rangeEdits = [
 	},
 ];
 
+// Synthetic events do not edit contenteditable by themselves. Model the DOM update
+// between beforeinput and input, as in word-processing-git-history.test.ts.
+async function simulateCompositionInput(
+	editor: Locator,
+	baseline: string,
+	value: string,
+	phase: 'update' | 'cancel' | 'confirm',
+) {
+	await editor.evaluate(
+		(element, { baseline, value, phase }) => {
+			const inputTypes = {
+				update: 'insertCompositionText',
+				cancel: 'deleteCompositionText',
+				confirm: 'insertFromComposition',
+			};
+			const inputType = inputTypes[phase];
+			const init = { bubbles: true, inputType, data: value, isComposing: phase === 'update' };
+			const before = new InputEvent('beforeinput', { ...init, cancelable: true });
+			// Chromium's constructor does not expose all WebKit composition input types.
+			if (before.inputType !== inputType) {
+				Object.defineProperty(before, 'inputType', { value: inputType });
+			}
+			if (!element.dispatchEvent(before)) {
+				throw new Error('The editor blocked the simulated composition input.');
+			}
+			const node = element.querySelector('p')?.firstChild;
+			if (!(node instanceof Text)) {
+				throw new Error('Expected a text node in the opening paragraph.');
+			}
+			node.data = value + baseline;
+			window.getSelection()!.collapse(node, value.length);
+			element.dispatchEvent(new InputEvent('input', init));
+		},
+		{ baseline, value, phase },
+	);
+}
+
+async function moveOutlineToRightDock(page: Page) {
+	const left = page.locator('[data-dock="INLINE_START"]');
+	const right = page.locator('[data-dock="INLINE_END"]');
+	const grip = left.getByRole('button', { name: 'Drag Project Outline', exact: true });
+	await expect(grip).toBeVisible();
+	const source = await grip.boundingBox();
+	if (!source) {
+		throw new Error('Expected the Project Outline grip.');
+	}
+	const x = source.x + source.width / 2;
+	const y = source.y + source.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + 8, y + 8, { steps: 4 });
+	const gap = right.locator('.dock-gap');
+	await expect(gap).toBeVisible();
+	const target = await gap.boundingBox();
+	if (!target) {
+		throw new Error('Expected the right dock gap.');
+	}
+	await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 20 });
+	await page.mouse.up();
+	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
+	await expect(right.getByRole('navigation', { name: 'Project outline' })).toBeVisible();
+	// The drag sensor suppresses document clicks for 50 ms after release.
+	await page.waitForTimeout(60);
+}
+
 test.describe('Git-backed project Undo', () => {
 	for (const edit of rangeEdits) {
 		test(`${edit.name} across four loaded chapters records one merge and round-trips through Git`, async ({
@@ -498,6 +563,127 @@ test.describe('Git-backed project Undo', () => {
 		expect(new Set(chapterReads(calls))).toEqual(readIds);
 		expect(argsFor(calls, commands.save)).toHaveLength(0);
 		expect(argsFor(calls, 'local_project_save')).toHaveLength(0);
+	});
+
+	test('synthetic composition blocks Save and revision navigation and records only confirmed text', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, undo, redo } = project;
+		const baseline = 'x' + openingText(1);
+		const opening = editor.locator('p').first();
+		const previous = project.revision(root);
+		await project.history.click();
+		await typePrefix(page, editor, 1, 'x');
+		await expectMarker(project.revision(firstEdit), 'Current');
+		await expectMarker(previous, 'Saved');
+		await expect(previous).toBeEnabled();
+		await expect(await openFile(page, 'Save Project')).toBeEnabled();
+		await page.keyboard.press('Escape');
+		await editor.focus();
+		await placeCaretAtParagraphStart(editor, opening);
+
+		await editor.dispatchEvent('compositionstart');
+		await simulateCompositionInput(editor, baseline, '取り消し', 'update');
+		await expect(opening).toHaveText('取り消し' + baseline);
+		await expect(undo).toBeDisabled();
+		await expect(redo).toBeDisabled();
+		await expect(previous).toBeDisabled();
+		// These shortcut attempts reach the app without ending the synthetic composition.
+		await expect(editor).toBeFocused();
+		await page.keyboard.press('ControlOrMeta+s');
+		await page.keyboard.press('ControlOrMeta+z');
+		await page.keyboard.press('ControlOrMeta+Shift+z');
+		await expect(await openFile(page, 'Save Project')).toBeDisabled();
+		await page.keyboard.press('Escape');
+		await editor.focus();
+		await expect(opening).toHaveText('取り消し' + baseline);
+		await expectMarker(project.revision(firstEdit), 'Current');
+		await expectMarker(previous, 'Saved');
+		expect(historyWrites(calls).map(({ command }) => command)).toEqual([commands.record]);
+
+		// A canceled input method restores the original DOM text before compositionend.
+		await simulateCompositionInput(editor, baseline, '', 'cancel');
+		await editor.dispatchEvent('compositionend', { bubbles: true, data: '' });
+		await expect(undo).toBeEnabled();
+		await expect(previous).toBeEnabled();
+		await expect(opening).toHaveText(baseline);
+		// Save flushes any pending draft, so the next composition cannot mask a canceled edit.
+		await chooseFile(page, 'Save Project');
+		await expectMarker(project.revision(firstEdit), 'Saved');
+		expect(argsFor(calls, commands.record)).toHaveLength(1);
+		await editor.focus();
+		await placeCaretAtParagraphStart(editor, opening);
+
+		await editor.dispatchEvent('compositionstart');
+		await simulateCompositionInput(editor, baseline, 'にほ', 'update');
+		await expect(opening).toHaveText('にほ' + baseline);
+		await simulateCompositionInput(editor, baseline, '日本語', 'confirm');
+		await editor.dispatchEvent('compositionend', { bubbles: true, data: '日本語' });
+		await expect(opening).toHaveText('日本語' + baseline);
+		await expectMarker(project.revision(alternate), 'Current');
+		await chooseFile(page, 'Save Project');
+		await expectMarker(project.revision(alternate), 'Saved');
+		expect(argsFor(calls, commands.record)).toEqual([
+			{
+				baseCommit: root,
+				chapters,
+				edits: [{ id: chapters[0].id, document: fixtureDocument(1, 'x') }],
+				retiredChapterIds: [],
+			},
+			{
+				baseCommit: firstEdit,
+				chapters,
+				edits: [{ id: chapters[0].id, document: fixtureDocument(1, '日本語x') }],
+				retiredChapterIds: [],
+			},
+		]);
+		expect(argsFor(calls, commands.save)).toEqual([
+			{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit },
+			{ attempt: expect.any(String), baseCommit: firstEdit, currentCommit: alternate },
+		]);
+		expect(argsFor(calls, 'local_project_save')).toEqual([]);
+		expect(argsFor(calls, commands.move)).toEqual([]);
+	});
+
+	test('moving Project Outline keeps the paged editor mounted and Basic Menu formatting records in Git', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		const expectSameEditor = await rememberEditor(editor);
+		await moveOutlineToRightDock(page);
+		await jump(project, 2);
+		await expectSameEditor();
+		expect(historyWrites(calls)).toEqual([]);
+
+		const opening = openingText(2);
+		const openingBlock = editor.getByText(opening, { exact: true });
+		await editor.focus();
+		const start = await placeCaretAtParagraphStart(editor, openingBlock);
+		await selectTextRange(editor, start, start + opening.length);
+		await page.getByRole('button', { name: 'Add Bold to text.', exact: true }).click();
+		await expect(editor.locator('strong')).toHaveText(opening);
+		await expectSameEditor();
+		await project.history.click();
+		await expectMarker(project.revision(firstEdit), 'Current');
+		const formatted = authoredDocument(paragraph(text(opening, 'bold')));
+		expect(argsFor(calls, commands.record)).toEqual([
+			{
+				baseCommit: root,
+				chapters,
+				edits: [{ id: chapters[1].id, document: formatted }],
+				retiredChapterIds: [],
+			},
+		]);
+		await project.undo.click();
+		await expectMarker(project.revision(root), 'Current');
+		await expect(editor.getByText(opening, { exact: true })).toBeVisible();
+		await expect(editor.locator('strong')).toHaveCount(0);
 	});
 
 	test('Undo does not fall back to editor history while native Save is held', async ({ page }) => {
