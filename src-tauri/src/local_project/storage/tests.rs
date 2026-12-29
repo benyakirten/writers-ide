@@ -397,6 +397,41 @@ fn history_reopens_the_active_record_and_undo_without_publishing_files() {
 }
 
 #[test]
+fn publishing_history_refuses_an_outside_edit_without_losing_the_active_revision() {
+    let (_temp, folder, mut project) = fixture();
+    let root = project.summary();
+    let id = root.chapters[0].id.clone();
+    let path = folder.join("chapters").join(format!("{id}.json"));
+    let recorded = format::encode_document(FIRST_BODY.as_bytes()).unwrap();
+    project
+        .record_history(
+            root.commit.clone(),
+            root.chapters,
+            vec![ChapterEdit {
+                id: id.clone(),
+                document: FIRST_BODY.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let active = project.history_summary().commit;
+    let outside = b"outside changes";
+    fs::write(&path, outside).unwrap();
+
+    let result = project.save_history("update".into(), root.commit.clone(), active.clone());
+    assert!(result.is_err());
+    assert_eq!(project.history_summary().commit, active);
+    assert_eq!(project.chapter(&id).unwrap().as_bytes(), recorded);
+    assert_eq!(read_ref(&folder), root.commit);
+    assert_eq!(fs::read(&path).unwrap(), outside);
+    drop(project);
+
+    let reopened = Project::open_history(&folder).unwrap();
+    assert_eq!(reopened.history_summary().commit, active);
+    assert_eq!(reopened.chapter(&id).unwrap().as_bytes(), recorded);
+}
+
+#[test]
 fn history_refuses_an_invalid_active_revision_instead_of_opening_main() {
     let (_temp, folder, project) = fixture();
     let saved = project.summary().commit;

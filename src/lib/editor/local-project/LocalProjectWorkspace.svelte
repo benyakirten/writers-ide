@@ -253,7 +253,12 @@
 	const closeItem = $derived(fileItem('close', 'Close Project', canClose));
 	const fileGroups = $derived<DropdownMenuGroup[]>([
 		{ items: [fileItem('new', 'New Project…', canPick), openItem] },
-		{ items: [fileItem('save', 'Save Project', canSave), closeItem] },
+		{
+			items: [
+				fileItem('save', gitUndoTrial ? 'Update Project Files' : 'Save Project', canSave),
+				closeItem,
+			],
+		},
 	]);
 	const outlineMenu = $derived<DropdownMenuGroup[]>([{ items: [openItem, closeItem] }]);
 
@@ -962,7 +967,9 @@
 					: !receipt.visibleFilesCurrent
 						? 'the visible chapter files are out of date'
 						: 'the Git staging index is out of date';
-			blocked = `The save committed, but ${stale}. Further saves are blocked.`;
+			blocked = gitUndoTrial
+				? `The revision is recorded, but ${stale}. Further file updates are blocked.`
+				: `The save committed, but ${stale}. Further saves are blocked.`;
 		}
 	}
 
@@ -971,7 +978,7 @@
 			return;
 		}
 		if (gitUndoTrial) {
-			await saveFromHistory();
+			await updateProjectFiles();
 			return;
 		}
 		const retired =
@@ -999,7 +1006,7 @@
 		}
 	}
 
-	async function saveFromHistory(): Promise<void> {
+	async function updateProjectFiles(): Promise<void> {
 		if (!base) {
 			return;
 		}
@@ -1024,7 +1031,7 @@
 			});
 		} catch (error) {
 			uncertain = capture;
-			problem = `Could not confirm Save: ${errorText(error)} Your working draft is still open.`;
+			problem = `Could not confirm the project file update: ${errorText(error)} Recorded revisions are still in history.`;
 		} finally {
 			operation = undefined;
 			scheduleHistoryRecord();
@@ -1033,7 +1040,9 @@
 
 	function confirmSaveReceipt(capture: SaveCapture, receipt: SaveReceipt): void {
 		if (gitUndoTrial && receipt.commit !== uncertainHistoryCommit) {
-			throw new Error('The receipt does not match the revision selected for Save.');
+			throw new Error(
+				'The receipt does not match the revision selected for the project file update.',
+			);
 		}
 		recordReceipt(capture, receipt);
 	}
@@ -1116,13 +1125,17 @@
 			if (receipt === null) {
 				uncertain = undefined;
 				uncertainHistoryCommit = undefined;
-				notice = 'The save did not commit. You can try Save again.';
+				notice = gitUndoTrial
+					? 'The project files were not updated. You can try again.'
+					: 'The save did not commit. You can try Save again.';
 			} else {
 				confirmSaveReceipt(capture, receipt);
 			}
 		} catch (error) {
 			clearFeedback();
-			problem = `Could not check Save: ${errorText(error)} Your working draft is still open.`;
+			problem = gitUndoTrial
+				? `Could not check the project file update: ${errorText(error)} Recorded revisions are still in history.`
+				: `Could not check Save: ${errorText(error)} Your working draft is still open.`;
 		} finally {
 			operation = undefined;
 			scheduleHistoryRecord();
@@ -1146,7 +1159,9 @@
 		}
 		if (operation) {
 			if (operation === 'save' || operation === 'check') {
-				notice = 'Wait for Save or Check Save to finish before closing.';
+				notice = gitUndoTrial
+					? 'Wait for the project file update or check to finish before closing.'
+					: 'Wait for Save or Check Save to finish before closing.';
 			} else if (operation === 'picker') {
 				notice = 'Finish choosing a folder before closing.';
 			}
@@ -1322,9 +1337,14 @@
 			<header aria-label="Open project">
 				<h1>{base.title}</h1>
 				<p role="status">
-					{#if operation === 'save'}Saving…
-					{:else if operation === 'check'}Checking Save…
-					{:else if uncertain}The last save is unconfirmed.
+					{#if operation === 'save'}{gitUndoTrial ? 'Updating project files…' : 'Saving…'}
+					{:else if operation === 'check'}{gitUndoTrial
+							? 'Checking file update…'
+							: 'Checking Save…'}
+					{:else if uncertain}{gitUndoTrial
+							? 'The last project file update is unconfirmed.'
+							: 'The last save is unconfirmed.'}
+					{:else if gitUndoTrial && blocked}Project files need attention.
 					{:else if gitUndoTrial && historyFault}Some edits could not be confirmed in history.
 					{:else if gitUndoTrial && historyPending}Recording edits…
 					{:else if gitUndoTrial && dirty}Project files are out of date.
@@ -1336,7 +1356,7 @@
 				{#if gitUndoTrial}
 					<ProjectRevisionHistory
 						current={historyCurrent}
-						saved={base.commit}
+						published={base.commit}
 						revisions={historyRevisions}
 						locked={historyControlsLocked}
 						stepLocked={historyStepLocked}
@@ -1397,7 +1417,7 @@
 						type="button"
 						onclick={checkSave}
 						disabled={!!operation || manuscriptReading || (!!incremental && composing)}
-						>Check Save</button
+						>{gitUndoTrial ? 'Check File Update' : 'Check Save'}</button
 					>
 				{/if}
 				{#if manuscriptMergeTrial && !pagedChapterTrial && !manuscript && !incremental}
@@ -1530,7 +1550,11 @@
 			{:else}
 				<p>Stay open to keep working. Discarding edits cannot be undone.</p>
 			{/if}
-			{#if uncertain}<p>The last save is unconfirmed. Stay open to check it.</p>{/if}
+			{#if uncertain}<p>
+					{gitUndoTrial
+						? 'The last project file update is unconfirmed.'
+						: 'The last save is unconfirmed.'} Stay open to check it.
+				</p>{/if}
 			<div class="actions">
 				<button type="button" onclick={dismissClosePrompt}>Stay Open</button>
 				<button type="button" onclick={() => performClose(action, true)}

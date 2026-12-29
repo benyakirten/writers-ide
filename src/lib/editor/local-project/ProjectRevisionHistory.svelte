@@ -6,7 +6,7 @@
 
 	const {
 		current,
-		saved,
+		published,
 		revisions,
 		locked,
 		stepLocked,
@@ -16,7 +16,7 @@
 		onMove,
 	}: {
 		current: string;
-		saved: string;
+		published: string;
 		revisions: readonly HistoryRevision[];
 		locked: boolean;
 		stepLocked: boolean;
@@ -101,7 +101,7 @@
 								>Visit revision <code>{revision.id.slice(0, 8)}</code></button
 							>
 							{#if revision.id === current}<strong>Current</strong>{/if}
-							{#if revision.id === saved}<strong>Saved</strong>{/if}
+							{#if revision.id === published}<strong>Published</strong>{/if}
 						</li>
 					{/each}
 				</ol>

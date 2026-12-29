@@ -96,7 +96,12 @@ export async function mockDesktop(
 	return calls;
 }
 
-export type FileAction = 'New Project…' | 'Open Project…' | 'Save Project' | 'Close Project';
+export type FileAction =
+	| 'New Project…'
+	| 'Open Project…'
+	| 'Save Project'
+	| 'Update Project Files'
+	| 'Close Project';
 
 export async function openFile(page: Page, action: FileAction): Promise<Locator> {
 	await page.getByRole('button', { name: 'File', exact: true }).click();

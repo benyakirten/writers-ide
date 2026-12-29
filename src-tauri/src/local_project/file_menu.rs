@@ -4,7 +4,7 @@ use tauri::{
     AppHandle, Builder, Emitter, EventTarget, Manager, State, WebviewWindow, Wry,
 };
 
-use super::MAIN_WINDOW;
+use super::{history_enabled, MAIN_WINDOW};
 
 const EVENT: &str = "local-project-file-action";
 const FLAG: &str =
@@ -62,10 +62,15 @@ fn file_submenu(menu: &Menu<Wry>) -> tauri::Result<Submenu<Wry>> {
 fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
     let file = file_submenu(&menu)?;
+    let write_label = if history_enabled() {
+        "Update Project Files"
+    } else {
+        "Save Project"
+    };
     let items = Items {
         new: MenuItem::with_id(app, NEW, "New Project…", false, Some("CmdOrCtrl+N"))?,
         open: MenuItem::with_id(app, OPEN, "Open Project…", false, Some("CmdOrCtrl+O"))?,
-        save: MenuItem::with_id(app, SAVE, "Save Project", false, Some("CmdOrCtrl+S"))?,
+        save: MenuItem::with_id(app, SAVE, write_label, false, Some("CmdOrCtrl+S"))?,
         close: MenuItem::with_id(app, CLOSE, "Close Project", false, Some("CmdOrCtrl+K"))?,
     };
     let separator = PredefinedMenuItem::separator(app)?;

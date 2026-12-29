@@ -93,7 +93,7 @@ function historyWrites(calls: Call[]) {
 	);
 }
 
-async function expectMarker(button: Locator, marker: 'Current' | 'Saved') {
+async function expectMarker(button: Locator, marker: 'Current' | 'Published') {
 	await expect
 		.poll(() =>
 			button.evaluate((element) => {
@@ -999,7 +999,7 @@ test.describe('Git-backed project Undo', () => {
 		await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
 		expect(chapterReads(calls)).toEqual([chapters[0].id]);
 		await project.history.click();
-		await expectMarker(project.revision(root), 'Saved');
+		await expectMarker(project.revision(root), 'Published');
 
 		await jump(project, 4);
 		await typePrefix(page, editor, 4, 'x');
@@ -1089,9 +1089,9 @@ test.describe('Git-backed project Undo', () => {
 		await project.history.click();
 		await typePrefix(page, editor, 1, 'x');
 		await expectMarker(project.revision(firstEdit), 'Current');
-		await expectMarker(previous, 'Saved');
+		await expectMarker(previous, 'Published');
 		await expect(previous).toBeEnabled();
-		await expect(await openFile(page, 'Save Project')).toBeEnabled();
+		await expect(await openFile(page, 'Update Project Files')).toBeEnabled();
 		await page.keyboard.press('Escape');
 		await editor.focus();
 		await placeCaretAtParagraphStart(editor, opening);
@@ -1107,12 +1107,12 @@ test.describe('Git-backed project Undo', () => {
 		await page.keyboard.press('ControlOrMeta+s');
 		await page.keyboard.press('ControlOrMeta+z');
 		await page.keyboard.press('ControlOrMeta+Shift+z');
-		await expect(await openFile(page, 'Save Project')).toBeDisabled();
+		await expect(await openFile(page, 'Update Project Files')).toBeDisabled();
 		await page.keyboard.press('Escape');
 		await editor.focus();
 		await expect(opening).toHaveText('取り消し' + baseline);
 		await expectMarker(project.revision(firstEdit), 'Current');
-		await expectMarker(previous, 'Saved');
+		await expectMarker(previous, 'Published');
 		expect(historyWrites(calls).map(({ command }) => command)).toEqual([commands.record]);
 
 		// A canceled input method restores the original DOM text before compositionend.
@@ -1122,8 +1122,8 @@ test.describe('Git-backed project Undo', () => {
 		await expect(previous).toBeEnabled();
 		await expect(opening).toHaveText(baseline);
 		// Save flushes any pending draft, so the next composition cannot mask a canceled edit.
-		await chooseFile(page, 'Save Project');
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await chooseFile(page, 'Update Project Files');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		expect(argsFor(calls, commands.record)).toHaveLength(1);
 		await editor.focus();
 		await placeCaretAtParagraphStart(editor, opening);
@@ -1135,8 +1135,8 @@ test.describe('Git-backed project Undo', () => {
 		await editor.dispatchEvent('compositionend', { bubbles: true, data: '日本語' });
 		await expect(opening).toHaveText('日本語' + baseline);
 		await expectMarker(project.revision(alternate), 'Current');
-		await chooseFile(page, 'Save Project');
-		await expectMarker(project.revision(alternate), 'Saved');
+		await chooseFile(page, 'Update Project Files');
+		await expectMarker(project.revision(alternate), 'Published');
 		expect(argsFor(calls, commands.record)).toEqual([
 			{
 				baseCommit: root,
@@ -1210,7 +1210,7 @@ test.describe('Git-backed project Undo', () => {
 			await expect
 				.poll(() => argsFor(calls, commands.save))
 				.toEqual([{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit }]);
-			await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+			await expect(workspace.getByText('Updating project files…', { exact: true })).toBeVisible();
 			await expect(project.undo).toBeDisabled();
 			await page.keyboard.press('ControlOrMeta+z');
 			await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
@@ -1223,11 +1223,11 @@ test.describe('Git-backed project Undo', () => {
 		await expect(project.undo).toBeEnabled();
 		expect(argsFor(calls, commands.move)).toHaveLength(1);
 		await project.history.click();
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		await expectMarker(project.revision(root), 'Current');
 	});
 
-	test('Check Save confirms the pinned revision after a lost reply and leaves later typing separately undoable', async ({
+	test('Check File Update confirms the pinned revision after a lost reply and leaves later typing separately undoable', async ({
 		page,
 	}) => {
 		const held = Promise.withResolvers<void>();
@@ -1236,9 +1236,9 @@ test.describe('Git-backed project Undo', () => {
 		const project = await openProject(page);
 		const { editor, workspace } = project;
 		const opening = openingText(1);
-		const check = workspace.getByRole('button', { name: 'Check Save', exact: true });
+		const check = workspace.getByRole('button', { name: 'Check File Update', exact: true });
 		await project.history.click();
-		await expectMarker(project.revision(root), 'Saved');
+		await expectMarker(project.revision(root), 'Published');
 		await typePrefix(page, editor, 1, 'x');
 
 		try {
@@ -1246,7 +1246,7 @@ test.describe('Git-backed project Undo', () => {
 			await expect
 				.poll(() => argsFor(calls, commands.save))
 				.toEqual([{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit }]);
-			await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
+			await expect(workspace.getByText('Updating project files…', { exact: true })).toBeVisible();
 			await expect(editor).toBeFocused();
 			await page.keyboard.press('y');
 			await expect(editor.getByText('xy' + opening, { exact: true })).toBeVisible();
@@ -1255,16 +1255,16 @@ test.describe('Git-backed project Undo', () => {
 		}
 
 		await expect(
-			workspace.getByText('The last save is unconfirmed.', { exact: true }),
+			workspace.getByText('The last project file update is unconfirmed.', { exact: true }),
 		).toBeVisible();
 		await expect(workspace.getByRole('alert')).toContainText(
 			'Mock Save reply lost after publication.',
 		);
-		await expectMarker(project.revision(root), 'Saved');
+		await expectMarker(project.revision(root), 'Published');
 		const [save] = argsFor(calls, commands.save);
 		await check.click();
 		await expect(check).toHaveCount(0);
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		expect(argsFor(calls, commands.check)).toEqual([{ attempt: save?.attempt, baseCommit: root }]);
 		await expect(
 			workspace.getByText('Project files are out of date.', { exact: true }),
@@ -1291,12 +1291,45 @@ test.describe('Git-backed project Undo', () => {
 		]);
 		await project.redo.click();
 		await expect(editor.getByText('xy' + opening, { exact: true })).toBeVisible();
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		await expect(
 			workspace.getByText('Project files are out of date.', { exact: true }),
 		).toBeVisible();
 		expect(argsFor(calls, commands.save)).toEqual([save]);
 		expect(argsFor(calls, 'local_project_save')).toEqual([]);
+	});
+
+	test('Update Project Files publishes the active revision after Undo and Redo', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, workspace } = project;
+		const update = 'Update Project Files';
+		const current = workspace.getByText('Project files are current.', { exact: true });
+		await typePrefix(page, editor, 1, 'x');
+		await chooseFile(page, update);
+		await expect(current).toBeVisible();
+
+		await project.undo.click();
+		await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
+		expect(argsFor(calls, commands.save)).toHaveLength(1);
+		await chooseFile(page, update);
+		await expect(current).toBeVisible();
+
+		await project.redo.click();
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+		expect(argsFor(calls, commands.save)).toHaveLength(2);
+		await chooseFile(page, update);
+		await expect(current).toBeVisible();
+		await expect(await openFile(page, update)).toBeDisabled();
+		expect(argsFor(calls, commands.record)).toHaveLength(1);
+		expect(argsFor(calls, commands.save)).toEqual([
+			{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit },
+			{ attempt: expect.any(String), baseCommit: firstEdit, currentCommit: root },
+			{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit },
+		]);
 	});
 
 	test('reopening restores the active alternate without publishing it', async ({ page }) => {
@@ -1317,9 +1350,9 @@ test.describe('Git-backed project Undo', () => {
 		await project.revision(firstEdit).click();
 		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
 		await expectMarker(project.revision(firstEdit), 'Current');
-		await expectMarker(project.revision(root), 'Saved');
-		await chooseFile(page, 'Save Project');
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await expectMarker(project.revision(root), 'Published');
+		await chooseFile(page, 'Update Project Files');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		expect(argsFor(calls, commands.save)).toEqual([
 			{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit },
 		]);
@@ -1329,14 +1362,14 @@ test.describe('Git-backed project Undo', () => {
 		await project.revision(alternate).click();
 		await expectMarker(project.revision(alternate), 'Current');
 		await expect(editor.getByText('y' + openingText(1), { exact: true })).toBeVisible();
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		await chooseFile(page, 'Close Project');
 		await expect(editor).toHaveCount(0);
 		await openProject(page);
 		await expect(editor.getByText('y' + openingText(1), { exact: true })).toBeVisible();
 		await project.history.click();
 		await expectMarker(project.revision(alternate), 'Current');
-		await expectMarker(project.revision(firstEdit), 'Saved');
+		await expectMarker(project.revision(firstEdit), 'Published');
 		expect(argsFor(calls, 'local_project_open')).toHaveLength(2);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
 	});
@@ -1407,7 +1440,7 @@ test.describe('Git-backed project Undo', () => {
 			);
 			await expect(undo).toBeDisabled();
 			await expect(redo).toBeDisabled();
-			await expect(await openFile(page, 'Save Project')).toBeDisabled();
+			await expect(await openFile(page, 'Update Project Files')).toBeDisabled();
 			await page.keyboard.press('Escape');
 			await editor.focus();
 			await page.keyboard.press('ControlOrMeta+z');
