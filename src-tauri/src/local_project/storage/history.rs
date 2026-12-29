@@ -11,7 +11,8 @@ use super::{
     disk::{Identity, Staged},
     format::{self, Manifest, MANIFEST_LIMIT},
     git::{self, Layout, Scratch, HISTORY_REFS},
-    read_saved_snapshot, Chapter, ChapterEdit, Project, Receipt, Result, Snapshot, Summary,
+    read_saved_snapshot, Chapter, ChapterEdit, HistoryCaret, Project, Receipt, Result, Snapshot,
+    Summary,
 };
 
 #[derive(Deserialize)]
@@ -33,6 +34,15 @@ pub(in crate::local_project) struct HistoryVisit {
     current: Summary,
     changed: Vec<String>,
     bodies: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caret: Option<HistoryCaret>,
+}
+
+#[derive(Serialize)]
+pub(in crate::local_project) struct HistoryPreview {
+    revision: Summary,
+    chapter: Option<String>,
+    document: Option<String>,
 }
 
 const ACTIVE_REF: &str = "active";
@@ -90,12 +100,24 @@ impl Project {
         self.history.as_ref().unwrap_or(&self.saved)
     }
 
+    #[cfg(test)]
     pub(in crate::local_project) fn record_history(
         &mut self,
         base: String,
         chapters: Vec<Chapter>,
         edits: Vec<ChapterEdit>,
         retired: &[String],
+    ) -> Result<HistoryRevision> {
+        self.record_history_with_caret(base, chapters, edits, retired, None)
+    }
+
+    pub(in crate::local_project) fn record_history_with_caret(
+        &mut self,
+        base: String,
+        chapters: Vec<Chapter>,
+        edits: Vec<ChapterEdit>,
+        retired: &[String],
+        caret: Option<HistoryCaret>,
     ) -> Result<HistoryRevision> {
         let parent = self.current();
         if parent.commit.to_string() != base {
@@ -138,14 +160,23 @@ impl Project {
         for bytes in edited.values() {
             scratch.store(&layout.objects, ObjectType::Blob, bytes)?;
         }
-        let commit = files.commit(&scratch, &layout.objects, Some(parent_id))?;
+        let mut message = String::from("Record project edit\n");
+        if let Some(caret) = caret.and_then(|caret| caret.for_edge(&parent.files, &files)) {
+            caret.append_field(&mut message)?;
+        }
+        let commit =
+            files.commit_with_message(&scratch, &layout.objects, Some(parent_id), &message)?;
         #[cfg(test)]
         drop(phase);
 
         #[cfg(test)]
         let phase = Phase::start("retain_history_revision");
         retain(&layout, commit)?;
+        #[cfg(test)]
+        self.test_boundary(super::tests::Boundary::BeforeSelectHistory)?;
         self.select_history_revision(&layout, commit)?;
+        #[cfg(test)]
+        self.test_boundary(super::tests::Boundary::AfterSelectHistory)?;
         #[cfg(test)]
         drop(phase);
 
@@ -177,9 +208,9 @@ impl Project {
         let (_, layout) = self.write_layout()?;
         self.require_main(&layout, self.saved.commit)?;
         let scratch = Scratch::new()?;
-        let target_id = match &direction {
-            HistoryMove::Undo => git::parent(&scratch, &layout.objects, current.commit)?,
-            HistoryMove::Redo => self.redo.get(&current.commit).copied(),
+        let (target_id, outgoing_caret) = match &direction {
+            HistoryMove::Undo => git::undo_edge(&scratch, &layout.objects, current.commit)?,
+            HistoryMove::Redo => (self.redo.get(&current.commit).copied(), None),
             HistoryMove::Visit { commit } => {
                 if !format::hex(commit, 40) {
                     return Err("Invalid revision ID.".into());
@@ -188,7 +219,7 @@ impl Project {
                 if id != self.saved.commit && id != current.commit && !is_retained(&layout, id)? {
                     return Err("This revision is not retained in the project.".into());
                 }
-                Some(id)
+                (Some(id), None)
             }
         };
         let Some(target_id) = target_id.filter(|id| *id != current.commit) else {
@@ -218,6 +249,14 @@ impl Project {
             }
             changed.push(id.clone());
         }
+        let caret = match direction {
+            HistoryMove::Undo => {
+                outgoing_caret.and_then(|caret| caret.for_edge(&target.files, &current.files))
+            }
+            HistoryMove::Redo => git::read_caret(&scratch, &layout.objects, target_id)
+                .and_then(|caret| caret.for_edge(&current.files, &target.files)),
+            HistoryMove::Visit { .. } => None,
+        };
         let previous_id = current.commit;
         let visit = HistoryVisit {
             current: Summary {
@@ -228,6 +267,7 @@ impl Project {
             },
             changed,
             bodies,
+            caret,
         };
         let undo = matches!(direction, HistoryMove::Undo);
         if undo {
@@ -240,6 +280,51 @@ impl Project {
         }
         self.history = Some(target);
         Ok(Some(visit))
+    }
+
+    pub(in crate::local_project) fn preview_history(
+        &self,
+        commit: &str,
+        preferred_chapter: Option<&str>,
+    ) -> Result<HistoryPreview> {
+        if !format::hex(commit, 40) {
+            return Err("Invalid revision ID.".into());
+        }
+        let (_, layout) = self.write_layout()?;
+        self.require_main(&layout, self.saved.commit)?;
+        let id = Oid::from_str(commit)?;
+        if id != self.saved.commit && id != self.current().commit && !is_retained(&layout, id)? {
+            return Err("This revision is not retained in the project.".into());
+        }
+        let scratch = Scratch::new()?;
+        let snapshot = read_saved_snapshot(&layout, &scratch, id)?;
+        if snapshot.manifest.project_id != self.saved.manifest.project_id {
+            return Err("The revision belongs to a different project.".into());
+        }
+        let chapter = preferred_chapter
+            .filter(|id| snapshot.files.chapters.contains_key(*id))
+            .or_else(|| {
+                snapshot
+                    .manifest
+                    .chapters
+                    .first()
+                    .map(|chapter| chapter.id.as_str())
+            });
+        let document = chapter
+            .map(|id| self.read_chapter(&scratch, snapshot.files.chapters[id]))
+            .transpose()?
+            .map(String::from_utf8)
+            .transpose()?;
+        Ok(HistoryPreview {
+            chapter: chapter.map(str::to_owned),
+            document,
+            revision: Summary {
+                commit: commit.to_owned(),
+                published_commit: None,
+                title: snapshot.manifest.title,
+                chapters: snapshot.manifest.chapters,
+            },
+        })
     }
 
     pub(in crate::local_project) fn history_revisions(&self) -> Result<Vec<HistoryRevision>> {

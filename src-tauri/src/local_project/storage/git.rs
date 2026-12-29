@@ -12,7 +12,9 @@ use super::write_profile::Phase;
 use super::{
     disk::{self, Identity, ScratchReadCopy, Staged},
     file_updates::SETTINGS_DIR,
-    format, Result,
+    format,
+    history_caret::HistoryCaret,
+    Result,
 };
 
 const CONFIG: &[u8] = b"[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
@@ -393,6 +395,28 @@ pub(super) struct Files {
 
 pub(super) fn parent(scratch: &Scratch, objects: &Dir, commit: Oid) -> Result<Option<Oid>> {
     let bytes = scratch.read(objects, commit, ObjectType::Commit, COMMIT_LIMIT)?;
+    parse_parent(&bytes)
+}
+
+pub(super) fn undo_edge(
+    scratch: &Scratch,
+    objects: &Dir,
+    child: Oid,
+) -> Result<(Option<Oid>, Option<HistoryCaret>)> {
+    let bytes = scratch.read(objects, child, ObjectType::Commit, COMMIT_LIMIT)?;
+    let parent = parse_parent(&bytes)?;
+    Ok((parent, HistoryCaret::from_commit(&bytes)))
+}
+
+pub(super) fn read_caret(scratch: &Scratch, objects: &Dir, child: Oid) -> Option<HistoryCaret> {
+    let bytes = scratch
+        .prior_snapshot_reader()
+        .read(objects, child, ObjectType::Commit, COMMIT_LIMIT)
+        .ok()?;
+    HistoryCaret::from_commit(&bytes)
+}
+
+fn parse_parent(bytes: &[u8]) -> Result<Option<Oid>> {
     let headers = bytes
         .split(|&byte| byte == b'\n')
         .take_while(|line| !line.is_empty());
@@ -455,6 +479,16 @@ impl Files {
         objects: &Dir,
         parent: Option<Oid>,
     ) -> Result<Oid> {
+        self.commit_with_message(scratch, objects, parent, "Save project\n")
+    }
+
+    pub(super) fn commit_with_message(
+        &self,
+        scratch: &Scratch,
+        objects: &Dir,
+        parent: Option<Oid>,
+        message: &str,
+    ) -> Result<Oid> {
         let mut tree = Vec::new();
         for (id, oid) in &self.chapters {
             write_entry(&mut tree, REGULAR, &format::filename(id), *oid);
@@ -470,9 +504,11 @@ impl Files {
         }
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let author = format!("Writer's IDE <local@writers-ide.invalid> {seconds} +0000");
-        commit.push_str(&format!(
-            "author {author}\ncommitter {author}\n\nSave project\n"
-        ));
+        commit.push_str(&format!("author {author}\ncommitter {author}\n\n"));
+        if message.len() > COMMIT_LIMIT - commit.len() {
+            return Err("Project commit message exceeds the commit size limit.".into());
+        }
+        commit.push_str(message);
         scratch.store(objects, ObjectType::Commit, commit.as_bytes())
     }
 }

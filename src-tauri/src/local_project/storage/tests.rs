@@ -18,6 +18,8 @@ pub(super) enum Boundary {
     BeforePublish,
     AfterPublish,
     BeforeIndex,
+    BeforeSelectHistory,
+    AfterSelectHistory,
 }
 
 impl Project {
@@ -27,6 +29,8 @@ impl Project {
             if (boundary == Boundary::BeforePublish && stop == "before")
                 || (boundary == Boundary::AfterPublish && stop == "after")
                 || (boundary == Boundary::BeforeIndex && stop == "before-index")
+                || (boundary == Boundary::BeforeSelectHistory && stop == "before-select-history")
+                || (boundary == Boundary::AfterSelectHistory && stop == "after-select-history")
             {
                 // Bypass destructors so the test observes the files a stopped writer leaves.
                 std::process::exit(INTERRUPTED);
@@ -484,6 +488,46 @@ fn history_refuses_an_invalid_active_revision_instead_of_opening_main() {
     fs::write(refs.join("active"), b"invalid\n").unwrap();
     assert!(Project::open_history(&folder).is_err());
     assert_eq!(Project::open(&folder).unwrap().summary().commit, saved);
+}
+
+#[test]
+fn history_preview_reads_one_chapter_without_visiting_or_publishing() {
+    let (_temp, folder, mut project) = merge_fixture();
+    let root = project.summary();
+    let first = root.chapters[0].id.clone();
+    project
+        .record_history(
+            root.commit.clone(),
+            root.chapters,
+            vec![ChapterEdit {
+                id: first.clone(),
+                document: merged_document(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let active = project.history_summary().commit;
+    let saved_preview = project.preview_history(&root.commit, Some(SECOND)).unwrap();
+    let wire = serde_json::to_value(saved_preview).unwrap();
+    assert_eq!(wire["revision"]["commit"], root.commit);
+    assert_eq!(wire["chapter"], SECOND);
+    assert_eq!(
+        wire["document"].as_str().unwrap(),
+        project.chapter(SECOND).unwrap()
+    );
+    assert!(project
+        .preview_history(&"f".repeat(40), Some(&first))
+        .is_err());
+    assert_eq!(project.history_summary().commit, active);
+    assert_eq!(read_ref(&folder), root.commit);
+    drop(project);
+    assert_eq!(
+        Project::open_history(&folder)
+            .unwrap()
+            .history_summary()
+            .commit,
+        active
+    );
 }
 
 #[test]
@@ -1938,13 +1982,15 @@ fn interrupted_save_child() {
 }
 
 fn stop_writer(folder: &Path, temp: &Path, stop: &str, merge: bool) {
+    let child = match stop {
+        "before-select-history" | "after-select-history" => {
+            "local_project::storage::tests::interrupted_record_child"
+        }
+        _ => "local_project::storage::tests::interrupted_save_child",
+    };
     let mut command = Command::new(env::current_exe().unwrap());
     command
-        .args([
-            "--exact",
-            "local_project::storage::tests::interrupted_save_child",
-            "--ignored",
-        ])
+        .args(["--exact", child, "--ignored"])
         .env(CHILD_PROJECT, folder)
         .env(CHILD_STOP, stop)
         .env("TMPDIR", temp)
@@ -1957,6 +2003,77 @@ fn stop_writer(folder: &Path, temp: &Path, stop: &str, merge: bool) {
     }
     let result = command.output().unwrap();
     assert_eq!(result.status.code(), Some(INTERRUPTED), "{result:?}");
+}
+
+fn interrupted_record_caret(chapter: &str) -> Value {
+    serde_json::json!({
+        "before": {"chapter": chapter, "block": 0, "offset": 0, "affinity": "after"},
+        "after": {"chapter": chapter, "block": 0, "offset": 4, "affinity": "before"},
+    })
+}
+
+#[test]
+#[ignore = "subprocess helper"]
+fn interrupted_record_child() {
+    let folder = PathBuf::from(env::var_os(CHILD_PROJECT).unwrap());
+    let mut project = Project::open_history(&folder).unwrap();
+    let root = project.history_summary();
+    let caret = interrupted_record_caret(&root.chapters[0].id);
+    let edits = first_edit(&project);
+    project
+        .record_history_with_caret(
+            root.commit,
+            root.chapters,
+            edits,
+            &[],
+            serde_json::from_value(caret).unwrap(),
+        )
+        .unwrap();
+    panic!("The test writer should have stopped before returning a revision.");
+}
+
+#[test]
+fn interrupted_record_preserves_the_published_files_and_a_complete_history_edge() {
+    for (stop, selected) in [
+        ("before-select-history", false),
+        ("after-select-history", true),
+    ] {
+        let (temp, folder, project) = fixture();
+        let root = project.summary();
+        let chapter = &root.chapters[0].id;
+        let chapter_path = folder.join(CHAPTERS).join(format::filename(chapter));
+        let index_path = folder.join(".git/index");
+        let published = fs::read(&chapter_path).unwrap();
+        let index = fs::read(&index_path).unwrap();
+        drop(project);
+
+        let temp = temp.path().canonicalize().unwrap();
+        stop_writer(&folder, &temp, stop, false);
+        let mut reopened = Project::open_history(&folder).unwrap();
+        let active = reopened.history_summary().commit;
+        let graph = history_graph(&reopened);
+        let child = graph
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|revision| revision["parent"] == root.commit)
+            .unwrap();
+        let recorded = child["commit"].as_str().unwrap();
+        assert_eq!(active, if selected { recorded } else { &root.commit });
+        if !selected {
+            visit_history(&mut reopened, recorded, vec![]);
+        }
+        assert_eq!(
+            reopened.chapter(chapter).unwrap().as_bytes(),
+            format::encode_document(DOCUMENT.as_bytes()).unwrap()
+        );
+        let undo = history_caret_visit(&mut reopened, recorded, HistoryMove::Undo);
+        assert_eq!(undo["current"]["commit"], root.commit);
+        assert_eq!(undo["caret"], interrupted_record_caret(chapter));
+        assert_eq!(read_ref(&folder), root.commit);
+        assert_eq!(fs::read(chapter_path).unwrap(), published);
+        assert_eq!(fs::read(index_path).unwrap(), index);
+    }
 }
 
 #[test]
@@ -2092,4 +2209,199 @@ fn manifest_and_documents_refuse_unsupported_input() {
             "accepted {invalid}"
         );
     }
+}
+
+#[test]
+fn history_caret_reopens_and_follows_the_child_edge_for_undo_and_redo() {
+    let (_temp, folder, mut project) = fixture();
+    let root = project.summary();
+    let first = root.chapters[0].clone();
+    let mut chapters = root.chapters;
+    chapters.push(Chapter {
+        id: SECOND.into(),
+        title: "Second".into(),
+    });
+    project
+        .save(
+            "seed caret test".into(),
+            root.commit,
+            chapters,
+            vec![ChapterEdit {
+                id: SECOND.into(),
+                document: FIRST_BODY.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let parent = project.summary().commit;
+    let expected = serde_json::json!({
+        "before": {"chapter": SECOND, "block": 0, "offset": 4, "affinity": "before"},
+        "after": {"chapter": first.id, "block": 0, "offset": 3, "affinity": "after"},
+    });
+    let record = project
+        .record_history_with_caret(
+            parent.clone(),
+            vec![first.clone()],
+            vec![ChapterEdit {
+                id: first.id,
+                document: r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a🙂b"}]}]}"#.into(),
+            }],
+            &[SECOND.into()],
+            serde_json::from_value(expected.clone()).unwrap(),
+        )
+        .unwrap();
+    let child = serde_json::to_value(record).unwrap()["commit"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(project);
+
+    let mut project = Project::open_history(&folder).unwrap();
+    assert_eq!(project.history_summary().commit, child);
+    let undo = history_caret_visit(&mut project, &child, HistoryMove::Undo);
+    assert_eq!(undo["current"]["commit"], parent);
+    assert_eq!(undo["caret"], expected);
+    assert_eq!(undo["bodies"], serde_json::json!({}));
+    let redo = history_caret_visit(&mut project, &parent, HistoryMove::Redo);
+    assert_eq!(redo["current"]["commit"], child);
+    assert_eq!(redo["caret"], expected);
+    assert_eq!(redo["bodies"], serde_json::json!({}));
+    assert_eq!(read_ref(&folder), parent);
+
+    let to_parent = HistoryMove::Visit {
+        commit: parent.clone(),
+    };
+    let to_child = HistoryMove::Visit {
+        commit: child.clone(),
+    };
+    assert!(history_caret_visit(&mut project, &child, to_parent)
+        .get("caret")
+        .is_none());
+    assert!(history_caret_visit(&mut project, &parent, to_child)
+        .get("caret")
+        .is_none());
+}
+
+#[test]
+fn history_caret_noop_keeps_legacy_save_and_history_fallback() {
+    let (_temp, folder, mut project) = fixture();
+    let root = project.summary().commit;
+    save_first(&mut project, "legacy caret test").unwrap();
+    let saved = project.summary();
+    let graph = history_graph(&project);
+    let caret = serde_json::json!({
+        "before": null,
+        "after": {"chapter": saved.chapters[0].id, "block": 0, "offset": 2, "affinity": "after"},
+    });
+    let same = project
+        .record_history_with_caret(
+            saved.commit.clone(),
+            saved.chapters,
+            vec![],
+            &[],
+            serde_json::from_value(caret).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_value(same).unwrap()["commit"], saved.commit);
+    assert_eq!(history_graph(&project), graph);
+    assert_eq!(read_ref(&folder), saved.commit);
+
+    let undo = history_caret_visit(&mut project, &saved.commit, HistoryMove::Undo);
+    assert_eq!(undo["current"]["commit"], root);
+    assert!(undo.get("caret").is_none());
+    let redo = history_caret_visit(&mut project, &root, HistoryMove::Redo);
+    assert_eq!(redo["current"]["commit"], saved.commit);
+    assert!(redo.get("caret").is_none());
+}
+
+#[test]
+fn history_caret_drops_an_endpoint_outside_its_chapter_catalog() {
+    let (_temp, _folder, mut project) = fixture();
+    let root = project.summary();
+    let after = serde_json::json!({
+        "chapter": root.chapters[0].id, "block": 0, "offset": 0, "affinity": "after",
+    });
+    let caret = serde_json::json!({
+        "before": {"chapter": SECOND, "block": 0, "offset": 0, "affinity": "before"},
+        "after": after,
+    });
+    let record = project
+        .record_history_with_caret(
+            root.commit,
+            root.chapters,
+            first_edit(&project),
+            &[],
+            serde_json::from_value(caret).unwrap(),
+        )
+        .unwrap();
+    let commit = serde_json::to_value(record).unwrap();
+    let undo = history_caret_visit(
+        &mut project,
+        commit["commit"].as_str().unwrap(),
+        HistoryMove::Undo,
+    );
+    assert_eq!(undo["caret"], serde_json::json!({"after": after}));
+}
+
+#[test]
+fn history_caret_ignores_malformed_persisted_metadata_in_both_directions() {
+    let (_temp, _folder, mut project) = fixture();
+    let root = project.summary().commit;
+    let scratch = Scratch::new().unwrap();
+    let (_, layout) = project.write_layout().unwrap();
+    let id = &project.summary().chapters[0].id;
+    let valid =
+        format!(r#"{{"after":{{"chapter":"{id}","block":0,"offset":0,"affinity":"after"}}}}"#);
+    let oversized = format!("{valid}{}", " ".repeat(256));
+    let invalid_offset = valid.replace("\"offset\":0", "\"offset\":4294967296");
+    let invalid_affinity = valid.replace("\"affinity\":\"after\"", "\"affinity\":\"near\"");
+    let wrong_chapter = valid.replace(id, SECOND);
+    let array_endpoint = format!(r#"{{"after":["{id}",0,0,"after"]}}"#);
+    for field in [
+        "1 {invalid json".into(),
+        format!("2 {valid}"),
+        format!("1 {oversized}"),
+        format!("1 {invalid_offset}"),
+        format!("1 {invalid_affinity}"),
+        format!("1 {wrong_chapter}"),
+        format!("1 {array_endpoint}"),
+        format!("1 {valid}\nWriters-IDE-Caret: 1 {valid}"),
+    ] {
+        let message = format!("Record project edit\n\nWriters-IDE-Caret: {field}\n");
+        let parent = project.current();
+        let child = parent
+            .files
+            .commit_with_message(&scratch, &layout.objects, Some(parent.commit), &message)
+            .unwrap();
+        history::retain(&layout, child).unwrap();
+        let child = child.to_string();
+        history_caret_visit(
+            &mut project,
+            &root,
+            HistoryMove::Visit {
+                commit: child.clone(),
+            },
+        );
+        let undo = history_caret_visit(&mut project, &child, HistoryMove::Undo);
+        assert_eq!(undo["current"]["commit"], root);
+        assert!(undo.get("caret").is_none(), "{field}");
+        let redo = history_caret_visit(&mut project, &root, HistoryMove::Redo);
+        assert_eq!(redo["current"]["commit"], child);
+        assert!(redo.get("caret").is_none(), "{field}");
+        history_caret_visit(
+            &mut project,
+            &child,
+            HistoryMove::Visit {
+                commit: root.clone(),
+            },
+        );
+    }
+}
+
+fn history_caret_visit(project: &mut Project, base: &str, direction: HistoryMove) -> Value {
+    let visit = project
+        .move_history(base, direction, vec![])
+        .unwrap()
+        .unwrap();
+    serde_json::to_value(visit).unwrap()
 }

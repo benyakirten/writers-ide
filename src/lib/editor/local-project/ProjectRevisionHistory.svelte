@@ -15,6 +15,7 @@
 		onToggle,
 		onRefresh,
 		onVisit,
+		onPreview,
 	}: ProjectRevisionHistoryProps = $props();
 	let open = $state(false);
 	type GraphRevision = { id: string; parent: string | null };
@@ -88,6 +89,12 @@
 							disabled={locked || revision.id === current}
 							onclick={() => onVisit(revision.id)}
 							>Visit revision <code>{revision.id.slice(0, 8)}</code></button
+						>
+						<button
+							type="button"
+							disabled={locked}
+							onclick={() => onPreview(revision.id)}
+							aria-label={`Preview revision ${revision.id.slice(0, 8)}`}>Preview</button
 						>
 						{#if revision.id === current}<strong>Current</strong>{/if}
 						{#if revision.id === published}<strong>Published</strong>{/if}

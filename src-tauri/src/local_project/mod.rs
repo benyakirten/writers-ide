@@ -11,7 +11,8 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use self::storage::{
-    Chapter, ChapterEdit, HistoryMove, HistoryRevision, HistoryVisit, Project, Receipt, Summary,
+    Chapter, ChapterEdit, HistoryCaret, HistoryMove, HistoryRevision, HistoryVisit, Project,
+    Receipt, Summary,
 };
 
 const EXIT_REQUESTED: &str = "local-project-exit-requested";
@@ -214,6 +215,7 @@ async fn local_project_record_history(
     chapters: Vec<Chapter>,
     edits: Vec<ChapterEdit>,
     retired_chapter_ids: Vec<String>,
+    caret: Option<HistoryCaret>,
 ) -> Result<HistoryRevision, String> {
     require_history()?;
     let mut guard = session.access(&window)?;
@@ -222,7 +224,7 @@ async fn local_project_record_history(
             .project
             .as_mut()
             .ok_or("No project is open.")?
-            .record_history(base_commit, chapters, edits, &retired_chapter_ids)
+            .record_history_with_caret(base_commit, chapters, edits, &retired_chapter_ids, caret)
     })
     .await
 }
@@ -245,6 +247,18 @@ async fn local_project_move_history(
             .move_history(&base_commit, direction, loaded)
     })
     .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn local_project_preview_history(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    commit: String,
+    preferred_chapter: Option<String>,
+) -> Result<storage::HistoryPreview, String> {
+    require_history()?;
+    let guard = session.access(&window)?;
+    work(move || opened(&guard)?.preview_history(&commit, preferred_chapter.as_deref())).await
 }
 
 #[tauri::command]
@@ -417,6 +431,7 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
             local_project_save,
             local_project_record_history,
             local_project_move_history,
+            local_project_preview_history,
             local_project_history_revisions,
             local_project_file_update_interval,
             local_project_set_file_update_interval,

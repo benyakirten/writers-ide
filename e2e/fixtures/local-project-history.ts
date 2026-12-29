@@ -1,14 +1,20 @@
 import type { Page } from '@playwright/test';
+import type { HistoryCaret } from '../../src/lib/editor/local-project/paged-chapter-endpoints';
 import { mockDesktop, type Call } from './local-project';
 
 type Chapter = { id: string; title: string };
 type Revision = { commit: string; parent: string | null };
-type Snapshot = Revision & { chapters: Chapter[]; documents: Map<string, string> };
+type Snapshot = Revision & {
+	chapters: Chapter[];
+	documents: Map<string, string>;
+	caret?: HistoryCaret;
+};
 type RecordArgs = {
 	baseCommit: string;
 	chapters: Chapter[];
 	edits: { id: string; document: string }[];
 	retiredChapterIds: string[];
+	caret?: HistoryCaret;
 };
 type MoveArgs = {
 	baseCommit: string;
@@ -24,6 +30,7 @@ type HistoryOptions = {
 	fileUpdateInterval?: number;
 	refuseFileUpdates?: boolean;
 	loseSaveReply?: boolean;
+	omitCaretMetadata?: boolean;
 	fail?: 'record' | 'move';
 	documents?: ReadonlyMap<string, string>;
 };
@@ -86,7 +93,7 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		return current;
 	}
 
-	function record({ baseCommit, chapters, edits, retiredChapterIds }: RecordArgs): Revision {
+	function record({ baseCommit, chapters, edits, retiredChapterIds, caret }: RecordArgs): Revision {
 		const base = opened();
 		if (baseCommit !== base.commit) {
 			throw new Error('The recording does not start at the current revision.');
@@ -109,7 +116,13 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 			return revision(base);
 		}
 		const commit = revisionId(revisions.size + 1);
-		const next = { commit, parent: base.commit, chapters, documents };
+		const next = {
+			commit,
+			parent: base.commit,
+			chapters,
+			documents,
+			caret: options.omitCaretMetadata ? undefined : caret,
+		};
 		revisions.set(commit, next);
 		redo.delete(base.commit);
 		active = next;
@@ -153,7 +166,9 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		}
 		active = next;
 		current = next;
-		return { current: summary(next), changed, bodies };
+		const caret =
+			direction.kind === 'undo' ? base.caret : direction.kind === 'redo' ? next.caret : undefined;
+		return { current: summary(next), changed, bodies, ...(caret && { caret }) };
 	}
 
 	async function save({ attempt, baseCommit, currentCommit }: SaveArgs) {
@@ -211,6 +226,22 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 				return record(args as RecordArgs);
 			case 'local_project_move_history':
 				return move(args as MoveArgs);
+			case 'local_project_preview_history': {
+				opened();
+				const target = revisions.get(args?.commit as string);
+				if (!target) {
+					throw new Error('This revision is not retained in the project.');
+				}
+				const chapter =
+					target.chapters.find(({ id }) => id === args?.preferredChapter)?.id ??
+					target.chapters[0]?.id ??
+					null;
+				return {
+					revision: summary(target),
+					chapter,
+					document: chapter ? target.documents.get(chapter) : null,
+				};
+			}
 			case 'local_project_history_revisions':
 				opened();
 				return [...revisions.values()].map(revision);

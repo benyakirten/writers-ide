@@ -15,7 +15,9 @@ mod format;
 #[path = "storage/git.rs"]
 mod git;
 mod history;
-pub(super) use history::{HistoryMove, HistoryRevision, HistoryVisit};
+pub(super) use history::{HistoryMove, HistoryPreview, HistoryRevision, HistoryVisit};
+mod history_caret;
+pub(super) use history_caret::HistoryCaret;
 #[cfg(test)]
 #[path = "storage/tests.rs"]
 mod tests;

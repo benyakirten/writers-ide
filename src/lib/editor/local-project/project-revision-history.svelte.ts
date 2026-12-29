@@ -12,6 +12,7 @@ export type ProjectRevisionHistoryProps = {
 	onToggle: (open: boolean) => void;
 	onRefresh: () => void;
 	onVisit: (commit: string) => void;
+	onPreview: (commit: string) => void;
 };
 
 export class ProjectRevisionHistorySlot {

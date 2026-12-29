@@ -1271,7 +1271,7 @@
 			}
 			navigate = requestOutlineChapter;
 			readLoadedIds = () => [...verified.keys()];
-			if (pageWindow) {
+			if (ownsGitHistory) {
 				readSelection = captureCurrentSelection;
 				restoreSelection = restoreMatchedSelection;
 			}

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Node } from 'prosemirror-model';
+import type { HistoryCaret } from './paged-chapter-endpoints';
 
 export type Chapter = Readonly<{ id: string; title: string }>;
 export type ProjectOutline = Readonly<{
@@ -28,6 +29,12 @@ export type HistoryVisit = Readonly<{
 	current: ProjectOutline;
 	changed: readonly string[];
 	bodies: Readonly<Record<string, string>>;
+	caret?: Partial<HistoryCaret>;
+}>;
+export type HistoryPreview = Readonly<{
+	revision: ProjectOutline;
+	chapter: string | null;
+	document: string | null;
 }>;
 
 export function sameOutline(left: readonly Chapter[], right: readonly Chapter[]): boolean {
@@ -70,10 +77,17 @@ export function saveProject(capture: SaveCapture): Promise<SaveReceipt> {
 
 export function recordProjectHistory(
 	capture: Omit<SaveCapture, 'attempt'>,
+	caret?: HistoryCaret,
 ): Promise<HistoryRevision> {
 	const { baseCommit, chapters, bodies, retiredChapterIds } = capture;
 	const edits = Array.from(bodies, ([id, doc]) => ({ id, document: JSON.stringify(doc.toJSON()) }));
-	return invoke('local_project_record_history', { baseCommit, chapters, edits, retiredChapterIds });
+	return invoke('local_project_record_history', {
+		baseCommit,
+		chapters,
+		edits,
+		retiredChapterIds,
+		...(caret && { caret }),
+	});
 }
 
 export function moveProjectHistory(
@@ -82,6 +96,13 @@ export function moveProjectHistory(
 	loaded: readonly string[],
 ): Promise<HistoryVisit | null> {
 	return invoke('local_project_move_history', { baseCommit, direction, loaded });
+}
+
+export function previewProjectHistory(
+	commit: string,
+	preferredChapter?: string,
+): Promise<HistoryPreview> {
+	return invoke('local_project_preview_history', { commit, preferredChapter });
 }
 
 export function readProjectHistory(): Promise<HistoryRevision[]> {

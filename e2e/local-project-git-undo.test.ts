@@ -101,6 +101,10 @@ function argsFor(calls: Call[], command: string) {
 	return matching.map(({ args }) => args);
 }
 
+function recordedChanges(calls: Call[]) {
+	return argsFor(calls, commands.record).map(({ caret: _caret, ...args } = {}) => args);
+}
+
 function chapterReads(calls: Call[]) {
 	return argsFor(calls, commands.chapter).map((args) => args?.id);
 }
@@ -565,18 +569,19 @@ test.describe('Git-backed project Undo', () => {
 			await expect.poll(() => rangeBlocks(editor)).toEqual(mergedBlocks);
 
 			const withoutRetired = rangeFrontier.slice(0, 2);
-			expect(historyWrites(calls)).toEqual([
+			expect(recordedChanges(calls)).toEqual([
 				{
-					command: commands.record,
-					args: {
-						baseCommit: root,
-						chapters: mergedOutline,
-						edits: [
-							{ id: survivor, document: authoredDocument(...edit.paragraphs, pageBreak, tail) },
-						],
-						retiredChapterIds: retired,
-					},
+					baseCommit: root,
+					chapters: mergedOutline,
+					edits: [
+						{ id: survivor, document: authoredDocument(...edit.paragraphs, pageBreak, tail) },
+					],
+					retiredChapterIds: retired,
 				},
+			]);
+			const writes = historyWrites(calls);
+			expect(writes[0]?.command).toBe(commands.record);
+			expect(writes.slice(1)).toEqual([
 				{
 					command: commands.move,
 					args: { baseCommit: firstEdit, direction: { kind: 'undo' }, loaded: withoutRetired },
@@ -887,7 +892,7 @@ test.describe('Git-backed project Undo', () => {
 		});
 	}
 
-	test('bounded Undo without a session bookmark stays at the surviving edit boundary', async ({
+	test('bounded Undo without commit metadata stays at the surviving edit boundary', async ({
 		page,
 	}) => {
 		test.skip(
@@ -898,6 +903,7 @@ test.describe('Git-backed project Undo', () => {
 		const edited = 'Edited paragraph.';
 
 		const calls = await mockProjectHistory(page, {
+			omitCaretMetadata: true,
 			documents: new Map([
 				[
 					id,
@@ -939,6 +945,47 @@ test.describe('Git-backed project Undo', () => {
 		await expect
 			.poll(() => readViewport(editor))
 			.toMatchObject({ paragraph: edited, prefix: edited, collapsed: true, focused: true });
+	});
+
+	test('Undo and Redo restore commit caret positions after reopening', async ({ page }) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const { editor, undo } = await openProject(page);
+		const original = 'Chapter 1, paragraph 2.';
+		const start = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(original, { exact: true }),
+		);
+		await selectTextRange(editor, start + original.length, start + original.length);
+		await page.keyboard.press('Enter');
+		await page.keyboard.insertText('First added paragraph.');
+		await page.keyboard.press('Enter');
+		const last = 'Second added paragraph.';
+		await page.keyboard.insertText(last);
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+		expect(argsFor(calls, commands.record)[0]?.caret).toMatchObject({
+			before: { chapter: chapters[0].id, block: 1, offset: original.length },
+			after: { chapter: chapters[0].id, block: 3, offset: last.length },
+		});
+		await page.reload();
+		await openProject(page);
+		await expect(editor.getByText(last, { exact: true })).toBeVisible();
+		const lastStart = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(last, { exact: true }),
+		);
+		await selectTextRange(editor, lastStart + last.length, lastStart + last.length);
+		await undo.click();
+		await expect(editor.getByText(last, { exact: true })).toHaveCount(0);
+		await expect
+			.poll(() => readViewport(editor))
+			.toMatchObject({ paragraph: original, prefix: original, collapsed: true });
+		await page.keyboard.press('ControlOrMeta+Shift+z');
+		await expect(editor.getByText(last, { exact: true })).toBeVisible();
+		await expect
+			.poll(() => readViewport(editor))
+			.toMatchObject({ paragraph: last, prefix: last, collapsed: true });
+		expect(argsFor(calls, commands.save)).toHaveLength(0);
 	});
 
 	test('bounded Git Undo and Redo keep the caret in the edited paragraph', async ({ page }) => {
@@ -1059,7 +1106,7 @@ test.describe('Git-backed project Undo', () => {
 
 		const readIds = new Set(chapterReads(calls));
 		expect(readIds).toEqual(new Set([chapters[0].id, chapters[3].id, chapters[11].id]));
-		expect(argsFor(calls, commands.record)).toEqual([
+		expect(recordedChanges(calls)).toEqual([
 			{
 				baseCommit: root,
 				chapters,
@@ -1155,7 +1202,7 @@ test.describe('Git-backed project Undo', () => {
 		await expectMarker(project.revision(alternate), 'Current');
 		await chooseFile(page, 'Update Project Files');
 		await expectMarker(project.revision(alternate), 'Published');
-		expect(argsFor(calls, commands.record)).toEqual([
+		expect(recordedChanges(calls)).toEqual([
 			{
 				baseCommit: root,
 				chapters,
@@ -1201,7 +1248,7 @@ test.describe('Git-backed project Undo', () => {
 		await project.history.click();
 		await expectMarker(project.revision(firstEdit), 'Current');
 		const formatted = authoredDocument(paragraph(text(opening, 'bold')));
-		expect(argsFor(calls, commands.record)).toEqual([
+		expect(recordedChanges(calls)).toEqual([
 			{
 				baseCommit: root,
 				chapters,
@@ -1293,7 +1340,7 @@ test.describe('Git-backed project Undo', () => {
 		await expect(editor.getByText('x' + opening, { exact: true })).toBeVisible();
 		await expectMarker(project.revision(firstEdit), 'Current');
 		await expect(workspace.getByText('Project files are current.', { exact: true })).toBeVisible();
-		expect(argsFor(calls, commands.record)).toEqual([
+		expect(recordedChanges(calls)).toEqual([
 			{
 				baseCommit: root,
 				chapters,
@@ -1565,6 +1612,42 @@ test.describe('Git-backed project Undo', () => {
 		]);
 	});
 
+	test('preview reads a revision chapter without activating or publishing it', async ({ page }) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		await typePrefix(page, editor, 1, 'x');
+		await project.history.click();
+		await expectMarker(project.revision(firstEdit), 'Current');
+		const sameEditor = await rememberEditor(editor);
+		await page
+			.getByRole('button', { name: `Preview revision ${root.slice(0, 8)}`, exact: true })
+			.click();
+		const dialog = page.getByRole('dialog', { name: 'Revision preview', exact: true });
+		const body = dialog.getByRole('region', { name: 'Read-only chapter', exact: true });
+		await expect(body.getByText(openingText(1), { exact: true })).toBeVisible();
+		await expect(body.locator('[contenteditable]')).toHaveCount(0);
+		await dialog
+			.getByRole('combobox', { name: 'Chapter in this revision' })
+			.selectOption(chapters[1].id);
+		await expect(body.getByText(openingText(2), { exact: true })).toBeVisible();
+		await dialog.getByRole('button', { name: 'Close Preview' }).click();
+		await expect(dialog).not.toBeVisible();
+		await sameEditor();
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+		await expectMarker(project.revision(firstEdit), 'Current');
+		expect(argsFor(calls, commands.move)).toHaveLength(0);
+		expect(argsFor(calls, commands.save)).toHaveLength(0);
+		expect(argsFor(calls, 'local_project_preview_history')).toEqual([
+			{ commit: root, preferredChapter: chapters[0].id },
+			{ commit: root, preferredChapter: chapters[1].id },
+		]);
+		await page.reload();
+		await openProject(page);
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+	});
+
 	test('reopening restores the active alternate without publishing it', async ({ page }) => {
 		const calls = await mockProjectHistory(page);
 		await page.goto('/');
@@ -1605,6 +1688,51 @@ test.describe('Git-backed project Undo', () => {
 		await expectMarker(project.revision(firstEdit), 'Published');
 		expect(argsFor(calls, 'local_project_open')).toHaveLength(2);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
+	});
+
+	test('adding, renaming, and moving a chapter record separate Undo steps', async ({ page }) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, outline } = project;
+		await jump(project, 2);
+		await outline.getByRole('button', { name: 'Add Chapter', exact: true }).click();
+		const added = outline.getByRole('button', { name: 'Chapter 13', exact: true });
+		await expect(added).toHaveAttribute('aria-current', 'true');
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+		const sameEditor = await rememberEditor(editor);
+		await outline.getByRole('button', { name: 'Rename Chapter', exact: true }).click();
+		const title = outline.getByRole('textbox', { name: 'Chapter title', exact: true });
+		await title.fill('Interlude');
+		await title.press('Enter');
+		const interlude = outline.getByRole('button', { name: 'Interlude', exact: true });
+		await expect(interlude).toHaveAttribute('aria-current', 'true');
+		await sameEditor();
+		const titles = outline.getByRole('listitem');
+		await expect(titles.nth(2)).toHaveText('Interlude');
+		await outline.getByRole('button', { name: 'Move Down', exact: true }).click();
+		await expect(titles.nth(2)).toHaveText('Chapter 3');
+		await expect(titles.nth(3)).toHaveText('Interlude');
+		await expect(interlude).toHaveAttribute('aria-current', 'true');
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(3);
+		const changes = recordedChanges(calls);
+		for (const change of changes.slice(1)) {
+			expect(change.edits).toEqual([]);
+		}
+
+		await project.undo.click();
+		await expect(titles.nth(2)).toHaveText('Interlude');
+		await project.undo.click();
+		await expect(titles.nth(2)).toHaveText('Chapter 13');
+		await project.undo.click();
+		await expect(added).toHaveCount(0);
+		await expect(titles).toHaveCount(chapters.length);
+		await expect(outline.getByRole('button', { name: 'Chapter 2', exact: true })).toHaveAttribute(
+			'aria-current',
+			'true',
+		);
+		expect(recordedChanges(calls)).toHaveLength(3);
+		expect(argsFor(calls, commands.save)).toHaveLength(0);
 	});
 
 	test('Close records pending edits and reopens after Undo without publishing files', async ({
