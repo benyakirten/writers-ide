@@ -70,6 +70,8 @@ The [paged chapter clipboard walkthrough](../persistence/manuscript-editor-plan.
 
 **One-chapter Save scaling.** The [native phase profile](context.md#separate-chapter-count-from-content-size-in-native-save) held the edit and text constant while varying file count. Median Save rose from 151 ms at two chapters to 897 ms at 128. With 32 chapters, growing the unchanged bodies from 57 kB to 1.46 MB of compact project input instead moved median Save from 323 to 392 ms. The profile traced most of the file-count cost to verifying the previous Git snapshot. At 128 chapters, 539 ms went to syncing private temporary copies that libgit2 reads. The four scans of visible chapter files together took 46 ms. All 50 optimized native samples verified the reopened project. The timers are test-only. The storage format and safety checks are unchanged.
 
+**Private Git copy A/B.** The [paired release benchmark](context.md#compare-save-with-and-without-flushing-private-git-copies) skips flushing only the temporary copies used while verifying the previous Git revision. At 128 chapters, median Save fell from 913 to 190 ms. Prior verification fell from 764 to 74 ms. All 40 samples reopened with the exact saved revision and contents. Both variants refused an outside chapter edit without moving `main` or changing the index. The benchmark does not alter the normal Save path or storage format. All 23 regular release storage tests passed with four intentionally ignored.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

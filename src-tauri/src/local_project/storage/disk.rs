@@ -224,8 +224,25 @@ pub(super) struct Staged<'a> {
 
 impl<'a> Staged<'a> {
     pub(super) fn new(dir: &'a Dir, name: String, bytes: &[u8]) -> Result<Self> {
+        let staged = Self::write_bytes(dir, name, bytes)?;
         #[cfg(test)]
-        let phase = super::write_profile::Phase::prior_detail(
+        let _phase = super::write_profile::Phase::prior_detail("prior_detail_sync_scratch_object");
+        staged._file.sync_all()?;
+        Ok(staged)
+    }
+
+    #[cfg(test)]
+    pub(super) fn scratch_without_sync_for_benchmark(
+        dir: &'a Dir,
+        name: String,
+        bytes: &[u8],
+    ) -> Result<Self> {
+        Self::write_bytes(dir, name, bytes)
+    }
+
+    fn write_bytes(dir: &'a Dir, name: String, bytes: &[u8]) -> Result<Self> {
+        #[cfg(test)]
+        let _phase = super::write_profile::Phase::prior_detail(
             "prior_detail_create_and_write_scratch_object",
         );
         let file = create_file(dir, &name)?;
@@ -238,11 +255,6 @@ impl<'a> Staged<'a> {
             renamed: false,
         };
         staged._file.write_all(bytes)?;
-        #[cfg(test)]
-        drop(phase);
-        #[cfg(test)]
-        let _phase = super::write_profile::Phase::prior_detail("prior_detail_sync_scratch_object");
-        staged._file.sync_all()?;
         Ok(staged)
     }
 

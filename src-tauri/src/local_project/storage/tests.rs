@@ -469,7 +469,7 @@ fn history_publication_retains_both_tips_before_moving_main() {
 mod history_benchmark {
     use std::time::{Duration, Instant};
 
-    use super::*;
+    use super::{write_profile::PriorScratchSync, *};
 
     const ROUNDS: usize = 5;
     const STOP_AT: Duration = Duration::from_millis(900);
@@ -512,12 +512,14 @@ mod history_benchmark {
         save_phases: Phases,
     }
 
-    fn time_write<T>(profile: bool, write: impl FnOnce() -> T) -> (T, Duration, Phases) {
+    fn time_write<T>(
+        profile: Option<PriorScratchSync>,
+        write: impl FnOnce() -> T,
+    ) -> (T, Duration, Phases) {
         let start = Instant::now();
-        let (result, phases) = if profile {
-            write_profile::collect(write)
-        } else {
-            (write(), Vec::new())
+        let (result, phases) = match profile {
+            Some(sync) => write_profile::collect_with_prior_scratch_sync(sync, write),
+            None => (write(), Vec::new()),
         };
         (result, start.elapsed(), phases)
     }
@@ -534,7 +536,7 @@ mod history_benchmark {
             changed_chapters,
             merge,
             project_chapters * PARAGRAPHS,
-            false,
+            None,
         )
     }
 
@@ -543,7 +545,7 @@ mod history_benchmark {
         changed_chapters: usize,
         merge: bool,
         replacement_seed: usize,
-        profile: bool,
+        profile: Option<PriorScratchSync>,
     ) -> Sample {
         let (_temp, folder, mut project) = fixture();
         let project_chapters = bodies.len();
@@ -600,7 +602,8 @@ mod history_benchmark {
         let edit_bytes = edits.iter().map(|edit| edit.document.len()).sum();
         let record_base = saved.commit.clone();
         let record_outline = outline.clone();
-        let (recorded, record, record_phases) = time_write(profile, || {
+        let record_profile = profile.map(|_| PriorScratchSync::Sync);
+        let (recorded, record, record_phases) = time_write(record_profile, || {
             project.record_history(record_base, record_outline, edits, &retired)
         });
         let recorded = serde_json::to_value(recorded.unwrap()).unwrap();
@@ -712,7 +715,7 @@ mod history_benchmark {
         edited_paragraphs: PARAGRAPHS,
     };
 
-    fn scaling_sample(case: ScalingCase) -> Sample {
+    fn scaling_sample(case: ScalingCase, sync: PriorScratchSync) -> Sample {
         let count = case.chapters - 1;
         let mut bodies = vec![(0..case.edited_paragraphs).map(paragraph).collect()];
         // Keep the exact same unchanged paragraphs across the chapter-count sweep.
@@ -722,7 +725,7 @@ mod history_benchmark {
             let end = (index + 1) * case.unchanged_paragraphs / count;
             bodies.push((10_000 + first..10_000 + end).map(paragraph).collect());
         }
-        sample_bodies(bodies, 1, false, 1_000_000, true)
+        sample_bodies(bodies, 1, false, 1_000_000, Some(sync))
     }
 
     fn print_phase_stats(name: &str, samples: &[Sample], phases: impl Fn(&Sample) -> &Phases) {
@@ -817,11 +820,115 @@ mod history_benchmark {
         for round in 0..ROUNDS {
             for offset in 0..cases.len() {
                 let index = (offset + round) % cases.len();
-                timings[index].push(scaling_sample(cases[index]));
+                timings[index].push(scaling_sample(cases[index], PriorScratchSync::Sync));
             }
         }
         for (case, samples) in cases.into_iter().zip(timings) {
             print_scaling_stats(case, &samples);
+        }
+    }
+
+    fn assert_prior_scratch_sync(phases: &Phases, expected: bool) {
+        let measured = |name| phases.iter().any(|(label, _)| *label == name);
+        assert!(measured("prior_detail_create_and_write_scratch_object"));
+        assert!(measured("prior_detail_verify_object_and_hash"));
+        assert!(measured("prior_detail_validate_authored_json"));
+        assert_eq!(measured("prior_detail_sync_scratch_object"), expected);
+    }
+
+    #[test]
+    fn both_scratch_sync_modes_refuse_external_chapter_changes() {
+        for sync in [PriorScratchSync::Sync, PriorScratchSync::SkipForBenchmark] {
+            let (_temp, folder, mut project) = merge_fixture();
+            let base = project.summary();
+            let untouched = folder.join(CHAPTERS).join(format::filename(SECOND));
+            let edit = ChapterEdit {
+                id: base.chapters[0].id.clone(),
+                document: document(&[paragraph(123)]),
+            };
+            project
+                .record_history(base.commit.clone(), base.chapters, vec![edit], &[])
+                .unwrap();
+            let selected = project.current().commit.to_string();
+            let outside_edit = document(&[paragraph(456)]);
+            fs::write(&untouched, &outside_edit).unwrap();
+            let before_index = fs::read(folder.join(".git/index")).unwrap();
+            let (result, phases) = write_profile::collect_with_prior_scratch_sync(sync, || {
+                project.save_history("outside edit".into(), base.commit.clone(), selected.clone())
+            });
+            assert_prior_scratch_sync(&phases, sync == PriorScratchSync::Sync);
+            let error = result.err().unwrap().to_string();
+            assert!(error.contains("changed outside the app"), "{error}");
+            assert_eq!(read_ref(&folder), base.commit);
+            assert_eq!(project.current().commit.to_string(), selected);
+            assert_eq!(fs::read(folder.join(".git/index")).unwrap(), before_index);
+            assert_eq!(fs::read_to_string(untouched).unwrap(), outside_edit);
+        }
+    }
+
+    fn scratch_sync_pair(case: ScalingCase, skip_first: bool) -> (Sample, Sample) {
+        let baseline = PriorScratchSync::Sync;
+        let variant = PriorScratchSync::SkipForBenchmark;
+        let (synced, unsynced) = if skip_first {
+            let unsynced = scaling_sample(case, variant);
+            (scaling_sample(case, baseline), unsynced)
+        } else {
+            (
+                scaling_sample(case, baseline),
+                scaling_sample(case, variant),
+            )
+        };
+        assert_prior_scratch_sync(&synced.save_phases, true);
+        assert_prior_scratch_sync(&unsynced.save_phases, false);
+        assert_eq!(synced.seed_bytes, unsynced.seed_bytes);
+        assert_eq!(synced.edit_bytes, unsynced.edit_bytes);
+        (synced, unsynced)
+    }
+
+    fn print_scratch_sync_trial(case: ScalingCase, arm: &str, samples: &[Sample]) {
+        let (save, max_save) = stats(samples.iter().map(|sample| sample.save).collect());
+        let (prior, max_prior) = stats(
+            samples
+                .iter()
+                .map(|sample| {
+                    phase_sum(&sample.save_phases, |label| {
+                        label == "verify_prior_git_snapshot"
+                    })
+                })
+                .collect(),
+        );
+        let (sync, _) = stats(
+            samples
+                .iter()
+                .map(|sample| {
+                    phase_sum(&sample.save_phases, |label| {
+                        label == "prior_detail_sync_scratch_object"
+                    })
+                })
+                .collect(),
+        );
+        println!("chapters={} arm={arm} n={} save_ms(p50/max)={save:.3}/{max_save:.3} prior_ms(p50/max)={prior:.3}/{max_prior:.3} scratch_sync_ms(p50)={sync:.3}", case.chapters, samples.len());
+        print_phase_stats("save", samples, |sample| &sample.save_phases);
+    }
+
+    #[test]
+    #[ignore = "opt-in scratch sync A/B benchmark; run in release with --ignored --nocapture"]
+    fn benchmark_prior_scratch_sync_ab() {
+        for chapters in [2, 8, 32, 128] {
+            let case = ScalingCase {
+                chapters,
+                ..SCALING_BASELINE
+            };
+            let mut synced = Vec::with_capacity(ROUNDS);
+            let mut unsynced = Vec::with_capacity(ROUNDS);
+            for round in 0..ROUNDS {
+                let (baseline, variant) = scratch_sync_pair(case, round % 2 == 1);
+                println!("pair chapters={chapters} round={} seed_bytes={} edit_bytes={} save_ms(sync/no_sync)={:.3}/{:.3}", round + 1, baseline.seed_bytes, baseline.edit_bytes, ms(baseline.save), ms(variant.save));
+                synced.push(baseline);
+                unsynced.push(variant);
+            }
+            print_scratch_sync_trial(case, "sync", &synced);
+            print_scratch_sync_trial(case, "no_sync", &unsynced);
         }
     }
 

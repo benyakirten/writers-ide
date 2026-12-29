@@ -189,7 +189,14 @@ impl Scratch {
         #[cfg(test)]
         drop(phase);
 
+        #[cfg(not(test))]
         let _file = Staged::new(&private, name.to_owned(), &compressed)?;
+        #[cfg(test)]
+        let _file = if super::write_profile::skip_prior_scratch_sync() {
+            Staged::scratch_without_sync_for_benchmark(&private, name.to_owned(), &compressed)?
+        } else {
+            Staged::new(&private, name.to_owned(), &compressed)?
+        };
 
         #[cfg(test)]
         let phase = Phase::prior_detail("prior_detail_open_scratch_repo_and_odb");

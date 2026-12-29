@@ -3,11 +3,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum PriorScratchSync {
+    #[default]
+    Sync,
+    SkipForBenchmark,
+}
+
 #[derive(Default)]
 struct Profile {
     phases: Vec<(&'static str, Duration)>,
     prior_details: Vec<(&'static str, Duration)>,
     measuring_prior: bool,
+    prior_scratch_sync: PriorScratchSync,
 }
 
 thread_local! {
@@ -16,9 +24,19 @@ thread_local! {
 
 // The storage call runs synchronously on this thread. Separate calls get separate samples.
 pub(super) fn collect<T>(run: impl FnOnce() -> T) -> (T, Vec<(&'static str, Duration)>) {
+    collect_with_prior_scratch_sync(PriorScratchSync::Sync, run)
+}
+
+pub(super) fn collect_with_prior_scratch_sync<T>(
+    prior_scratch_sync: PriorScratchSync,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<(&'static str, Duration)>) {
     PROFILE.with_borrow_mut(|profile| {
         assert!(profile.is_none(), "write profiles cannot be nested");
-        *profile = Some(Profile::default());
+        *profile = Some(Profile {
+            prior_scratch_sync,
+            ..Profile::default()
+        });
     });
     let _reset = Reset;
     let result = run();
@@ -29,6 +47,15 @@ pub(super) fn collect<T>(run: impl FnOnce() -> T) -> (T, Vec<(&'static str, Dura
     } = PROFILE.with_borrow_mut(|profile| profile.take().unwrap());
     phases.extend(prior_details);
     (result, phases)
+}
+
+pub(super) fn skip_prior_scratch_sync() -> bool {
+    PROFILE.with_borrow(|profile| {
+        profile.as_ref().is_some_and(|profile| {
+            profile.measuring_prior
+                && profile.prior_scratch_sync == PriorScratchSync::SkipForBenchmark
+        })
+    })
 }
 
 struct Reset;
