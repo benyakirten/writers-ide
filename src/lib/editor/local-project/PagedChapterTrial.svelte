@@ -9,6 +9,16 @@
 	import { createView } from '../prosemirror/view/editor';
 	import { PAGINATION_TRANSACTION_META_KEY } from '../prosemirror/view/constants';
 	import Editors from '../prosemirror/prose-mirror-editor.svelte';
+	import {
+		createPagedChapterWindow,
+		selectionContainsPagePlaceholder,
+	} from './paged-chapter-window';
+	import {
+		captureEndpoint,
+		matchRevisionEndpoint,
+		restoreEndpoint,
+		type AuthoredSelection,
+	} from './paged-chapter-endpoints';
 	import { PageLayoutManager, PageLayoutMetaTransactionType } from '../state/page-layout.svelte';
 	import { PageObserver } from '../state/page-observer.svelte';
 	import proseMirrorEventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
@@ -61,6 +71,7 @@
 		onCurrentChapter,
 		adjacentChapter,
 		gitHistory = false,
+		boundedPages = false,
 		historyNavigationLocked = false,
 		onHistoryBoundary,
 		onHistoryShortcut,
@@ -73,6 +84,7 @@
 		onCurrentChapter?: (id: string) => void;
 		adjacentChapter?: (referenceId: string, direction: Direction) => Neighbor | undefined;
 		gitHistory?: boolean;
+		boundedPages?: boolean;
 		historyNavigationLocked?: boolean;
 		onHistoryBoundary?: () => void;
 		onHistoryShortcut?: (direction: 'undo' | 'redo') => void;
@@ -89,10 +101,20 @@
 	let retryNeighbor: (() => void) | undefined;
 	let navigate: ((id: string) => boolean) | undefined;
 	let readLoadedIds: (() => readonly string[]) | undefined;
+	let readSelection: (() => AuthoredSelection | undefined) | undefined;
+	let restoreSelection: ((saved: AuthoredSelection) => boolean) | undefined;
 	let updateNeighborLock = $state.raw<((locked: boolean) => void) | undefined>();
 
 	export function navigateChapter(id: string): boolean {
 		return navigate?.(id) ?? false;
+	}
+
+	export function captureRevisionSelection(): AuthoredSelection | undefined {
+		return readSelection?.();
+	}
+
+	export function restoreRevisionSelection(saved: AuthoredSelection): boolean {
+		return restoreSelection?.(saved) ?? false;
 	}
 
 	export function loadedChapterIds(): readonly string[] {
@@ -108,7 +130,10 @@
 	onMount(() => {
 		const ownsGitHistory = gitHistory;
 		const id = `project-paged-chapter:${crypto.randomUUID()}`;
-		const layout = new PageLayoutManager(chapterPaginationProvenance());
+		const provenance = chapterPaginationProvenance();
+		const pageWindow =
+			ownsGitHistory && boundedPages ? createPagedChapterWindow(viewport, provenance) : undefined;
+		const layout = pageWindow?.layout ?? new PageLayoutManager(provenance);
 		const readPagedManuscript = createPagedManuscriptReader();
 		const adjacent = adjacentChapter;
 		const admissionKey = new PluginKey('paged-chapter-admission');
@@ -200,6 +225,44 @@
 			) {
 				startRetainedAnchor(page, target, 'outline');
 			}
+			return true;
+		}
+
+		function captureCurrentSelection(): AuthoredSelection | undefined {
+			const selection = Editors.get(id)?.view.state.selection;
+			if (!(selection instanceof TextSelection)) {
+				return;
+			}
+			const anchor = captureEndpoint(selection.$anchor);
+			const head = captureEndpoint(selection.$head);
+			if (anchor && head) {
+				return {
+					anchor,
+					head,
+					bodies: verified,
+					direction: Math.sign(selection.anchor - selection.head),
+				};
+			}
+		}
+
+		function restoreMatchedSelection(saved: AuthoredSelection): boolean {
+			const view = Editors.get(id)?.view;
+			if (!view || !alive || composing || view.composing) {
+				return false;
+			}
+			const { doc } = view.state;
+			const anchor = matchRevisionEndpoint(saved.anchor, saved.bodies, verified);
+			const head = matchRevisionEndpoint(saved.head, saved.bodies, verified);
+			const from = anchor && restoreEndpoint(doc, anchor);
+			const to = head && restoreEndpoint(doc, head);
+			if (from === undefined || to === undefined || Math.sign(from - to) !== saved.direction) {
+				return false;
+			}
+			view.focus();
+			const selection = TextSelection.create(doc, from, to);
+			view.dispatch(
+				view.state.tr.setSelection(selection).setMeta('addToHistory', false).scrollIntoView(),
+			);
 			return true;
 		}
 
@@ -639,7 +702,7 @@
 			}
 			const slice = copyPagedSelection(view.state.selection);
 			if (!slice) {
-				return false;
+				return refusePlaceholderClipboard(view, event);
 			}
 			writeClipboard(view, clipboard, slice);
 			event.preventDefault();
@@ -653,10 +716,20 @@
 			clipboard.setData('text/plain', text);
 		}
 
+		function refusePlaceholderClipboard(view: EditorView, event: ClipboardEvent): boolean {
+			if (!pageWindow || !selectionContainsPagePlaceholder(view)) {
+				return false;
+			}
+			event.preventDefault();
+			issue =
+				'This clipboard action is not supported across unrendered pages in the bounded trial.';
+			return true;
+		}
+
 		function cutAcrossChapters(view: EditorView, event: ClipboardEvent): boolean {
 			const range = rangeAcross(view);
 			if (!range) {
-				return false;
+				return refusePlaceholderClipboard(view, event);
 			}
 			event.preventDefault();
 			const clipboard = event.clipboardData;
@@ -1062,6 +1135,7 @@
 			dispose = createView(id, title, initial, host, viewport, {
 				layout,
 				verification,
+				pageWindow: pageWindow?.plugin,
 				gitHistory: ownsGitHistory,
 				inlineCatchUp: ownsGitHistory,
 			});
@@ -1070,6 +1144,10 @@
 			}
 			navigate = requestOutlineChapter;
 			readLoadedIds = () => [...verified.keys()];
+			if (pageWindow) {
+				readSelection = captureCurrentSelection;
+				restoreSelection = restoreMatchedSelection;
+			}
 			updateNeighborLock = syncNeighborLock;
 		} catch {
 			issue = 'Could not open this chapter in the paged editor trial.';
@@ -1103,6 +1181,8 @@
 			alive = false;
 			navigate = undefined;
 			readLoadedIds = undefined;
+			readSelection = undefined;
+			restoreSelection = undefined;
 			updateNeighborLock = undefined;
 			clearRetainedAnchor();
 			unlistenPagination();
@@ -1126,6 +1206,8 @@
 	Development trial · Fixed-size pages · {adjacentChapter
 		? 'Load chapters as you scroll'
 		: 'One chapter at a time'}
+	{#if gitHistory && boundedPages}
+		· Bounded page window{/if}
 	{#if gitHistory}
 		<span role="status">{layoutCatchingUp ? ' · Catching up with document layout…' : ''}</span>
 	{/if}

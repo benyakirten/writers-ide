@@ -270,9 +270,10 @@ async function checkpoint(
 		}
 	});
 	const memory = cdp && (await memoryAt(cdp, editor, label));
-	const [mountedChapters, editorElements] = await Promise.all([
+	const [mountedChapters, editorElements, pagePlaceholders] = await Promise.all([
 		editor.locator('[data-chapter-start]').count(),
 		editor.locator('*').count(),
+		editor.locator('[data-page-placeholder]').count(),
 	]);
 	expect(mountedChapters).toBe(expectedMounted);
 	const reads = readIds(calls);
@@ -285,6 +286,7 @@ async function checkpoint(
 		label,
 		mountedChapters,
 		editorElements,
+		pagePlaceholders,
 		readRequests: reads.length,
 		servedJsonBytes,
 	};
@@ -409,6 +411,10 @@ for (const { adjacent, paragraphs } of workloads) {
 		const expectedReads = [chapters[0].id, destination.id, ...loadedIds];
 		expect(readIds(calls)).toEqual(expectedReads);
 
+		const boundedPages = process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL === '1';
+		if (boundedPages) {
+			expect(memory.at(-1)?.pagePlaceholders).toBeGreaterThan(0);
+		}
 		const renderedWindow = await pageWindow?.evaluate((probe) => probe.snapshot());
 		if (renderedWindow) {
 			expect(renderedWindow.hidden).toBeGreaterThan(0);
@@ -514,6 +520,7 @@ for (const { adjacent, paragraphs } of workloads) {
 			containment,
 			containmentCheck,
 			renderedWindow,
+			boundedPages,
 			paginationSteps,
 			stepCapture,
 		});

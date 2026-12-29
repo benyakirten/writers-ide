@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, FilePath};
-use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
 
 use self::storage::{
     Chapter, ChapterEdit, HistoryMove, HistoryRevision, HistoryVisit, Project, Receipt, Summary,
@@ -23,6 +23,7 @@ const CHAPTER_EDITOR_FLAG: &str =
     "Object.defineProperty(window, '__writersIdeProjectChapterEditor', { value: true });";
 const MAIN_WINDOW: &str = "main";
 const HISTORY_TRIAL_ENV: &str = "WIDE_PROJECT_GIT_UNDO_TRIAL";
+const BOUNDED_PAGE_TRIAL_ENV: &str = "WIDE_PROJECT_BOUNDED_PAGE_TRIAL";
 
 fn history_enabled() -> bool {
     cfg!(debug_assertions) && std::env::var(HISTORY_TRIAL_ENV).as_deref() == Ok("1")
@@ -377,6 +378,9 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
         )
         .append_invoke_initialization_script(if history_enabled() {
             "Object.defineProperty(window, '__writersIdeGitUndoTrial', { value: true });"
+        } else { "" })
+        .append_invoke_initialization_script(if history_enabled() && std::env::var(BOUNDED_PAGE_TRIAL_ENV).as_deref() == Ok("1") {
+            "Object.defineProperty(window, '__writersIdeBoundedPageTrial', { value: true });"
         } else { "" })
         .invoke_handler(tauri::generate_handler![
             super::greet,

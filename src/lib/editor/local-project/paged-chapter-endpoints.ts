@@ -7,6 +7,13 @@ export type AuthoredEndpoint = {
 	affinity: 'before' | 'after';
 };
 
+export type AuthoredSelection = {
+	anchor: AuthoredEndpoint;
+	head: AuthoredEndpoint;
+	bodies: ReadonlyMap<string, Node>;
+	direction: number;
+};
+
 function* textFragments(doc: Node) {
 	let chapter: string | undefined;
 	let block = -1;

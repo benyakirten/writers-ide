@@ -23,6 +23,7 @@ import type { PageLayoutManager } from '../../state/page-layout.svelte';
 type ProjectPageView = {
 	layout: PageLayoutManager;
 	verification: Plugin;
+	pageWindow?: Plugin;
 	gitHistory?: boolean;
 	inlineCatchUp?: boolean;
 };
@@ -38,6 +39,7 @@ function createProseMirrorState(
 		doc: initialState,
 		plugins: [
 			...(projectChapter ? [projectChapter.verification] : []),
+			...(projectChapter?.pageWindow ? [projectChapter.pageWindow] : []),
 			...(useProseMirrorHistory ? [history()] : []),
 			createShortcuts({
 				splitParagraph: (state, dispatch) => ActionUtilities.splitParagraph(state, dispatch),

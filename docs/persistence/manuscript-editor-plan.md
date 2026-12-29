@@ -156,6 +156,22 @@ Run the Chromium and WebKit checks with `pnpm exec playwright test --config play
 2. Verify editing and formatting with Basic Menu and move Project Outline between docks in the desktop app. Chromium and WebKit already check that moving Project Outline into the right dock keeps the same editor mounted. They also verify that Basic Menu bold formatting records one Git revision and Undo reverses it. Adding, renaming, and reordering are still disabled in this mode. The placement of Revision History and the default switch remain open.
 3. The [Chromium retention benchmark](../browser-performance/context.md#measure-retained-pages-and-chapter-bodies-in-the-git-undo-trial) now checks long projects through the app route. A distant jump removes the previous page window but keeps the loaded chapter bodies available in the session. Native memory, large-window interaction, and the 8 GB target still need checks. No unloading policy is selected.
 
+###### Try the bounded page window
+
+From the repository root, launch both development flags:
+
+```sh
+WIDE_PROJECT_GIT_UNDO_TRIAL=1 WIDE_PROJECT_BOUNDED_PAGE_TRIAL=1 pnpm dev:tauri
+```
+
+Open a disposable project copy. The editor label says **Bounded page window**. The trial keeps the loaded chapters and their pages in the editor model. It mounts text near the viewport, at the selection endpoints, and where pagination needs measurements. Elsewhere it shows fixed-size page placeholders until you scroll there. This changes rendering, not when chapters load or how revisions are stored. Omit the bounded flag to compare with the existing Git Undo view.
+
+1. Open several adjacent long chapters with Project Outline. Scroll back and forth, then use the outline to return to an earlier chapter. The opening should be in view and the pages should fill in as you scroll.
+2. Select across several loaded chapters and use Copy, Cut, or formatted Paste. Undo from the editor. Verify the restored text, formatting, and chapter order. A Cut entirely within one chapter is refused if the selection crosses an unrendered page. This prevents copying an incomplete range before deleting it.
+3. Edit one paragraph, wait for it to record, then select text in a different paragraph of that chapter. Press `Cmd+Z` while the editor has focus. The unchanged selection should survive. Repeat with a selection in the changed paragraph. If its endpoints no longer match, the restored chapter should open with a caret instead.
+
+Browser tests cover the viewport, wide Copy and Cut, authored record requests, and restored selections with mocked native storage. Real system clipboard, input methods, long drag selections, and packaged memory are not qualified for this option. The default editor and regular Git Undo view are unchanged.
+
 ###### Check the system clipboard and input method
 
 From the repository root, generate two disposable projects with the native writer:

@@ -252,7 +252,7 @@ function rangeBlocks(editor: Locator) {
 
 async function rangeClipboard(
 	editor: Locator,
-	kind: 'cut' | 'paste',
+	kind: 'copy' | 'cut' | 'paste',
 	payload?: { text: string; html?: string },
 ) {
 	return editor.evaluate(
@@ -590,6 +590,128 @@ test.describe('Git-backed project Undo', () => {
 			expect(historyWrites(calls)).toEqual([]);
 		});
 	}
+
+	test('bounded pages keep full chapter content available to Copy, Cut and Git Undo', async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
+			'Requires the bounded page flag',
+		);
+		const prose = 'At sunset the water shone and the boats turned toward the familiar harbor. ';
+		const middle = Array.from(
+			{ length: 192 },
+			(_, index) => `${index + 1}. ${prose.repeat(5).trimEnd()}`,
+		);
+		const start = 'Selection begins here.';
+		const end = 'Retain this ending.';
+		const documents = new Map([
+			[
+				chapters[0].id,
+				authoredDocument(
+					paragraph(text(openingText(1))),
+					paragraph(text(start)),
+					...middle.map((value) => paragraph(text(value, 'italic'))),
+				),
+			],
+			[chapters[1].id, authoredDocument(paragraph(text(openingText(2))), paragraph(text(end)))],
+		]);
+		const calls = await mockProjectHistory(page, { documents });
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		await jump(project, 2);
+		const placeholders = editor.locator('[data-page-placeholder]');
+		await expect.poll(() => placeholders.count()).toBeGreaterThan(5);
+		await expect(placeholders.first()).toBeEmpty();
+		const second = editor.getByText(openingText(2), { exact: true });
+		await placeCaretAtParagraphStart(editor, second);
+		const firstPage = editor.locator('.prosemirror-page').first();
+		await firstPage.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+		const first = editor.getByText(start, { exact: true });
+		await expect(first).toBeInViewport();
+		await editor.evaluate(
+			async (root, { start, end }) => {
+				const paragraphs = Array.from(root.querySelectorAll('p'));
+				const left = paragraphs.find((paragraph) => paragraph.textContent === start)?.firstChild;
+				const right = paragraphs.find((paragraph) => paragraph.textContent === end)?.firstChild;
+				if (!left || !right) {
+					throw new Error('Expected both endpoints to be mounted.');
+				}
+				await new Promise<void>((resolve) => {
+					root.ownerDocument.addEventListener('selectionchange', () => queueMicrotask(resolve), {
+						once: true,
+					});
+					root.ownerDocument.getSelection()?.setBaseAndExtent(right, 0, left, 0);
+				});
+			},
+			{ start, end: openingText(2) },
+		);
+		await expect.poll(() => placeholders.count()).toBeGreaterThan(5);
+		const copied = await rangeClipboard(editor, 'copy');
+		const cut = await rangeClipboard(editor, 'cut');
+		expect(copied).toEqual(cut);
+		expect(cut.text).toBe([start, ...middle, ''].join('\n\n'));
+		expect(cut.html).toContain('<em>');
+		await expect
+			.poll(() => argsFor(calls, commands.record).at(-1)?.edits)
+			.toEqual([
+				{
+					id: chapters[0].id,
+					document: authoredDocument(
+						paragraph(text(openingText(1))),
+						paragraph(text(openingText(2))),
+						paragraph(text(end)),
+					),
+				},
+			]);
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect(project.chapter(2)).toBeAttached();
+		await expect(first).toBeInViewport();
+		await jump(project, 2);
+		await expect(editor.getByText(end, { exact: true })).toBeAttached();
+		await expect(page.getByRole('alert')).toHaveCount(0);
+	});
+
+	test('bounded Git Undo restores matching endpoints and collapses an unmatched range', async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL !== '1',
+			'Requires the bounded page flag',
+		);
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const { editor, redo } = await openProject(page);
+		await typePrefix(page, editor, 1, 'x');
+		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
+		const untouched = 'Chapter 1, paragraph 2.';
+		const offset = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(untouched, { exact: true }),
+		);
+		await selectTextRange(editor, offset + untouched.length - 1, offset + 1);
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect(redo).toBeEnabled();
+		await expect(editor.getByText(openingText(1), { exact: true })).toBeInViewport();
+		await expect
+			.poll(() => editor.evaluate((node) => node.ownerDocument.getSelection()?.toString()))
+			.toBe(untouched.slice(1, -1));
+
+		await expect
+			.poll(() => selectionOffsets(editor))
+			.toEqual({ anchor: offset + untouched.length - 2, focus: offset, collapsed: false });
+		const opening = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(openingText(1), { exact: true }),
+		);
+		await selectTextRange(editor, opening + 4, opening);
+		await page.keyboard.press('ControlOrMeta+Shift+z');
+		await expect(editor.getByText(`x${openingText(1)}`, { exact: true })).toBeInViewport();
+		await expect
+			.poll(() => selectionOffsets(editor))
+			.toEqual({ anchor: 0, focus: 0, collapsed: true });
+	});
 
 	test('keyboard history crosses a distant chapter jump without loading the intervening chapters', async ({
 		page,

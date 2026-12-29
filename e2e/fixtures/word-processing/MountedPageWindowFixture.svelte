@@ -19,7 +19,7 @@
 		captureEndpoint,
 		matchRevisionEndpoint,
 		restoreEndpoint,
-	} from './mounted-page-endpoints';
+	} from '$lib/editor/local-project/paged-chapter-endpoints';
 
 	const {
 		windowed,

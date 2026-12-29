@@ -34,6 +34,7 @@ export async function mockDesktop(
 		({
 			chapterEditor,
 			gitUndoTrial,
+			boundedPageTrial,
 			manuscriptMergeTrial,
 			manuscriptPaginationTrial,
 			pagedChapterTrial,
@@ -74,6 +75,7 @@ export async function mockDesktop(
 				__writersIdeLocalProjects: { value: true },
 				...(chapterEditor && { __writersIdeProjectChapterEditor: { value: true } }),
 				...(gitUndoTrial && { __writersIdeGitUndoTrial: { value: true } }),
+				...(boundedPageTrial && { __writersIdeBoundedPageTrial: { value: true } }),
 				...(manuscriptMergeTrial && { __writersIdeManuscriptMergeTrial: { value: true } }),
 				...(manuscriptPaginationTrial && {
 					__writersIdeManuscriptPaginationTrial: { value: true },
@@ -89,7 +91,7 @@ export async function mockDesktop(
 				},
 			});
 		},
-		options,
+		{ ...options, boundedPageTrial: process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL === '1' },
 	);
 	return calls;
 }

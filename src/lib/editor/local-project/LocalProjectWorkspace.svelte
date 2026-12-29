@@ -11,6 +11,7 @@
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
+	import type { AuthoredSelection } from './paged-chapter-endpoints';
 	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
 	import { mountProjectFileToolbar } from './project-file-toolbar';
 	import type { InsertElementsSlot } from './insert-elements.svelte';
@@ -52,6 +53,7 @@
 		pagedChapterTrial = false,
 		pagedNeighborTrial = false,
 		gitUndoTrial = false,
+		boundedPageTrial = false,
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
@@ -61,6 +63,7 @@
 		pagedChapterTrial?: boolean;
 		pagedNeighborTrial?: boolean;
 		gitUndoTrial?: boolean;
+		boundedPageTrial?: boolean;
 	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
@@ -100,7 +103,12 @@
 		| undefined = $state();
 	let manuscriptCurrentId = $state<string>();
 	let pagedEditor:
-		| { navigateChapter(id: string): boolean; loadedChapterIds(): readonly string[] }
+		| {
+				navigateChapter(id: string): boolean;
+				loadedChapterIds(): readonly string[];
+				captureRevisionSelection(): AuthoredSelection | undefined;
+				restoreRevisionSelection(saved: AuthoredSelection): boolean;
+		  }
 		| undefined = $state();
 	let pagedViewVersion = $state(0);
 	let pagedCurrentId = $state<string>();
@@ -821,6 +829,7 @@
 		}
 		const hadFocus = document.activeElement?.getAttribute('aria-label') === 'Paged chapter';
 		let remounted: string | undefined;
+		let savedSelection: AuthoredSelection | undefined;
 		historyTransitions++;
 		try {
 			await inProjectOrder(async () => {
@@ -828,6 +837,9 @@
 					return;
 				}
 				const mounted = pagedEditor?.loadedChapterIds() ?? [];
+				if (boundedPageTrial && hadFocus) {
+					savedSelection = pagedEditor?.captureRevisionSelection();
+				}
 				const loaded = [...drafts.keys()];
 				const visit = await moveProjectHistory(historyCurrent, direction, loaded);
 				if (visit) {
@@ -842,7 +854,9 @@
 		}
 		if (remounted && hadFocus && !historyNavigationLocked) {
 			await tick();
-			pagedEditor?.navigateChapter(remounted);
+			if (!savedSelection || !pagedEditor?.restoreRevisionSelection(savedSelection)) {
+				pagedEditor?.navigateChapter(remounted);
+			}
 		}
 		if (historyOpen && !historyRevisions.some(({ commit }) => commit === historyCurrent)) {
 			void refreshHistoryList();
@@ -1403,6 +1417,7 @@
 										updatePagedBody(id, openingChapter, doc, precedingId)}
 									onComposition={settlePagedComposition}
 									gitHistory={gitUndoTrial}
+									boundedPages={boundedPageTrial}
 									{historyNavigationLocked}
 									onHistoryBoundary={flushHistory}
 									onHistoryShortcut={(kind) => navigateHistory({ kind })}

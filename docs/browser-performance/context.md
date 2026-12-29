@@ -270,7 +270,18 @@ For the largest range, replacement and the small Paste took 6–9 ms across the 
 
 The comparison batch also reran the current app's wide edit sweep and both retention workloads in Chromium and WebKit. The app's dense 16-chapter Paste reached the second frame in 47 ms in Chromium and 65 ms in WebKit. It took about 907 ms to find a quiet window in Chromium and reached the one-second observation cap in WebKit. In the dense 32-chapter retention case, the longest gap during the automated cached click was 265–267 ms. These are separate workloads. Do not compare their timings directly with the isolated fixture.
 
-The benchmark results favor bounded mounting with a selection stored in the backing model. They do not support a fixed chapter limit, a smaller queue budget, or shipping the CSS rendering experiments. The next evidence requires an integrated opt-in view. It must connect the page window to verified edits, cooperative reflow, and the real revision lifecycle. Native clipboard, system input methods, and packaged memory remain separate qualification checks.
+The benchmark results favor bounded mounting with a selection stored in the backing model. They do not support a fixed chapter limit, a smaller queue budget, or shipping the CSS rendering experiments. The [bounded development option](../persistence/manuscript-editor-plan.md#try-the-bounded-page-window) now connects these ideas to the Git Undo workspace. Native clipboard, system input methods, and packaged memory remain separate qualification checks.
+
+##### Measure the bounded window in the workspace
+
+Run the dense retention case with normal rendering and then repeat with `WIDE_PROJECT_BOUNDED_PAGE_TRIAL=1`. Set `PAGED_GIT_RETENTION_BROWSER=webkit` for WebKit. The [retention config](../../playwright.paged-git-retention.config.ts) launches the development route with mocked native storage. The report counts empty page placeholders separately from the editor's total DOM elements.
+
+```sh
+WIDE_PROJECT_BOUNDED_PAGE_TRIAL=1 PAGED_GIT_RETENTION_BROWSER=webkit pnpm exec playwright test \
+  --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2
+```
+
+In the dense 32-chapter runs, WebKit's editor DOM had about 2,090 elements with the bounded option, down from about 12,500 with normal rendering. The longest frame gap during the automated cached click was 81–85 ms, compared with 265 ms in the preceding control run. The click interval was about 1.1 seconds. It includes automation and is not input-to-display latency. The cached jump did not read more chapter bodies. These results measure the development app in Playwright. They do not qualify a packaged WebView or an 8 GB machine.
 
 ### Measure bulk edits and writes in the paged Git Undo trial
 

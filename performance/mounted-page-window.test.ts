@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { Schema } from 'prosemirror-model';
-import { matchRevisionEndpoint } from '../e2e/fixtures/word-processing/mounted-page-endpoints';
+import { matchRevisionEndpoint } from '../src/lib/editor/local-project/paged-chapter-endpoints';
 import { attachReport, measure } from './manuscript-benchmark-helpers';
 
 const pitch = 516;

@@ -160,6 +160,8 @@ The [keyboard deletion prototype](../browser-performance/context.md#keyboard-del
 
 The Git Undo trial displays slow layout as inline status instead of a modal. Writers can use the editor and Project Outline without dismissing it. The [retention benchmark](../browser-performance/context.md#separate-navigation-from-catch-up-layout) verified cached chapter jumps while the status was visible. All 34 Git Undo browser cases passed. The default workspace and storage are unchanged.
 
+The [bounded page option](manuscript-editor-plan.md#try-the-bounded-page-window) runs inside the development Git Undo workspace. It shares the same authored model and project commands. Browser tests verify exact cross-chapter Copy and Cut through page placeholders, the recorded edit, and revision selection restoration or caret fallback. The bounded suite passed 40 cases. Without the flag, 36 cases passed and four bounded-only cases skipped. The performance type check and native build check passed. System clipboard, input methods, and packaged memory remain open for this option.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Initial design and standalone save/reopen fixture
