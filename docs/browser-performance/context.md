@@ -81,7 +81,15 @@ On the M2 Max with 64 GiB RAM, two repeats per workload gave these ranges for Ja
 
 The larger window had about 12,500 editor DOM elements before the jump and 386 after it. The same destination used about 5 MiB more JavaScript heap after traversal, with no new chapter reads. This is consistent with retaining authored content for reuse, but the heap difference also includes other browser state. Closing removes the editor. The benchmark does not explain all memory retained by the application shell or qualify the 8 GB target.
 
-The cached jump took 22–32 ms from the browser's click event to the second animation frame after the destination editor mounted. The full Playwright interaction took several seconds and saw large frame gaps before the click. That time is not the jump handler's latency. The memory benchmark checks that each adjacent chapter mounts and becomes current. Only the distant jump checks viewport visibility in this benchmark. The [separate Chromium and WebKit regression](../../e2e/local-project-git-undo.test.ts) checks that an adjacent chapter opening stays visible as earlier pages reflow and that wheel input releases the scroll anchor. Investigate large-window interaction before using the memory results to choose an unloading policy.
+The memory benchmark checks that each adjacent chapter mounts and becomes current. Only the distant jump checks viewport visibility here. The [separate Chromium and WebKit regression](../../e2e/local-project-git-undo.test.ts) checks that an adjacent chapter opening stays visible as earlier pages reflow and that wheel input releases the scroll anchor.
+
+#### Separate navigation from catch-up layout
+
+The benchmark times scrolling the outline button into view separately from clicking it. It records cumulative Chromium renderer counters for both intervals. These counters include any background work that runs during the measurement. Click-to-mount and click-to-second-frame start only when the browser delivers the click.
+
+The Git Undo trial shows an inline layout status instead of the [pagination catch-up modal](../pagination/context.md#pagination-jobs). The benchmark fails if the modal appears during an action. It records whether the status is visible when the browser delivers the click.
+
+Both workloads passed on the 64 GiB Mac. In each run, the cached jump succeeded while the status was visible. The second frame arrived 18–32 ms after click delivery. The automated click interval took 1.1 seconds with 64 shorter chapters mounted and 2.8 seconds with 32 denser chapters mounted. These figures exclude the separately timed scroll to the button. The longest frame gaps during activation were about 100 and 233 ms, respectively. Chromium spent more time on browser layout than on JavaScript in both activation intervals. That does not identify which geometry operations caused the longest gaps. Profile those operations before choosing an unloading policy.
 
 ### Measure bulk edits and writes in the paged Git Undo trial
 

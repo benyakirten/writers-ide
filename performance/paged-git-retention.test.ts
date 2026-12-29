@@ -73,19 +73,51 @@ async function openChapter(editor: Locator, outline: Locator, chapter: (typeof c
 	await expect(editor.getByText(opening(chapter.title), { exact: true })).toBeAttached();
 }
 
+const rendererCounters = [
+	'TaskDuration',
+	'ScriptDuration',
+	'LayoutDuration',
+	'RecalcStyleDuration',
+] as const;
+
+async function rendererMetrics(cdp: CDPSession) {
+	const { metrics } = await cdp.send('Performance.getMetrics');
+	return new Map(metrics.map(({ name, value }) => [name, value]));
+}
+
+function rendererDelta(before: ReadonlyMap<string, number>, after: ReadonlyMap<string, number>) {
+	return Object.fromEntries(
+		rendererCounters.map((name) => {
+			const start = before.get(name);
+			const end = after.get(name);
+			if (start === undefined || end === undefined) {
+				throw new Error(`Missing Chromium renderer counter: ${name}`);
+			}
+			return [`${name}Ms`, (end - start) * 1000];
+		}),
+	);
+}
+
 async function measureDestinationJump(
 	page: Page,
+	cdp: CDPSession,
 	editor: Locator,
 	outline: Locator,
 	label: string,
 ) {
 	const button = outline.getByRole('button', { name: destination.title, exact: true });
+	const beforeReveal = await rendererMetrics(cdp);
+	const reveal = await measure(page, 'Scroll the outline button into view', () =>
+		button.scrollIntoViewIfNeeded(),
+	);
+	const afterReveal = await rendererMetrics(cdp);
 	await button.evaluate((element, id) => {
 		const document = element.ownerDocument;
-		let clicked: number | undefined;
+		let clicked: { time: number; inlineCatchUp: boolean } | undefined;
 		const samples = Promise.withResolvers<{
 			clickToMountMs: number;
 			clickToSecondFrameMs: number;
+			inlineCatchUpAtClick: boolean;
 		}>();
 		Reflect.set(window, 'pagedGitDestinationJump', samples.promise);
 
@@ -97,12 +129,16 @@ async function measureDestinationJump(
 			if (openingPage?.getAttribute('data-chapter-start') !== id) {
 				return;
 			}
-			const start = clicked;
+			const { time: start, inlineCatchUp } = clicked;
 			const clickToMountMs = performance.now() - start;
 			observer.disconnect();
 			requestAnimationFrame(() =>
 				requestAnimationFrame(() => {
-					samples.resolve({ clickToMountMs, clickToSecondFrameMs: performance.now() - start });
+					samples.resolve({
+						clickToMountMs,
+						clickToSecondFrameMs: performance.now() - start,
+						inlineCatchUpAtClick: inlineCatchUp,
+					});
 				}),
 			);
 		});
@@ -114,7 +150,11 @@ async function measureDestinationJump(
 		element.addEventListener(
 			'click',
 			() => {
-				clicked = performance.now();
+				const statuses = [...workspace.querySelectorAll('[role="status"]')];
+				const inlineCatchUp = statuses.some((status) =>
+					status.textContent?.includes('Catching up with document layout'),
+				);
+				clicked = { time: performance.now(), inlineCatchUp };
 			},
 			{ capture: true, once: true },
 		);
@@ -129,9 +169,16 @@ async function measureDestinationJump(
 			Reflect.get(window, 'pagedGitDestinationJump') as Promise<{
 				clickToMountMs: number;
 				clickToSecondFrameMs: number;
+				inlineCatchUpAtClick: boolean;
 			}>,
 	);
-	return { ...timing, ...browser };
+	const afterClick = await rendererMetrics(cdp);
+	return {
+		...timing,
+		...browser,
+		outlineReveal: { ...reveal, ...rendererDelta(beforeReveal, afterReveal) },
+		activationRenderer: rendererDelta(afterReveal, afterClick),
+	};
 }
 
 async function checkpoint(
@@ -174,7 +221,12 @@ for (const { adjacent, paragraphs } of workloads) {
 		page,
 	}, testInfo) => {
 		const { calls, documents } = await prepareWorkspace(page, paragraphs);
+		const progressDialog = page.getByRole('dialog', { name: 'Catching up with document layout' });
+		await page.addLocatorHandler(progressDialog, () => {
+			throw new Error('Git Undo pagination should not open a catch-up modal.');
+		});
 		const cdp = await page.context().newCDPSession(page);
+		await cdp.send('Performance.enable');
 		const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
 		const outline = page.getByRole('navigation', { name: 'Project outline' });
 		const memory: Awaited<ReturnType<typeof checkpoint>>[] = [];
@@ -191,6 +243,7 @@ for (const { adjacent, paragraphs } of workloads) {
 
 		const directJump = await measureDestinationJump(
 			page,
+			cdp,
 			editor,
 			outline,
 			'Jump to unread destination',
@@ -212,10 +265,12 @@ for (const { adjacent, paragraphs } of workloads) {
 
 		const cachedJump = await measureDestinationJump(
 			page,
+			cdp,
 			editor,
 			outline,
 			'Return to cached destination',
 		);
+
 		await sample('Same destination after traversal', 1);
 		await openChapter(editor, outline, chapters[adjacent - 1]);
 		await openChapter(editor, outline, chapters[0]);
@@ -243,6 +298,7 @@ for (const { adjacent, paragraphs } of workloads) {
 			),
 		);
 		console.table([directJump, cachedJump]);
+
 		await attachReport(testInfo, {
 			chapterCount,
 			adjacent,

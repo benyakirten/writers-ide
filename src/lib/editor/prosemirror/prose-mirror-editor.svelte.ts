@@ -78,13 +78,14 @@ export class ProseMirrorEditors {
 		viewId: string,
 		viewport: HTMLElement,
 		projectChapterLayout?: PageLayoutManager,
+		inlineCatchUp = false,
 	): () => void {
 		this.assertRegistrationAllowed(view);
 		this.deregister(viewId);
 		this.assertRegistrationAllowed(view);
 		this.editors[viewId] = { name, documentId, viewId, view, projectChapterLayout };
 
-		PageObserver.register(viewId, documentId, view, viewport);
+		PageObserver.register(viewId, documentId, view, viewport, inlineCatchUp);
 
 		const registration = this.editors[viewId];
 		if (projectChapterLayout) {

@@ -33,16 +33,24 @@ export class PaginationQueue {
 	}
 
 	get catchUp() {
-		return this.jobs.find((job) => {
-			const data = PageObserver.map[job.viewId];
-			return (
-				data &&
-				data.paginatedTo < PageObserver.target(data) &&
-				!job.dismissed &&
-				(job.handle.status === 'running' || job.handle.status === 'queued') &&
-				this.now - job.startedAt >= 1000
-			);
-		});
+		return this.jobs.find((job) => this.showCatchUp(job, false));
+	}
+
+	isCatchingUpInline(viewId: string): boolean {
+		const job = this.jobs.find((job) => job.viewId === viewId);
+		return !!job && this.showCatchUp(job, true);
+	}
+
+	private showCatchUp(job: PaginationJob, inline: boolean): boolean {
+		const data = PageObserver.map[job.viewId];
+		return (
+			!!data &&
+			!!data.inlineCatchUp === inline &&
+			data.paginatedTo < PageObserver.target(data) &&
+			!job.dismissed &&
+			(job.handle.status === 'running' || job.handle.status === 'queued') &&
+			this.now - job.startedAt >= 1000
+		);
 	}
 
 	dismiss(viewId: string) {

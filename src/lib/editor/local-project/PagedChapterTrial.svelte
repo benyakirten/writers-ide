@@ -13,6 +13,7 @@
 	import { PageObserver } from '../state/page-observer.svelte';
 	import proseMirrorEventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 	import { workQueue } from '../state/work-queue.svelte';
+	import { PageQueue } from '$lib/components/pagination/queue.svelte';
 	import {
 		appendPagedChapter,
 		prependPagedChapter,
@@ -79,6 +80,10 @@
 	let host: HTMLDivElement;
 	let viewport: HTMLDivElement;
 	let issue = $state('');
+	let layoutViewId = $state<string>();
+	const layoutCatchingUp = $derived(
+		layoutViewId !== undefined && PageQueue.isCatchingUpInline(layoutViewId),
+	);
 	let neighborStatus = $state<'idle' | 'loading' | 'failed'>('idle');
 	let neighborDirection = $state<Direction>('after');
 	let retryNeighbor: (() => void) | undefined;
@@ -1058,7 +1063,11 @@
 				layout,
 				verification,
 				gitHistory: ownsGitHistory,
+				inlineCatchUp: ownsGitHistory,
 			});
+			if (ownsGitHistory) {
+				layoutViewId = Editors.get(id)?.viewId;
+			}
 			navigate = requestOutlineChapter;
 			readLoadedIds = () => [...verified.keys()];
 			updateNeighborLock = syncNeighborLock;
@@ -1117,6 +1126,9 @@
 	Development trial · Fixed-size pages · {adjacentChapter
 		? 'Load chapters as you scroll'
 		: 'One chapter at a time'}
+	{#if gitHistory}
+		<span role="status">{layoutCatchingUp ? ' · Catching up with document layout…' : ''}</span>
+	{/if}
 </p>
 {#if adjacentChapter}
 	<div class="neighbor-feedback" aria-live="polite">

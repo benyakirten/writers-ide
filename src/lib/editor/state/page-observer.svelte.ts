@@ -69,6 +69,7 @@ export type ObservedPage = {
 	viewId: string;
 	documentId: string;
 	view: EditorView;
+	inlineCatchUp?: boolean;
 	viewedPage: number;
 	/** Exclusive end of the valid prefix. */
 	paginatedTo: number;
@@ -102,7 +103,13 @@ export class PageObserverManager {
 		});
 	}
 
-	register(viewId: string, documentId: string, view: EditorView, viewport: HTMLElement) {
+	register(
+		viewId: string,
+		documentId: string,
+		view: EditorView,
+		viewport: HTMLElement,
+		inlineCatchUp = false,
+	) {
 		this.deregister(viewId);
 		PageLayout.syncPageIndexes(view);
 		const observer = new DocumentObserver(view.dom, viewport, (page) => {
@@ -113,6 +120,7 @@ export class PageObserverManager {
 			viewId,
 			documentId,
 			view,
+			inlineCatchUp,
 			viewedPage: 0,
 			paginatedTo: 0,
 			revision: 0,

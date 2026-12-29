@@ -50,6 +50,8 @@ The [paged Git Undo trial](../persistence/manuscript-editor-plan.md#development-
 
 The paged chapter workspace now anchors an outline destination until the paginator reaches its start page. The initial selection scroll alone could leave the opening offscreen when earlier pages reflowed. Chromium and WebKit verify that the opening remains visible, wheel input releases the anchor, and the adjacent jump keeps the same editor and revision. The default editor and shared scheduler are unchanged.
 
+The large-window trace showed that the catch-up modal intercepted outline clicks while background layout ran. The Git Undo trial now shows an inline status without taking focus. Other views keep the modal. A queue test covers both presentations at once and checks that the inline status clears on completion. All 27 focused pagination tests passed. The [retention benchmark](../browser-performance/context.md#separate-navigation-from-catch-up-layout) verified outline clicks while the status was visible. The layout target and scheduler are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

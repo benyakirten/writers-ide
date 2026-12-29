@@ -256,6 +256,24 @@ describe('PaginationQueue', () => {
 		expect(queue.jobs[0].handle).not.toBe(handle);
 	});
 
+	it('reports inline catch-up only for its view without replacing another view’s modal', () => {
+		const inline = addView('inline');
+		inline.inlineCatchUp = true;
+		addView('modal');
+		start();
+		expect(queue.isCatchingUpInline('inline')).toBe(false);
+		tick(1000);
+		expect(queue.isCatchingUpInline('inline')).toBe(true);
+		expect(queue.isCatchingUpInline('modal')).toBe(false);
+		expect(queue.catchUp?.viewId).toBe('modal');
+		queue.dismiss('modal');
+		expect(queue.catchUp).toBeUndefined();
+		expect(queue.isCatchingUpInline('inline')).toBe(true);
+		inline.paginatedTo = PageObserver.target(inline);
+		flushSync();
+		expect(queue.isCatchingUpInline('inline')).toBe(false);
+	});
+
 	it('shows catchup only after 1000ms, honors dismissal and pause, and resets dismissal on revision', () => {
 		const data = addView();
 		start();

@@ -20,7 +20,12 @@ import { GuardedEditorView } from './guarded-editor-view';
 import { editorMutationGate } from '../../state/editor-mutation-gate';
 import type { PageLayoutManager } from '../../state/page-layout.svelte';
 
-type ProjectPageView = { layout: PageLayoutManager; verification: Plugin; gitHistory?: boolean };
+type ProjectPageView = {
+	layout: PageLayoutManager;
+	verification: Plugin;
+	gitHistory?: boolean;
+	inlineCatchUp?: boolean;
+};
 
 function createProseMirrorState(
 	id: string,
@@ -74,6 +79,7 @@ export function createView(
 			obsId,
 			viewport,
 			projectChapter?.layout,
+			projectChapter?.inlineCatchUp,
 		);
 		return () => deregister();
 	} catch (error) {
