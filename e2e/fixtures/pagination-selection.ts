@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
+export async function useOffscreenPageRendering(page: Page): Promise<void> {
+	await page.addStyleTag({
+		content: '[aria-label="Paged chapter"] > .prosemirror-page { content-visibility: auto; }',
+	});
+}
+
 // A DOM selection can be correct before the browser has delivered selectionchange
 // to the editor. Wait for that event, not a timeout or a private EditorView API.
 export async function selectWithKeyboard(page: Page, text: string) {

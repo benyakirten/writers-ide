@@ -112,6 +112,17 @@ switch (fixtureCase) {
 	case 'incremental-manuscript':
 		mount(IncrementalManuscriptFixture, { target });
 		break;
+	case 'mounted-page-window':
+		void import('./MountedPageWindowFixture.svelte').then(({ default: fixture }) => {
+			mount(fixture, {
+				target,
+				props: {
+					windowed: params.get('windowed') === '1',
+					logicalSelection: params.get('logical') === '1',
+				},
+			});
+		});
+		break;
 	case 'sparse-manuscript': {
 		const strategy = params.get('strategy') === 'windowed' ? 'windowed' : 'contiguous';
 		void import('./SparseManuscriptFixture.svelte').then(async ({ default: fixture }) => {

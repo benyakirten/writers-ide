@@ -12,6 +12,7 @@ import {
 	placeCaretAtParagraphStart,
 	selectionOffsets,
 	selectTextRange,
+	useOffscreenPageRendering,
 } from './fixtures/pagination-selection';
 
 const root = revisionId(1);
@@ -45,10 +46,20 @@ function ui(page: Page) {
 type ProjectUI = ReturnType<typeof ui>;
 
 async function openProject(page: Page) {
+	const offscreen = process.env.PAGED_GIT_RETENTION_CONTAINMENT === 'offscreen';
+	if (offscreen) {
+		await useOffscreenPageRendering(page);
+	}
 	await chooseFile(page, 'Open Project…');
 	const project = ui(page);
 	await expect(project.workspace.getByRole('heading', { name: projectTitle })).toBeVisible();
 	await expect(project.editor).toBeEditable();
+	if (offscreen) {
+		await expect(project.editor.locator('.prosemirror-page').first()).toHaveCSS(
+			'content-visibility',
+			'auto',
+		);
+	}
 	await expect(project.chapter(1)).toHaveAttribute('aria-current', 'true');
 	return project;
 }
@@ -387,6 +398,46 @@ async function moveOutlineToRightDock(page: Page) {
 }
 
 test.describe('Git-backed project Undo', () => {
+	test('moves the caret and types after Enter at an automatic page split', async ({ page }) => {
+		const prose = 'Early boats travel past the harbor wall. '.repeat(100).trim();
+		const chapter = chapters[0].id;
+		const original = authoredDocument(paragraph(text(prose)), pageBreak, tail);
+		const calls = await mockProjectHistory(page, { documents: new Map([[chapter, original]]) });
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		const continuation = editor.locator('p[data-peer="true"]').first();
+		await expect(continuation).toBeAttached();
+		await continuation.evaluate((paragraph) => {
+			// An offscreen page can have a box before the browser renders its paragraphs.
+			paragraph.closest('.prosemirror-page')?.scrollIntoView({ block: 'start' });
+		});
+		await expect(continuation).toBeInViewport();
+		const offset = await placeCaretAtParagraphStart(editor, continuation);
+		const insideContinuation = offset + 2;
+		await selectTextRange(editor, insideContinuation, insideContinuation);
+		const caretAt = (position: number) => ({ anchor: position, focus: position, collapsed: true });
+		await page.keyboard.press('ArrowRight');
+		await expect.poll(() => selectionOffsets(editor)).toEqual(caretAt(insideContinuation + 1));
+		await page.keyboard.press('ArrowLeft');
+		await expect.poll(() => selectionOffsets(editor)).toEqual(caretAt(insideContinuation));
+		await placeCaretAtParagraphStart(editor, continuation);
+		await page.keyboard.press('Enter');
+		await page.keyboard.insertText('New text: ');
+		const expected = authoredDocument(
+			paragraph(text(prose.slice(0, offset))),
+			paragraph(text(`New text: ${prose.slice(offset)}`)),
+			pageBreak,
+			tail,
+		);
+		await expect
+			.poll(() => argsFor(calls, commands.record).at(-1)?.edits)
+			.toEqual([{ id: chapter, document: expected }]);
+		await expect
+			.poll(() => selectionOffsets(editor))
+			.toEqual(caretAt(offset + 'New text: '.length));
+		await expect(editor.locator('.prosemirror-page-end')).toHaveCount(1);
+	});
+
 	for (const edit of rangeEdits) {
 		test(`${edit.name} across four loaded chapters records one merge and round-trips through Git`, async ({
 			page,

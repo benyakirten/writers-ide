@@ -8,8 +8,10 @@ import {
 	type TestInfo,
 } from '@playwright/test';
 import { chooseFile, mockDesktop, type Call } from '../e2e/fixtures/local-project';
-import { selectTextRange } from '../e2e/fixtures/pagination-selection';
+import { selectTextRange, useOffscreenPageRendering } from '../e2e/fixtures/pagination-selection';
 import { attachReport, measure, memoryAt, passage } from './manuscript-benchmark-helpers';
+import { installPaginationStepProbe, summarizePaginationSteps } from './paged-git-step-probe';
+import { startRenderedPageWindow } from './paged-git-page-window';
 
 const chapterCount = 96;
 const chapters = Array.from({ length: chapterCount }, (_, index) => ({
@@ -17,16 +19,13 @@ const chapters = Array.from({ length: chapterCount }, (_, index) => ({
 	title: `Chapter ${index + 1}`,
 }));
 const destination = chapters.at(-1)!;
-const containmentStyles = {
-	control: '',
-	layout: 'contain: layout;',
-	offscreen: 'content-visibility: auto;',
-} as const;
-type Containment = keyof typeof containmentStyles;
+type Containment = 'control' | 'layout' | 'offscreen';
 
+const profileSteps = process.env.PAGED_GIT_RETENTION_STEPS === '1';
 const workloads = [
 	{ adjacent: 64, paragraphs: 48 },
 	{ adjacent: 32, paragraphs: 192 },
+	...(profileSteps ? [8, 16].map((adjacent) => ({ adjacent, paragraphs: 192 })) : []),
 ];
 
 function opening(title: string): string {
@@ -148,7 +147,7 @@ async function traceCachedJump<T>(
 
 async function measureDestinationJump(
 	page: Page,
-	cdp: CDPSession,
+	cdp: CDPSession | undefined,
 	editor: Locator,
 	outline: Locator,
 	label: string,
@@ -165,11 +164,11 @@ async function measureDestinationJump(
 			});
 		});
 	}
-	const beforeReveal = await rendererMetrics(cdp);
+	const beforeReveal = cdp && (await rendererMetrics(cdp));
 	const reveal = await measure(page, 'Scroll the outline button into view', () =>
 		button.scrollIntoViewIfNeeded(),
 	);
-	const afterReveal = await rendererMetrics(cdp);
+	const afterReveal = cdp && (await rendererMetrics(cdp));
 	await button.evaluate(
 		(element, { id, trace }) => {
 			if (trace) {
@@ -243,18 +242,21 @@ async function measureDestinationJump(
 				inlineCatchUpAtClick: boolean;
 			}>,
 	);
-	const afterClick = await rendererMetrics(cdp);
+	const afterClick = cdp && (await rendererMetrics(cdp));
 	return {
 		...timing,
 		...browser,
-		outlineReveal: { ...reveal, ...rendererDelta(beforeReveal, afterReveal) },
-		activationRenderer: rendererDelta(afterReveal, afterClick),
+		outlineReveal: {
+			...reveal,
+			...(beforeReveal && afterReveal && rendererDelta(beforeReveal, afterReveal)),
+		},
+		activationRenderer: afterReveal && afterClick && rendererDelta(afterReveal, afterClick),
 	};
 }
 
 async function checkpoint(
 	page: Page,
-	cdp: CDPSession,
+	cdp: CDPSession | undefined,
 	editor: Locator,
 	calls: readonly Call[],
 	documents: ReadonlyMap<string, string>,
@@ -267,7 +269,7 @@ async function checkpoint(
 			await new Promise(requestAnimationFrame);
 		}
 	});
-	const memory = await memoryAt(cdp, editor, label);
+	const memory = cdp && (await memoryAt(cdp, editor, label));
 	const [mountedChapters, editorElements] = await Promise.all([
 		editor.locator('[data-chapter-start]').count(),
 		editor.locator('*').count(),
@@ -280,6 +282,7 @@ async function checkpoint(
 	);
 	return {
 		...memory,
+		label,
 		mountedChapters,
 		editorElements,
 		readRequests: reads.length,
@@ -291,11 +294,12 @@ async function verifyContainmentCopy(
 	editor: Locator,
 	paragraphs: number,
 	containment: Containment,
+	lastIndex = 1,
+	windowed = false,
 ) {
-	const [first, second] = chapters;
-	const firstOpening = opening(first.title);
-	const secondOpening = opening(second.title);
-	const geometry = await editor.getByText(secondOpening, { exact: true }).evaluate((paragraph) => {
+	const firstOpening = opening(chapters[0].title);
+	const lastOpening = opening(chapters[lastIndex].title);
+	const geometry = await editor.getByText(lastOpening, { exact: true }).evaluate((paragraph) => {
 		const page = paragraph.closest('.prosemirror-page')!;
 		const bounds = page.getBoundingClientRect();
 		const text = paragraph.getBoundingClientRect();
@@ -310,7 +314,7 @@ async function verifyContainmentCopy(
 	});
 	expect(geometry.contain).toBe(containment === 'layout' ? 'layout' : 'none');
 	expect(geometry.contentVisibility).toBe(containment === 'offscreen' ? 'auto' : 'visible');
-	const end = await editor.getByText(secondOpening, { exact: true }).evaluate((paragraph) => {
+	const end = await editor.getByText(lastOpening, { exact: true }).evaluate((paragraph) => {
 		const root = paragraph.closest('[contenteditable]')!;
 		const range = new Range();
 		range.selectNodeContents(root);
@@ -319,6 +323,10 @@ async function verifyContainmentCopy(
 	});
 	await expect(editor.getByText(firstOpening, { exact: true })).toBeAttached();
 	await selectTextRange(editor, end, 0);
+	if (windowed) {
+		const firstPage = editor.locator('.prosemirror-page').first();
+		await expect(firstPage).toHaveCSS('content-visibility', 'visible');
+	}
 	const copied = await editor.evaluate((node) => {
 		const clipboard = new DataTransfer();
 		node.dispatchEvent(
@@ -326,11 +334,14 @@ async function verifyContainmentCopy(
 		);
 		return { text: clipboard.getData('text/plain'), html: clipboard.getData('text/html') };
 	});
-	const firstParagraphs = chapterDocument(first.title, paragraphs).content;
-	const firstText = firstParagraphs.map((paragraph) =>
+	const precedingChapters = chapters.slice(0, lastIndex);
+	const precedingParagraphs = precedingChapters.flatMap(
+		({ title }) => chapterDocument(title, paragraphs).content,
+	);
+	const precedingText = precedingParagraphs.map((paragraph) =>
 		paragraph.content.map(({ text }) => text).join(''),
 	);
-	const expected = [...firstText, secondOpening].join('\n\n');
+	const expected = [...precedingText, lastOpening].join('\n\n');
 	expect(copied.text).toBe(expected);
 	expect(copied.html).toContain(`<em>${passage}</em>`);
 	expect(copied.html).not.toMatch(/prosemirror-page|data-chapter-start/);
@@ -340,21 +351,28 @@ async function verifyContainmentCopy(
 for (const { adjacent, paragraphs } of workloads) {
 	test(`${adjacent} adjacent chapters with ${paragraphs} paragraphs each`, async ({
 		page,
+		browserName,
 	}, testInfo) => {
 		const { calls, documents } = await prepareWorkspace(page, paragraphs);
+		const stepProbe = profileSteps ? await installPaginationStepProbe(page) : undefined;
+		const pageWindow =
+			process.env.PAGED_GIT_RETENTION_PAGE_WINDOW === '1'
+				? await startRenderedPageWindow(page)
+				: undefined;
 		const containment = process.env.PAGED_GIT_RETENTION_CONTAINMENT;
-		if (containment === 'layout' || containment === 'offscreen') {
-			const declarations = containmentStyles[containment];
+		if (containment === 'offscreen') {
+			await useOffscreenPageRendering(page);
+		} else if (containment === 'layout') {
 			await page.addStyleTag({
-				content: `[aria-label="Paged chapter"] > .prosemirror-page { ${declarations} }`,
+				content: '[aria-label="Paged chapter"] > .prosemirror-page { contain: layout; }',
 			});
 		}
 		const progressDialog = page.getByRole('dialog', { name: 'Catching up with document layout' });
 		await page.addLocatorHandler(progressDialog, () => {
 			throw new Error('Git Undo pagination should not open a catch-up modal.');
 		});
-		const cdp = await page.context().newCDPSession(page);
-		await cdp.send('Performance.enable');
+		const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : undefined;
+		await cdp?.send('Performance.enable');
 		const editor = page.getByRole('textbox', { name: 'Paged chapter', exact: true });
 		const outline = page.getByRole('navigation', { name: 'Project outline' });
 		const memory: Awaited<ReturnType<typeof checkpoint>>[] = [];
@@ -391,8 +409,12 @@ for (const { adjacent, paragraphs } of workloads) {
 		const expectedReads = [chapters[0].id, destination.id, ...loadedIds];
 		expect(readIds(calls)).toEqual(expectedReads);
 
+		const renderedWindow = await pageWindow?.evaluate((probe) => probe.snapshot());
+		if (renderedWindow) {
+			expect(renderedWindow.hidden).toBeGreaterThan(0);
+		}
 		const traceMode = process.env.PAGED_GIT_RETENTION_TRACE;
-		const trace = traceMode === '1' || traceMode === 'outline-focus';
+		const trace = !!cdp && (traceMode === '1' || traceMode === 'outline-focus');
 		if (traceMode === 'outline-focus') {
 			const current = outline.getByRole('button', {
 				name: chapters[adjacent - 1].title,
@@ -401,17 +423,54 @@ for (const { adjacent, paragraphs } of workloads) {
 			await current.evaluate((button) => button.focus({ preventScroll: true }));
 			await expect(current).toBeFocused();
 		}
+		await stepProbe?.evaluate((probe) => probe.start());
 		const measureCachedJump = () =>
-			measureDestinationJump(page, cdp, editor, outline, 'Return to cached destination', trace);
-		const cachedJump = trace
-			? await traceCachedJump(cdp, testInfo, measureCachedJump)
-			: await measureCachedJump();
+			measureDestinationJump(
+				page,
+				cdp,
+				editor,
+				outline,
+				'Return to cached destination',
+				trace || !!stepProbe,
+			);
+		const cachedJump =
+			trace && cdp
+				? await traceCachedJump(cdp, testInfo, measureCachedJump)
+				: await measureCachedJump();
+		const stepCapture = await stepProbe?.evaluate((probe) => probe.stop());
+		const paginationSteps =
+			stepCapture &&
+			summarizePaginationSteps(stepCapture.steps, stepCapture.frameTimes, stepCapture.clickTime);
+		if (paginationSteps) {
+			expect(paginationSteps.stepCount).toBeGreaterThan(0);
+			console.table(paginationSteps.slowestGaps);
+		}
 
 		await sample('Same destination after traversal', 1);
 		await openChapter(editor, outline, chapters[adjacent - 1]);
 		await openChapter(editor, outline, chapters[0]);
 		let containmentCheck: Awaited<ReturnType<typeof verifyContainmentCopy>> | undefined;
-		if (containment === 'layout' || containment === 'control' || containment === 'offscreen') {
+		if (pageWindow) {
+			for (const chapter of chapters.slice(1, 4)) {
+				await openChapter(editor, outline, chapter);
+			}
+			const firstPage = editor.locator('.prosemirror-page').first();
+			const lastPage = editor.locator(`[data-chapter-start="${chapters[3].id}"]`);
+			await expect(firstPage).toHaveCSS('content-visibility', 'hidden');
+			await firstPage.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+			await expect(editor.getByText(opening(chapters[0].title), { exact: true })).toBeInViewport();
+			await lastPage.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+			await expect(firstPage).toHaveCSS('content-visibility', 'hidden');
+			containmentCheck = await verifyContainmentCopy(editor, paragraphs, 'control', 3, true);
+			await openChapter(editor, outline, chapters[3]);
+			await expect(firstPage).toHaveCSS('content-visibility', 'hidden');
+			await openChapter(editor, outline, chapters[0]);
+			await expect(editor.getByText(opening(chapters[0].title), { exact: true })).toBeInViewport();
+		} else if (
+			containment === 'layout' ||
+			containment === 'control' ||
+			containment === 'offscreen'
+		) {
 			await openChapter(editor, outline, chapters[1]);
 			containmentCheck = await verifyContainmentCopy(editor, paragraphs, containment);
 		}
@@ -432,7 +491,8 @@ for (const { adjacent, paragraphs } of workloads) {
 					label,
 					mountedChapters,
 					editorElements,
-					heapMiB: (jsHeapUsedBytes / 2 ** 20).toFixed(2),
+					heapMiB:
+						jsHeapUsedBytes === undefined ? undefined : (jsHeapUsedBytes / 2 ** 20).toFixed(2),
 					domNodes,
 					readRequests,
 				}),
@@ -440,7 +500,9 @@ for (const { adjacent, paragraphs } of workloads) {
 		);
 		console.table([directJump, cachedJump]);
 
+		await pageWindow?.evaluate((probe) => probe.stop());
 		await attachReport(testInfo, {
+			browserName,
 			chapterCount,
 			adjacent,
 			paragraphs,
@@ -451,6 +513,9 @@ for (const { adjacent, paragraphs } of workloads) {
 			traceMode,
 			containment,
 			containmentCheck,
+			renderedWindow,
+			paginationSteps,
+			stepCapture,
 		});
 	});
 }

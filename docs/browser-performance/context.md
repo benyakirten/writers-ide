@@ -134,7 +134,111 @@ Use `cached-jump-trace.json` to measure layout from `retention:before-outline-re
 
 Layout containment alone did not help in this workload. Offscreen rendering ran many more layout passes, but each pass had less work. Chromium's median dirty object count per pass fell from about 25,100 to 972. The cached chapter remained in view after the jump. After returning to Chapters 1 and 2, all modes reported the same page dimensions and opening text offsets on Chapter 2. All copied the same 72,709 characters with italic formatting and no internal page wrappers. The copy uses a synthetic clipboard event. It does not qualify native clipboard behavior.
 
-Offscreen rendering reduced layout cost, but the 200 ms frame gap shows that a short individual layout pass does not guarantee a responsive frame. The experiment does not establish edit parity under offscreen rendering or performance in WebKit. The app still uses its normal rendering. No chapter eviction policy is selected.
+Offscreen rendering reduced layout cost, but the 200 ms frame gap shows that a short individual layout pass does not guarantee a responsive frame. The app still uses its normal rendering. No chapter eviction policy is selected.
+
+#### Check offscreen rendering in WebKit
+
+Run the dense retention comparison and the Git Undo browser suite from the repository root. The second command applies the offscreen CSS only to test pages opened by the suite.
+
+```sh
+for mode in control offscreen; do
+  PAGED_GIT_RETENTION_BROWSER=webkit PAGED_GIT_RETENTION_CONTAINMENT="$mode" pnpm exec playwright test \
+    --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2 \
+    --output="test-results/paged-git-containment-webkit-$mode" || break
+done
+PAGED_GIT_RETENTION_CONTAINMENT=offscreen pnpm exec playwright test \
+  --config playwright.manuscript-pagination-trial.config.ts --project=webkit e2e/local-project-git-undo.test.ts
+```
+
+WebKit reports DOM element counts and timings. The Chromium-only heap and trace counters are absent. The two repeats per mode showed this tradeoff:
+
+| Mode                | Automated outline reveal | Automated click interval | Longest frame gap during click interval |
+| ------------------- | -----------------------: | -----------------------: | --------------------------------------: |
+| Control             |              1.12–1.24 s |              3.06–3.47 s |                              233–245 ms |
+| Offscreen rendering |              0.68–0.73 s |              2.20–2.34 s |                              326–328 ms |
+
+Both modes kept the cached opening in view, reported the same measured page geometry, and copied the same 72,709 characters with italic marks. All 18 Git Undo WebKit cases passed with offscreen rendering. These cover wide edit and Undo operations, caret movement within a continuation, and Enter followed by typing at an automatic page split. The test reveals the page before placing the caret. A direct Playwright scroll to an offscreen paragraph did not reliably reveal it under the experimental CSS. A separate Backspace probe did not record a revision even without the CSS. Neither the Backspace behavior nor native editing parity is established by this comparison.
+
+Offscreen rendering sped up the measured outline action but made the longest WebKit frame gaps worse. Keep it benchmark-only. These tests use Playwright WebKit, not the packaged macOS WebView or a native clipboard.
+
+#### Measure pagination steps during WebKit frame gaps
+
+Run from the repository root. This probe wraps pagination generator steps and the page pass's transaction dispatch in the benchmark page. It does not change when the scheduler runs or yields. Both commands use 192 paragraphs per chapter.
+
+```sh
+PAGED_GIT_RETENTION_BROWSER=webkit PAGED_GIT_RETENTION_CONTAINMENT=control \
+  PAGED_GIT_RETENTION_STEPS=1 pnpm exec playwright test \
+  --config playwright.paged-git-retention.config.ts -g '(8|16|32) adjacent' --repeat-each=2
+PAGED_GIT_RETENTION_BROWSER=webkit PAGED_GIT_RETENTION_CONTAINMENT=offscreen \
+  PAGED_GIT_RETENTION_STEPS=1 pnpm exec playwright test \
+  --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2 \
+  --output=test-results/paged-git-steps-webkit-offscreen
+```
+
+The benchmark report records the longest pagination step and the slowest gaps between sampled animation callbacks before click delivery. Steps are grouped by their start and end times within each gap. The part of a gap outside those timed steps is not attributed to a particular browser operation. These are not input-to-display measurements.
+
+| Mounted chapters and rendering | Longest pagination step | Longest callback gap | Page dispatch inside that gap |
+| ------------------------------ | ----------------------: | -------------------: | ----------------------------: |
+| 8, normal                      |                   33 ms |             50–69 ms |                      29–30 ms |
+| 16, normal                     |               86–102 ms |           107–118 ms |                     85–100 ms |
+| 32, normal                     |              221–232 ms |           245–247 ms |                    217–230 ms |
+| 32, offscreen                  |               88–125 ms |           330–360 ms |                     84–124 ms |
+
+In all eight runs, the longest gap contained one pagination step. Most of that step was spent applying a page change to the live editor. With normal rendering, the dispatch got more expensive as the mounted window grew, even though chapter size stayed fixed. The queue checks its time budget between steps. Reducing that budget cannot interrupt an expensive dispatch. Offscreen rendering shortened dispatch but left more time outside it, so it did not improve the worst gap. These runs do not establish a chapter limit or change chapter loading or retention.
+
+#### Keep a smaller range of page contents rendered
+
+Run from the repository root. This WebKit prototype skips rendering older pages that the paginator has already checked. It keeps the page boxes and all ProseMirror nodes mounted. The benchmark reads the existing viewport and pagination state. It leaves nearby pages, pages near or beyond the pagination boundary, and the pages in the current selection rendered. The benchmark updates its stylesheet in groups of eight pages. It does not change the editor, scheduler, or chapter store.
+
+```sh
+PAGED_GIT_RETENTION_BROWSER=webkit PAGED_GIT_RETENTION_PAGE_WINDOW=1 \
+  PAGED_GIT_RETENTION_STEPS=1 pnpm exec playwright test \
+  --config playwright.paged-git-retention.config.ts -g '32 adjacent' --repeat-each=2 \
+  --output=test-results/paged-git-rendered-window-webkit
+```
+
+The benchmark reports the number of mounted pages and the number whose contents it told the browser to skip just before the cached jump. It also checks that scrolling back reveals a hidden page, the outline can jump to an already loaded chapter, and a backward selection across four chapters copies the exact 218,085 characters with formatting. The copy uses a synthetic event. This does not verify editing or native clipboard behavior with a reduced rendered range.
+
+| Rendering              | Longest pre-click callback gap | Page dispatch inside that gap |
+| ---------------------- | -----------------------------: | ----------------------------: |
+| Normal styles          |                     245–247 ms |                    217–230 ms |
+| Reduced rendered range |                     267–285 ms |                    177–211 ms |
+
+The reduced range skipped the contents of 120–136 out of 244–245 mounted pages before the jump. All three runs passed the scroll and selection checks. The final two also passed the loaded-outline check. Page dispatch got cheaper, but the longest callback gap got worse, and the measured automated click took longer. Keeping boxes and managed DOM mounted is different from reducing the number of mounted page nodes. Do not adopt this CSS prototype as a responsiveness fix. A smaller mounted projection would be a separate experiment with its own selection and editing checks.
+
+#### Mount a smaller slice of the page document
+
+Run the [standalone fixture](../../e2e/fixtures/word-processing/MountedPageWindowFixture.svelte) from the repository root:
+
+```sh
+pnpm exec playwright test --config playwright.mounted-page-window.config.ts --repeat-each=2
+```
+
+All modes keep the generated 32-chapter document in memory. It starts with 256 fixed-height pages. The control mounts the full document in ProseMirror. The windowed modes mount seven nearby pages at the test location. Blank spacers outside the editor represent pages that are not mounted, so the viewport can still scroll through the document. The fixture does not change the app or use the native Git bridge.
+
+Both modes call the existing paginator to split the same overflowing page into two. The measured step starts before pagination and ends after the view and in-memory backing document are updated. It excludes scrolling to the page and verifying the authored result. The paginator preserves the caret in the paragraph that moves onto the new page. The authored reader verifies that all chapter bodies remain unchanged.
+
+| Browser  | Full, 256 pages mounted | Window, 7 pages mounted |
+| -------- | ----------------------: | ----------------------: |
+| Chromium |             about 26 ms |              about 4 ms |
+| WebKit   |                50–53 ms |                  6–7 ms |
+
+The narrow selection test clicks a paragraph, scrolls far enough to unmount its page, and Shift-clicks the destination. Mounting the entire selection increased the mounted count from seven to 39. The test copied the same 28,086 characters with italic marks. A normal click collapsed the selection and returned the view to seven pages.
+
+##### Compare wide selection and snapshot restoration
+
+The same command also compares two ways to extend a selection beyond the mounted window. Both keep endpoints in coordinates of the complete in-memory paged document. The expanding window mounts each selected page. The bounded selection mounts only the viewport range. It clips the browser selection to that range for highlighting. Copy and verified edits use the complete selection, not the clipped browser range.
+
+| Selection in WebKit | Pages mounted, expanding | Synchronous update, expanding | Pages mounted, bounded | Synchronous update, bounded |
+| ------------------- | -----------------------: | ----------------------------: | ---------------------: | --------------------------: |
+| Page 3 to page 97   |                       99 |                         34 ms |                      7 |                  below 1 ms |
+| Page 3 to page 225  |                      227 |                      78–80 ms |                      7 |                      0–1 ms |
+
+For the larger span, Chromium took 49–52 ms to mount and highlight the expanded range. It took about 0.4 ms in the bounded mode. The synchronous timer covers updating and focusing the view. It excludes the click setup, paint, scrolling, and clipboard serialization. All modes copied the same 188,358 characters for that span. Copy was still expensive in WebKit. The synthetic copy round trip in bounded mode took 145–157 ms, including Playwright evaluation overhead.
+
+All 56 runs passed across Chromium and WebKit. The tests verified Cut, one-key replacement, and formatted paragraph Paste across five chapters. They checked the exact surviving chapter and that unrelated chapter bodies did not change. Each edit began from the same in-memory snapshot. The tests revisited the original and each alternate and checked the restored selection or text. The drag check scrolls the viewport while the mouse button stays down, then moves the pointer to extend the range. It does not test edge-triggered autoscroll. The bounded mode also verified that scrolling through a selection highlights the visible part and that Copy still includes the whole range.
+
+Bounded selection is the stronger candidate for an editable window because wide selections do not undo the mount savings. The fixture only handles the tested edits, at a fixed page size, in generated documents. It does not load or save a Git revision. It does not test system clipboard shortcuts, IME, native WebView behavior, or stable selection endpoints after repagination. An app design needs an explicit mapping between authored positions, current page positions, and the DOM selection. Keep the app's existing editor and Git history unchanged until that design is reviewed.
 
 ### Measure bulk edits and writes in the paged Git Undo trial
 
