@@ -7,10 +7,10 @@
 	import VerticalBarState, { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
 
 	let {
-		onplugins,
+		onsettings,
 		sampleControls = true,
 	}: {
-		onplugins?: (launcher: HTMLButtonElement) => void;
+		onsettings?: (launcher: HTMLButtonElement) => void;
 		sampleControls?: boolean;
 	} = $props();
 
@@ -24,8 +24,8 @@
 </script>
 
 <div class="base-bar">
-	{#if onplugins}
-		<button onclick={(event) => onplugins?.(event.currentTarget)}>Plugins</button>
+	{#if onsettings}
+		<button type="button" onclick={(event) => onsettings?.(event.currentTarget)}>Settings</button>
 	{/if}
 	{#if sampleControls}
 		<button onclick={() => HorizontalBarState.add({}, HorizontalBarPosition.WindowBlockStart)}

@@ -173,7 +173,7 @@ test('replaces the complete document after focus and browser selection are clear
 	app,
 }) => {
 	const { editor, viewport } = app;
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
 	async function prepareReplacement() {
 		await editor.evaluate(async (root) => {
 			const document = root.ownerDocument;

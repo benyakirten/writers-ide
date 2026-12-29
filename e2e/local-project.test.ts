@@ -63,20 +63,21 @@ async function expectFileEnabled(page: Page, action: FileAction, enabled: boolea
 }
 
 async function setPluginEnabled(page: Page, name: string, enabled: boolean): Promise<void> {
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
 	await launcher.click();
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 	const action = `${enabled ? 'Enable' : 'Disable'} ${name}`;
 	await manager.getByRole('button', { name: action, exact: true }).click();
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
 	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
 	const article = manager.getByRole('article', { name, exact: true });
 	await expect(article.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
-	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+	await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 	// The app restores focus and unmounts the dialog controls in the close event.
 	const renderedControls = page
-		.locator('dialog[aria-label="Plugin manager"]')
-		.getByText('Close plugin manager', { exact: true });
+		.locator('dialog[aria-label="Settings"]')
+		.getByText('Close Settings', { exact: true });
 	await expect(renderedControls).toHaveCount(0);
 	await expect(launcher).toBeFocused();
 }
@@ -670,6 +671,20 @@ test('macOS File actions share project guards and the native menu owns the save 
 		.toEqual({ pick: true, save: false, close: false });
 	await expect(page.getByRole('button', { name: 'File', exact: true })).toHaveCount(0);
 	await expect(button('Open Project')).toBeVisible();
+	await page.evaluate(() => Reflect.get(window, 'emitNativeSettings')());
+	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+	const general = settings.getByRole('tab', { name: 'General', exact: true });
+	await expect(general).toBeFocused();
+	await general.press('ArrowRight');
+	await expect(settings.getByRole('tab', { name: 'Plugins', exact: true })).toHaveAttribute(
+		'aria-selected',
+		'true',
+	);
+	await expect(
+		settings.getByRole('heading', { name: 'Plugin manager', exact: true }),
+	).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(settings).not.toBeVisible();
 	await page.keyboard.press('ControlOrMeta+n');
 	await page.keyboard.press('ControlOrMeta+o');
 	await expect(workspace.getByLabel('Project title')).toHaveCount(0);

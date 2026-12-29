@@ -7,12 +7,14 @@ use tauri::{
 use super::{history_enabled, MAIN_WINDOW};
 
 const EVENT: &str = "local-project-file-action";
+const SETTINGS_EVENT: &str = "workspace-settings-requested";
 const FLAG: &str =
     "Object.defineProperty(window, '__writersIdeNativeProjectFileMenu', { value: true });";
 const NEW: &str = "local-project-file-new";
 const OPEN: &str = "local-project-file-open";
 const SAVE: &str = "local-project-file-save";
 const CLOSE: &str = "local-project-file-close";
+const SETTINGS: &str = "workspace-settings";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,6 +23,7 @@ enum Action {
     Open,
     Save,
     Close,
+    Settings,
 }
 
 fn action_for_id(id: &str) -> Option<Action> {
@@ -29,6 +32,7 @@ fn action_for_id(id: &str) -> Option<Action> {
         OPEN => Some(Action::Open),
         SAVE => Some(Action::Save),
         CLOSE => Some(Action::Close),
+        SETTINGS => Some(Action::Settings),
         _ => None,
     }
 }
@@ -62,6 +66,14 @@ fn file_submenu(menu: &Menu<Wry>) -> tauri::Result<Submenu<Wry>> {
 fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
     let file = file_submenu(&menu)?;
+    let app_menu = menu
+        .items()?
+        .first()
+        .and_then(|item| item.as_submenu())
+        .cloned()
+        .ok_or_else(|| std::io::Error::other("Tauri's macOS app menu is missing."))?;
+    let settings = MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
+    app_menu.insert(&settings, 1)?;
     let write_label = if history_enabled() {
         "Update Project Files"
     } else {
@@ -89,7 +101,12 @@ fn forward_menu_action(app: &AppHandle<Wry>, event: MenuEvent) {
     let Some(action) = action_for_id(event.id().as_ref()) else {
         return;
     };
-    if let Err(error) = app.emit_to(EventTarget::webview_window(MAIN_WINDOW), EVENT, action) {
+    let route = if action == Action::Settings {
+        SETTINGS_EVENT
+    } else {
+        EVENT
+    };
+    if let Err(error) = app.emit_to(EventTarget::webview_window(MAIN_WINDOW), route, action) {
         eprintln!("Could not deliver project File menu action: {error}");
     }
 }
@@ -140,6 +157,7 @@ mod tests {
             (OPEN, "open"),
             (SAVE, "save"),
             (CLOSE, "close"),
+            (SETTINGS, "settings"),
         ] {
             let action = action_for_id(id).unwrap();
             assert_eq!(serde_json::to_value(action).unwrap(), expected);

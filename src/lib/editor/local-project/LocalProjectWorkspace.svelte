@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { listen } from '@tauri-apps/api/event';
 	import type { Node } from 'prosemirror-model';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import type { DropdownMenuGroup } from '@writers-ide/components';
 	import { isMac } from '$lib/utils/misc';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import PagedChapterTrial from './PagedChapterTrial.svelte';
-	import ProjectRevisionHistory from './ProjectRevisionHistory.svelte';
+	import type { ProjectRevisionHistorySlot } from './project-revision-history.svelte';
+	import type { WorkspaceSettingsSlot } from '../workspace-settings.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
@@ -63,6 +64,8 @@
 		outlineSlot,
 		elementsSlot,
 		fileUpdateSlot,
+		revisionHistorySlot,
+		settingsSlot,
 		projectChapterEditor = false,
 		manuscriptMergeTrial = false,
 		manuscriptPaginationTrial = false,
@@ -74,6 +77,8 @@
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
 		fileUpdateSlot?: ProjectFileUpdateSlot;
+		revisionHistorySlot?: ProjectRevisionHistorySlot;
+		settingsSlot?: WorkspaceSettingsSlot;
 		projectChapterEditor?: boolean;
 		manuscriptMergeTrial?: boolean;
 		manuscriptPaginationTrial?: boolean;
@@ -1397,6 +1402,20 @@
 	}
 
 	onMount(() => {
+		const disconnectRevisions = revisionHistorySlot?.connect(() =>
+			base && gitUndoTrial
+				? {
+						current: historyCurrent,
+						published: base.commit,
+						revisions: historyRevisions,
+						locked: historyControlsLocked,
+						error: historyListError,
+						onToggle: showHistoryList,
+						onRefresh: refreshHistoryList,
+						onVisit: (commit) => void navigateHistory({ kind: 'visit', commit }),
+					}
+				: undefined,
+		);
 		const disconnectOutline = outlineSlot.connect(() => ({
 			projectLoaded: !!base,
 			projectMenu: outlineMenu,
@@ -1437,6 +1456,8 @@
 			pluginFileUpdateGrant = undefined;
 			stopRecordingTimer();
 			disconnectOutline();
+			disconnectRevisions?.();
+
 			unlisten?.();
 			nativeFileMenu?.dispose();
 			fileToolbar?.dispose();
@@ -1452,7 +1473,94 @@
 	{/if}
 {/snippet}
 
-<section class="workspace" aria-label="Local project workspace" inert={operation === 'close'}>
+{#snippet generalSettings()}
+	{#if base && gitUndoTrial}
+		<section aria-label="Current Project">
+			<h2>Current Project: {base.title}</h2>
+			<h3>Automatic Project File Updates</h3>
+			<p>
+				Updates the ordinary files for other tools. Your edits are recorded in history either way.
+			</p>
+			<form onsubmit={applyFileUpdateSettings}>
+				<label>
+					<input
+						type="checkbox"
+						bind:checked={automaticFileUpdates}
+						disabled={fileUpdateSettingsDisabled}
+					/>
+					Update files automatically
+				</label>
+				<label>
+					Interval in seconds
+					<input
+						type="number"
+						min="1"
+						max={MAX_FILE_UPDATE_SECONDS}
+						step="1"
+						bind:value={fileUpdateSeconds}
+						required={automaticFileUpdates}
+						disabled={fileUpdateSettingsDisabled || !automaticFileUpdates}
+					/>
+				</label>
+				<button type="submit" disabled={fileUpdateSettingsDisabled}
+					>Apply File Update Settings</button
+				>
+			</form>
+			<p role="status">
+				{#if fileUpdateInterval === null}Automatic file updates are off.
+				{:else if automaticUpdatesPaused}Automatic file updates are paused. Update the files
+					manually to resume.
+				{:else}Automatic file updates check every {fileUpdateInterval} seconds.
+				{/if}
+			</p>
+			{#if fileUpdateSettingsError}<p role="alert">{fileUpdateSettingsError}</p>{/if}
+		</section>
+	{:else if !base}
+		<p>Open a project to see its settings.</p>
+	{:else}
+		<p>This project has no automatic file update settings.</p>
+	{/if}
+{/snippet}
+
+{#snippet pluginSettings()}
+	{#if base && gitUndoTrial}
+		{#if pluginFileUpdatePanel}
+			{@const panel = pluginFileUpdatePanel}
+			<section aria-label="Project File Update Scheduler">
+				<h2>Project File Update Scheduler</h2>
+				<label>
+					<input
+						type="checkbox"
+						checked={pluginFileUpdateGrant?.panel === panel}
+						onchange={(event) => setPluginFileUpdateGrant(panel, event.currentTarget.checked)}
+					/>
+					Allow this plugin to update this project's files
+				</label>
+				{#if pluginFileUpdateGrant?.panel === panel}
+					<p>The plugin requests file updates periodically while the project is open.</p>
+					<button type="button" onclick={pluginFileUpdateGrant.requestUpdate}
+						>Request File Update Now</button
+					>
+				{/if}
+			</section>
+		{/if}
+	{/if}
+{/snippet}
+
+{#if base && pluginFileUpdateGrant && pluginFileUpdateGrant.panel === pluginFileUpdatePanel}
+	{@const grant = pluginFileUpdateGrant}
+	<grant.panel.component requestUpdate={grant.requestUpdate} />
+{/if}
+
+<section
+	class="workspace"
+	aria-label="Local project workspace"
+	inert={operation === 'close'}
+	{@attach () => {
+		const slot = settingsSlot;
+		return untrack(() => slot?.connect({ general: generalSettings, plugins: pluginSettings }));
+	}}
+>
 	<div class="project-main">
 		{#if base}
 			<header aria-label="Open project">
@@ -1475,75 +1583,18 @@
 					{/if}
 				</p>
 				{#if gitUndoTrial}
-					<ProjectRevisionHistory
-						current={historyCurrent}
-						published={base.commit}
-						revisions={historyRevisions}
-						locked={historyControlsLocked}
-						stepLocked={historyStepLocked}
-						error={historyListError}
-						onToggle={showHistoryList}
-						onRefresh={refreshHistoryList}
-						onMove={(direction) =>
-							navigateHistory(direction, boundedPageTrial && direction.kind !== 'visit')}
-					/>
-					<details>
-						<summary>Automatic Project File Updates</summary>
-						<p>
-							Updates the ordinary files for other tools. Your edits are recorded in history either
-							way.
-						</p>
-						<form onsubmit={applyFileUpdateSettings}>
-							<label>
-								<input
-									type="checkbox"
-									bind:checked={automaticFileUpdates}
-									disabled={fileUpdateSettingsDisabled}
-								/>
-								Update files automatically
-							</label>
-							<label>
-								Interval in seconds
-								<input
-									type="number"
-									min="1"
-									max={MAX_FILE_UPDATE_SECONDS}
-									step="1"
-									bind:value={fileUpdateSeconds}
-									required={automaticFileUpdates}
-									disabled={fileUpdateSettingsDisabled || !automaticFileUpdates}
-								/>
-							</label>
-							<button type="submit" disabled={fileUpdateSettingsDisabled}
-								>Apply File Update Settings</button
-							>
-						</form>
-						<p role="status">
-							{#if fileUpdateInterval === null}Automatic file updates are off.
-							{:else if automaticUpdatesPaused}Automatic file updates are paused. Update the files
-								manually to resume.
-							{:else}Automatic file updates check every {fileUpdateInterval} seconds.
-							{/if}
-						</p>
-						{#if fileUpdateSettingsError}<p role="alert">{fileUpdateSettingsError}</p>{/if}
-					</details>
-					{#if pluginFileUpdatePanel}
-						{@const panel = pluginFileUpdatePanel}
-						<details>
-							<summary>Project File Update Scheduler</summary>
-							<label>
-								<input
-									type="checkbox"
-									checked={pluginFileUpdateGrant?.panel === panel}
-									onchange={(event) => setPluginFileUpdateGrant(panel, event.currentTarget.checked)}
-								/>
-								Allow this plugin to update this project's files
-							</label>
-							{#if pluginFileUpdateGrant?.panel === panel}
-								<panel.component requestUpdate={pluginFileUpdateGrant.requestUpdate} />
-							{/if}
-						</details>
-					{/if}
+					<button
+						type="button"
+						disabled={historyStepLocked}
+						onclick={() => navigateHistory({ kind: 'undo' }, boundedPageTrial)}
+						>Undo Revision</button
+					>
+					<button
+						type="button"
+						disabled={historyStepLocked}
+						onclick={() => navigateHistory({ kind: 'redo' }, boundedPageTrial)}
+						>Redo Revision</button
+					>
 				{/if}
 				{@render restoreFile()}
 			</header>

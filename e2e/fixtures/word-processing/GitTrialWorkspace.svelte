@@ -247,7 +247,12 @@
 {:else if lease}
 	<div class="workbench" bind:this={workbench}>
 		<TooltipProvider manager={TooltipManager} renderPointer={false}>
-			<Editor onplugins={openManager}>
+			<Editor>
+				{#snippet workspaceControls()}
+					<button type="button" onclick={(event) => openManager(event.currentTarget)}
+						>Plugins</button
+					>
+				{/snippet}
 				{#snippet projectWorkspace()}
 					<section class="trial-workspace" aria-label="Git trial workspace">
 						<PaginatedProjectChapterFixture

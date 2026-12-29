@@ -21,6 +21,10 @@ import {
 	createProjectFileUpdateFrontendEntry,
 	type ProjectFileUpdateSlot,
 } from '../editor/local-project/project-file-updates';
+import {
+	createProjectRevisionHistoryEntry,
+	type ProjectRevisionHistorySlot,
+} from '../editor/local-project/project-revision-history.svelte';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
 import { createFormattingFrontendEntry } from '../editor/prosemirror/menu/basic/menu';
 import { captureBundledPlanningCatalog, type PlanningCatalog } from './enablement-core';
@@ -39,6 +43,8 @@ import {
 	BUNDLED_TRIAL_COMMIT_HISTORY_TOOLBAR as historyToolbar,
 	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as fileUpdates,
 	BUNDLED_PROJECT_FILE_UPDATE_ENTRY as fileUpdatesEntry,
+	BUNDLED_REVISION_HISTORY_IDENTITY as revisions,
+	BUNDLED_REVISION_HISTORY_ENTRY as revisionsEntry,
 } from './bundled-identities';
 
 export type BundledCatalog = {
@@ -239,9 +245,15 @@ export function createBundledCatalog(
 	elementsSlot = new InsertElementsSlot(),
 	trialCommitHistory?: TrialCommitHistoryRegistration,
 	fileUpdateSlot?: ProjectFileUpdateSlot,
+	revisionHistorySlot?: ProjectRevisionHistorySlot,
 ): BundledCatalog {
 	const base = captureBundledCatalogStructure(descriptor);
-	const catalog = extendBundledSessionCatalog(base, !!trialCommitHistory, !!fileUpdateSlot);
+	const catalog = extendBundledSessionCatalog(
+		base,
+		!!trialCommitHistory,
+		!!fileUpdateSlot,
+		!!revisionHistorySlot,
+	);
 	const entries = base.components.map((component) => createStaticEntry(component, ownCleanup));
 	const implementation = createProjectOutlineFrontendEntry(outlineSlot);
 	entries.push(
@@ -283,6 +295,15 @@ export function createBundledCatalog(
 				...fileUpdates,
 				entry: fileUpdatesEntry,
 				implementation: Object.freeze(createProjectFileUpdateFrontendEntry(fileUpdateSlot)),
+			}),
+		);
+	}
+	if (revisionHistorySlot) {
+		entries.push(
+			Object.freeze({
+				...revisions,
+				entry: revisionsEntry,
+				implementation: Object.freeze(createProjectRevisionHistoryEntry(revisionHistorySlot)),
 			}),
 		);
 	}

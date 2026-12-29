@@ -1,6 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { chooseFile, openFile, type Call } from './fixtures/local-project';
 import {
+	closeWorkspaceSettings,
+	openWorkspaceSettings,
+	workspaceSettings,
+} from './fixtures/settings';
+import {
 	chapters,
 	fixtureDocument,
 	mockProjectHistory,
@@ -37,7 +42,7 @@ function ui(page: Page) {
 			outline.getByRole('button', { name: `Chapter ${number}`, exact: true }),
 		undo: page.getByRole('button', { name: 'Undo Revision', exact: true }),
 		redo: page.getByRole('button', { name: 'Redo Revision', exact: true }),
-		history: page.getByText('Revision History', { exact: true }),
+		history: page.locator('summary').filter({ hasText: /^Revision History$/ }),
 		revision: (commit: string) =>
 			page.getByRole('button', { name: new RegExp(`^Visit revision ${commit.slice(0, 6)}`, 'i') }),
 	};
@@ -76,6 +81,19 @@ async function typePrefix(page: Page, editor: Locator, chapter: number, key: str
 	await placeCaretAtParagraphStart(editor, opening);
 	await page.keyboard.press(key);
 	await expect(editor.getByText(key + openingText(chapter), { exact: true })).toBeVisible();
+}
+
+async function toggleBundledPlugin(page: Page, name: string, enabled: boolean): Promise<void> {
+	const manager = await openWorkspaceSettings(page, 'Plugins');
+	await manager
+		.getByRole('button', { name: `${enabled ? 'Enable' : 'Disable'} ${name}`, exact: true })
+		.click();
+	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
+	await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
+	const entry = manager.getByRole('article', { name, exact: true });
+	await expect(entry.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
+	await closeWorkspaceSettings(page);
+	await expect(manager).not.toBeVisible();
 }
 
 function argsFor(calls: Call[], command: string) {
@@ -383,7 +401,7 @@ async function moveOutlineToRightDock(page: Page) {
 	await page.mouse.move(x, y);
 	await page.mouse.down();
 	await page.mouse.move(x + 8, y + 8, { steps: 4 });
-	const gap = right.locator('.dock-gap');
+	const gap = right.locator('.dock-gap').first();
 	await expect(gap).toBeVisible();
 	const target = await gap.boundingBox();
 	if (!target) {
@@ -1299,6 +1317,36 @@ test.describe('Git-backed project Undo', () => {
 		expect(argsFor(calls, 'local_project_save')).toEqual([]);
 	});
 
+	test('disabling the docked Revision History plugin keeps Undo and Redo working', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, history, undo, redo } = project;
+		await expect(
+			page
+				.locator('[data-dock="INLINE_END"]')
+				.locator('summary')
+				.filter({ hasText: /^Revision History$/ }),
+		).toBeVisible();
+		await typePrefix(page, editor, 1, 'x');
+		await history.click();
+		await expectMarker(project.revision(firstEdit), 'Current');
+		await toggleBundledPlugin(page, 'Revision History', false);
+		await expect(history).toHaveCount(0);
+		await expect(undo).toBeEnabled();
+		await editor.focus();
+		await page.keyboard.press('ControlOrMeta+z');
+		await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
+		await redo.click();
+		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();
+		await toggleBundledPlugin(page, 'Revision History', true);
+		await history.click();
+		await expectMarker(project.revision(firstEdit), 'Current');
+		expect(argsFor(calls, commands.record)).toHaveLength(1);
+	});
+
 	test('the bundled scheduler needs fresh project consent and stops when revoked', async ({
 		page,
 	}) => {
@@ -1309,41 +1357,31 @@ test.describe('Git-backed project Undo', () => {
 		const project = await openProject(page);
 		const { editor, workspace } = project;
 		const name = 'Project File Update Scheduler';
-		const scheduler = workspace.getByText(name, { exact: true });
-		const consent = workspace.getByRole('checkbox', {
+		const manager = workspaceSettings(page);
+		const scheduler = manager.getByRole('region', { name, exact: true });
+		const consent = manager.getByRole('checkbox', {
 			name: "Allow this plugin to update this project's files",
 		});
 		const outOfDate = workspace.getByText('Project files are out of date.', { exact: true });
-		const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-		const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
-
-		async function toggleScheduler(enabled: boolean): Promise<void> {
-			await launcher.click();
-			await manager
-				.getByRole('button', { name: `${enabled ? 'Enable' : 'Disable'} ${name}`, exact: true })
-				.click();
-			const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
-			await review.getByRole('button', { name: 'Confirm change', exact: true }).click();
-			const entry = manager.getByRole('article', { name, exact: true });
-			await expect(entry.getByRole('status')).toHaveText(enabled ? 'Active' : 'Inactive');
-			await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
-			await expect(manager).not.toBeVisible();
-		}
-
+		await openWorkspaceSettings(page, 'Plugins');
 		await expect(scheduler).toHaveCount(0);
+		await closeWorkspaceSettings(page);
 		await typePrefix(page, editor, 1, 'x');
 		await expect(outOfDate).toBeVisible();
-		await toggleScheduler(true);
-		await scheduler.click();
+		await toggleBundledPlugin(page, name, true);
+		await openWorkspaceSettings(page, 'Plugins');
 		await expect(consent).not.toBeChecked();
 		await page.clock.fastForward(5_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(0);
 
 		await consent.check();
+		await closeWorkspaceSettings(page);
 		try {
 			await page.clock.fastForward(5_000);
 			await expect.poll(() => argsFor(calls, commands.save)).toHaveLength(1);
-			await workspace.getByRole('button', { name: 'Request File Update Now', exact: true }).click();
+			await openWorkspaceSettings(page, 'Plugins');
+			await manager.getByRole('button', { name: 'Request File Update Now', exact: true }).click();
+			await closeWorkspaceSettings(page);
 			await page.clock.fastForward(5_000);
 			expect(argsFor(calls, commands.save)).toHaveLength(1);
 		} finally {
@@ -1353,31 +1391,40 @@ test.describe('Git-backed project Undo', () => {
 		expect(argsFor(calls, commands.save)).toEqual([
 			{ attempt: expect.any(String), baseCommit: root, currentCommit: firstEdit },
 		]);
-		await workspace.getByRole('button', { name: 'Request File Update Now', exact: true }).click();
+		await openWorkspaceSettings(page, 'Plugins');
+		await manager.getByRole('button', { name: 'Request File Update Now', exact: true }).click();
+		await closeWorkspaceSettings(page);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
 
+		await openWorkspaceSettings(page, 'Plugins');
 		await consent.uncheck();
+		await closeWorkspaceSettings(page);
 		await jump(project, 2);
 		await typePrefix(page, editor, 2, 'y');
 		await expect(outOfDate).toBeVisible();
 		await page.clock.fastForward(5_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
 
+		await openWorkspaceSettings(page, 'Plugins');
 		await consent.check();
-		await toggleScheduler(false);
+		await closeWorkspaceSettings(page);
+		await toggleBundledPlugin(page, name, false);
+		await openWorkspaceSettings(page, 'Plugins');
 		await expect(scheduler).toHaveCount(0);
+		await closeWorkspaceSettings(page);
 		await page.clock.fastForward(5_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
-		await toggleScheduler(true);
-		await scheduler.click();
+		await toggleBundledPlugin(page, name, true);
+		await openWorkspaceSettings(page, 'Plugins');
 		await expect(consent).not.toBeChecked();
 		await consent.check();
+		await closeWorkspaceSettings(page);
 		await chooseFile(page, 'Close Project');
 		await expect(editor).toHaveCount(0);
 		await page.clock.fastForward(5_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
 		await openProject(page);
-		await scheduler.click();
+		await openWorkspaceSettings(page, 'Plugins');
 		await expect(consent).not.toBeChecked();
 		await page.clock.fastForward(5_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
@@ -1392,23 +1439,26 @@ test.describe('Git-backed project Undo', () => {
 		await page.goto('/');
 		const project = await openProject(page);
 		const { editor, workspace } = project;
-		const settings = workspace.getByText('Automatic Project File Updates', { exact: true });
-		const enabled = workspace.getByRole('checkbox', { name: 'Update files automatically' });
-		const seconds = workspace.getByRole('spinbutton', { name: 'Interval in seconds' });
-		await settings.click();
+		const settings = workspaceSettings(page);
+		const enabled = settings.getByRole('checkbox', { name: 'Update files automatically' });
+		const seconds = settings.getByRole('spinbutton', { name: 'Interval in seconds' });
+		await openWorkspaceSettings(page);
 		await expect(enabled).not.toBeChecked();
+		await closeWorkspaceSettings(page);
 		await typePrefix(page, editor, 1, 'x');
 		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(1);
 		await page.clock.fastForward(60_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(0);
 
 		try {
+			await openWorkspaceSettings(page);
 			await enabled.check();
 			await seconds.fill('2');
-			await workspace.getByRole('button', { name: 'Apply File Update Settings' }).click();
+			await settings.getByRole('button', { name: 'Apply File Update Settings' }).click();
 			await expect(
-				workspace.getByText('Automatic file updates check every 2 seconds.'),
+				settings.getByText('Automatic file updates check every 2 seconds.'),
 			).toBeVisible();
+			await closeWorkspaceSettings(page);
 			await page.clock.fastForward(2_000);
 			await expect.poll(() => argsFor(calls, commands.save)).toHaveLength(1);
 			await page.clock.fastForward(6_000);
@@ -1424,9 +1474,10 @@ test.describe('Git-backed project Undo', () => {
 		await chooseFile(page, 'Close Project');
 		await expect(editor).toHaveCount(0);
 		await openProject(page);
-		await settings.click();
+		await openWorkspaceSettings(page);
 		await expect(enabled).toBeChecked();
 		await expect(seconds).toHaveValue('2');
+		await closeWorkspaceSettings(page);
 		await jump(project, 2);
 		await typePrefix(page, editor, 2, 'y');
 		await expect.poll(() => argsFor(calls, commands.record)).toHaveLength(2);
@@ -1457,8 +1508,9 @@ test.describe('Git-backed project Undo', () => {
 		await expect(
 			workspace.getByText('The project files were not updated. You can try again.'),
 		).toBeVisible();
-		await workspace.getByText('Automatic Project File Updates', { exact: true }).click();
-		await expect(workspace.getByText(/Automatic file updates are paused/)).toBeVisible();
+		const settings = await openWorkspaceSettings(page);
+		await expect(settings.getByText(/Automatic file updates are paused/)).toBeVisible();
+		await closeWorkspaceSettings(page);
 		await page.clock.fastForward(8_000);
 		expect(argsFor(calls, commands.save)).toHaveLength(1);
 		await expect(editor.getByText('x' + openingText(1), { exact: true })).toBeVisible();

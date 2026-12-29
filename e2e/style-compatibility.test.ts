@@ -2,8 +2,9 @@ import { expect, test } from '@playwright/test';
 
 test('applies light and dark theme variables to the real plugin manager', async ({ page }) => {
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Plugins', exact: true }).click();
-	const dialog = page.getByRole('dialog', { name: 'Plugin manager' });
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Settings' });
+	await dialog.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(dialog).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 	await expect(dialog).toHaveCSS('color', 'rgb(2, 8, 23)');
 	await expect(dialog).toHaveCSS('border-color', 'rgb(226, 232, 240)');

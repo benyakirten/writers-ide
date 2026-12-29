@@ -40,11 +40,11 @@
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 
 	let {
-		onplugins,
+		onsettings,
 		workspaceControls,
 		projectWorkspace,
 	}: {
-		onplugins?: (launcher: HTMLButtonElement) => void;
+		onsettings?: (launcher: HTMLButtonElement) => void;
 		workspaceControls?: Snippet;
 		projectWorkspace?: Snippet;
 	} = $props();
@@ -359,7 +359,7 @@
 			style:--editor-y-padding={`${PageLayout.pageYMargin}${PageLayout.units}`}
 		>
 			{@render horizontalDock(HorizontalBarPosition.WindowBlockStart)}
-			<HorizontalBaseBar {onplugins} sampleControls={!projectWorkspace} />
+			<HorizontalBaseBar {onsettings} sampleControls={!projectWorkspace} />
 			{@render workspaceControls?.()}
 			{#each FloaterBarState.visibleBars as bar, index (bar.id)}
 				<FloaterBar {bar} {index} items={bar.data.items} />

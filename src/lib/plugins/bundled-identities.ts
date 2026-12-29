@@ -56,6 +56,22 @@ export const BUNDLED_PROJECT_FILE_UPDATE_IDENTITY = Object.freeze({
 
 export const BUNDLED_PROJECT_FILE_UPDATE_ENTRY = 'bundled-project-file-update-scheduler';
 
+export const BUNDLED_REVISION_HISTORY_IDENTITY = Object.freeze({
+	packageId: '@writers-ide/revision-history',
+	componentId: 'history',
+});
+export const BUNDLED_REVISION_HISTORY_ENTRY = 'bundled-revision-history';
+export const BUNDLED_REVISION_HISTORY_TOOLBAR = 'revision-history';
+export const BUNDLED_REVISION_HISTORY_PLACEMENT_ID =
+	'component:' +
+	JSON.stringify([
+		BUNDLED_REVISION_HISTORY_IDENTITY.packageId,
+		BUNDLED_REVISION_HISTORY_IDENTITY.componentId,
+		'toolbar',
+		BUNDLED_REVISION_HISTORY_TOOLBAR,
+		null,
+	]);
+
 export const BUNDLED_BASIC_MENU_PLACEMENT_ID =
 	'component:' +
 	JSON.stringify([

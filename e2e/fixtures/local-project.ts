@@ -86,6 +86,7 @@ export async function mockDesktop(
 				__TAURI_INTERNALS__: { value: { invoke, transformCallback } },
 				__TAURI_EVENT_PLUGIN_INTERNALS__: { value: { unregisterListener() {} } },
 				emitLocalProjectExit: { value: () => emit('local-project-exit-requested') },
+				emitNativeSettings: { value: () => emit('workspace-settings-requested') },
 				emitNativeFileAction: {
 					value: (action: unknown) => emit('local-project-file-action', action),
 				},

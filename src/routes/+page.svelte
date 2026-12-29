@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { isTauri } from '@tauri-apps/api/core';
+	import { listen } from '@tauri-apps/api/event';
+	import { isMac } from '$lib/utils/misc';
 	import { onMount, tick } from 'svelte';
 	import { TooltipProvider } from '@writers-ide/components';
 	import TooltipManager from '$lib/services/tooltip.svelte';
@@ -9,9 +11,11 @@
 		type BundledSessionLease,
 	} from '$lib/plugins/bundled-application-session';
 	import Editor from '$lib/editor/Editor.svelte';
+	import { WorkspaceSettingsSlot } from '$lib/editor/workspace-settings.svelte';
 	import {
 		BUNDLED_BASIC_MENU_PLACEMENT_ID,
 		BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID,
+		BUNDLED_REVISION_HISTORY_PLACEMENT_ID,
 	} from '$lib/plugins/bundled-identities';
 	import HorizontalBars, {
 		HorizontalBarPosition,
@@ -44,6 +48,7 @@
 	let pagedNeighborTrial = $state(false);
 	let gitUndoTrial = $state(false);
 	let boundedPageTrial = $state(false);
+	const projectSettings = new WorkspaceSettingsSlot();
 
 	function reportFailure(error: unknown): void {
 		startupError = error instanceof Error ? error.message : String(error);
@@ -116,7 +121,7 @@
 				? Promise.reject(new Error('Workspace startup build mode does not match native mode'))
 				: managedStartup
 					? acquire()
-					: acquireBundledApplicationSession({ trialProjectFileUpdates: gitUndoEnabled });
+					: acquireBundledApplicationSession({ gitUndoTrial: gitUndoEnabled });
 		void pending
 			.then((acquired) => {
 				owned = acquired;
@@ -153,6 +158,11 @@
 					localProjectsAvailable &&
 					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
 				gitUndoTrial = gitUndoEnabled;
+				if (gitUndoTrial) {
+					const right = VerticalBarPosition.InlineEnd;
+					const revisions = VerticalBars.add({ width: 220 }, right);
+					TransferHandler.append(right, revisions.id, BUNDLED_REVISION_HISTORY_PLACEMENT_ID);
+				}
 				boundedPageTrial =
 					gitUndoTrial && Reflect.get(window, '__writersIdeBoundedPageTrial') === true;
 				pagedNeighborTrial =
@@ -187,18 +197,93 @@
 		};
 	});
 
-	let managerDialog: HTMLDialogElement;
-	let managerOpen = $state(false);
+	type SettingsTab = 'general' | 'plugins';
+	let settingsDialog: HTMLDialogElement;
+	let settingsOpen = $state(false);
+	let settingsTab = $state<SettingsTab>('general');
 	let autoConfirmRoutineChanges = $state(false);
-	let managerLauncher: HTMLButtonElement;
+	let settingsLauncher: HTMLElement | undefined;
 
-	async function openPluginManager(launcher: HTMLButtonElement) {
-		managerLauncher = launcher;
-		managerOpen = true;
+	async function openSettings(launcher?: HTMLElement): Promise<void> {
+		if (!lease || startupError || settingsOpen) {
+			return;
+		}
+		const focused = document.activeElement;
+		settingsLauncher = launcher ?? (focused instanceof HTMLElement ? focused : undefined);
+		settingsTab = 'general';
+		settingsOpen = true;
 		await tick();
-		managerDialog.showModal();
+		settingsDialog.showModal();
+		settingsDialog.querySelector<HTMLElement>('#settings-general-tab')?.focus();
 	}
+
+	function closeSettings(): void {
+		settingsOpen = false;
+		settingsLauncher?.focus();
+		settingsLauncher = undefined;
+	}
+
+	function settingsShortcut(event: KeyboardEvent): void {
+		const modifier = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+		if (
+			modifier &&
+			event.key === ',' &&
+			!event.shiftKey &&
+			!event.altKey &&
+			!event.isComposing &&
+			!event.defaultPrevented
+		) {
+			event.preventDefault();
+			void openSettings();
+		}
+	}
+
+	function navigateSettingsTabs(event: KeyboardEvent): void {
+		let next: SettingsTab;
+		switch (event.key) {
+			case 'ArrowLeft':
+			case 'ArrowRight':
+				next = settingsTab === 'general' ? 'plugins' : 'general';
+				break;
+			case 'Home':
+				next = 'general';
+				break;
+			case 'End':
+				next = 'plugins';
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		settingsTab = next;
+		settingsDialog.querySelector<HTMLElement>(`#settings-${next}-tab`)?.focus();
+	}
+
+	onMount(() => {
+		if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') !== true) {
+			return;
+		}
+		let stopped = false;
+		let unlisten: (() => void) | undefined;
+		void listen('workspace-settings-requested', () => {
+			void openSettings();
+		})
+			.then((stop) => {
+				if (stopped) {
+					stop();
+				} else {
+					unlisten = stop;
+				}
+			})
+			.catch((error: unknown) => console.warn('Native Settings menu unavailable', error));
+		return () => {
+			stopped = true;
+			unlisten?.();
+		};
+	});
 </script>
+
+<svelte:window onkeydown={settingsShortcut} />
 
 {#if startupError}
 	<p role="alert">
@@ -239,7 +324,7 @@
 			</aside>
 		{/if}
 		<Editor
-			onplugins={openPluginManager}
+			onsettings={openSettings}
 			projectWorkspace={localProjectsAvailable ? localProjects : undefined}
 		>
 			{#snippet workspaceControls()}
@@ -264,6 +349,8 @@
 				outlineSlot={lease.session.outlineSlot}
 				elementsSlot={lease.session.elementsSlot}
 				fileUpdateSlot={lease.session.fileUpdateSlot}
+				revisionHistorySlot={lease.session.revisionHistorySlot}
+				settingsSlot={projectSettings}
 				{manuscriptMergeTrial}
 				{projectChapterEditor}
 				{manuscriptPaginationTrial}
@@ -278,19 +365,61 @@
 	{/await}
 {/snippet}
 
-<dialog
-	bind:this={managerDialog}
-	aria-label="Plugin manager"
-	onclose={() => {
-		managerOpen = false;
-		managerLauncher?.focus();
-	}}
->
-	{#if managerOpen && lease}
-		<form method="dialog">
-			<button type="submit">Close plugin manager</button>
-		</form>
-		<BundledPluginManager management={lease.session.management} bind:autoConfirmRoutineChanges />
+<dialog bind:this={settingsDialog} aria-label="Settings" onclose={closeSettings}>
+	{#if settingsOpen && lease}
+		<header class="settings-header">
+			<h1>Settings</h1>
+			<form method="dialog" class="settings-close">
+				<button type="submit">Close Settings</button>
+			</form>
+		</header>
+		<div role="tablist" aria-label="Settings sections">
+			<button
+				type="button"
+				role="tab"
+				id="settings-general-tab"
+				aria-controls="settings-general"
+				aria-selected={settingsTab === 'general'}
+				tabindex={settingsTab === 'general' ? 0 : -1}
+				onkeydown={navigateSettingsTabs}
+				onclick={() => (settingsTab = 'general')}>General</button
+			>
+			<button
+				type="button"
+				role="tab"
+				id="settings-plugins-tab"
+				aria-controls="settings-plugins"
+				aria-selected={settingsTab === 'plugins'}
+				tabindex={settingsTab === 'plugins' ? 0 : -1}
+				onkeydown={navigateSettingsTabs}
+				onclick={() => (settingsTab = 'plugins')}>Plugins</button
+			>
+		</div>
+		<div
+			role="tabpanel"
+			id="settings-general"
+			tabindex="0"
+			aria-labelledby="settings-general-tab"
+			hidden={settingsTab !== 'general'}
+		>
+			{#if settingsTab === 'general'}
+				{#if projectSettings.content}
+					{@render projectSettings.content.general()}
+				{:else}
+					<p>No project settings are available in this workspace.</p>
+				{/if}
+			{/if}
+		</div>
+		<div
+			role="tabpanel"
+			id="settings-plugins"
+			tabindex="0"
+			aria-labelledby="settings-plugins-tab"
+			hidden={settingsTab !== 'plugins'}
+		>
+			<BundledPluginManager management={lease.session.management} bind:autoConfirmRoutineChanges />
+			{@render projectSettings.content?.plugins()}
+		</div>
 	{/if}
 </dialog>
 
@@ -310,13 +439,23 @@
 		background: rgb(0 0 0 / 45%);
 	}
 
-	form {
+	.settings-header,
+	[role='tablist'] {
 		display: flex;
-		justify-content: flex-end;
+		align-items: baseline;
+		gap: 0.75rem;
 		margin-bottom: 1rem;
 	}
 
-	form button {
+	.settings-header {
+		justify-content: space-between;
+	}
+
+	[role='tab'][aria-selected='true'] {
+		text-decoration: underline;
+	}
+
+	.settings-close button {
 		border: 1px solid currentColor;
 		border-radius: 0.25rem;
 		padding: 0.25rem 0.75rem;

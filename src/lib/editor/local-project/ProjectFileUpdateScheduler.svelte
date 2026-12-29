@@ -10,6 +10,3 @@
 		return () => window.clearInterval(timer);
 	});
 </script>
-
-<p>The plugin requests a file update every {INTERVAL_SECONDS} seconds.</p>
-<button type="button" onclick={requestUpdate}>Request File Update Now</button>

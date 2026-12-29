@@ -11,6 +11,8 @@ import {
 	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
 	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as fileUpdates,
 	BUNDLED_PROJECT_FILE_UPDATE_ENTRY as fileUpdatesEntry,
+	BUNDLED_REVISION_HISTORY_IDENTITY as revisions,
+	BUNDLED_REVISION_HISTORY_ENTRY as revisionsEntry,
 } from './bundled-identities';
 
 const catalogs = new WeakSet<object>();
@@ -228,6 +230,7 @@ export function extendBundledSessionCatalog(
 	base: unknown,
 	includeTrialHistory = false,
 	includeProjectFileUpdates = false,
+	includeRevisionHistory = false,
 ): PlanningCatalog {
 	if (
 		!isBundledPlanningCatalog(base) ||
@@ -276,6 +279,19 @@ export function extendBundledSessionCatalog(
 			description: 'Requests periodic file updates after you allow it in the open project.',
 		});
 	}
+	if (includeRevisionHistory) {
+		registrations.push({
+			...revisions,
+			entry: revisionsEntry,
+			displayName: 'Revision History',
+			description: 'View and visit retained revisions in the open project.',
+		});
+	}
+	const toolbarPackages = new Set<string>([
+		outline.packageId,
+		history.packageId,
+		revisions.packageId,
+	]);
 	const packages = registrations.map(({ packageId, displayName, description }) => ({
 		packageId,
 		displayName,
@@ -288,10 +304,7 @@ export function extendBundledSessionCatalog(
 		styles: [],
 		runtimeProfile: 'bundled',
 		defaultEnabled: registration.packageId !== fileUpdates.packageId,
-		capabilities:
-			registration.packageId === outline.packageId || registration.packageId === history.packageId
-				? ['contributions.toolbar']
-				: [],
+		capabilities: toolbarPackages.has(registration.packageId) ? ['contributions.toolbar'] : [],
 		permissions: [],
 		provides: [],
 		commands: [],
