@@ -82,7 +82,7 @@
 		onHistoryBoundary,
 		onHistoryEdit,
 		onHistoryShortcut,
-		onManuscriptEnd,
+		onManuscriptBoundary,
 	}: {
 		chapterId: string;
 		doc: Node;
@@ -97,7 +97,7 @@
 		onHistoryBoundary?: () => void;
 		onHistoryEdit?: (caret: HistoryCaret) => void;
 		onHistoryShortcut?: (direction: 'undo' | 'redo') => void;
-		onManuscriptEnd?: () => void;
+		onManuscriptBoundary?: (edge: 'start' | 'end') => void;
 	} = $props();
 	let host: HTMLDivElement;
 	let viewport: HTMLDivElement;
@@ -110,7 +110,7 @@
 	let neighborDirection = $state<Direction>('after');
 	let retryNeighbor: (() => void) | undefined;
 	let navigate: ((id: string) => boolean) | undefined;
-	let navigateEnd: (() => void) | undefined;
+	let navigateBoundary: ((edge: 'start' | 'end') => void) | undefined;
 	let readLoadedIds: (() => readonly string[]) | undefined;
 	let readSelection: (() => AuthoredSelection | undefined) | undefined;
 	let restoreSelection:
@@ -122,8 +122,8 @@
 		return navigate?.(id) ?? false;
 	}
 
-	export function navigateToEnd(): void {
-		navigateEnd?.();
+	export function navigateToBoundary(edge: 'start' | 'end'): void {
+		navigateBoundary?.(edge);
 	}
 
 	export function captureRevisionSelection(): AuthoredSelection | undefined {
@@ -260,13 +260,21 @@
 			return true;
 		}
 
-		function jumpToEnd(): void {
+		function jumpToBoundary(edge: 'start' | 'end'): void {
 			const entry = Editors.get(id);
 			if (!entry || !alive || composing || entry.view.composing) {
 				return;
 			}
 			clearRetainedAnchor();
 			const { view, viewId } = entry;
+			if (edge === 'start') {
+				pauseAtForwardEdge = true;
+				const start = Selection.atStart(view.state.doc);
+				view.focus();
+				view.dispatch(view.state.tr.setSelection(start).setMeta('addToHistory', false));
+				viewport.scrollTop = 0;
+				return;
+			}
 			const progress = PageObserver.map[viewId];
 			anchorComplete = !progress || progress.paginatedTo >= view.state.doc.childCount;
 			retainedAnchor = { kind: 'end' };
@@ -790,8 +798,8 @@
 
 		function handlePagedKeyDown(view: EditorView, event: KeyboardEvent): boolean {
 			if (
-				onManuscriptEnd &&
-				event.key === 'ArrowDown' &&
+				onManuscriptBoundary &&
+				(event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
 				event.metaKey &&
 				!event.shiftKey &&
 				!event.altKey &&
@@ -800,7 +808,7 @@
 				!view.composing &&
 				!composing
 			) {
-				onManuscriptEnd();
+				onManuscriptBoundary(event.key === 'ArrowUp' ? 'start' : 'end');
 				return true;
 			}
 			if (event.key !== 'Enter') {
@@ -1353,7 +1361,7 @@
 				layoutViewId = Editors.get(id)?.viewId;
 			}
 			navigate = requestOutlineChapter;
-			navigateEnd = jumpToEnd;
+			navigateBoundary = jumpToBoundary;
 			readLoadedIds = () => [...verified.keys()];
 			if (ownsGitHistory) {
 				readSelection = captureCurrentSelection;
@@ -1391,7 +1399,7 @@
 		return () => {
 			alive = false;
 			navigate = undefined;
-			navigateEnd = undefined;
+			navigateBoundary = undefined;
 			readLoadedIds = undefined;
 			readSelection = undefined;
 			restoreSelection = undefined;

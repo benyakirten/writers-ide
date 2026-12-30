@@ -139,7 +139,7 @@
 	let pagedEditor:
 		| {
 				navigateChapter(id: string): boolean;
-				navigateToEnd(): void;
+				navigateToBoundary(edge: 'start' | 'end'): void;
 				loadedChapterIds(): readonly string[];
 				captureRevisionSelection(): AuthoredSelection | undefined;
 				restoreRevisionSelection(
@@ -868,22 +868,20 @@
 		return !historyFault;
 	}
 
-	function jumpToManuscriptEnd(): void {
-		const last = chapters.at(-1);
-		if (!gitUndoTrial || !last || historyControlsLocked || navigationLocked) {
+	function jumpToManuscriptBoundary(edge: 'start' | 'end'): void {
+		const index = edge === 'start' ? 0 : -1;
+		const target = chapters.at(index);
+		if (!gitUndoTrial || !target || historyControlsLocked || navigationLocked) {
 			return;
 		}
-		if (pagedEditor?.loadedChapterIds().at(-1) === last.id) {
-			pagedEditor.navigateToEnd();
+		if (pagedEditor?.loadedChapterIds().at(index) === target.id) {
+			pagedEditor.navigateToBoundary(edge);
 		} else {
-			void jumpInHistoryWorkspace(last.id, 'end');
+			void jumpInHistoryWorkspace(target.id, edge);
 		}
 	}
 
-	async function jumpInHistoryWorkspace(
-		id: string,
-		destination: 'start' | 'end' = 'start',
-	): Promise<void> {
+	async function jumpInHistoryWorkspace(id: string, destination?: 'start' | 'end'): Promise<void> {
 		if (navigationLocked || uncertain || blocked || !liveIds.has(id)) {
 			return;
 		}
@@ -900,9 +898,9 @@
 					putDraft(id, { doc, saved: doc });
 				}
 				showHistoryChapter(id);
-				if (destination === 'end') {
+				if (destination) {
 					await tick();
-					pagedEditor?.navigateToEnd();
+					pagedEditor?.navigateToBoundary(destination);
 				}
 			});
 		} catch (error) {
@@ -1888,7 +1886,7 @@
 									onHistoryBoundary={flushHistory}
 									onHistoryEdit={gitUndoTrial ? noteHistoryEdit : undefined}
 									onHistoryShortcut={(kind) => navigateHistory({ kind })}
-									onManuscriptEnd={gitUndoTrial ? jumpToManuscriptEnd : undefined}
+									onManuscriptBoundary={gitUndoTrial ? jumpToManuscriptBoundary : undefined}
 									onCurrentChapter={pagedNeighborTrial
 										? (currentId) => showPagedChapter(id, currentId)
 										: undefined}

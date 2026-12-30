@@ -1268,6 +1268,39 @@ test.describe('Git-backed project Undo', () => {
 		expect(historyWrites(calls)).toEqual([]);
 	});
 
+	test('Cmd+Up reaches the manuscript opening without reading intervening chapters', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		async function expectManuscriptStart(): Promise<void> {
+			await editor.focus();
+			await page.keyboard.press('Meta+ArrowUp');
+			await expect(project.chapter(1)).toHaveAttribute('aria-current', 'true');
+			await expect(editor.getByText(openingText(1), { exact: true })).toBeInViewport();
+			await expect
+				.poll(() => readViewport(editor))
+				.toMatchObject({
+					paragraph: openingText(1),
+					prefix: '',
+					collapsed: true,
+					focused: true,
+					scrollTop: 0,
+				});
+		}
+		await jump(project, 12);
+		await expectManuscriptStart();
+		expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id]);
+		await jump(project, 2);
+		const sameEditor = await rememberEditor(editor);
+		await expectManuscriptStart();
+		await sameEditor();
+		expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id, chapters[1].id]);
+		expect(historyWrites(calls)).toEqual([]);
+	});
+
 	test('Cmd+Down keeps the current view and caret if the final chapter read fails', async ({
 		page,
 	}) => {
