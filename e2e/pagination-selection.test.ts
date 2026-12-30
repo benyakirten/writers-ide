@@ -273,7 +273,13 @@ for (const direction of ['forward', 'reverse'] as const) {
 		const { editor, viewport } = app;
 		const pages = editor.locator(':scope > .prosemirror-page');
 		const text = prose.repeat(70);
+		// Font weight alone may leave line breaks unchanged. Make the mark widen text
+		// in this test so the real paginator has to move the boundary.
+		await page.addStyleTag({
+			content: '.document-viewport .ProseMirror strong { letter-spacing: 0.25em; }',
+		});
 		await replaceDocument(editor, text);
+		await expect(editor.locator('strong')).toHaveCount(0);
 		await expect.poll(() => pages.count()).toBeGreaterThan(1);
 		// Replacing content leaves the caret near the end; fitting only visible pages
 		// does not establish that the offscreen first page has finished pagination.
@@ -287,11 +293,10 @@ for (const direction of ['forward', 'reverse'] as const) {
 		const selection = { anchor, focus, collapsed: false };
 		await selectTextRange(editor, anchor, focus);
 
-		// Bold changes measured line widths, forcing a different physical split.
 		await page.keyboard.press('Meta+b');
 		await expect
 			.poll(async () => (await pages.first().textContent())!.length)
-			.not.toBe(initialBoundary);
+			.toBeLessThan(initialBoundary);
 		await expectVisiblePagesToFit(viewport);
 		await expect.poll(() => selectionOffsets(editor)).toEqual(selection);
 		await expect.poll(() => editor.textContent()).toBe(text);

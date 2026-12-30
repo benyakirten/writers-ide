@@ -50,7 +50,7 @@ describe('toggleTextMark', () => {
 		expect(text2.marks[0].type.name).toBe('italic');
 	});
 
-	it('should return false if selection is empty', () => {
+	it('toggles inherited Bold for the next typed text without changing the document', () => {
 		const view = createEditorView(
 			[
 				schema.node('paragraph', null, [schema.text('First Item', [schema.mark('bold')])]),
@@ -63,8 +63,11 @@ describe('toggleTextMark', () => {
 			},
 		);
 
+		const original = view.state.doc;
 		const got = ActionUtilities.toggleTextMark('bold', view.state, view.dispatch, view);
-		expect(got).toBe(false);
+		expect(got).toBe(true);
+		expect(view.state.storedMarks).toEqual([]);
+		expect(view.state.doc).toBe(original);
 
 		const text1 = view.state.doc.child(0).child(0).child(0);
 		expect(text1.marks.length).toBe(1);

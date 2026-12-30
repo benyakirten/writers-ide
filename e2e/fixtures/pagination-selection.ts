@@ -111,12 +111,14 @@ export async function placeCaretAtParagraphStart(editor: Locator, paragraph: Loc
 				range.setEnd(element, 0);
 				const position = range.toString().length;
 				const selection = window.getSelection()!;
-				if (
-					selection.isCollapsed &&
-					selection.anchorNode === element &&
-					selection.anchorOffset === 0
-				) {
-					return position;
+				if (selection.isCollapsed && element.contains(selection.anchorNode)) {
+					// Browsers can represent the same caret with either a paragraph or text node.
+					// WebKit need not emit selectionchange when switching between those points.
+					range.setStart(element, 0);
+					range.setEnd(selection.anchorNode!, selection.anchorOffset);
+					if (range.toString().length === 0) {
+						return position;
+					}
 				}
 				await new Promise<void>((resolve) => {
 					document.addEventListener('selectionchange', () => queueMicrotask(resolve), {

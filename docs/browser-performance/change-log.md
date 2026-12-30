@@ -88,6 +88,8 @@ The [bounded workspace benchmark](context.md#measure-the-bounded-window-in-the-w
 
 The separate [packaged continuous Open fixture](context.md#compare-synchronous-and-cooperative-open) completed all three cooperative 16-chapter runs. Its synchronous comparison reached the expected cap. At 16 chapters the cooperative runs took 153–158 ms, with a largest frame gap of 22–23 ms and 113.3–113.8 MiB peak native app RSS. That RSS excludes WebKit content memory. Two packaged continuous workspace restart checks also passed. The Git Undo qualification app opened an idle window, but no loaded-workspace memory result or 8 GB qualification was obtained. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for the file update interruption checks and remaining desktop work.
 
+**Browser Performance CI fixture routing.** `pnpm test:performance` sends Storybook tests to port 6006 and mounted-page tests to their manuscript fixture on port 4187. The mounted-page selection assertions are unchanged. App-route benchmarks keep their dedicated configurations rather than running against Storybook. The full command passed 32 cases on macOS Chromium and 32 in an Ubuntu 22.04 amd64 Playwright container with Node 24. The standalone mounted-page suite passed 38 cases across macOS Chromium and WebKit. GitHub-hosted Ubuntu has not been rerun.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts

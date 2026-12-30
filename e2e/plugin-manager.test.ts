@@ -1,5 +1,6 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from './fixtures/smoke';
+import { appShortcutModifier } from './fixtures/shortcut-modifier';
 import { replaceDocument, selectTextRange } from './fixtures/pagination-selection';
 
 const placementId =
@@ -52,8 +53,9 @@ test('the Settings shortcut opens General and restores editor focus on close', a
 	page,
 	app,
 }) => {
+	const modifier = await appShortcutModifier(page);
 	await app.editor.focus();
-	await page.keyboard.press('ControlOrMeta+Comma');
+	await page.keyboard.press(`${modifier}+Comma`);
 	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
 	await expect(settings.getByRole('tab', { name: 'General', exact: true })).toBeFocused();
 	await page.keyboard.press('ArrowRight');

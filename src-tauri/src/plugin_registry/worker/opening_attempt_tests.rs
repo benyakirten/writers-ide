@@ -105,7 +105,7 @@ fn explicit_startup_cancellation_awaits_real_cleanup_and_retains_worker_lease() 
     receive.recv_timeout(Duration::from_secs(10)).unwrap();
     // Abandon only the readiness future, then explicitly drain the same attempt.
     {
-        let mut readiness = Box::pin(opening.complete());
+        let mut readiness = std::pin::pin!(opening.complete());
         use std::{
             future::Future,
             task::{Context, Waker},
@@ -173,7 +173,7 @@ fn bounded_current_open_cancelled_readiness_keeps_cleanup_and_location_ownership
         task::{Context, Waker},
     };
     {
-        let mut readiness = Box::pin(opening.complete());
+        let mut readiness = std::pin::pin!(opening.complete());
         assert!(readiness
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))

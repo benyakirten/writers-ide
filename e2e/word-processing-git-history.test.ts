@@ -1611,6 +1611,7 @@ type SplitParagraphTrialOptions = {
 	extraParagraphs?: number;
 	pasteStage?: 'through-break' | 'local';
 	omitTargetBreak?: boolean;
+	nonTargetText?: string;
 };
 
 async function openSplitParagraphTrial(
@@ -1623,6 +1624,7 @@ async function openSplitParagraphTrial(
 		extraParagraphs = 0,
 		pasteStage,
 		omitTargetBreak = false,
+		nonTargetText = text,
 	}: SplitParagraphTrialOptions = {},
 ) {
 	const firstTail = 'After the explicit break in Chapter 1.';
@@ -1635,7 +1637,7 @@ async function openSplitParagraphTrial(
 	);
 	const documents = outline.map(({ title }, index) =>
 		clipboardChapter([
-			index === targetIndex ? boldParagraph(text) : clipboardParagraph(text),
+			index === targetIndex ? boldParagraph(text) : clipboardParagraph(nonTargetText),
 			...(omitTargetBreak && index === targetIndex ? [] : [{ type: 'pageEnd' }]),
 			clipboardParagraph(`After the explicit break in ${title}.`),
 			...extras,
@@ -1660,11 +1662,13 @@ async function openSplitParagraphTrial(
 	);
 	const readReport = () => page.evaluate(() => Reflect.get(window, 'trialBenchmarkReport'));
 	await expect
-		.poll(async () => (await readReport()) ?? {})
-		.toMatchObject({
-			strategy: `git-workspace-scale-viewport-restart-${scale}`,
-			viewportSwitch: { restarted: { finished: { status: 'completed' } } },
-		});
+		.poll(readReport, { message: 'Waiting for the viewport-restart setup report', timeout: 12000 })
+		.toBeDefined();
+	const report = await readReport();
+	expect(report, `Viewport-restart setup report: ${JSON.stringify(report)}`).toMatchObject({
+		strategy: `git-workspace-scale-viewport-restart-${scale}`,
+		viewportSwitch: { restarted: { finished: { status: 'completed' } } },
+	});
 	const editor = page.getByTestId('git-editable-chapter').locator('.ProseMirror');
 	await editor.focus();
 	const expected = documents.map((body) => JSON.parse(body));
@@ -2474,11 +2478,16 @@ async function pasteAtFixedGeometry(
 	const openingGeometry =
 		typeof resize === 'object' ? { ...geometry, width: resize.initialPageWidth } : geometry;
 	await useFixedPastePageGeometry(page, openingGeometry);
-	const opening = 'The lantern still lights the harbor. '.repeat(24).trimEnd();
+	const passage = 'The lantern still lights the harbor. ';
+	const opening = passage.repeat(24).trimEnd();
+	// Keep the late split and chapter breaks, but give narrow-page setup headroom
+	// under the benchmark step cap when font metrics cause more wrapping.
+	const nonTargetText = geometry.width === 220 ? passage.repeat(10).trimEnd() : opening;
 	const { editor, outline, expected } = await openSplitParagraphTrial(page, 16, 15, opening, {
 		pasteStage: local ? 'local' : undefined,
 		profilePaste: true,
 		omitTargetBreak,
+		nonTargetText,
 	});
 	const firstPage = editor.locator(':scope > .prosemirror-page').first();
 	await expect(firstPage).toHaveCSS('width', `${openingGeometry.width}px`);

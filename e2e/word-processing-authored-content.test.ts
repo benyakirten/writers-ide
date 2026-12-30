@@ -177,18 +177,32 @@ function expectExtraParagraphs(
 ): void {
 	expect(projected.content.slice(0, 4)).toEqual(original.content.slice(0, 4));
 	const fragments = projected.content.slice(4);
-	expect(fragments.map(({ type }) => type)).toEqual(['paragraph', 'paragraph', 'paragraph']);
-	const italic = fragments.flatMap((block) => block.content ?? []);
-	expect(italic.map(({ marks }) => marks)).toEqual([[{ type: 'italic' }], [{ type: 'italic' }]]);
-	expect(italic.map(({ text }) => text).join('')).toBe(original.content[4].content?.[0].text);
-	expect(fragments.at(-1)).toEqual({ type: 'paragraph' });
+	// Reflow can split the text or leave an empty paragraph. The authored structure
+	// must differ, but the exact number of projected paragraphs is not portable.
+	expect(fragments.length).toBeGreaterThan(1);
+	const last = fragments.at(-1);
+	let textFragments = fragments;
+	if (!last?.content) {
+		expect(last).toEqual({ type: 'paragraph' });
+		textFragments = fragments.slice(0, -1);
+	}
+	const text = textFragments.map((block) => {
+		expect(block).toEqual({
+			type: 'paragraph',
+			content: [{ type: 'text', marks: [{ type: 'italic' }], text: expect.any(String) }],
+		});
+		const fragment = block.content![0].text;
+		expect(fragment).not.toBe('');
+		return fragment;
+	});
+	expect(text.join('')).toBe(original.content[4].content?.[0].text);
 }
 
 test('a resized chapter can project extra paragraphs after Undo in the original editor', async ({
 	page,
 }) => {
 	await page.goto('/?case=paginated-project-chapter');
-	const initial = await settleChapter(page);
+	const initial = await settleChapter(page, true);
 	const original = await chapterCapture(page);
 	const title = page.locator(chapterPages).first().getByRole('heading', { name: 'First chapter' });
 	await title.click({ position: { x: 200, y: 8 } });
@@ -197,10 +211,11 @@ test('a resized chapter can project extra paragraphs after Undo in the original 
 		'First chapter edited',
 	);
 	await probeButton(page, 'Change document page width').click();
-	const reflowed = await settleChapter(page);
+	const reflowed = await settleChapter(page, true);
 	expect(reflowed.pages).toBeGreaterThan(initial.pages);
 	await probeButton(page, 'Undo chapter edit').click();
-	await settleChapter(page);
+	const undone = await settleChapter(page, true);
+	expect(undone.undoDepth).toBe(initial.undoDepth);
 	expectExtraParagraphs(await chapterCapture(page), original);
 });
 

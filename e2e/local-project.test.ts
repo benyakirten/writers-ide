@@ -8,6 +8,7 @@ import {
 } from './fixtures/local-project';
 import { placeCaretAtParagraphStart, selectTextRange } from './fixtures/pagination-selection';
 import { mockProjectHistory, openingText } from './fixtures/local-project-history';
+import { appShortcutModifier } from './fixtures/shortcut-modifier';
 
 const firstId = '11111111111111111111111111111111';
 const secondId = '22222222222222222222222222222222';
@@ -504,7 +505,8 @@ test('uses the in-window File toolbar and shortcuts if native setup fails', asyn
 	);
 	await page.goto('/');
 	await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
-	await page.keyboard.press('ControlOrMeta+o');
+	const modifier = await appShortcutModifier(page);
+	await page.keyboard.press(`${modifier}+o`);
 	await expectManuscript(page);
 	expect(calls.filter(({ command }) => command === 'local_project_open')).toHaveLength(1);
 });
@@ -554,31 +556,32 @@ test('New, Open, and Close shortcuts obey project and discard guards', async ({ 
 	await page.goto('/');
 	const { workspace, editor, button } = ui(page);
 	await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
-	await page.keyboard.press('ControlOrMeta+n');
+	const modifier = await appShortcutModifier(page);
+	await page.keyboard.press(`${modifier}+n`);
 	const title = workspace.getByLabel('Project title');
 	await expect(title).toBeFocused();
-	await page.keyboard.press('ControlOrMeta+o');
+	await page.keyboard.press(`${modifier}+o`);
 	expect(calls).toEqual([]);
 	await button('Cancel').click();
-	await page.keyboard.press('ControlOrMeta+o');
+	await page.keyboard.press(`${modifier}+o`);
 	await expect(editor).toBeEditable();
 	await editor.locator('p').click();
 	await page.keyboard.insertText('Keep this draft');
-	await editor.press('ControlOrMeta+n');
-	await editor.press('ControlOrMeta+o');
+	await editor.press(`${modifier}+n`);
+	await editor.press(`${modifier}+o`);
 	await expect(title).toHaveCount(0);
 	expect(calls.map(({ command }) => command)).toEqual([
 		'local_project_open',
 		'local_project_chapter',
 	]);
 
-	await editor.press('ControlOrMeta+k');
+	await editor.press(`${modifier}+k`);
 	const dialog = workspace.getByRole('dialog', { name: 'Unsaved edits' });
 	await expect(dialog).toBeVisible();
 	await button('Stay Open').click();
 	await expect(editor).toHaveText('Keep this draft');
 	expect(calls.some(({ command }) => command === 'local_project_close')).toBe(false);
-	await editor.press('ControlOrMeta+k');
+	await editor.press(`${modifier}+k`);
 	await button('Discard Unsaved Edits').click();
 	await expect(editor).toHaveCount(0);
 	expect(calls.at(-1)?.command).toBe('local_project_close');
@@ -724,8 +727,9 @@ test('macOS File actions share project guards and the native menu owns the save 
 	).toBeVisible();
 	await page.keyboard.press('Escape');
 	await expect(settings).not.toBeVisible();
-	await page.keyboard.press('ControlOrMeta+n');
-	await page.keyboard.press('ControlOrMeta+o');
+	const modifier = await appShortcutModifier(page);
+	await page.keyboard.press(`${modifier}+n`);
+	await page.keyboard.press(`${modifier}+o`);
 	await expect(workspace.getByLabel('Project title')).toHaveCount(0);
 	expect(calls.some(({ command }) => command === 'local_project_open')).toBe(false);
 	await emitFileAction(page, 'not-a-project-action');
@@ -745,9 +749,9 @@ test('macOS File actions share project guards and the native menu owns the save 
 		.toEqual({ pick: false, save: true, close: true });
 
 	await emitFileAction(page, 'open');
-	await editor.press('ControlOrMeta+k');
+	await editor.press(`${modifier}+k`);
 	await expect(workspace.getByRole('dialog')).toHaveCount(0);
-	await editor.press('ControlOrMeta+s');
+	await editor.press(`${modifier}+s`);
 	expect(calls.map(({ command }) => command)).not.toContain('local_project_open');
 	expect(savedCaptures(calls)).toHaveLength(0);
 	// The real menu accelerator delivers the same event as choosing Save Project.
@@ -809,11 +813,12 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 	await page.goto('/');
 	const { workspace, outline, chapterEditor: editor, button } = ui(page);
 	await chooseFile(page, 'Open Project…');
+	const modifier = await appShortcutModifier(page);
 	await editor.fill('Captured text');
-	await editor.press('ControlOrMeta+s');
+	await editor.press(`${modifier}+s`);
 	await expect(editor).toBeFocused();
 	await expect(workspace.getByText('Saving…', { exact: true })).toBeVisible();
-	await editor.press('ControlOrMeta+s');
+	await editor.press(`${modifier}+s`);
 	await expectFileEnabled(page, 'Close Project', false);
 	await emitExit(page);
 	await expect(workspace.getByRole('dialog')).toHaveCount(0);
@@ -823,7 +828,7 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 	await button('Move Up').click();
 	pendingSave.resolve();
 	await expect(workspace.getByRole('alert')).toContainText('Save reply lost');
-	await editor.press('ControlOrMeta+s');
+	await editor.press(`${modifier}+s`);
 	await expectFileEnabled(page, 'Save Project', false);
 	await button('Check Save').click();
 	await expectFileEnabled(page, 'Close Project', false);
@@ -848,7 +853,7 @@ test('the legacy chapter editor checks exactly the lost attempt, retains later e
 	await expect(editor).toHaveText('Later first chapter text');
 	await expect(workspace.getByText('There are unsaved edits.')).toBeVisible();
 	await expectFileEnabled(page, 'Save Project', false);
-	await editor.press('ControlOrMeta+s');
+	await editor.press(`${modifier}+s`);
 	expect(savedCaptures(calls)).toHaveLength(1);
 	await expect(button('Copy Saved Revision')).toHaveCount(0);
 

@@ -27,6 +27,8 @@ Basic Menu's Bold and Italic buttons now show inherited or explicitly set format
 
 **Desktop project tools after promotion.** The normal desktop project route now starts **Revision History** and registers the disabled-by-default **Project File Update Scheduler** without a trial flag. The scheduler's private, per-opening consent is unchanged. The sample editor and isolated plugin fixtures do not acquire project authority. The legacy **Insert Elements** toolbar is no longer registered for desktop projects. The browser comparison still registers it and exercises its legacy editor integration. The native application-integration and document-navigation fixtures still support dedicated validation workflows. The plugin-resource prototype still provides the packaged resource-loading checks. None was removed as unused. The planned backend plugin permission remains separate.
 
+**CI compatibility checks.** The Bold caret unit test verifies that toggling inherited Bold changes the marks for the next typed text, not the document. The Settings shortcut browser test uses the modifier the workspace expects from WebKit's user agent. It passed in the full Ubuntu 24.04 WebKit smoke run. Two registry readiness tests use stack pinning to address the reported Clippy diagnostic. The full native library suite passed 774 tests with nine ignored on macOS, including all five opening-attempt tests. Rust formatting and all-target Clippy passed. The unit pipeline passed with Node 26. No plugin or registry behavior changed.
+
 ## Merged PRs
 
 ### 2026-12-19 — [#86 — Durable bundled plugins](https://github.com/benyakirten/writers-ide/pull/86)

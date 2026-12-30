@@ -60,6 +60,8 @@ The [bounded Git Undo option](../persistence/manuscript-editor-plan.md#try-the-b
 
 **Default paged project editor.** Desktop projects now use the bounded page window and Git Undo without a launch flag. The browser comparisons keep the earlier gap and unbounded renderers so their layout and editor behavior can still be tested. No alternate desktop editor is exposed. The paginator still updates the page model on the shared queue. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for validation and current limits.
 
+**Cross-platform pagination fixtures.** The Bold-and-Undo selection tests widen marked text with fixture-only CSS. They require a moved page boundary after Bold and the original boundary after Undo, with exact text and selection checks in both directions. The original-editor capture comparisons now require extra paragraphs without assuming a browser-specific fragment count. They still verify exact text, marks, and the unaffected chapter prefix. The narrow-page Paste fixture uses shorter opening paragraphs in the non-target chapters to leave headroom under the setup step cap. It keeps the 16-chapter setup and the late automatic boundary under test. The Ubuntu WebKit smoke suite and the macOS word-processing comparisons passed. Windows Chromium needs a CI rerun. Production pagination and history are unchanged.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence
