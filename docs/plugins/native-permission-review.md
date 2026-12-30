@@ -18,7 +18,7 @@ The host calls `activate(context)` when starting a frontend component. The plann
 
 ## How Rust decides
 
-These rules summarize the [approved consent policy](implementation-plan.md#permissions-and-acknowledgement) and [activation lifecycle](implementation-plan.md#native-request-attribution-and-authorization). Only declaration validation and stored decision evaluation exist internally today.
+These rules summarize the [approved consent policy](implementation-plan.md#permissions-and-acknowledgement) and [activation lifecycle](implementation-plan.md#native-request-attribution-and-authorization). Declaration validation and stored decision evaluation exist internally. The [isolated Rust gate](native-ipc-review.md#isolated-activation-state) uses test identities, not live registry decisions.
 
 1. **Determine requirements.** Take the union of package and component declarations. Do not inherit sibling permissions. Reject application components that inherit project file requirements. Every effective requirement is mandatory. Enablement, a provider connection and a project reference are not grants.
 2. **Check coverage.** Match the component, exact pair and applicable project or application decisions. A matching denial wins at either level. Secure mode accepts explicit approval only. Trust mode also accepts recorded automatic approval. Do not infer approval from the mode alone. Project decisions default to one registration. Application components need application-wide coverage.

@@ -18,7 +18,7 @@ mod plugin_registry;
 #[allow(dead_code)]
 mod plugin_management;
 
-// Private service wire types only. No commands or native authority are registered.
+// Isolated plugin protocol and activation state. No Tauri commands are registered.
 #[allow(dead_code)]
 mod plugin_native;
 
