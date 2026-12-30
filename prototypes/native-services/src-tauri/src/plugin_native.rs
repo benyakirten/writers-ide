@@ -6,6 +6,8 @@ mod activation;
 mod fixture;
 #[path = "host.rs"]
 mod host;
+#[path = "index.rs"]
+mod index;
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/plugin_native/requests/mod.rs"]
 mod requests;
@@ -24,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
-    ipc::{Channel, InvokeBody, Request as IpcRequest, Response},
+    ipc::{Channel, InvokeBody, JavaScriptChannelId, Request as IpcRequest, Response},
     webview::{NewWindowResponse, PageLoadEvent},
     Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -48,14 +50,15 @@ fn message(route: Route, body: &InvokeBody) -> Result<Request, Code> {
     let InvokeBody::Json(Value::Object(frame)) = body else {
         return Err(Code::InvalidInput);
     };
-    if frame.len() != 1 {
+    let channel = frame.contains_key("channel");
+    if frame.len() != 1 + usize::from(channel) {
         return Err(Code::InvalidInput);
     }
     let raw = frame
         .get("raw")
         .and_then(Value::as_str)
         .ok_or(Code::InvalidInput)?;
-    decode(route, raw, false)
+    decode(route, raw, channel)
 }
 
 fn caller<'a>(
@@ -131,7 +134,15 @@ fn fixture_recover(window: WebviewWindow, host: Owner<'_>, session: String) -> R
 fn fixture_status(window: WebviewWindow, host: Owner<'_>, session: String) -> Reply<Value> {
     let (_, state) = caller(&window, &host, true)?;
     state.workspace.verify(&session).map_err(failure)?;
-    Ok(json!({"pending":state.pending,"cancelled":state.cancelled}))
+    Ok(
+        json!({"pending":state.pending,"cancelled":state.cancelled,"subscriptions":state.index.count(),"peak":state.index.peak}),
+    )
+}
+
+#[tauri::command]
+async fn fixture_advance(window: WebviewWindow, host: Owner<'_>, session: String) -> Reply<()> {
+    drop(caller(&window, &host, true)?);
+    host.advance(&session).await.map_err(failure)
 }
 
 #[tauri::command]
@@ -143,7 +154,11 @@ fn plugin_activation(
     let request = message(Route::Activation, request.body()).map_err(failure)?;
     let bytes = {
         let (_, mut state) = caller(&window, &host, true)?;
-        state.lifecycle(request).map_err(failure)?
+        let result = state.lifecycle(request);
+        let retired = state.retire_stopped();
+        drop(state);
+        drop(retired);
+        result.map_err(failure)?
     };
     structured(bytes)
 }
@@ -152,7 +167,16 @@ fn plugin_activation(
 fn plugin_control(window: WebviewWindow, host: Owner<'_>, request: IpcRequest<'_>) -> Reply<Value> {
     let request = message(Route::Control, request.body()).map_err(failure)?;
     let (_, mut state) = caller(&window, &host, true)?;
-    state.control(request).map_err(failure)?;
+    let result = match request {
+        Request::AckIndex { .. } => state.acknowledge(request),
+        _ => state.control(request).map(|()| None),
+    };
+    let retired = state.retire_stopped();
+    drop(state);
+    drop(retired);
+    if let Some(notice) = result.map_err(failure)? {
+        host.notify(notice).map_err(failure)?;
+    }
     Ok(json!({"v":1,"result":null}))
 }
 
@@ -187,13 +211,46 @@ async fn plugin_request(
     host: Owner<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Response> {
-    let request = message(Route::Request, request.body()).map_err(failure)?;
+    let body = request.body();
+    let request = message(Route::Request, body).map_err(failure)?;
+    if let Request::Service {
+        request_id,
+        operation: Service::SubscribeIndex,
+        ..
+    } = &request
+    {
+        let id = request_id.clone();
+        let InvokeBody::Json(frame) = body else {
+            return Err(failure(Code::InvalidInput));
+        };
+        let channel_id = frame["channel"]
+            .as_str()
+            .and_then(|value| value.parse::<JavaScriptChannelId>().ok())
+            .ok_or_else(|| failure(Code::InvalidInput))?;
+        let channel = channel_id.channel_on(window.as_ref().clone());
+        let work = {
+            let (_, mut state) = caller(&window, &host, true)?;
+            state.subscribe(request).map_err(failure)?
+        };
+        host.setup_index(work, id, channel).await.map_err(failure)?;
+        return json_response(wire::reply::ack().map_err(failure)?);
+    }
     let work = {
         let (_, mut state) = caller(&window, &host, true)?;
+        if matches!(request, Request::TakeIndex { .. }) {
+            let data = state.take(request).map_err(failure)?;
+            drop(state);
+            return json_response(data);
+        }
         state.admit(request).map_err(failure)?
     };
     let result = read(&host, work).await;
     result.map(Response::new).map_err(failure)
+}
+
+fn json_response(encoded: Vec<u8>) -> Reply<Response> {
+    let json = String::from_utf8(encoded).map_err(|_| failure(Code::Unavailable))?;
+    Ok(Response::new(json))
 }
 
 #[tauri::command]
@@ -255,6 +312,7 @@ pub(super) fn run() {
             fixture_enroll,
             fixture_recover,
             fixture_status,
+            fixture_advance,
             fixture_report,
             plugin_activation,
             plugin_request,

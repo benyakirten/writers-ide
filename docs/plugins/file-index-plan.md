@@ -1,6 +1,6 @@
 # Project file metadata index
 
-**Status: approved direction; not implemented.** This plan describes a SQLite-backed index of files and filesystem metadata within a registered project. It is not a document content store or an authoritative catalog of books, scenes or other application documents.
+**Status: the index is approved but not implemented.** The [subscription fixture](#approved-asynchronous-subscription) uses synthetic statuses. This plan describes a SQLite-backed index of files and filesystem metadata within a registered project. It is not a document content store or an authoritative catalog of books, scenes or other application documents.
 
 The filesystem remains the source of truth for indexed files. File contents stay in their existing storage. The index does not contain manuscript text or binary file contents. This does not select the project's content format.
 
@@ -173,7 +173,11 @@ subscribeIndex(
 
 This method belongs to the project-file service and requires `project.files.list` authority. Native authorization/setup failures reject its promise. Establish the subscription, deliver an initial `FileIndexStatus`, then resolve with an idempotent cleanup function. Subsequent deliveries contain coalesced status/invalidation updates, not every intermediate revision. Coordinate initial and ongoing delivery without losing an intervening committed update.
 
-The [private TypeScript adapter](native-ipc-review.md#private-typescript-adapter) tests the subscription handshake and cleanup against a test transport. The [packaged read fixture](native-ipc-review.md#packaged-read-fixture) uses a Tauri channel for activation offers, not index subscriptions. There is no live index.
+The [approved delivery protocol](native-ipc-review.md#bounded-index-delivery) (S1–S3) bounds pending work before it reaches JavaScript. Each subscription has a dedicated Tauri channel. It carries a small notice, not the status. The adapter uses `takeIndex` to fetch the prepared status after Rust checks access again. Until `ackIndex` confirms receipt, Rust keeps the current delivery and at most one replacement. Each change replaces the pending status, even when only readiness changes.
+
+The adapter acknowledges the initial status before waiting for setup to finish. Rust needs that acknowledgement to complete setup. Once both replies arrive, the adapter calls the listener before resolving `subscribeIndex`. For later updates it acknowledges after the synchronous listener returns or throws. It does not await a promise returned by the listener. A lost take or acknowledgement reply stops that subscription without replay. An established subscription has no idle timeout.
+
+The [packaged native services fixture](native-ipc-review.md#packaged-read-fixture) uses Rust-generated statuses. Its [list-only round](../../prototypes/native-services/frontend/index-round.ts) holds one subscriber’s acknowledgement across 10,000 updates. Another subscriber must reach the latest revision and observe a readiness change at that same revision. After release, the first subscriber must receive only the newest status. This exercises delivery without a watcher, database or live project.
 
 The subscription remains activation-owned even if its caller drops the cleanup handle. Cancellation, access revocation and project closure end it. Cancellation during setup must release resources even if native setup finishes late. Isolate listener failures and report them through plugin diagnostics.
 

@@ -413,7 +413,7 @@ Readiness transitions will also invalidate subscriptions even when file entries 
 
 Directory-view requirements remain: project-relative paths, explicit `'.'` for the registered root, no empty/missing-path default, nonrecursive views initially and at most 256 entries per page without a caller-selected page size. Unsupported entries expose no link targets or contents and must not be traversed. The new API must preserve authorization and resource bounds. Entry/status types and the keyset strategy are approved below. The query/page shape below is approved; production integration remains outstanding.
 
-`@writers-ide/plugins/native` exports request options, file-index data types, project-file and external-link service contracts, native error types and `isNativeServiceError`. See the [native contracts and error codes](../../docs/plugins/sdk-export-review.md#native-service-contracts). Imports grant no permissions and supply no service instances, credentials or raw `invoke` wrapper. The [private adapter](../../docs/plugins/native-ipc-review.md#private-typescript-adapter) uses a test transport in unit tests and Tauri in the [packaged read fixture](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). That fixture reads fixed bytes from memory, not project files. The bundled host still supplies `null` for both service groups.
+`@writers-ide/plugins/native` exports request options, file-index data types, project-file and external-link service contracts, native error types and `isNativeServiceError`. See the [native contracts and error codes](../../docs/plugins/sdk-export-review.md#native-service-contracts). Imports grant no permissions and supply no service instances, credentials or raw `invoke` wrapper. The [private adapter](../../docs/plugins/native-ipc-review.md#private-typescript-adapter) uses a test transport in unit tests and Tauri in the [packaged native services fixture](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). That fixture supplies fixed bytes and synthetic index statuses. It opens no project. The bundled host still supplies `null` for both service groups.
 
 Saved-file reads still access the filesystem and check actual targets and read grants. An indexed path may disappear, change or become prohibited before a read; the record itself grants no access. The host keeps a separate, rebuildable index database in application-managed local storage outside the project folder. Each computer maintains its own index; the project does not need to carry or synchronize it. The index is separate from host settings, installation records and permission grants. If the index is corrupt or incompatible, the host rebuilds it automatically. Recovery reports status and diagnostics instead of serving unusable records. Available partial replacement results remain uninitialized until initialization succeeds. Rebuild failures remain visible, and retries are bounded. Recovery leaves project files, permission grants and host settings untouched. This does not select project content storage. See the [file-index plan](../../docs/plugins/file-index-plan.md) for accepted direction, open questions and validation requirements.
 
@@ -466,9 +466,9 @@ Each page includes its own status/revision. Multiple pages are not a historical 
 
 Direct page-number jumps and configurable ordering are not initial features. Directory-first/metadata sorting and random-access navigation are future candidates, not a requirement to load and sort the entire index in a plugin. The query/page/completion fields above are approved. See the [pagination plan](../../docs/plugins/file-index-plan.md#query-pagination).
 
-### Planned async index subscriptions
+### Async index subscriptions
 
-**Approved contract; not implemented:** the project-file service will expose:
+**Approved contract; synthetic statuses only in the fixture.** The bundled host has no live index. The private adapter handles [bounded delivery](../../docs/plugins/native-ipc-review.md#bounded-index-delivery). Authors do not fetch or acknowledge individual notifications. The project-file service defines:
 
 ```ts
 subscribeIndex(
@@ -488,7 +488,7 @@ const stop = await files.subscribeIndex(
 );
 ```
 
-Native setup/authorization failures reject. The host establishes the subscription and delivers initial status before resolving to `stop`, an idempotent early-unsubscribe function. Subsequent callbacks receive coalesced `FileIndexStatus` updates, not every revision. Listener failures are isolated and reported through plugin diagnostics.
+Native setup/authorization failures reject. The host establishes the subscription and delivers initial status before resolving to `stop`, an idempotent early-unsubscribe function. Subsequent callbacks receive coalesced `FileIndexStatus` updates, not every revision. Readiness can change without a new revision. Listener failures are isolated and reported through plugin diagnostics.
 
 The host also owns the subscription for the activation lifetime. Cancellation, access revocation or project closure stops it even if the author drops `stop`. Cancellation while setup is pending must not leak a late-created subscription. Native setup started during activation waits behind the activation gate. Do not make `activate()` async or await this directly there; use managed async work. See the [subscription plan](../../docs/plugins/file-index-plan.md#approved-asynchronous-subscription).
 

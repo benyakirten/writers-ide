@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import failures from '../../../../packages-js/plugins/native-errors.test.json';
-import { ack, attachment, offer, page, read, rejection, update } from './replies';
+import { ack, attachment, offer, page, read, rejection, notice, taken } from './replies';
 
 const status = {
 	revision: 'r',
@@ -10,6 +10,8 @@ const status = {
 	lastReconciledAt: null,
 	lastError: null,
 };
+const deliveryId = '0123456789abcdef'.repeat(2);
+const notification = { v: 1, requestId: '2', deliveryId };
 const file = { path: 'a', kind: 'file', sizeBytes: 1, modifiedAt: null };
 const result = { entries: [file], status, nextToken: 'next' };
 const attached = { credential: 'c', projectFiles: true, externalLinks: false };
@@ -85,7 +87,7 @@ describe('native v1 replies', () => {
 		expect(() => attachment(message)).toThrow();
 	});
 
-	it('copies page and channel snapshots and preserves signed times and nullable observations', () => {
+	it('copies page and take snapshots and preserves signed times and nullable observations', () => {
 		const snapshot = {
 			...status,
 			lastReconciledAt: -1,
@@ -104,16 +106,51 @@ describe('native v1 replies', () => {
 		expect(copy.entries).not.toBe(entries);
 		expect(copy.entries[0]).not.toBe(file);
 		expect(copy.status).not.toBe(snapshot);
-		const current = update({ v: 1, requestId: '2', status: snapshot }, '2');
+		const current = taken(
+			{ v: 1, result: { requestId: '2', deliveryId, status: snapshot } },
+			'2',
+			deliveryId,
+		);
 		expect(current).toEqual(snapshot);
 		expect(current).not.toBe(snapshot);
 	});
 
 	it('correlates the canonical positive decimal subscription ID', () => {
-		for (const requestId of ['', '0', '01', '-1', '1.2', '1\n']) {
-			expect(() => update({ v: 1, requestId, status }, requestId)).toThrow();
+		const longest = '1'.repeat(128);
+		expect(notice({ ...notification, requestId: longest }, longest)).toBe(deliveryId);
+		for (const requestId of ['', '0', '01', '-1', '1.2', '1\n', longest + '0']) {
+			expect(() => notice({ ...notification, requestId }, requestId)).toThrow();
+			const result = { requestId, deliveryId, status };
+			expect(() => taken({ v: 1, result }, requestId, deliveryId)).toThrow();
 		}
-		expect(() => update({ v: 1, requestId: '2', status }, '1')).toThrow();
+		expect(() => notice(notification, '1')).toThrow();
+	});
+
+	it('accepts only exact notices and correlated take envelopes', () => {
+		const result = { requestId: '2', deliveryId, status };
+		const message = { v: 1, result };
+		for (const id of [
+			deliveryId.toUpperCase(),
+			deliveryId.slice(1),
+			deliveryId + '0',
+			'z'.repeat(32),
+			'0'.repeat(31) + '\n',
+		]) {
+			expect(() => notice({ ...notification, deliveryId: id }, '2')).toThrow();
+			expect(() => taken({ v: 1, result: { ...result, deliveryId: id } }, '2', id)).toThrow();
+		}
+		for (const value of [
+			{ v: 1, requestId: '2', status },
+			{ ...notification, status },
+			{ ...notification, v: 2 },
+			message,
+		]) {
+			expect(() => notice(value, '2')).toThrow();
+		}
+		expect(() => taken(message, '1', deliveryId)).toThrow();
+		expect(() => taken(message, '2', 'f'.repeat(32))).toThrow();
+		expect(() => taken({ ...message, extra: 1 }, '2', deliveryId)).toThrow();
+		expect(() => taken({ v: 1, result: { ...result, extra: 1 } }, '2', deliveryId)).toThrow();
 	});
 
 	it('rejects invalid metadata, unsafe paths and extra nested fields', () => {
@@ -140,19 +177,23 @@ describe('native v1 replies', () => {
 			{ extra: 1 },
 		]) {
 			expect(() =>
-				update({ v: 1, requestId: '1', status: { ...status, ...change } }, '1'),
+				taken(
+					{ v: 1, result: { requestId: '1', deliveryId, status: { ...status, ...change } } },
+					'1',
+					deliveryId,
+				),
 			).toThrow();
 		}
 		expect(() => page({ v: 1, result: { ...result, nextToken: 1 } })).toThrow();
 	});
 
-	it('bounds the embedded status separately from the complete update', () => {
+	it('bounds the embedded status separately from the complete take reply', () => {
 		const snapshot = { ...status, lastError: '雪' };
-		const message = { v: 1, requestId: '2', status: snapshot };
+		const message = { v: 1, result: { requestId: '2', deliveryId, status: snapshot } };
 		snapshot.lastError += padding(message, 16 * 1024);
-		expect(update(message, '2')).toEqual(snapshot);
+		expect(taken(message, '2', deliveryId)).toEqual(snapshot);
 		snapshot.lastError += 'x';
-		expect(() => update(message, '2')).toThrow();
+		expect(() => taken(message, '2', deliveryId)).toThrow();
 		const response = { v: 1, result: { ...result, status: snapshot } };
 		snapshot.lastError += padding(snapshot, 16 * 1024);
 		expect(page(response).status).toEqual(snapshot);

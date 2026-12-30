@@ -2,13 +2,17 @@
 use super::{
     activation::{Activation, Authorization, Document, Opening, Window},
     fixture,
+    index::Index,
     requests::{Requests, Work},
     wire::{
         request::{Request, Service},
         Code,
     },
 };
-use crate::plugin_registry::{NativePermission::ProjectFilesRead, PermissionMode::Secure};
+use crate::plugin_registry::{
+    NativePermission::{ProjectFilesList, ProjectFilesRead},
+    PermissionMode::Secure,
+};
 use serde_json::Value;
 use std::{
     sync::{Mutex, MutexGuard},
@@ -61,10 +65,15 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    fn new(window: &Window, offers: Channel<Value>) -> Result<(Self, Vec<u8>), Code> {
+    fn new(window: &Window, offers: Channel<Value>, round: u8) -> Result<(Self, Vec<u8>), Code> {
         let document = window.document();
         let opening = Opening::new(fixture::PROJECT);
-        let component = fixture::component(&[ProjectFilesRead]);
+        let permission = if round == 2 {
+            ProjectFilesList
+        } else {
+            ProjectFilesRead
+        };
+        let component = fixture::component(&[permission]);
         let authorization = Authorization::new(&document, &component, Secure, Some(&opening))?;
         let (activation, offer) = Activation::start(&authorization, Instant::now())?;
         Ok((
@@ -91,7 +100,7 @@ pub(super) struct Peer {
 
 impl Peer {
     pub fn handshake(&mut self, role: Role) -> Result<String, Code> {
-        let rounds = if role == Role::Workspace { 2 } else { 1 };
+        let rounds = if role == Role::Workspace { 3 } else { 1 };
         if !self.ready || self.passed || self.session.is_some() || self.round >= rounds {
             return Err(Code::Revoked);
         }
@@ -119,6 +128,8 @@ pub(super) struct State {
     pub probe: Peer,
     pub reader: Option<Reader>,
     pub requests: Requests,
+    pub index: Index,
+    pub setups: usize,
     pub pending: usize,
     pub cancelled: usize,
     pub ended_at_capacity: bool,
@@ -139,7 +150,7 @@ impl State {
         if self.reader.is_some() {
             return Err(Code::Revoked);
         }
-        let (reader, offer) = Reader::new(&self.window, channel)?;
+        let (reader, offer) = Reader::new(&self.window, channel, self.workspace.round)?;
         self.reader = Some(reader);
         Ok(offer)
     }
@@ -217,7 +228,9 @@ impl State {
     pub fn passed(&self) -> bool {
         self.workspace.passed
             && self.probe.passed
-            && self.workspace.round == 2
+            && self.workspace.round == 3
+            && self.index.passed()
+            && self.setups == 0
             && self.reloaded
             && self.read_delivered
             && self.ended_at_capacity
@@ -250,9 +263,15 @@ impl Host {
             if let Some(reader) = old.as_mut() {
                 reader.activation.revoke();
                 state.requests.poll(Instant::now());
-                state.reloaded = state.workspace.round == 1 && state.read_delivered;
+                if state.workspace.round == 1 {
+                    state.reloaded = state.read_delivered;
+                } else if state.workspace.round == 2 {
+                    state.index.record_reload();
+                }
             }
+            let retired = state.retire_stopped();
             drop(state);
+            drop(retired);
             drop(old);
         }
     }

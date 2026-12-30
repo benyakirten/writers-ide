@@ -42,7 +42,7 @@ fn routes_accept_only_a_single_raw_string() {
     }
 }
 
-fn attach(host: &Host) -> (String, String, String) {
+pub(super) fn attach(host: &Host) -> (String, String, String) {
     host.reset(Role::Workspace, None, true);
     let mut state = host.lock();
     let session = state.workspace.handshake(Role::Workspace).unwrap();
@@ -98,7 +98,13 @@ fn replacement_rejects_old_authority_and_ignores_late_send_failure() {
             state.admit(fixture::request(&current, fixture::link())),
             Err(Code::PermissionDenied)
         ));
-        state.admit(request(&current, "1")).unwrap();
+        assert!(matches!(
+            state.admit(request(&current, "1")),
+            Err(Code::PermissionDenied)
+        ));
+        state
+            .subscribe(fixture::request(&current, Service::SubscribeIndex))
+            .unwrap();
     }
     assert!(deliver(&host, &session, fail(), b"{}".to_vec()).is_err());
     assert!(host.lock().reader.is_none());
@@ -124,6 +130,7 @@ fn read_reload_and_control_at_capacity() {
         runtime.block_on(read(&host, work)).unwrap(),
         b"WIDE\0\xff\x80\n"
     );
+    let _list_round = attach(&host);
     let (_, _, credential) = attach(&host);
     assert!(host.lock().reloaded);
     let admit = |id| host.lock().admit(request(&credential, id));
@@ -148,5 +155,10 @@ fn read_reload_and_control_at_capacity() {
     state.workspace.passed = true;
     assert!(!state.passed());
     state.probe.passed = true;
-    assert!(state.passed());
+    assert!(state.ended_at_capacity);
+    assert_eq!((state.pending, state.cancelled), (0, 1));
+    assert!(
+        !state.passed(),
+        "the skipped index round must prevent success"
+    );
 }

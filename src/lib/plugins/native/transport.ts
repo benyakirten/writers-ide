@@ -3,7 +3,7 @@ import { rejection } from './replies';
 
 export type Route = 'plugin_activation' | 'plugin_request' | 'plugin_control';
 
-// The transport owns channel registration and signals setup timeout or disconnection.
+// The transport owns channel registration and signals disconnection.
 export type IndexChannel = {
 	readonly signal: AbortSignal;
 	receive(value: unknown): void;

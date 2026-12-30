@@ -29,6 +29,16 @@ pub(crate) enum Request {
         request_id: String,
         operation: Service,
     },
+    TakeIndex {
+        credential: String,
+        request_id: String,
+        delivery_id: String,
+    },
+    AckIndex {
+        credential: String,
+        request_id: String,
+        delivery_id: String,
+    },
     Control {
         credential: String,
         request_id: String,
@@ -120,11 +130,13 @@ struct ServiceMessage {
     after: Option<String>,
     #[serde(default, deserialize_with = "present")]
     url: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    delivery_id: Option<String>,
 }
 
 impl ServiceMessage {
     fn decode(self, has_channel: bool) -> Result<Request, Code> {
-        check_header(self.v, &self.credential, &self.request_id)?;
+        check_header(self.v, &self.credential)?;
         if has_channel != (self.op == "subscribeIndex") {
             return Err(Code::InvalidInput);
         }
@@ -134,13 +146,22 @@ impl ServiceMessage {
             self.directory,
             self.after,
             self.url,
+            self.delivery_id,
         ) {
-            ("read", Some(path), None, None, None) => Service::Read { path },
-            ("queryIndex", None, Some(directory), after, None) => {
+            ("takeIndex", None, None, None, None, Some(delivery_id)) => {
+                super::check_delivery(&self.request_id, &delivery_id)?;
+                return Ok(Request::TakeIndex {
+                    credential: self.credential,
+                    request_id: self.request_id,
+                    delivery_id,
+                });
+            }
+            ("read", Some(path), None, None, None, None) => Service::Read { path },
+            ("queryIndex", None, Some(directory), after, None, None) => {
                 Service::QueryIndex { directory, after }
             }
-            ("subscribeIndex", None, None, None, None) => Service::SubscribeIndex,
-            ("open", None, None, None, Some(url)) => {
+            ("subscribeIndex", None, None, None, None, None) => Service::SubscribeIndex,
+            ("open", None, None, None, Some(url), None) => {
                 if url.len() > URL_BYTES {
                     return Err(Code::LimitExceeded);
                 }
@@ -148,6 +169,11 @@ impl ServiceMessage {
             }
             _ => return Err(Code::InvalidInput),
         };
+        if has_channel {
+            super::check_subscription_id(&self.request_id)?;
+        } else {
+            super::check_request_id(&self.request_id)?;
+        }
         Ok(Request::Service {
             credential: self.credential,
             request_id: self.request_id,
@@ -163,15 +189,12 @@ struct ControlMessage {
     op: String,
     credential: String,
     request_id: String,
+    #[serde(default, deserialize_with = "present")]
+    delivery_id: Option<String>,
 }
 
-fn check_header(v: u8, credential: &str, id: &str) -> Result<(), Code> {
-    if v != VERSION
-        || credential.is_empty()
-        || id.is_empty()
-        || id.starts_with('0')
-        || !id.bytes().all(|b| b.is_ascii_digit())
-    {
+fn check_header(v: u8, credential: &str) -> Result<(), Code> {
+    if v != VERSION || credential.is_empty() {
         return Err(Code::InvalidInput);
     }
     Ok(())
@@ -199,12 +222,21 @@ pub(crate) fn decode(route: Route, raw: &str, has_channel: bool) -> Result<Reque
         Route::Control => {
             let message: ControlMessage =
                 serde_json::from_str(raw).map_err(|_| Code::InvalidInput)?;
-            check_header(message.v, &message.credential, &message.request_id)?;
-            let operation = match message.op.as_str() {
-                "cancel" => Control::Cancel,
-                "dispose" => Control::Dispose,
+            check_header(message.v, &message.credential)?;
+            let operation = match (message.op.as_str(), message.delivery_id) {
+                ("ackIndex", Some(delivery_id)) => {
+                    super::check_delivery(&message.request_id, &delivery_id)?;
+                    return Ok(Request::AckIndex {
+                        credential: message.credential,
+                        request_id: message.request_id,
+                        delivery_id,
+                    });
+                }
+                ("cancel", None) => Control::Cancel,
+                ("dispose", None) => Control::Dispose,
                 _ => return Err(Code::InvalidInput),
             };
+            super::check_request_id(&message.request_id)?;
             Ok(Request::Control {
                 credential: message.credential,
                 request_id: message.request_id,

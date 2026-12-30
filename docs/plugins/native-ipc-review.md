@@ -1,16 +1,16 @@
 # Private native IPC contract
 
-**Sections 1–4, W1–W3 and F1–F3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state), [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks), [request accounting](#isolated-request-accounting), SDK error vocabulary and [private TypeScript adapter](#private-typescript-adapter) are implemented. Only the [packaged read fixture](#packaged-read-fixture) registers the three plugin commands. The table below describes the full contract, not the operations available in the fixture.
+**Sections 1–4, W1–W3, F1–F3 and S1–S3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state), [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks), [request accounting](#isolated-request-accounting), SDK error vocabulary and [private TypeScript adapter](#private-typescript-adapter) are implemented. Only the [packaged read fixture](#packaged-read-fixture) registers the three plugin commands. The table below describes the full contract, not the operations available in the fixture.
 
 ## 1. Route by responsibility
 
 Use three private Tauri commands for plugin services. Each accepts only a fixed set of typed messages. Keep management and app-only commands outside these routes. Rust checks the actual caller and live authority even when JavaScript calls Tauri directly.
 
-| Private command     | Messages                                                                           | Responsibility                                                                                                      |
-| ------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `plugin_activation` | Attach, confirm setup, abandon attachment, end activation                          | Manage the lifetime of a single Rust-authorized activation. Never accept a caller-selected grant set.               |
-| `plugin_request`    | Read saved bytes, query the index, subscribe to status, open an HTTP or HTTPS link | Decode one operation and its specific arguments. Rust selects the required permission and calls the domain service. |
-| `plugin_control`    | Cancel a request or dispose a subscription                                         | Validate ownership and release work. Keep control capacity available when service slots are full.                   |
+| Private command     | Messages                                                                                  | Responsibility                                                                                                      |
+| ------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `plugin_activation` | Attach, confirm setup, abandon attachment, end activation                                 | Manage the lifetime of a single Rust-authorized activation. Never accept a caller-selected grant set.               |
+| `plugin_request`    | Read saved bytes, query the index, subscribe, take a status or open an HTTP or HTTPS link | Decode one operation and its specific arguments. Rust selects the required permission and calls the domain service. |
+| `plugin_control`    | Cancel a request, acknowledge delivery or dispose a subscription                          | Validate ownership and release work. Keep control capacity available when service slots are full.                   |
 
 This groups operations that share admission and cleanup. Never accept an arbitrary command name. Add history operations only after their SDK and storage contracts are reviewed.
 
@@ -56,7 +56,9 @@ Send a bounded JSON string in the Tauri argument `raw`. This preserves duplicate
 | `plugin_activation` | `end`                 | `credential`                                             | Activation ended                                                    |
 | `plugin_request`    | `read`                | `credential`, `requestId`, `path`                        | Binary bytes                                                        |
 | `plugin_request`    | `queryIndex`          | `credential`, `requestId`, `directory`, optional `after` | SDK `FileIndexPage`                                                 |
-| `plugin_request`    | `subscribeIndex`      | `credential`, `requestId`                                | Subscription established; initial status on channel                 |
+| `plugin_request`    | `subscribeIndex`      | `credential`, `requestId`                                | Established after initial receipt                                   |
+| `plugin_request`    | `takeIndex`           | `credential`, `requestId`, `deliveryId`                  | `requestId`, `deliveryId`, `status`                                 |
+| `plugin_control`    | `ackIndex`            | `credential`, `requestId`, `deliveryId`                  | Receipt processed                                                   |
 | `plugin_request`    | `open`                | `credential`, `requestId`, `url`                         | OS accepted the link                                                |
 | `plugin_control`    | `cancel` or `dispose` | `credential`, `requestId`                                | Control processed, not proof of rollback                            |
 
@@ -68,7 +70,7 @@ Deliver `{ v: 1, attemptId, ticket }` only to the intended host through its docu
 
 Use increasing positive decimal strings for request IDs within a credential lifetime. Never reuse an ID. Correlate by credential and ID, not arrival order. Reject duplicate live IDs. Use the setup request ID for the subscription until disposal. Unknown or finished control targets are harmless no-ops after caller validation. An early cancel may miss admission. The adapter must ignore late results and dispose late subscriptions. This does not guarantee exactly-once execution.
 
-Send `{ v: 1, requestId, status }` on the subscription channel. Buffer the initial status separately from the latest pending update. Resolve setup only after the acknowledgement and initial delivery. On setup timeout or channel failure, close the registration. Test lost acknowledgements and cleanup when the document disappears.
+Send only `{ v: 1, requestId, deliveryId }` on a subscription channel. The fixture limits subscription request IDs to 128 decimal digits so they also fit the smaller control route. The adapter retrieves the status through `takeIndex` and confirms receipt with `ackIndex`. See [bounded index delivery](#bounded-index-delivery) for ordering and failure handling.
 
 ### W3. Starting budgets
 
@@ -141,7 +143,7 @@ The [adapter](../../src/lib/plugins/native/adapter.ts) accepts a private transpo
 4. The [reply decoders](../../src/lib/plugins/native/replies.ts) check parsed version 1 objects, field types, entry counts and byte limits. They copy binary `ArrayBuffer` replies into `Uint8Array` results. The adapter converts known rejection records to SDK errors. Malformed replies and unrecognized transport failures become `unavailable`. It never forwards transport exception text. See the [decoder tests](../../src/lib/plugins/native/replies.test.ts).
 5. Each [subscription](../../src/lib/plugins/native/subscription.ts) waits for both acknowledgement and initial status. It preserves the initial status and the newest pending update. It reports listener failures separately. Disposal closes the local channel. If cancellation wins a race with setup, the adapter disposes a late registration.
 
-The transport must report lost replies, setup timeouts and channel failures. The adapter does not infer transport loss from elapsed JavaScript time. Tests inject these events and supply error messages and a listener diagnostic sink. Run the tests from the repository root:
+The transport reports observed failures. The subscription adapter also sets local timers for setup and outstanding exchanges. A timeout does not prove that the document was lost. Tests inject these events and supply error messages and a listener diagnostic sink. Run the tests from the repository root:
 
 ```sh
 pnpm exec vitest --run src/lib/plugins/native
@@ -151,17 +153,17 @@ The app still needs WebView enrollment, registry synchronization, component host
 
 ## Packaged read fixture
 
-**F1–F3 are approved and implemented in [prototypes/native-services](../../prototypes/native-services/README.md).** This opt-in Tauri application connects the private adapter to the shared Rust modules. It loads no plugins, opens no project or registry and registers no link opener. Only the [in-memory worker](../../src-tauri/src/plugin_native/fixture/memory.rs) supplies data. The fixture does not run component setup or publish contributions.
+**F1–F3 are approved and implemented in [prototypes/native-services](../../prototypes/native-services/README.md).** This opt-in Tauri application connects the private adapter to the shared Rust modules. It loads no plugins, opens no project or registry and registers no link opener. The [in-memory worker](../../src-tauri/src/plugin_native/fixture/memory.rs) supplies fixed bytes. The [synthetic index](../../prototypes/native-services/src-tauri/src/index.rs) supplies status changes. The fixture does not run component setup or publish contributions.
 
 ### F1. Document enrollment
 
-The [Rust handlers](../../prototypes/native-services/src-tauri/src/plugin_native.rs) create two WebViews with fixed local entries. Rust checks the invoking window, URL and current document session. The [role permissions](../../prototypes/native-services/src-tauri/permissions/roles.toml) let both windows start a session and report results. The [probe](../../prototypes/native-services/frontend/probe.ts) expects Tauri to deny enrollment, recovery, status and all three plugin commands.
+The [Rust handlers](../../prototypes/native-services/src-tauri/src/plugin_native.rs) create two WebViews with fixed local entries. Rust checks the invoking window, URL and current document session. The [role permissions](../../prototypes/native-services/src-tauri/permissions/roles.toml) let both windows start a session and report results. The [probe](../../prototypes/native-services/frontend/probe.ts) expects Tauri to deny enrollment, recovery, status, `fixture_advance` and all three plugin commands.
 
-The [workspace](../../prototypes/native-services/frontend/workspace.ts) enrolls an offer channel for its session. The [Rust host](../../prototypes/native-services/src-tauri/src/host.rs) chooses a synthetic project opening and a reader with only `project.files.read`. The caller supplies neither identity nor grants. The session is part of fixture setup, not a new W1 field. The first round checks exact binary bytes for `fixture.bin` and `not-found` for a missing file. Direct requests bypass the adapter to check malformed input and denial of an undeclared link open.
+The [workspace](../../prototypes/native-services/frontend/workspace.ts) enrolls an offer channel for its session. The [Rust host](../../prototypes/native-services/src-tauri/src/host.rs) chooses a synthetic project opening. The first and third rounds have only `project.files.read`. The second has only `project.files.list`. The caller supplies neither identity nor grants. The session is part of fixture setup, not a new W1 field. The first round checks exact binary bytes for `fixture.bin` and `not-found` for a missing file. Direct requests bypass the adapter to check malformed input and denial of an undeclared link open.
 
 ### F2. Control capacity
 
-Activation and control handlers take no service slots. Rust releases the state lock before waiting for a worker or sending an offer. After reload, the workspace attaches without confirming setup. Two waiting reads reserve the entire window byte budget. The script expects a third read to fail with `limit-exceeded`. It cancels one, waits for Rust to report cancellation, refills capacity and ends the activation. It expects both remaining calls to reject with `revoked` and the native pending count to reach zero. This checks setup waits, not worker saturation or protection against floods of incoming IPC.
+Activation and control handlers take no service slots. Rust releases the state lock before waiting for a worker or sending an offer. In the third round, the workspace attaches without confirming setup. Two waiting reads reserve the entire window byte budget. The script expects a third read to fail with `limit-exceeded`. It cancels one, waits for Rust to report cancellation, refills capacity and ends the activation. It expects both remaining calls to reject with `revoked` and the native pending count to reach zero. This checks setup waits, not worker saturation or protection against floods of incoming IPC.
 
 ### F3. Lost documents and replies
 
@@ -171,4 +173,36 @@ Losing one reply does not revoke the document. In the first round the workspace 
 
 ### Desktop verification
 
-The [fixture runner](../../prototypes/native-services/frontend/fixture.ts) reports each window’s result. Rust requires both reports, both workspace rounds and the expected native counters. A 30-second watchdog fails a stalled run. Verify the packaged executable on each target platform. Source and unit checks do not establish a desktop pass. Silent renderer hangs, late worker completion across reload and bounded index subscription delivery still need separate verification.
+The [fixture runner](../../prototypes/native-services/frontend/fixture.ts) reports each window’s result. Rust requires both reports, all three workspace rounds and the expected native counters. A 30-second watchdog fails a stalled run. Verify the packaged executable on each target platform. Source and unit checks do not establish a desktop pass. Silent renderer hangs and late worker completion across reload still need separate verification.
+
+## Bounded index delivery
+
+**S1–S3 are approved and implemented in the isolated fixture.** Only the private protocol changes. The [author API](file-index-plan.md#approved-asynchronous-subscription), permission catalog and normal application are unchanged.
+
+The [adapter](../../src/lib/plugins/native/subscription.ts) can combine updates only after JavaScript receives them. In Tauri 2.12.5, `JavaScriptChannelId::channel_on` in `tauri/src/ipc/channel.rs` sends JSON below 8,192 bytes directly. For larger messages it can store the payload until the WebView fetches it. A successful `Channel::send` does not confirm receipt. A status can reach 16 KiB. Sending on every change can therefore build a queue before the adapter has a chance to combine updates. A timer alone only slows that growth.
+
+### S1. Notify once and fetch the status
+
+Keep a dedicated Tauri channel per registration. Send only a small notice on it. The private adapter then asks Rust for the status. This adds a round trip compared with sending the status directly. It keeps project data out of channel messages and lets Rust check authority again before returning it. Avoid polling when nothing changes.
+
+- Keep `subscribeIndex` and its channel argument. Send `{ v: 1, requestId, deliveryId }` on the channel. Use the original subscription request ID throughout. Rust generates a fresh opaque 128-bit random delivery ID encoded as 32 lowercase hexadecimal characters for each notice. It is not a credential or an index revision.
+- Use `takeIndex` on `plugin_request` and `ackIndex` on `plugin_control`. Each accepts exactly `{ v: 1, op, credential, requestId, deliveryId }` in `raw`, without a channel. These are steps of the original registration, not new independent requests. Return `{ v: 1, result: { requestId, deliveryId, status } }` for a take. Apply the 16 KiB limit to the whole encoded reply. Acknowledgement returns the usual null success. Keep the existing route input limits.
+- Rust checks the actual document, activation, opening, `project.files.list` grant and current delivery phase. Only one take may consume a notice. Reject a stale or repeated take with `invalid-input` after authorization. Ignore stale, duplicate or premature acknowledgements after caller validation. They must never release a newer delivery. Keep cancel and dispose independent of data delivery. Never hold the state lock during transport.
+
+### S2. Keep the initial status and the newest update
+
+Register before capturing the initial query-visible status. Serialize capture and change observation so no commit falls between them. Keep one current delivery and at most one replacement status per subscription. Only one notice may await a take or acknowledgement. While it waits, overwrite the replacement with the newest committed status. Include readiness changes even when the opaque revision is unchanged. Do not sort revisions or promise intermediate states.
+
+1. Rust sends the initial notice. The adapter takes and validates the initial status, buffers it and acknowledges receipt **before** waiting for the setup reply. Rust marks the subscription established on that acknowledgement and completes `subscribeIndex`. Waiting for the listener first would deadlock setup.
+2. The adapter waits for successful setup and the initial acknowledgement reply. It calls the listener with the initial status before resolving the SDK promise with its disposer. If another notice arrives early, retain it without taking it until initial delivery finishes.
+3. For later notices, take one status at a time. Acknowledge after the synchronous listener call returns or throws. Report listener errors separately. Do not wait for promises returned by a `void` listener. Buffer at most one next notice while an acknowledgement reply is pending. Rust promotes the replacement on acknowledgement, or waits for the next change if none exists.
+
+Use the existing 4/16/32 subscription limits. Charge one take at a time to its reserved subscription slot, not a second ordinary call slot. A take returns only an already prepared status. It cannot query storage or start a scan. Setup retains its ordinary call slot until initial receipt. Two 16 KiB encoded buffers per registration allow at most 1 MiB of retained status payloads across 32 registrations. This excludes transient copies, transport queues and JavaScript allocations. Measure them separately. This does not bound plugin-created async work or protect against hostile IPC traffic.
+
+### S3. Stop and verify independently
+
+Keep the 10-second native setup deadline from admission through initial receipt. A missing setup reply must also time out locally. After establishment, do not expire an idle subscription or resend a notice. A stalled receiver holds its bounded slot and newest update until it resumes or the owner closes it. Other registrations can progress independently. This trades automatic recovery from silent loss for bounded memory without periodic traffic. A blocked JavaScript thread can still delay every listener in that WebView.
+
+On a failed send, close that registration, not the document. On malformed delivery or a lost take or acknowledgement reply, stop locally and request cleanup without replay. Use a 10-second fixture timeout for each outstanding frontend exchange. Reject pending setup and report later failures through host diagnostics, not a new SDK callback. Discard late results. If cleanup is lost, native ownership still ends on revocation, opening closure or document replacement. Do not rely on a revoked caller to release resources. Retain capacity until started work stops.
+
+The [second workspace round](../../prototypes/native-services/frontend/index-round.ts) checks that list access cannot read saved bytes. The first round checks the reverse. The workspace calls `fixture_advance` to publish a first update, then 10,000 more and a readiness change at the same revision. It holds one acknowledgement while a second listener keeps receiving updates. After release, the first listener must see only the newest pending status. Rust checks the two-status peak, four active registrations and cleanup across reload. The [native race tests](../../prototypes/native-services/src-tauri/src/index_tests.rs) also exercise stale IDs, changes during setup, expiry, failed sends and revocation. This does not test a live index, filesystem watcher or production memory limits.

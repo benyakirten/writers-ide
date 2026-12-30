@@ -339,9 +339,9 @@ pnpm test:enablement-live --project=webkit
 
 The core suite's real catalog handoff needs the [locked Rust producer dependencies](docs/plugins/manifest-runtime-plan.md#setup-and-validation-commands). The separate [browser fixture](e2e/fixtures/enablement-live/README.md) uses a synthetic graph, two logical owners in one page, real hosts with independent injected workspace registries, and activation-independent ProseMirror document/history state. The build command builds only that fixture. The browser command builds, serves and tests it in Chromium and WebKit through `playwright.enablement-live.config.ts`. Run it explicitly with its dedicated server. The default `playwright.config.ts` excludes `plugin-enablement-live.test.ts`; run the dedicated command alongside app e2e. Browser checks do not establish full singleton-workbench integration, Rust persistence, native IPC or multi-WebView behavior. See the [cumulative validation record](docs/plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for final local focused, full-unit-pipeline and browser results, plus the existing whole-app typecheck limitation.
 
-### Isolated native services read fixture
+### Isolated native services fixture
 
-The [native services fixture](prototypes/native-services/README.md) connects the private TypeScript adapter to a Rust worker through Tauri. It reads only fixed bytes from memory. It is separate from the application-integration campaigns below. After [preparing dependencies](prototypes/native-services/README.md#check-without-launching), run these checks from the repository root:
+The [native services fixture](prototypes/native-services/README.md) connects the private TypeScript adapter to a Rust worker through Tauri. It reads fixed bytes from memory and tests bounded subscriptions with synthetic index changes. It is separate from the application-integration campaigns below. After [preparing dependencies](prototypes/native-services/README.md#check-without-launching), run these checks from the repository root:
 
 ```sh
 pnpm exec tsc -p prototypes/native-services/tsconfig.json

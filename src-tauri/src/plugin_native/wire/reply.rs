@@ -68,9 +68,17 @@ struct Offer<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Update<'a> {
+struct Notice<'a> {
     v: u8,
     request_id: &'a str,
+    delivery_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Taken<'a> {
+    request_id: &'a str,
+    delivery_id: &'a str,
     status: &'a Status<'a>,
 }
 
@@ -140,15 +148,30 @@ pub(crate) fn page(result: Page<'_>) -> Result<Vec<u8>, Code> {
     encode(Success { v: VERSION, result }, PAGE_BYTES)
 }
 
-pub(crate) fn update(request_id: &str, status: &Status<'_>) -> Result<Vec<u8>, Code> {
+pub(crate) fn notice(request_id: &str, delivery_id: &str) -> Result<Vec<u8>, Code> {
+    super::check_delivery(request_id, delivery_id)?;
     encode(
-        Update {
+        Notice {
             v: VERSION,
             request_id,
-            status,
+            delivery_id,
         },
-        STATUS_BYTES,
+        SMALL_BYTES,
     )
+}
+
+pub(crate) fn taken(
+    request_id: &str,
+    delivery_id: &str,
+    status: &Status<'_>,
+) -> Result<Vec<u8>, Code> {
+    super::check_delivery(request_id, delivery_id)?;
+    let result = Taken {
+        request_id,
+        delivery_id,
+        status,
+    };
+    encode(Success { v: VERSION, result }, STATUS_BYTES)
 }
 
 pub(crate) fn read(bytes: Vec<u8>) -> Result<Vec<u8>, Code> {

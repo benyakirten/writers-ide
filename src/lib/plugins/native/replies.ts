@@ -114,13 +114,27 @@ function status(value: unknown): FileIndexStatus {
 	};
 }
 
-export function update(value: unknown, requestId: string): FileIndexStatus {
-	const message = reply(value, 'requestId', 'status');
-	const id = text(message.requestId, statusBytes);
+function delivery(data: Record<string, unknown>, requestId: string): string {
+	const id = text(data.requestId, 128);
 	check(id === requestId && /^[1-9][0-9]*$/.test(id));
-	const result = status(message.status);
-	bytes({ v: 1, requestId: id, status: result }, statusBytes);
-	return result;
+	const deliveryId = text(data.deliveryId, 32);
+	check(/^[0-9a-f]{32}$/.test(deliveryId));
+	return deliveryId;
+}
+
+export function notice(value: unknown, requestId: string): string {
+	const message = reply(value, 'requestId', 'deliveryId');
+	return delivery(message, requestId);
+}
+
+export function taken(value: unknown, requestId: string, deliveryId: string): FileIndexStatus {
+	const message = reply(value, 'result');
+	const data = record(message.result, 'requestId', 'deliveryId', 'status');
+	const id = delivery(data, requestId);
+	check(id === deliveryId);
+	const snapshot = status(data.status);
+	bytes({ v: 1, result: { requestId, deliveryId, status: snapshot } }, statusBytes);
+	return snapshot;
 }
 
 function entry(value: unknown, remaining: number): FileIndexEntry {

@@ -23,6 +23,7 @@ void run(async ({ session, round }) => {
 	await denied('fixture_enroll', { session, offers: new Channel<unknown>() });
 	await denied('fixture_recover', { session });
 	await denied('fixture_status', { session });
+	await denied('fixture_advance', { session });
 
 	const identity = { v: 1, credential: 'dummy', requestId: '1' };
 	await denied('plugin_activation', {

@@ -5,6 +5,7 @@ fn main() {
         "fixture_enroll",
         "fixture_recover",
         "fixture_status",
+        "fixture_advance",
         "plugin_activation",
         "plugin_request",
         "plugin_control",

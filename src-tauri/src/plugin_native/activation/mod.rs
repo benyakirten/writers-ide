@@ -307,13 +307,16 @@ impl Activation {
         request: &Request,
         now: Instant,
     ) -> Result<Lease, Code> {
-        let Request::Service {
-            credential,
-            operation,
-            ..
-        } = request
-        else {
-            return Err(Code::InvalidInput);
+        let (credential, operation) = match request {
+            Request::Service {
+                credential,
+                operation,
+                ..
+            } => (credential, operation),
+            Request::TakeIndex { credential, .. } | Request::AckIndex { credential, .. } => {
+                (credential, &super::wire::request::Service::SubscribeIndex)
+            }
+            _ => return Err(Code::InvalidInput),
         };
         let binding = self.check(caller, now)?;
         let lease = self.lease(caller, credential)?;
