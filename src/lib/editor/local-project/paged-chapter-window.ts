@@ -50,15 +50,31 @@ export function createPagedChapterWindow(viewport: HTMLElement, provenance: Page
 		}
 	}
 
+	function preserveViewport<T>(run: () => T): T {
+		const top = viewport.scrollTop;
+		try {
+			return run();
+		} finally {
+			// Remounting page contents can make WebKit scroll to its DOM selection.
+			if (viewport.scrollTop !== top) {
+				viewport.scrollTop = top;
+			}
+		}
+	}
+
 	class WindowedLayout extends PageLayoutManager {
 		override reunitePeerParagraphsInRange(view: EditorView, from: number, to?: number): void {
-			prepare(view, from);
-			super.reunitePeerParagraphsInRange(view, from, to);
+			preserveViewport(() => {
+				prepare(view, from);
+				super.reunitePeerParagraphsInRange(view, from, to);
+			});
 		}
 
 		override paginate(view: EditorView, page: number): number | null {
-			prepare(view, page);
-			return super.paginate(view, page);
+			return preserveViewport(() => {
+				prepare(view, page);
+				return super.paginate(view, page);
+			});
 		}
 	}
 
@@ -130,7 +146,9 @@ export function createPagedChapterWindow(viewport: HTMLElement, provenance: Page
 				const next = pageWindow(view, viewport);
 				if (next.from !== visible.from || next.to !== visible.to) {
 					visible = next;
-					view.dispatch(view.state.tr.setMeta(key, true).setMeta('addToHistory', false));
+					preserveViewport(() => {
+						view.dispatch(view.state.tr.setMeta(key, true).setMeta('addToHistory', false));
+					});
 				}
 			}
 			function schedule(): void {

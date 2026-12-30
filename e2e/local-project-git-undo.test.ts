@@ -755,10 +755,11 @@ test.describe('Git-backed project Undo', () => {
 			expect(chapterReads(calls)).toEqual(rangeFrontier);
 		});
 	}
-	for (const scrollAway of [false, true]) {
-		const name = scrollAway
-			? 'an adjacent outline jump releases its anchor on wheel intent'
-			: 'an adjacent outline jump keeps the opening in view while preceding pages reflow';
+	for (const intent of ['none', 'wheel', 'scrollbar'] as const) {
+		const name =
+			intent === 'none'
+				? 'an adjacent outline jump keeps the opening in view while preceding pages reflow'
+				: `an adjacent outline jump releases its anchor on ${intent} intent`;
 		test(name, async ({ page }) => {
 			const prose = 'At sunset the water shone and the boats turned toward the familiar harbor. ';
 			const documents = new Map(
@@ -783,26 +784,36 @@ test.describe('Git-backed project Undo', () => {
 					'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " viewport ")]',
 				)
 				.first();
-			if (scrollAway) {
-				await viewport.evaluate((node) => {
-					// Send the wheel event while the anchor is active, before the next layout frame.
+			if (intent !== 'none') {
+				await viewport.evaluate((node, intent) => {
+					// Scroll while the outline anchor is active, before the next layout frame.
 					const scroll = new MutationObserver(() => {
 						if (node.style.overflowAnchor !== 'none') {
 							return;
 						}
 						scroll.disconnect();
-						node.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
-						node.dataset.wheelReleasedAnchor = String(node.style.overflowAnchor !== 'none');
+						if (intent === 'wheel') {
+							node.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+							node.dataset.wheelReleasedAnchor = String(node.style.overflowAnchor !== 'none');
+						}
+						// A scrollbar can move the scroll position without delivering input to the editor.
+						const before = node.scrollTop;
 						node.scrollTop = 0;
+						node.dataset.testScrollMoved = String(before > 0 && node.scrollTop === 0);
 					});
 					scroll.observe(node, { attributeFilter: ['style'] });
-				});
+				}, intent);
 			}
 			await project.chapter(2).click();
 			await expect(project.chapter(2)).toHaveAttribute('aria-current', 'true');
 			const opening = project.editor.getByText(openingText(2), { exact: true });
-			if (scrollAway) {
-				await expect(viewport).toHaveAttribute('data-wheel-released-anchor', 'true');
+			if (intent !== 'none') {
+				if (intent === 'wheel') {
+					await expect(viewport).toHaveAttribute('data-wheel-released-anchor', 'true');
+				}
+				await expect(viewport).toHaveAttribute('data-test-scroll-moved', 'true');
+				await expect.poll(() => viewport.evaluate((node) => node.style.overflowAnchor)).toBe('');
+				await expect.poll(() => viewport.evaluate((node) => node.scrollTop)).toBe(0);
 				await expect(opening).not.toBeInViewport();
 			} else {
 				const pageStart = project.editor.locator(`[data-chapter-start="${chapters[1].id}"]`);
@@ -817,6 +828,36 @@ test.describe('Git-backed project Undo', () => {
 			expect(historyWrites(calls)).toEqual([]);
 		});
 	}
+
+	test('rapid scrollbar jumps keep unpaginated text inside the paper stack', async ({ page }) => {
+		const prose = 'At sunset the water shone and the boats turned toward the familiar harbor. ';
+		const body = Array.from({ length: 192 }, (_, index) =>
+			paragraph(text(`${index + 1}. ${prose.repeat(5)}`)),
+		);
+		await mockProjectHistory(page, {
+			documents: new Map([[chapters[0].id, authoredDocument(...body)]]),
+		});
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		const viewport = editor
+			.locator(
+				'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " viewport ")]',
+			)
+			.first();
+		const overflows = await viewport.evaluate(async (node) => {
+			const host = node.firstElementChild!;
+			const overflows: number[] = [];
+			for (const fraction of [0, 0.9, 0.15, 0.75, 0]) {
+				node.scrollTop = fraction * (node.scrollHeight - node.clientHeight);
+				const origin = node.getBoundingClientRect().top;
+				const paperEnd = host.getBoundingClientRect().bottom - origin + node.scrollTop;
+				overflows.push(node.scrollHeight - Math.max(node.clientHeight, paperEnd));
+				await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+			}
+			return overflows;
+		});
+		expect(Math.max(...overflows)).toBeLessThanOrEqual(1);
+	});
 
 	test('bounded pages keep full chapter content available to Copy, Cut and Git Undo', async ({
 		page,
@@ -939,6 +980,7 @@ test.describe('Git-backed project Undo', () => {
 				const gutter = parseFloat(getComputedStyle(node.closest('.host')!).paddingBlockStart);
 				return Math.abs(gap - gutter) <= 2;
 			});
+
 		await expect.poll(aligned).toBe(true);
 		await jump(project, 11);
 		await jump(project, 12);

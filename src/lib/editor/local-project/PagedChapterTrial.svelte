@@ -173,7 +173,9 @@
 		let outlineDestination: NeighborRequest | undefined;
 		let pauseAtForwardEdge = false;
 		let neighborFrame = 0;
-		let retainedAnchor: { chapter: string; top: number; kind: 'prepend' | 'outline' } | undefined;
+		let retainedAnchor:
+			| { chapter: string; top: number; kind: 'prepend' | 'outline'; alignedTop?: number }
+			| undefined;
 		let anchorFrame = 0;
 		let anchorComplete = false;
 		let alive = true;
@@ -412,6 +414,9 @@
 		function alignOutlinePage(page: HTMLElement): void {
 			const gutter = parseFloat(getComputedStyle(host).paddingBlockStart);
 			viewport.scrollTop = contentTop(page) - gutter;
+			if (retainedAnchor?.kind === 'outline') {
+				retainedAnchor.alignedTop = viewport.scrollTop;
+			}
 		}
 
 		function restoreRetainedAnchor(view: EditorView): void {
@@ -424,6 +429,16 @@
 				return;
 			}
 			if (pageWindow && retainedAnchor.kind === 'outline') {
+				const { alignedTop } = retainedAnchor;
+				if (alignedTop !== undefined) {
+					// A native scrollbar drag need not send a pointer or wheel event to the editor.
+					const scrollLimit = viewport.scrollHeight - viewport.clientHeight;
+					const expected = Math.min(alignedTop, scrollLimit);
+					if (Math.abs(viewport.scrollTop - expected) > 1) {
+						clearRetainedAnchor();
+						return;
+					}
+				}
 				alignOutlinePage(page);
 				return;
 			}
@@ -1351,7 +1366,12 @@
 	</div>
 {/if}
 {#if issue}<p role="alert">{issue}</p>{/if}
-<div class="viewport" class:bounded={gitHistory && boundedPages} bind:this={viewport}>
+<div
+	class="viewport"
+	class:gitUndo={gitHistory}
+	class:bounded={gitHistory && boundedPages}
+	bind:this={viewport}
+>
 	<div class="host" bind:this={host}></div>
 </div>
 
@@ -1393,6 +1413,10 @@
 		background: hsl(var(--background));
 		border-color: hsl(var(--border));
 		box-shadow: 0 1px 4px hsl(0 0% 0% / 16%);
+	}
+	.gitUndo .host :global(.prosemirror-page) {
+		/* Unfinished pages must not paint over adjacent paper or extend the scroll range. */
+		overflow: clip;
 	}
 	.host :global(.prosemirror-page + .prosemirror-page) {
 		margin-block-start: var(--paper-gutter);
