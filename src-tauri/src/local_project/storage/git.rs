@@ -150,12 +150,14 @@ impl Scratch {
         let parent_path = std::env::temp_dir().canonicalize()?;
         let parent = disk::native_dir(&parent_path)?;
         let name = format!("wide-project-{}", format::random_id()?);
-        let mut options = cap_std::fs::DirBuilder::new();
+        let options = cap_std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let options = {
             use cap_std::fs::DirBuilderExt;
+            let mut options = options;
             options.mode(0o700);
-        }
+            options
+        };
         parent.create_dir_with(&name, &options)?;
         let dir = disk::directory(&parent, &name)?;
         let init = initialize_git(

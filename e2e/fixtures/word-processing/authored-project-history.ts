@@ -374,7 +374,7 @@ export function prepareChapterBoundaryEdit(
 	return { transaction, retiredId: dividers[0].attrs.nextId };
 }
 
-function projectLayoutParagraphSelection(
+export function projectLayoutParagraphSelection(
 	authored: Node,
 	layout: Node,
 	selection: TextSelection,

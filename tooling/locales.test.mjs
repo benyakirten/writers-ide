@@ -28,6 +28,7 @@ test(
 			'tsconfig.json',
 			'tsconfig.performance.json',
 			'playwright.performance.config.ts',
+			'playwright.mounted-page-window.config.ts',
 		]) {
 			const destination = path.join(root, relative);
 			await mkdir(path.dirname(destination), { recursive: true });

@@ -488,6 +488,8 @@ Use real-browser tests for DOM layout; jsdom has no layout engine.
 
 ### What CI does and does not verify
 
+Browser Smoke, Browser Performance, Unit Test/Lint, and Native Registry run automatically on push, not on a separate pull request event. Native Registry runs only when its path filters match. Browser Smoke, Browser Performance, and Native Registry can also be run manually.
+
 Browser Smoke CI uses:
 
 | Operating system | Engine   |

@@ -278,15 +278,30 @@ test('a backward mouse drag crosses the measured page gap and merges only on Del
 test('scrolling to the next page keeps Chapter Two in the same editable surface', async ({
 	page,
 }) => {
-	await page.setViewportSize({ width: 500, height: 170 });
+	const width = 500;
+	await page.setViewportSize({ width, height: 500 });
 	const editor = await openFixture(page, true);
+	const first = editor.locator('p').first();
 	const second = editor.locator('p').nth(1);
 	await expect(second).toHaveAttribute('data-page-start', 'automatic');
 	const original = await report(page);
-	await expect(editor.locator('p').first()).toBeInViewport();
+	const firstBounds = await first.boundingBox();
+	const secondBounds = await second.boundingBox();
+	if (!firstBounds || !secondBounds) {
+		throw new Error('Expected both chapter paragraphs to have layout bounds');
+	}
+
+	// Cut the viewport in the measured gap, independent of the heading and button heights.
+	const firstBottom = firstBounds.y + firstBounds.height;
+	const height = Math.floor((firstBottom + secondBounds.y) / 2);
+	await page.setViewportSize({ width, height });
+	await expect(first).toBeInViewport({ ratio: 1 });
 	await expect(second).not.toBeInViewport();
-	await page.mouse.move(120, 130);
-	await page.mouse.wheel(0, 170);
+	await page.mouse.move(
+		firstBounds.x + firstBounds.width / 2,
+		firstBounds.y + firstBounds.height / 2,
+	);
+	await page.mouse.wheel(0, secondBounds.y - firstBounds.y);
 	await expect(second).toBeInViewport();
 	await placeCaret(second, 'start');
 	await expectSelection(page, [2, 0], [2, 0]);

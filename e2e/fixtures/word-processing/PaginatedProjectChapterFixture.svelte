@@ -2815,6 +2815,7 @@
 						return trial;
 					},
 					verify: verifyScalingBodies,
+					readAuthored: encodeCandidate,
 					verifyGraph: restartGraph.verify,
 					tail: () => tailResult,
 					fault: () => layoutFault || trialError,

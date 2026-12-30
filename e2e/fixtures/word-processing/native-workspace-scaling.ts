@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { tick } from 'svelte';
+import type { Node } from 'prosemirror-model';
 import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import type { CommitHistorySnapshot } from '$lib/editor/local-project/commit-history';
 import { decodeChapter } from '$lib/editor/local-project/document';
+import { projectLayoutParagraphSelection } from './authored-project-history';
 
 export type ScalingMetrics = {
 	invokeMs?: number;
@@ -58,6 +60,7 @@ type Workspace = {
 		snapshot: { outline: { id: string; title: string }[]; documents: string[] };
 	};
 	verify(documents: string[], allowRefusal?: boolean): void;
+	readAuthored(doc: Node): Node;
 	verifyGraph(history: CommitHistorySnapshot): Promise<void>;
 	tail(): Promise<ViewportTailReport> | undefined;
 	fault(): string;
@@ -102,9 +105,9 @@ export class ProgressProbe {
 
 const firstTail = 'After the explicit break in Chapter 1.';
 
-function selectParagraphStart(view: EditorView, text: string): TextSelection {
+function selectParagraphStart(doc: Node, text: string): TextSelection {
 	let position: number | undefined;
-	view.state.doc.descendants((node, offset) => {
+	doc.descendants((node, offset) => {
 		if (node.isTextblock && node.textContent.startsWith(text)) {
 			position = offset + 1;
 		}
@@ -113,11 +116,11 @@ function selectParagraphStart(view: EditorView, text: string): TextSelection {
 	if (position === undefined) {
 		throw new Error('Cannot find the expected benchmark paragraph.');
 	}
-	return TextSelection.create(view.state.doc, position);
+	return TextSelection.create(doc, position);
 }
 
 function selectAfterFirstBreak(view: EditorView): void {
-	const selection = selectParagraphStart(view, firstTail);
+	const selection = selectParagraphStart(view.state.doc, firstTail);
 	const pageIndex = selection.$from.index(0);
 	const previousPage = pageIndex > 0 ? view.state.doc.child(pageIndex - 1) : null;
 	if (previousPage?.lastChild?.type.name !== 'pageEnd' || selection.$from.index(1) !== 0) {
@@ -376,7 +379,7 @@ async function verifyTailRestart(
 	if (!initial || !view.editable || workspace.read().active !== saved) {
 		throw new Error('Expected editable B with an unfinished viewport pass.');
 	}
-	const selection = selectParagraphStart(view, `B ${firstTail}`);
+	const selection = selectParagraphStart(view.state.doc, `B ${firstTail}`);
 	const dirtyFrom = Math.min(prefix, Math.max(0, selection.$from.index(0) - 1));
 	view.dispatch(view.state.tr.setSelection(selection));
 	const firstEdit = 'New paragraph text spans the page. '.repeat(22);
@@ -411,15 +414,27 @@ async function verifyTailRestart(
 			finished.error ?? 'The revised draft did not resume at its first invalid page.',
 		);
 	}
-	const expected = documents[0].replace(
-		`B ${firstTail}`,
-		`${firstEdit}${secondEdit}B ${firstTail}`,
-	);
+	const inserted = firstEdit + secondEdit;
+	const editedParagraph = `${inserted}B ${firstTail}`;
+	const expected = documents[0].replace(`B ${firstTail}`, editedParagraph);
 	workspace.verify([expected, ...documents.slice(1)]);
 	const { doc, selection: caret } = view.state;
-	const leadingText = doc.textBetween(0, caret.to, ' ', '').trimEnd();
-	if (doc.childCount <= baselinePages || !caret.empty || !leadingText.endsWith(secondEdit.trim())) {
-		throw new Error('The wrapping edit did not add pages or preserve the model caret.');
+	if (doc.childCount <= baselinePages) {
+		throw new Error(`The wrapping edit did not add pages (${baselinePages} → ${doc.childCount}).`);
+	}
+	if (!(caret instanceof TextSelection) || !caret.empty) {
+		throw new Error('The wrapping edit did not leave a collapsed model caret.');
+	}
+	// Layout can split the second insertion between pages. Verify the caret in the authored
+	// paragraph, where continuation boundaries do not introduce extra characters.
+	const authored = workspace.readAuthored(doc);
+	const paragraphStart = selectParagraphStart(authored, editedParagraph);
+	const expectedOffset = paragraphStart.from + inserted.length;
+	const authoredCaret = projectLayoutParagraphSelection(authored, doc, caret);
+	if (authoredCaret.from !== expectedOffset) {
+		throw new Error(
+			`The wrapping edit moved the authored caret (${expectedOffset} → ${authoredCaret.from}).`,
+		);
 	}
 	return { afterEdit, restarted: { superseded, finished, pages: doc.childCount } };
 }

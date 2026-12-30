@@ -2410,19 +2410,28 @@ for (const { scale, late, failure, extraParagraphs, pasteStage, omitTargetBreak 
 	});
 }
 
-type PastePageGeometry = { width: number; height: number; padding: number };
+type PastePageGeometry = {
+	width: number;
+	height: number;
+	padding: number;
+	font?: { size: number; lineHeight: number };
+};
 
 async function useFixedPastePageGeometry(page: Page, geometry: PastePageGeometry) {
-	await page.addInitScript(({ width, height, padding }) => {
+	await page.addInitScript(({ width, height, padding, font }) => {
 		document.addEventListener(
 			'DOMContentLoaded',
 			() => {
 				const style = document.createElement('style');
+				const typography = font
+					? `font-size: ${font.size}px; line-height: ${font.lineHeight}px;`
+					: '';
 				// Apply the same geometry to live and hidden views before the fixture opens.
 				style.textContent = `[data-testid="project-page-viewport"] .prosemirror-page {
 				width: ${width}px !important;
 				height: ${height}px !important;
 				padding: ${padding}px !important;
+				${typography}
 			}`;
 				document.head.append(style);
 			},
@@ -2559,6 +2568,12 @@ async function pasteAtFixedGeometry(
 	expect(capture.documents.map((body: string) => JSON.parse(body))).toEqual(expected);
 	return { split, layout, leadingPages: profile.unmountedLeadingPages };
 }
+
+test('local Paste works at 220×250 with altered font metrics', async ({ page }) => {
+	// These metrics can split the second setup insertion across an automatic page boundary.
+	const geometry = { width: 220, height: 250, padding: 12, font: { size: 15, lineHeight: 19 } };
+	await pasteAtFixedGeometry(page, geometry, true, false);
+});
 
 for (const change of ['window', 'page'] as const) {
 	test(`local Paste matches fresh layout after changing the ${change} width`, async ({
