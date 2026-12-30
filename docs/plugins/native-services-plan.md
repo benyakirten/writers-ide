@@ -1,0 +1,44 @@
+# Native services and backend components
+
+**Approved direction, not a working plugin bridge.** Complete the [repository organization work](../organization/context.md) first in the same PR. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
+
+## Two kinds of backend work
+
+Start with host-provided services. A plugin asks WIDE to perform a specific operation. WIDE owns the Rust implementation and checks each request. Official and third-party plugins should use the same public contracts.
+
+Later, a package may supply executable backend components for work such as language analysis. Investigate WebAssembly first. No runtime has been selected. Backend execution must not grant filesystem, network, process or native library access by default.
+
+## What exists
+
+The frontend host calls a component's activation function with a context. The [native SDK](../../packages-js/plugins/native.ts) describes services on that context. The bundled host supplies unavailable services. Importing the SDK grants nothing. The [internal registry](registry-implementation-review.md) stores permission decisions. It does not authorize live plugin calls today.
+
+The desktop app already uses Tauri interprocess communication (IPC). Its [project client](../../src/lib/editor/local-project/project.ts) calls `invoke`. The [Rust handlers](../../src-tauri/src/local_project/mod.rs) register commands with `generate_handler!`. For example, the app requests retained revisions with `local_project_history_revisions`. `Session::access` checks the main window and session state. It cannot distinguish two plugins in that window.
+
+## Request path
+
+**Approved direction:** reuse Tauri IPC rather than introduce another transport. Keep plugin authors on typed services. The private application adapter would attach the activation credential and translate replies into SDK results. Rust would validate the caller, activation, current grant, operation and project opening before calling an existing domain service. The plugin must not choose its identity, project root or an arbitrary Rust command.
+
+Two options remain open. Separate typed Tauri commands make each operation visible at registration. A small set of commands accepting a closed set of request variants can centralize cancellation and accounting. Both need the same Rust authorization checks. Review the exact command set and wire format before implementation. WIDE's [plugin command dispatcher](command-dispatcher.md) routes named actions between components. It does not authorize Tauri calls.
+
+Frontend plugins share the application's JavaScript environment. A credential identifies the authority used, not which script initiated a call. A frontend wrapper or a window allowlist alone cannot protect privileged app commands. Review direct calls, calls through other components and management access. If an app-only operation cannot be protected in a shared window, keep external loading blocked pending a boundary decision. Disclose that trusted frontend code can send readable data over the network.
+
+## File and history boundaries
+
+- `project.files.read` covers saved contents at a known project-relative path. `project.files.list` covers indexed metadata, status and invalidation notices. Neither implies the other. Review exclusions for Git internals and WIDE's private data so file access cannot bypass history policy.
+- Expose WIDE revisions, not raw Git commands, repository paths or arbitrary objects. The [desktop history model](../persistence/context.md#git-undo-in-the-desktop-workspace) distinguishes the active revision, published `main` and pending editor changes. A saved file can differ from the active draft.
+- Review separate access to revision metadata and historical content. Older revisions can disclose text absent from today's files. Decide which revisions and fields are visible. Permission names and method signatures are open. Listing or previewing must not visit a revision, move a reference, alter Undo or write files.
+- Authorized plugins may request new revisions through WIDE. The host coordinates pending edits, parent selection and reference updates. Do not expose raw Git writes, history rewriting or revision deletion. Record ordinary authorized edits automatically. Do not require an extra history grant to record them. Require separate authorization for explicit checkpoints, restoration and edits to shared metadata.
+- Use [versioned revision metadata](../persistence/revision-metadata.md) for mutable annotations. Rust derives the plugin namespace from the activation. Review access to shared fields separately from private plugin data. Expose neither arbitrary SQL nor the database file. Authored plugin content belongs in project history, not the metadata stack.
+
+## Execution and review checkpoints
+
+1. **Inventory native access.** Trace commands from each WebView through Tauri registration, [capabilities](../../src-tauri/capabilities/default.json), Rust checks and project storage. Include app commands, built-in plugins and management routes. Record each caller, data returned, effect and possible bypass.
+2. **Review the permission matrix.** For each operation specify resource, scope, mandatory declarations, disclosures, approvals, denial, limits and revocation. Reuse [existing consent rules](implementation-plan.md#permissions-and-acknowledgement). Package requirements apply to each component. Siblings do not inherit one another's grants. Project approvals default to one project. Application scope grants nothing by itself. Explicit denials take precedence, including in Trust mode.
+3. **Review the IPC contract.** Decide command shape, strict decoding, protocol compatibility, response sizes, request IDs, error mapping, cancellation and subscriptions. Define how TypeScript and Rust stay in sync. Follow the [activation model](../project-context.md#plugin-safety-and-capability-access): Rust authorizes a pending activation. The host redeems a one-use WebView-bound ticket. Calls wait for successful setup. Define confirmation, failure and shutdown behavior.
+4. **Test Rust authorization without manuscript data.** Use a harmless operation. Reject replayed tickets, wrong windows, failed setup, stale credentials, wrong openings and overload. Revoke before frontend cleanup. Reject queued calls, cancel running work cooperatively and suppress late success. Reopening or renewing a grant must not revive old handles.
+5. **Connect the private frontend adapter.** Bind services to the component lifetime. Test cancellation, disposal, malformed messages and direct IPC attempts in an isolated packaged fixture. Verify that bypassing the SDK grants no extra access.
+6. **Implement saved reads first.** Follow the [approved read rules](context.md#saved-project-file-reads). Test containment, links, file replacement, cancellation and bounded results. Add `file-changed` to the SDK error type, guard and tests together.
+7. **Add history services after API review.** Reuse project storage and its operation ordering. Bound traversal and result sizes. Test metadata-only access, unpublished revisions and inactive branches. Verify that reads leave state unchanged. Test authorized creation, stale parents, denied writes and independent metadata Undo. Test [partial failure and metadata-only retry](../persistence/revision-metadata.md#recording-and-recovery). Review the [remaining contract details](../persistence/revision-metadata.md#details-for-implementation-review) before implementing the affected operations.
+8. **Add [indexed discovery](file-index-plan.md).** Verify independent list and read permissions, pagination, stale results, reconciliation and subscription cleanup.
+9. **Integrate management.** Review consent, updates, Secure and Trust mode changes, dependent shutdown and visible blockers. Test revocation during work. Require packaged platform evidence and existing registry and lifecycle readiness checks before production use. A fixture pass does not enable external loading.
+10. **Investigate executable components separately.** Compare WebAssembly, isolated JavaScript and separate processes. Evaluate typed endpoints, versioning, interruption, isolation, packaging and memory on the 8 GB baseline. Test whether the existing provider model can carry bounded requests without transferring authority. Review the runtime choice before adoption.

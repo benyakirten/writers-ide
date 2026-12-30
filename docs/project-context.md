@@ -32,6 +32,7 @@ Write the explanation before merge. Do not use changelogs as session transcripts
 
 | If you are working on…                                    | Read…                                                                                                                               |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Organizing TypeScript, Svelte and Rust by API             | [Organization context](organization/context.md) and [change log](organization/change-log.md)                                        |
 | Bars, floating toolbars and drag-and-drop                 | [Docking context](dnd/context.md) and [change log](dnd/change-log.md)                                                               |
 | Pagination, footnotes, page geometry or shared scheduling | [Pagination context](pagination/context.md) and [change log](pagination/change-log.md)                                              |
 | Plugins, public APIs or reusable packages                 | [Plugin context](plugins/context.md), [implementation plan](plugins/implementation-plan.md) and [change log](plugins/change-log.md) |
@@ -122,6 +123,8 @@ Possible future views include storyboards, sticky-note canvases, print layouts a
 ## Plugin safety and capability access
 
 ### Accepted requirements, not current guarantees
+
+Start with [host-provided native services](plugins/native-services-plan.md) after the repository-wide organization pass. Use WIDE revisions rather than raw Git for plugin history access. Investigate WebAssembly first for future executable backend components. The runtime and detailed IPC contract remain open.
 
 Frontend plugins are trusted code running in the application's JavaScript environment. They may use ordinary Svelte, supported ProseMirror APIs and external network requests.
 
@@ -237,6 +240,8 @@ The optional shared UI library should provide useful components without forcing 
 Translation support belongs to the core platform. Approved direction is for the host to supply selected locale, text direction and change notifications through the same public API for official and third-party plugins. Plugins own their messages and fallbacks, but may reuse supported translation libraries or provider APIs. The [`context.locale` snapshot/subscription contract](plugins/package-api-proposal.md#4-the-activation-context) has exported `LocaleSnapshot` and `PluginLocale` types and activation-owned delivery. The opt-in component assembly reads the real `LocaleManager`; English and French both use left-to-right direction. An optional shared translation provider service is a future candidate, not a Part 4 requirement; its API and catalog behavior are undecided. Paraglide is connected to the app; its private generated messages are not the plugin API. The default bundled session now receives this locale service through the component assembly.
 
 ## History and collaboration
+
+**Approved direction, not implemented:** [version most project metadata separately](persistence/revision-metadata.md) from manuscript edits. SQLite stores its own version history alongside the project. Metadata Undo is project-wide and groups each deliberate action into one step. Metadata Undo and Redo start unbound. `Cmd/Ctrl+Z` stays with Project Undo.
 
 **Accepted direction:** Writer's IDE owns durable project history with named branches and alternate versions. It should cover text, formatting, organization, notes, research, assets and plugin project data. The app may reuse ProseMirror editing or history machinery, but the active project branch owns Undo. Workspace layout and preferences may be tracked separately or optionally. See the [authored project history experiment](persistence/authored-project-history.md).
 

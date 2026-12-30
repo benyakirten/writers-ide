@@ -4,6 +4,8 @@ A plugin adds an application feature through supported extension points. A libra
 
 This plan explains what plugin authors can use now and what needs design approval next. Read [context.md](context.md) for terminology and current contracts. Use the [plugin guide](../../packages-js/plugins/README.md), [task guide](../../packages-js/tasks/README.md), and [word-processing guide](../../packages-js/word-processing/README.md) for API details.
 
+For backend work, follow the [native services plan](native-services-plan.md) after the [repository organization pass](../organization/context.md). It maps the existing desktop IPC path to the remaining authorization and service reviews.
+
 ## Status and scope
 
 Bundled plugins can contribute UI and commands, run managed tasks, depend on versioned APIs, and extend existing editors. They can render existing schema nodes and marks through dedicated APIs, including ordinary Svelte components. New content types and external package loading remain separately gated.

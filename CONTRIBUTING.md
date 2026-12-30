@@ -39,6 +39,18 @@ Firefox is not part of the Tauri test matrix described below.
 
 See [dependency maintenance](docs/dependencies.md) for upgrade commands and outstanding advisories.
 
+## Organize code around APIs and ownership
+
+Group TypeScript, Svelte and Rust files by the capability they provide. An API is the set of operations and types that other code should use. It can be internal to the application. A directory does not make its contents part of the public plugin SDK.
+
+- Give each substantial module an obvious entry point. A descriptive file such as `planner.ts` works as well as `index.ts`. In Rust, use a named module file or `mod.rs`. Follow the surrounding convention.
+- Keep the implementation, types, tests and fixtures close to their owner. For example, an enablement planner can own `planner.ts`, `model.ts`, `snapshot.ts` and `planner.test.ts` in one folder. Keep integration tests at the level they exercise.
+- Nest a helper under the one API that owns it. Put a genuinely shared capability at the nearest common level. Coordinators call narrower modules. Avoid imports back into the coordinator and cycles through entry points. The tree shows ownership, not every call.
+- Import another module through its intended entry point. Keep private helpers private. In Rust, expose only the items callers need and use the narrowest practical visibility. Keep workspace-only TypeScript entry points separate from package exports for plugin authors.
+- A small API can stay in one file. Avoid folders for individual helpers, broad collections of unrelated types or utilities, and naming rules based on file counts.
+
+When moving files, preserve supported imports and behavior. Check build scripts, test discovery, fixtures, generated SDK inputs and current guides as well as source imports. See the [organization plan](docs/organization/context.md) for the review order and checks.
+
 ## Code style
 
 These rules apply to JavaScript, TypeScript and Svelte `<script>` blocks.

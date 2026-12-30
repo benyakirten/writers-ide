@@ -2,6 +2,10 @@
 
 ## In progress
 
+### `bh/backend-plugins` — Revision metadata and Undo
+
+**In progress / unmerged.** The [metadata plan](revision-metadata.md) records the approved split between Git revisions and mutable SQLite metadata. Separate Undo actions keep annotation changes out of manuscript Undo. The owner approved independent SQLite history, explicit transfer with project data and one project-wide metadata step per deliberate action. Failed labels can be retried without recreating revisions. Metadata Undo and Redo start unbound. Reopening behavior, retry detection, precise grants and chord handling still need review. See the [native services plan](../plugins/native-services-plan.md) for plugin access. No storage or shortcut implementation changed. Focused Oxfmt, documentation link checks and `git diff --check` passed. No runtime tests ran for this documentation change.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.
