@@ -119,6 +119,18 @@ The [Rust request owner](../../src-tauri/src/plugin_native/requests/mod.rs) mode
 - **Cancellation.** Controls check the document and credential without taking a service slot. A stopped call that has not started is removed. Running work retains its capacity until the owner reports cleanup through `finish`. A worker can check the shared stop reason between steps. The first observed reason sticks. The owner must suppress success if the final check fails.
 - **Subscriptions.** Setup uses both a call slot and a subscription slot. After initial delivery, `established` releases the call slot and ends the setup deadline. The subscription keeps its ID and subscription slot until cleanup. Cancellation, disposal or revocation prevents further delivery at the next check.
 
-The app still needs WebView enrollment, registry synchronization, a frontend driver, timer scheduling, real worker cleanup and subscription channels. Path and URL validation are separate service responsibilities.
+### In-memory read fixture
 
-Start with a harmless internal operation and shared Rust and TypeScript test messages. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load. Verify binary replies and bounded subscription delivery in packaged Tauri builds before accessing manuscript data. Review document enrollment, control capacity, disconnect detection and channel backpressure before production wiring.
+The [test-only Rust driver](../../src-tauri/src/plugin_native/fixture/read/mod.rs) exercises the existing `read` message without registering a command. The [integration tests](../../src-tauri/src/plugin_native/fixture/read/tests.rs) supply a document, an opening, permission decisions and a clock. Run them from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read
+```
+
+The driver decodes the raw request and asks the request owner to admit it. After confirmation, a Tokio blocking worker copies fixed binary data in two chunks. The only matching name is `fixture.bin`. Other names return `not-found`. The worker never resolves a filesystem path. Each invocation gets a separate Rust response channel. Success carries bytes. A failure carries the versioned error record.
+
+Tests can pause the worker between chunks. Cancellation, timeout or revocation can settle the response while the worker is paused. The driver retains capacity until the worker stops and the driver joins it. It checks authority again before delivery. Dropping the receiver cannot skip cleanup. Tests advance the clock and poll explicitly. They do not measure real timer scheduling or Tauri transport.
+
+The app still needs WebView enrollment, registry synchronization, a frontend driver, timer scheduling, worker supervision and subscription channels. Path and URL validation are separate service responsibilities.
+
+Use the same harmless operation when testing the private frontend adapter. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load. Verify binary replies and bounded subscription delivery in packaged Tauri builds before accessing manuscript data. Review document enrollment, control capacity, disconnect detection and channel backpressure before production wiring.

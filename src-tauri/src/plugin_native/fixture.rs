@@ -1,3 +1,5 @@
+mod read;
+
 use super::activation::{Activation, Authorization, Document, Gate, Opening};
 use super::wire::{request::Request, Code};
 use crate::plugin_native::wire::request::{decode, Route, Service};
