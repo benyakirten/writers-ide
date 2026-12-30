@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Native Services Fixture",
+  "version": "0.1.0",
+  "identifier": "com.writerside.nativeservices.fixture",
+  "build": { "beforeBuildCommand": "node build.mjs", "frontendDist": "../dist" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; worker-src 'none'",
+      "capabilities": [
+        { "identifier": "workspace", "windows": ["workspace"], "permissions": ["fixture", "workspace"] },
+        { "identifier": "probe", "windows": ["probe"], "permissions": ["fixture"] }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["../../../src-tauri/icons/icon.png", "../../../src-tauri/icons/icon.ico"],
+    "macOS": { "minimumSystemVersion": "13.3" }
+  }
+}

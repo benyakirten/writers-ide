@@ -1,7 +1,10 @@
 //! Test-only driver for the existing read operation. Never resolve a path on disk.
 mod tests;
 
-use super::Start;
+use super::{
+    memory::{read_memory, Pause, CONTENT},
+    Start,
+};
 use crate::plugin_native::{
     requests::{Requests, Work},
     wire::{
@@ -14,41 +17,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tokio::{sync::oneshot, task::JoinHandle};
 
-const CONTENT: &[u8] = b"WIDE\0\xff\x80\n";
 type Bytes = Result<Vec<u8>, Code>;
 type Response = Result<Vec<u8>, Vec<u8>>;
-
-// Pause between chunks without sleeping or blocking the async owner.
-struct Pause {
-    reached: oneshot::Sender<()>,
-    resume: mpsc::Receiver<()>,
-    observed: Option<oneshot::Sender<Result<(), Code>>>,
-}
-
-fn read_memory(work: Work, found: bool, pause: Option<Pause>) -> Bytes {
-    work.check()?;
-    if !found {
-        return Err(Code::NotFound);
-    }
-    let mut bytes = CONTENT[..4].to_vec();
-    let observer = if let Some(pause) = pause {
-        pause.reached.send(()).map_err(|_| Code::Unavailable)?;
-        pause
-            .resume
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| Code::Unavailable)?;
-        pause.observed
-    } else {
-        None
-    };
-    let checkpoint = work.check();
-    if let Some(observer) = observer {
-        let _ = observer.send(checkpoint);
-    }
-    checkpoint?;
-    bytes.extend_from_slice(&CONTENT[4..]);
-    reply::read(bytes)
-}
 
 struct Job {
     work: Work,

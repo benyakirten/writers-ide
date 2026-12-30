@@ -1,6 +1,6 @@
 # Private native IPC contract
 
-**Sections 1–4 and W1–W3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state), [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks), [request accounting](#isolated-request-accounting), SDK error vocabulary and [private TypeScript adapter](#private-typescript-adapter) are implemented. No plugin commands are registered.
+**Sections 1–4, W1–W3 and F1–F3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state), [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks), [request accounting](#isolated-request-accounting), SDK error vocabulary and [private TypeScript adapter](#private-typescript-adapter) are implemented. Only the [packaged read fixture](#packaged-read-fixture) registers the three plugin commands. The table below describes the full contract, not the operations available in the fixture.
 
 ## 1. Route by responsibility
 
@@ -111,7 +111,7 @@ Setup confirmation alone grants no operation. The [isolated permission checks](n
 
 ### Isolated request accounting
 
-The [Rust request owner](../../src-tauri/src/plugin_native/requests/mod.rs) models one process. Its caller supplies a monotonic clock and serializes admission, controls, lifecycle events and completion. The [tests](../../src-tauri/src/plugin_native/requests/tests.rs) share the [activation fixture](../../src-tauri/src/plugin_native/fixture.rs). Run the Cargo command above. No worker, timer, channel or Tauri command runs in these tests.
+The [Rust request owner](../../src-tauri/src/plugin_native/requests/mod.rs) models one process. Its caller supplies a monotonic clock and serializes admission, controls, lifecycle events and completion. The [tests](../../src-tauri/src/plugin_native/requests/tests.rs) share the [activation fixture](../../src-tauri/src/plugin_native/fixture/mod.rs). Run the Cargo command above. No worker, timer, channel or Tauri command runs in these tests.
 
 - **Admission.** Rust checks the caller, credential, opening and operation. It rejects duplicate live IDs in the same activation. The private adapter generates increasing IDs and never reuses them within a credential lifetime. Rust retains no history of completed IDs. Different credentials may use the same ID.
 - **Capacity.** The [budget checks](../../src-tauri/src/plugin_native/requests/budget.rs) count live calls at all three scopes before accepting work. Documents in one window share its limits. Setup waits count immediately. Each read reserves the full 16 MiB reply before any file lookup. The byte limits therefore allow at most two such reads per window and four per process. They apply even when the read-count limits would allow more.
@@ -133,7 +133,7 @@ Tests can pause the worker between chunks. Cancellation, timeout or revocation c
 
 ### Private TypeScript adapter
 
-The [adapter](../../src/lib/plugins/native/adapter.ts) runs against an injected test transport. It is not an SDK export. Only [adapter tests](../../src/lib/plugins/native/adapter.test.ts) supply a transport today. The Rust fixture and TypeScript tests run separately. They do not exchange messages through Tauri. The bundled component host still supplies two null service groups.
+The [adapter](../../src/lib/plugins/native/adapter.ts) accepts a private transport. The [adapter tests](../../src/lib/plugins/native/adapter.test.ts) inject replies and failures. The [packaged read fixture](#packaged-read-fixture) supplies a Tauri transport. Neither the adapter nor its transport is an SDK export. The bundled component host still supplies two null service groups.
 
 1. The host gives `attachNative` an offer from Rust and a [private transport](../../src/lib/plugins/native/transport.ts). The adapter redeems the ticket. An uncertain reply requires acknowledged abandonment before the host can supply one fresh offer. A valid refusal is final.
 2. The host keeps the returned activation handle private. Only its frozen `services` value belongs in a plugin context. The host must call `confirm()` after synchronous setup succeeds or `end()` if setup fails. Confirmation can repeat once after an uncertain reply. The adapter does not run plugin setup, stage contributions or start dependents.
@@ -149,12 +149,26 @@ pnpm exec vitest --run src/lib/plugins/native
 
 The app still needs WebView enrollment, registry synchronization, component host integration, timer scheduling, worker supervision and Tauri subscription channels. Path and URL validation are separate service responsibilities.
 
-Use the same harmless operation when connecting the adapter to Tauri. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load. Verify binary replies and bounded subscription delivery in packaged Tauri builds before accessing manuscript data.
+## Packaged read fixture
 
-## Packaged read fixture decisions for review
+**F1–F3 are approved and implemented in [prototypes/native-services](../../prototypes/native-services/README.md).** This opt-in Tauri application connects the private adapter to the shared Rust modules. It loads no plugins, opens no project or registry and registers no link opener. Only the [in-memory worker](../../src-tauri/src/plugin_native/fixture/memory.rs) supplies data. The fixture does not run component setup or publish contributions.
 
-**Proposals only.** These choices concern the first isolated Tauri test, not production defaults. Keep the normal application, settings fixture and SDK unchanged. Do not load plugins, open projects, start the registry or register a link opener. Only the existing in-memory read would run. Test index channel delivery separately after reviewing how to limit its backlog.
+### F1. Document enrollment
 
-1. **F1 — Document enrollment.** Use a dedicated opt-in fixture with a fixed workspace entry and a second, unauthorized test window. Reuse the [settings fixture's actual-caller checks](application-integration-plan.md#native-management-boundary). Rust creates each WebView and records its role, entry and document lifetime. A fixture-only bootstrap binds an offer channel to the current document session. Rust chooses the test activation. No caller supplies a plugin identity or grants. Check every command against the actual WebView and the current document binding of its ticket, attempt or credential. Keep the W1 message fields unchanged. A separate build costs more setup than adding test commands to the normal app, but keeps those commands out of the application.
-2. **F2 — Control capacity.** Process activation and control messages as bounded state changes outside the service queue. Never wait for a worker or perform transport delivery while holding the state lock. Keep native revocation independent of inbound requests. Test cancellation and end at full read capacity. This avoids starvation behind service work. It does not bound traffic Tauri has already accepted or establish production flood protection.
-3. **F3 — Lost documents and replies.** Invalidate the old lifetime before accepting a replacement document. Revoke on destruction, navigation or observed loss of the enrollment channel. Reject new calls immediately and keep unfinished work counted until cleanup. A lost individual reply is not proof of document loss. Apply W2 recovery for activation messages and never replay ordinary reads. Test reload, stale requests, lost replies and late worker completion. Do not add periodic credential renewal. Silent renderer hangs and platform-specific disconnect detection still need evidence before production use.
+The [Rust handlers](../../prototypes/native-services/src-tauri/src/plugin_native.rs) create two WebViews with fixed local entries. Rust checks the invoking window, URL and current document session. The [role permissions](../../prototypes/native-services/src-tauri/permissions/roles.toml) let both windows start a session and report results. The [probe](../../prototypes/native-services/frontend/probe.ts) expects Tauri to deny enrollment, recovery, status and all three plugin commands.
+
+The [workspace](../../prototypes/native-services/frontend/workspace.ts) enrolls an offer channel for its session. The [Rust host](../../prototypes/native-services/src-tauri/src/host.rs) chooses a synthetic project opening and a reader with only `project.files.read`. The caller supplies neither identity nor grants. The session is part of fixture setup, not a new W1 field. The first round checks exact binary bytes for `fixture.bin` and `not-found` for a missing file. Direct requests bypass the adapter to check malformed input and denial of an undeclared link open.
+
+### F2. Control capacity
+
+Activation and control handlers take no service slots. Rust releases the state lock before waiting for a worker or sending an offer. After reload, the workspace attaches without confirming setup. Two waiting reads reserve the entire window byte budget. The script expects a third read to fail with `limit-exceeded`. It cancels one, waits for Rust to report cancellation, refills capacity and ends the activation. It expects both remaining calls to reject with `revoked` and the native pending count to reach zero. This checks setup waits, not worker saturation or protection against floods of incoming IPC.
+
+### F3. Lost documents and replies
+
+Navigation, a new page load or window destruction clears the old session and revokes its reader. A failed offer send resets only the matching session. Started work stays counted until cleanup. The workspace reloads with a confirmed credential and enrolls again for the second round.
+
+Losing one reply does not revoke the document. In the first round the workspace deliberately discards the first successful attachment and confirmation replies. The adapter waits for abandonment before requesting one fresh offer. It retries confirmation once on the same activation. It never replays a read. These are injected failures, not observed platform disconnects.
+
+### Desktop verification
+
+The [fixture runner](../../prototypes/native-services/frontend/fixture.ts) reports each window’s result. Rust requires both reports, both workspace rounds and the expected native counters. A 30-second watchdog fails a stalled run. Verify the packaged executable on each target platform. Source and unit checks do not establish a desktop pass. Silent renderer hangs, late worker completion across reload and bounded index subscription delivery still need separate verification.

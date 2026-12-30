@@ -1,0 +1,16 @@
+[[permission]]
+identifier = "fixture"
+description = "Start a document session and report fixture observations."
+commands.allow = ["fixture_session", "fixture_report"]
+
+[[permission]]
+identifier = "workspace"
+description = "Enroll the workspace, recover or inspect its state, and use native plugin services."
+commands.allow = [
+    "fixture_enroll",
+    "fixture_recover",
+    "fixture_status",
+    "plugin_activation",
+    "plugin_request",
+    "plugin_control",
+]

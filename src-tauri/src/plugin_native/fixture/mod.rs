@@ -1,14 +1,23 @@
+pub(super) mod memory;
+#[cfg(test)]
 mod read;
 
+#[cfg(test)]
 use super::activation::{Activation, Authorization, Document, Gate, Opening};
+#[cfg(test)]
 use super::wire::{request::Request, Code};
+#[cfg(test)]
 use crate::plugin_native::wire::request::{decode, Route, Service};
 use crate::plugin_registry::{
     ActivationScope, ApprovalSource, ComponentId, Coverage, DecisionKey, NativePermission,
-    NativePermission::*, PermissionMode::*, ProjectId,
+    ProjectId,
 };
-use crate::plugin_registry::{EnablementComponent, PermissionDecision, PermissionMode};
+use crate::plugin_registry::{EnablementComponent, PermissionDecision};
+#[cfg(test)]
+use crate::plugin_registry::{NativePermission::*, PermissionMode, PermissionMode::*};
+#[cfg(test)]
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::time::Instant;
 
 pub(super) const PROJECT: ProjectId = ProjectId(7);
@@ -45,6 +54,7 @@ pub(super) fn component(requirements: &[NativePermission]) -> EnablementComponen
     }
 }
 
+#[cfg(test)]
 pub(super) fn request(credential: &str, operation: Service) -> Request {
     Request::Service {
         credential: credential.into(),
@@ -53,12 +63,14 @@ pub(super) fn request(credential: &str, operation: Service) -> Request {
     }
 }
 
+#[cfg(test)]
 pub(super) fn read() -> Service {
     Service::Read {
         path: "chapter.txt".into(),
     }
 }
 
+#[cfg(test)]
 pub(super) struct Start {
     pub(super) opening: Option<Opening>,
     pub(super) now: Instant,
@@ -68,10 +80,12 @@ pub(super) struct Start {
     pub(super) offer: Value,
 }
 
+#[cfg(test)]
 pub(super) fn parse(bytes: Vec<u8>) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+#[cfg(test)]
 impl Start {
     pub(super) fn new() -> Self {
         Self::with(&component(&[ProjectFilesRead]), Secure)
@@ -158,6 +172,7 @@ impl Start {
     }
 }
 
+#[cfg(test)]
 pub(super) fn link() -> Service {
     Service::Open {
         url: "https://example.org/".into(),
