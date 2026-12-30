@@ -9,29 +9,43 @@ import proseMirrorEventBus, {
 } from '$lib/editor/state/event-bus.svelte';
 import ProseMirrorPlugins from '../plugins.svelte';
 import { undo, redo, history } from 'prosemirror-history';
-import { EditorState, Transaction } from 'prosemirror-state';
+import { EditorState, type Plugin, Transaction } from 'prosemirror-state';
 import { createShortcuts } from '../plugins/shortcut.plugin';
 import { ActionUtilities } from './actions';
-import { schema } from './schema';
+
 import Editors from '../prose-mirror-editor.svelte';
 import { normalizePageIndexes } from './page-indexes';
-import { backspaceKeymap } from './backspace';
+import { backspaceKeymap, backspaceWithoutOutdentKeymap } from './backspace';
 import { GuardedEditorView } from './guarded-editor-view';
 import { editorMutationGate } from '../../state/editor-mutation-gate';
+import type { PageLayoutManager } from '../../state/page-layout.svelte';
 
-function createProseMirrorState(id: string, initialState: ProseMirrorNode) {
+type ProjectPageView = {
+	layout: PageLayoutManager;
+	verification: Plugin;
+	pageWindow?: Plugin;
+	gitHistory?: boolean;
+	inlineCatchUp?: boolean;
+};
+
+function createProseMirrorState(
+	id: string,
+	initialState: ProseMirrorNode,
+	projectChapter?: ProjectPageView,
+) {
 	const plugins = ProseMirrorPlugins.pluginRegistryFunctions.map((fn) => fn(id));
+	const useProseMirrorHistory = !projectChapter?.gitHistory;
 	return EditorState.create({
 		doc: initialState,
-		schema,
 		plugins: [
-			history(),
+			...(projectChapter ? [projectChapter.verification] : []),
+			...(projectChapter?.pageWindow ? [projectChapter.pageWindow] : []),
+			...(useProseMirrorHistory ? [history()] : []),
 			createShortcuts({
 				splitParagraph: (state, dispatch) => ActionUtilities.splitParagraph(state, dispatch),
-				undo: undo,
-				redo: redo,
+				...(useProseMirrorHistory ? { undo, redo } : {}),
 			}),
-			keymap(backspaceKeymap),
+			keymap(projectChapter ? backspaceWithoutOutdentKeymap : backspaceKeymap),
 			keymap(baseKeymap),
 			...plugins,
 		],
@@ -44,11 +58,12 @@ export function createView(
 	initialState: ProseMirrorNode,
 	el: HTMLElement,
 	viewport: HTMLElement = el,
+	projectChapter?: ProjectPageView,
 ): () => void {
 	if (editorMutationGate.confirmed) {
 		throw new Error('Editor view creation rejected after discard confirmation');
 	}
-	let state = createProseMirrorState(id, initialState);
+	let state = createProseMirrorState(id, initialState, projectChapter);
 	const indexed = normalizePageIndexes(state.tr);
 	if (indexed.docChanged) {
 		state = state.apply(indexed);
@@ -59,7 +74,15 @@ export function createView(
 
 	try {
 		const obsId = crypto.randomUUID();
-		const deregister = Editors.register(id, fileName, view, obsId, viewport);
+		const deregister = Editors.register(
+			id,
+			fileName,
+			view,
+			obsId,
+			viewport,
+			projectChapter?.layout,
+			projectChapter?.inlineCatchUp,
+		);
 		return () => deregister();
 	} catch (error) {
 		view.destroy();

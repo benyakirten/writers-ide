@@ -41,10 +41,11 @@ export class EnablementCoreCoordinator<Presentation = unknown> extends Enablemen
 	BundledPlanningSnapshot
 > {
 	constructor(options: EnablementCoreOptions<Presentation>) {
-		const snapshot = captureBundledPlanningSnapshot(options.source.read());
+		const { catalog } = captureBundledPlanningSnapshot(options.source.read());
+		const slotCount = catalog.components.length;
 		if (
-			options.entries.length !== 2 ||
-			snapshot.catalog.components.some(
+			options.entries.length !== slotCount ||
+			catalog.components.some(
 				(component) =>
 					!options.entries.some(
 						(entry) =>
@@ -54,13 +55,20 @@ export class EnablementCoreCoordinator<Presentation = unknown> extends Enablemen
 					),
 			)
 		) {
-			throw new Error('Bundled session requires both static entry registrations');
+			throw new Error('Bundled session static entries must match the catalog exactly');
+		}
+		function capture(input: unknown): BundledPlanningSnapshot {
+			const snapshot = captureBundledPlanningSnapshot(input);
+			if (snapshot.catalog !== catalog) {
+				throw new Error('Bundled session catalog changed');
+			}
+			return snapshot;
 		}
 		super({
 			...options,
-			capture: captureBundledPlanningSnapshot,
+			capture,
 			retryRequiredFailures: false,
-			limits: { windows: 1, slotsPerWindow: 2, openingsPerWindow: 0 },
+			limits: { windows: 1, slotsPerWindow: slotCount, openingsPerWindow: 0 },
 		});
 	}
 }

@@ -1,6 +1,10 @@
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import { createApplicationComponentHost } from './application-component-host.svelte';
-import { createBundledCatalog } from './bundled-catalog';
+import { createBundledCatalog, type TrialCommitHistoryRegistration } from './bundled-catalog';
+import { InsertElementsSlot } from '../editor/local-project/insert-elements.svelte';
+import { ProjectFileUpdateSlot } from '../editor/local-project/project-file-updates';
+import { ProjectRevisionHistorySlot } from '../editor/local-project/project-revision-history.svelte';
+import { ProjectOutlineSlot } from '../editor/local-project/project-outline.svelte';
 import { BundledSessionSource } from './bundled-session-source';
 import { EnablementCoreCoordinator, type EnablementCoreOptions } from './enablement-core';
 import type {
@@ -16,6 +20,8 @@ function message(error: unknown): string {
 
 type Assembly = ReturnType<typeof createApplicationComponentHost>;
 type SessionOptions = {
+	trialCommitHistory?: TrialCommitHistoryRegistration;
+	gitUndoTrial?: boolean;
 	createAssembly?: (
 		options: Parameters<EnablementCoreOptions<SveltePresentation>['createAssembly']>[0],
 	) => Assembly;
@@ -35,9 +41,22 @@ export class BundledApplicationSession {
 	#shutdownError: string | null = null;
 	#managementSubscription: { notify: () => void; release: () => void } | null = null;
 	readonly management: BundledPluginManagement;
+	readonly outlineSlot = new ProjectOutlineSlot();
+	readonly elementsSlot = new InsertElementsSlot();
+	readonly fileUpdateSlot: ProjectFileUpdateSlot | undefined;
+	readonly revisionHistorySlot: ProjectRevisionHistorySlot | undefined;
 
 	constructor(options: SessionOptions = {}) {
-		const { catalog, entries } = createBundledCatalog((cleanup) => this.#ownCleanup(cleanup));
+		this.fileUpdateSlot = options.gitUndoTrial ? new ProjectFileUpdateSlot() : undefined;
+		this.revisionHistorySlot = options.gitUndoTrial ? new ProjectRevisionHistorySlot() : undefined;
+		const { catalog, entries } = createBundledCatalog(
+			(cleanup) => this.#ownCleanup(cleanup),
+			this.outlineSlot,
+			options.gitUndoTrial ? null : this.elementsSlot,
+			options.trialCommitHistory,
+			this.fileUpdateSlot,
+			this.revisionHistorySlot,
+		);
 		this.#source = new BundledSessionSource(catalog);
 		this.#coordinator = new EnablementCoreCoordinator({
 			source: this.#source,
@@ -214,9 +233,11 @@ export type BundledSessionLease = {
 };
 
 /** The lease remains held after failed cleanup. A replacement must not overlap it. */
-export function createBundledSessionOwner(create = () => new BundledApplicationSession()) {
+export function createBundledSessionOwner(
+	create = (options?: SessionOptions) => new BundledApplicationSession(options),
+) {
 	let current: { lease: BundledSessionLease; closing: Promise<void> | null } | null = null;
-	return async function acquire(): Promise<BundledSessionLease> {
+	return async function acquire(options?: SessionOptions): Promise<BundledSessionLease> {
 		if (current) {
 			if (!current.closing) {
 				throw new Error('The workspace already owns a plugin session');
@@ -227,7 +248,7 @@ export function createBundledSessionOwner(create = () => new BundledApplicationS
 		if (current) {
 			throw new Error('The workspace already owns a plugin session');
 		}
-		const session = create();
+		const session = create(options);
 		const record = {
 			lease: Object.freeze({ session, release }),
 			closing: null as Promise<void> | null,

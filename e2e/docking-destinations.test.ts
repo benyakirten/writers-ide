@@ -177,7 +177,7 @@ test('colors edge docks while leaving the main floating destination unhighlighte
 	for (const [dock, category, hue] of [
 		[leftDock, 'vertical', 'blue'],
 		[rightDock, 'vertical', 'blue'],
-		[topDock, 'horizontal', 'yellow'],
+
 		[bottomDock, 'horizontal', 'yellow'],
 	] as const) {
 		const target = page.locator(dock).locator('.dock-gap').first();
@@ -211,7 +211,7 @@ for (const kind of ['bar', 'item'] as const) {
 		await expect(preview).not.toHaveAttribute('aria-hidden', 'true');
 		for (const [dock, location, category] of [
 			[rightDock, 'right', 'vertical'],
-			[topDock, 'top', 'horizontal'],
+
 			[bottomDock, 'bottom', 'horizontal'],
 		] as const) {
 			await moveToCenter(page, page.locator(dock).locator('.dock-gap').last());
@@ -222,7 +222,7 @@ for (const kind of ['bar', 'item'] as const) {
 			expectHue((await colors(preview)).border, category === 'vertical' ? 'blue' : 'yellow');
 			if (kind === 'item') {
 				await expect(page.locator(description)).toContainText(/create.*new.*toolbar/i);
-			} else if (dock !== topDock) {
+			} else {
 				await expect(page.locator(description)).toContainText(/whole toolbar/i);
 			}
 		}

@@ -5,6 +5,11 @@
 		"e2e/fixtures/**/*.ts",
 		"performance/**/*.ts",
 		"playwright.performance.config.ts",
+		"playwright.manuscript-performance.config.ts",
+		"playwright.manuscript-window.config.ts",
+		"playwright.mounted-page-window.config.ts",
+		"playwright.paged-git-edit-performance.config.ts",
+		"playwright.paged-git-retention.config.ts",
 		".storybook/*.ts",
 		".storybook/performance/*.ts"
 	]

@@ -15,7 +15,14 @@ import { untrack } from 'svelte';
 import { groupSelectedBlocks } from '@writers-ide/word-processing/structure';
 import { dent, setTextAlignment, toggleTextMark } from './formatting-actions';
 import { findTextMarks, getIndentRatio, getBlockAttributeRatio } from './selection-coverage';
-import { clampIndent, INDENT_MIN } from './formatting-policy';
+import {
+	caretTypingCommands,
+	caretTypingMark,
+	caretTypingMarks,
+	clampIndent,
+	INDENT_MIN,
+} from './formatting-policy';
+import { pagedChapterSchema } from '../../../local-project/paged-chapter-model';
 
 const marks = [
 	'bold',
@@ -76,7 +83,11 @@ function availability(current: EditorContext): FormattingSnapshot['enabled'] {
 
 	const { state } = current;
 	const { selection, doc } = state;
-	if (!selection.empty) {
+	if (selection.empty) {
+		for (const name of caretTypingCommands) {
+			result[name] = !!caretTypingMark(state, name);
+		}
+	} else {
 		// One read-only text pass for all marks, including schema-specific mark restrictions.
 		doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
 			if (!node.isText || !parent) {
@@ -89,6 +100,10 @@ function availability(current: EditorContext): FormattingSnapshot['enabled'] {
 				}
 			}
 		});
+	}
+
+	if (state.schema === pagedChapterSchema) {
+		return result;
 	}
 
 	// Indentation changes only a continuation group's head, whereas
@@ -115,8 +130,16 @@ function availability(current: EditorContext): FormattingSnapshot['enabled'] {
 }
 
 function snapshot(current: EditorContext, revision: number): FormattingSnapshot {
-	const { selection, doc } = current.state;
+	const { state } = current;
+	const { selection, doc } = state;
 	const presence = findTextMarks(selection, doc);
+	if (selection.empty) {
+		const active = caretTypingMarks(state);
+		for (const name of caretTypingCommands) {
+			const type = caretTypingMark(state, name);
+			presence.set(name, type?.isInSet(active) ? 1 : 0);
+		}
+	}
 	const indent = getIndentRatio(selection, doc);
 	const alignment = (value: string | ((value: string) => boolean)) =>
 		getBlockAttributeRatio(

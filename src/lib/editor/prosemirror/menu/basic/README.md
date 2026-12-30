@@ -48,7 +48,7 @@ activation owns its formatting service and provider connection.
 
 The default application calls `createFormattingFrontendEntry()` through the component host. Legacy examples call `createFormattingPlugin()`. Both wrappers resolve their existing provider binding and call `registerFormattingShortcuts(api)` once per activation. The activation owns the returned disposer. The provider connection also removes the behavior when either side stops. Toolbar remounts and orientation changes do not register extra handlers.
 
-[`formatting-shortcuts.ts`](formatting-shortcuts.ts) reads the existing dynamic application shortcut service on each key event. It does not install a new static platform map. It uses a unique ProseMirror plugin key and feature-owned actions from `formatting-actions.ts`. Existing keyboard mappings and caret mark no-ops remain unchanged.
+[`formatting-shortcuts.ts`](formatting-shortcuts.ts) reads the existing dynamic application shortcut service on each key event. It does not install a new static platform map. It uses a unique ProseMirror plugin key and feature-owned actions from `formatting-actions.ts`. Existing keyboard mappings are unchanged. Bold and Italic shortcuts can toggle formatting for the next text typed at the caret.
 
 Managed behavior hooks cannot edit through `runCommand` while the hook is running. The handler consumes configured formatting keys and schedules execution in a microtask after the hook returns. It retains only the target data and behavior cancellation signal. It does not retain a live view, state or transaction. A selection change or other edit invalidates that target. Deactivation cancels queued execution.
 
@@ -150,10 +150,7 @@ provider detects view replacement, document/state changes, and editability
 changes synchronously. It does not wait for Svelte's pending reactive updates
 to run. It checks again before dispatching the command's transaction.
 
-Existing editing policies remain in effect. With only a caret and no selected
-text, mark toggles are disabled and make no changes. Superscript and subscript
-exclude each other. Paragraph operations account for paragraph continuations
-created by pagination. Successful commands restore editor focus.
+At a text caret, the Bold and Italic buttons show the formatting that the next typed text will use. Toggle either button or its shortcut to change that formatting without changing the surrounding text. Other text marks still require a selection. Superscript and subscript exclude each other. Paragraph operations account for paragraph continuations created by pagination. Successful commands restore editor focus.
 
 Availability queries are read-only. They do not create trial transactions to
 determine whether a command can run.

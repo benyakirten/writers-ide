@@ -74,7 +74,7 @@ describe('describeDrop', () => {
 	it.each([null, undefined])('describes cancellation for %s', (target) => {
 		const bar = add(H.WindowBlockStart);
 		expect(describeDrop(drag(H.WindowBlockStart, bar.id), target)).toBe(
-			'Release to cancel (outside the workbench).',
+			'Release to cancel (no drop target).',
 		);
 	});
 
@@ -116,8 +116,8 @@ describe('describeDrop', () => {
 	it.each([
 		['a', 3, 'Release to reorder item at position 3 in Toolbar 1 (top dock).'],
 		['c', 0, 'Release to reorder item at position 1 in Toolbar 1 (top dock).'],
-		['b', 1, 'Release to leave item order unchanged in Toolbar 1 (top dock).'],
-		['b', 2, 'Release to leave item order unchanged in Toolbar 1 (top dock).'],
+		['b', 1, 'Release to cancel (no drop target).'],
+		['b', 2, 'Release to cancel (no drop target).'],
 	] as const)('adjusts full-bar item %s at pre-removal boundary %s', (id, index, expected) => {
 		const bar = add(H.WindowBlockStart, ['a', 'b', 'c']);
 		const source = drag(H.WindowBlockStart, bar.id, id);

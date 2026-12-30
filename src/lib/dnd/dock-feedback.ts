@@ -44,13 +44,33 @@ function barLabel(location: BarTransferLocation, barId: string): string {
 	return `Toolbar ${barsAt(location).findIndex((bar) => bar.id === barId) + 1}`;
 }
 
+export function isSameItemPosition(
+	source: DockDragSource | undefined,
+	target: DockDropTarget,
+): boolean {
+	if (
+		source?.kind !== 'item' ||
+		!source.itemId ||
+		target.kind !== 'bar' ||
+		source.location !== target.location ||
+		source.barId !== target.barId
+	) {
+		return false;
+	}
+	const index = Handler.getBar(source.location, source.barId)?.data.index(source.itemId);
+	// A boundary immediately before or after the source maps to the same item index.
+	return (
+		index !== undefined && index >= 0 && (target.index === index || target.index === index + 1)
+	);
+}
+
 export function describeDrop(
 	source: DockDragSource,
 	target: DockDropTarget | null | undefined,
 	rtl = false,
 ): string {
-	if (!target) {
-		return 'Release to cancel (outside the workbench).';
+	if (!target || isSameItemPosition(source, target)) {
+		return 'Release to cancel (no drop target).';
 	}
 	if (!Handler.canDrop(source, target)) {
 		return 'Cannot drop here — release will cancel.';
@@ -63,9 +83,7 @@ export function describeDrop(
 		const fromIndex = sourceBar.data.index(source.itemId!);
 		const index = target.index - (sameBar && fromIndex < target.index ? 1 : 0);
 		const label = `${barLabel(target.location, target.barId)} (${locationLabel(target.location, rtl)})`;
-		if (sameBar && index === fromIndex) {
-			return `Release to leave item order unchanged in ${label}.`;
-		}
+
 		return `Release to ${sameBar ? 'reorder' : 'insert'} item at position ${index + 1} in ${label}.`;
 	}
 

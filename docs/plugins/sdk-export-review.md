@@ -201,7 +201,7 @@ Document the following advanced-use responsibilities:
 
 Use the host context for normal contributions. For an independent scope, a provider-created manager belongs to that provider; a supplied manager remains caller-owned. Each manager's scope needs exactly one mounted renderer. Do not attach a disposable pointer/provider renderer to the host's shared manager. Context helpers run during Svelte component initialization and do not transfer ownership. Clear local managers and release suppression leases at their appropriate lifetime boundaries; `clear()` does not revoke the manager or release suppression leases. See the [advanced composition guide](../../packages-js/components/README.md#advanced-tooltip-composition).
 
-**Evidence:** [`Tooltip.svelte`](../../packages-js/components/src/Tooltip.svelte), [`TooltipProvider.svelte`](../../packages-js/components/src/TooltipProvider.svelte), [`tooltip-context.ts`](../../packages-js/components/src/tooltip-context.ts), [`tooltip-state.svelte.ts`](../../packages-js/components/src/tooltip-state.svelte.ts), [`+page.svelte`](../../src/routes/+page.svelte), and [`Snippets.svelte`](../../src/lib/editor/prosemirror/menu/basic/Snippets.svelte).
+**Evidence:** [`Tooltip.svelte`](../../packages-js/components/src/Tooltip/Tooltip.svelte), [`TooltipProvider.svelte`](../../packages-js/components/src/Tooltip/TooltipProvider.svelte), [`tooltip-context.ts`](../../packages-js/components/src/Tooltip/tooltip-context.ts), [`tooltip-state.svelte.ts`](../../packages-js/components/src/Tooltip/tooltip-state.svelte.ts), [`+page.svelte`](../../src/routes/+page.svelte), and [`Snippets.svelte`](../../src/lib/editor/prosemirror/menu/basic/Snippets.svelte).
 
 ## 5. Layout library
 

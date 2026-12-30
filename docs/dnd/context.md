@@ -8,7 +8,7 @@ Core docking shipped in [#78](https://github.com/benyakirten/writers-ide/pull/78
 
 Reusable layout library extraction and feature-neutral presentation props are implemented. The [change log](change-log.md) records their merged history.
 
-This topic covers feature bars, item grouping, edge docking, floating overlays and dragging. It does not cover central tabs or split views. These components are trusted Svelte code running inside the app. They are not an isolated third-party plugin platform. The bundled formatting plugin uses the [plugin host](../plugins/context.md).
+This topic covers feature bars, item grouping, edge docking, floating overlays and dragging. The [chapter dragging comparison](../persistence/manuscript-editor-plan.md#reorder-chapters) reorders rows inside Project Outline with a separate handle. It does not share the dock targets. The desktop editor uses **Move Up** and **Move Down** instead. Drag the Outline's toolbar grip to move the entire plugin. Its placement does not change when the central editor opens or closes a project. This guide does not cover central tabs or split views. These components are trusted Svelte code running inside the app. They are not an isolated third-party plugin platform. The bundled formatting plugin uses the [plugin host](../plugins/context.md).
 
 **Approved external SDK direction; production integration outstanding:** expose `@writers-ide/layout`'s existing public root exports and supporting types as advanced shared library APIs. Plugins may build independent dockable-bar layouts inside their own features. This does not expose the application workbench instance or replace application contribution APIs. Authors own local rendering, geometry, drag context, focus and cleanup. The approved `writers-ide.frontend/1` profile also exposes the public root of `@dnd-kit-svelte/core` as an advanced shared import, with `0.0.11` as baseline. Independent providers and layout primitives must use the same module instance for matching Svelte contexts. Other DnD packages/internal paths are not automatically shared imports. Bundle layout `dock-colors.css` into emitted plugin CSS and declare the output through manifest `styles`; do not map CSS as JavaScript or add a runtime CSS API. [Generated profile artifacts and an independent browser fixture](../plugins/runtime-profile.md) now cover shared module identity records, bundled dock-color CSS and stylesheet ownership. Full independent drag interaction, production integration and packaged verification remain outstanding. See the [SDK review](../plugins/sdk-export-review.md#5-layout-library) and [advanced-use guide](../../packages-js/layout/README.md#advanced-use-in-a-plugin).
 
@@ -25,6 +25,12 @@ A **floating bar**, or floater, is an overlay inside the app. It is not a native
 The bar position button uses the shared [dropdown menu](../../packages-js/components/README.md#dropdown-menu) and the app's shared tooltip manager. Opening the menu clears the button's tooltip and prevents it from reopening while the menu is open. Its radio items show the current placement. Its action items move the bar within the current placement. Application shortcuts remain owned by the bar while its menu is open.
 
 Whole bars and individual items have separate drag handles. Using a feature control, editing a title or resizing a bar must not start a drag.
+
+The [desktop File toolbar](../persistence/manuscript-editor-plan.md#file-menu-and-bundled-tools) starts at the top left on Windows and Linux, including Ubuntu. macOS uses it when the system File menu is unavailable. Move File with its grip, not the menu button. The project workspace owns the draft and commands, so moving File does not reset them. If the toolbar is removed or minimized, **Restore File Toolbar** returns it to the top dock. Placement is not saved across launches.
+
+[Project Outline](../persistence/manuscript-editor-plan.md#file-menu-and-bundled-tools) starts in the left dock of the desktop project workspace and the Git trial. It uses all three capacity units in either orientation. It can move to another edge or float. It stays in place when the central workspace opens or closes a project. Its placement is not saved across launches.
+
+In the opt-in Git trial, [Commit History](../persistence/authored-project-history.md#use-the-commit-history-graph) starts in the right dock. It uses the standard item grip, edge drop slots, and floating placement. Moving it does not move the project or reset the editor. Like other toolbar placements, its position is not saved across launches.
 
 ## Transfer contracts and rationale
 
@@ -69,7 +75,7 @@ The internal `Draggable`, `Droppable`, and `Sortable` wrappers pass reactive opt
 
 **Activation and targets.** Mouse dragging starts after six pixels of movement. Touch requires a 200 ms hold with eight pixels of tolerance. Keyboard dragging and relocation menus are also available.
 
-Persistent insertion slots reserve 28 px in docks and 16 px between items. Within 64 px of a target, its actual hit area grows proportionally by up to 12 px per side along its narrow axis. The hit area grows inside a stationary slot, without shifting layout. Horizontal item sizing reserves insertion space before distributing capacity units. The workbench clips target growth at viewport edges.
+The workbench reserves no edge insertion space at rest. During a drag, dock boundaries offer 28 px slots, except where the drop would keep a toolbar in the same position. This applies when dragging the whole toolbar or its only item. An item from a toolbar with multiple items can still use an adjacent slot to create a new toolbar. Within a toolbar, the 16 px spaces immediately before and after the dragged item do not activate as drop targets. The interior of the source bar also stays inactive if appending would leave the item in place. Dropping on an inactive position in the source bar cancels the drag instead of detaching the item. Within 64 px of a target, its hit area grows proportionally by up to 12 px per side along its narrow axis. Edge hit areas animate as they grow and shrink unless reduced motion is enabled. This growth does not move the slot or reflow the editor. Horizontal item sizing reserves insertion space before distributing capacity units. The workbench clips target growth at viewport edges.
 
 **Destination feedback.** Eligible destinations stay highlighted while dragging. Side/vertical docks use blue. Top/bottom horizontal docks use yellow. Floating-bar item targets use red. Color describes the destination, not the shape of the insertion strip.
 
@@ -77,7 +83,7 @@ The main workbench stays unhighlighted but still accepts floating drops. A red p
 
 **Preview and release text.** A high-contrast preview labels the source and follows the pointer beside the activator. It stays inside the viewport and includes an Escape hint. Its accent follows the destination. It is not another live feature component.
 
-Release text describes bar placement, item insertion or reordering, new-bar creation, floating movement, unchanged order, or cancellation. It includes the dock side and insertion position where applicable. It uses the same `canDrop()` check as commit. A polite live region, which lets assistive technology announce updates, exposes the same text for keyboard use.
+Release text describes bar placement, item insertion or reordering, new-bar creation, floating movement, or cancellation. It includes the dock side and insertion position where applicable. It uses the same `canDrop()` check as commit. A polite live region, which lets assistive technology announce updates, exposes the same text for keyboard use.
 
 **Tooltips.** Ordinary app tooltips are suppressed during a bar/item drag. The tooltip service uses reference-counted suppression leases. Each lease keeps suppression active until released. Activation dismisses open or pending tooltips and discards new requests. Drop, cancellation and editor teardown release the drag's lease. Discarded requests are not replayed. A fresh hover or focus resumes normal tooltips. This keeps tooltips from covering the release description.
 
@@ -127,4 +133,4 @@ Use [CONTRIBUTING.md](../../CONTRIBUTING.md) for validation commands. Start with
 - There is no general plugin lifecycle contract for transferring component-local state.
 - Logical capacity does not guarantee visual fit after resizing, translation or larger text.
 - Native out-of-window event loss, packaged Tauri WebViews, real touch hardware and comprehensive screen-reader behavior need separate validation. Playwright engine tests are not substitutes.
-- Development/base controls are fixed scaffolding, not draggable feature bars. `HorizontalBaseBar.svelte` creates bars and the initial menu. It forwards `onplugins` to open the route-owned manager dialog. `VerticalBaseBar.svelte` contains test controls.
+- Development controls are fixed scaffolding, not draggable feature bars. They appear only on paths that use the sample editor. `HorizontalBaseBar.svelte` also forwards `onplugins` to open the route-owned manager dialog in both the sample and project workflows.

@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
+export async function useOffscreenPageRendering(page: Page): Promise<void> {
+	await page.addStyleTag({
+		content: '[aria-label="Paged chapter"] > .prosemirror-page { content-visibility: auto; }',
+	});
+}
+
 // A DOM selection can be correct before the browser has delivered selectionchange
 // to the editor. Wait for that event, not a timeout or a private EditorView API.
 export async function selectWithKeyboard(page: Page, text: string) {
@@ -85,13 +91,13 @@ export async function selectTextRange(editor: Locator, anchor: number, focus: nu
 		);
 	}
 	// Reflow can replace endpoint nodes while selectionchange is being delivered.
-	// Repeat only range setup, resolving against the current DOM on each attempt.
+	// Repeat only selection setup, resolving against the current DOM on each attempt.
 	await expect
 		.poll(async () => {
 			await setRange();
 			return selectionOffsets(editor);
 		})
-		.toEqual({ anchor, focus, collapsed: false });
+		.toEqual({ anchor, focus, collapsed: anchor === focus });
 }
 
 export async function placeCaretAtParagraphStart(editor: Locator, paragraph: Locator) {
@@ -105,12 +111,14 @@ export async function placeCaretAtParagraphStart(editor: Locator, paragraph: Loc
 				range.setEnd(element, 0);
 				const position = range.toString().length;
 				const selection = window.getSelection()!;
-				if (
-					selection.isCollapsed &&
-					selection.anchorNode === element &&
-					selection.anchorOffset === 0
-				) {
-					return position;
+				if (selection.isCollapsed && element.contains(selection.anchorNode)) {
+					// Browsers can represent the same caret with either a paragraph or text node.
+					// WebKit need not emit selectionchange when switching between those points.
+					range.setStart(element, 0);
+					range.setEnd(selection.anchorNode!, selection.anchorOffset);
+					if (range.toString().length === 0) {
+						return position;
+					}
 				}
 				await new Promise<void>((resolve) => {
 					document.addEventListener('selectionchange', () => queueMicrotask(resolve), {

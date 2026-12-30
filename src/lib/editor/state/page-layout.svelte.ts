@@ -1,5 +1,5 @@
 import type { EditorView } from 'prosemirror-view';
-import type { Node as ProseMirrorNode } from 'prosemirror-model';
+import type { Node as ProseMirrorNode, NodeType } from 'prosemirror-model';
 import {
 	groupSelectedBlocks,
 	identifyBlockGroup,
@@ -149,6 +149,17 @@ export const PAGE_SIZES_MM = {
 	},
 };
 
+// The normal page editor uses no provenance hooks. Trials can supply a marked schema.
+export interface PageLayoutProvenance {
+	startsSection?(page: ProseMirrorNode): boolean;
+	continuationPageAttrs?(page: ProseMirrorNode): ProseMirrorNode['attrs'];
+	createFiller(paragraph: NodeType): ProseMirrorNode;
+	isUntouchedFiller(block: ProseMirrorNode): boolean;
+	recordSplit(tr: Transaction, left: number, right: number): void;
+	canReunite(left: ProseMirrorNode, right: ProseMirrorNode): boolean;
+	recordReunion(tr: Transaction, left: number, right: ProseMirrorNode): void;
+}
+
 export class PageLayoutManager {
 	units = $state<Unit>('in');
 	pageWidth = $state<number>(0);
@@ -163,7 +174,7 @@ export class PageLayoutManager {
 	_defaultParagraphIndent = $state<number>(1);
 	defaultParagraphIndent = $derived(clamp(this._defaultParagraphIndent, INDENT_MIN, INDENT_MAX));
 
-	constructor() {
+	constructor(private readonly provenance?: PageLayoutProvenance) {
 		// For testing purposes - this will be set by settings at a certain point
 		// Also set from a menu
 		this.setPredefinedPageSize('in', 'A5');
@@ -369,20 +380,17 @@ export class PageLayoutManager {
 		let splitPosition = pageOffset + 1 + pageSplitOffset;
 		if (pageSplitOffset === 0) {
 			// A production page requires block+ even when none of its content fits.
-			const filler = pageNode.type.schema.nodes.paragraph.create();
+			const filler = this.createFiller(pageNode);
 			tr.insert(splitPosition, filler);
 			splitPosition += filler.nodeSize;
 		}
 
 		// Split through the enclosing blocks as well as the page when cutting text.
 		// Only wrapper tokens change, so selection and history maps retain the content.
-		const depth = tr.doc.resolve(splitPosition).depth;
-		tr.split(splitPosition, depth, [
-			{ type: pageNode.type, attrs: nextPage?.attrs ?? pageNode.attrs },
-		]);
-		if (shouldDedent) {
-			this.setPeer(tr, splitPosition + depth + 1);
-		}
+		const continuationAttrs = nextPage
+			? undefined
+			: this.provenance?.continuationPageAttrs?.(pageNode);
+		this.splitPage(tr, splitPosition, nextPage ?? pageNode, shouldDedent, continuationAttrs);
 
 		return hasNextPage ? 0 : 1;
 	}
@@ -411,13 +419,36 @@ export class PageLayoutManager {
 
 		// Joining the pages removed two boundary tokens before the split position.
 		const splitPosition = nextPageOffset + 1 + nextPageSplitOffset - 2;
-		const depth = tr.doc.resolve(splitPosition).depth;
-		tr.split(splitPosition, depth, [{ type: nextPageNode.type, attrs: nextPageNode.attrs }]);
-		if (shouldDedent) {
-			this.setPeer(tr, splitPosition + depth + 1);
-		}
+		this.splitPage(tr, splitPosition, nextPageNode, shouldDedent);
 
 		return 0;
+	}
+
+	private createFiller(page: ProseMirrorNode): ProseMirrorNode {
+		const paragraph = page.type.schema.nodes.paragraph;
+		return this.provenance?.createFiller(paragraph) ?? paragraph.create();
+	}
+
+	private splitPage(
+		tr: Transaction,
+		position: number,
+		page: ProseMirrorNode,
+		shouldDedent: boolean,
+		attrs = page.attrs,
+	): void {
+		const at = tr.doc.resolve(position);
+		const { depth } = at;
+		if (this.provenance && depth > BLOCK_DEPTH) {
+			throw new Error('Layout provenance only supports splits through a direct block');
+		}
+		tr.split(position, depth, [{ type: page.type, attrs }]);
+		const right = position + depth + 1;
+		if (shouldDedent) {
+			this.setPeer(tr, right);
+		}
+		if (depth === BLOCK_DEPTH) {
+			this.provenance?.recordSplit(tr, at.before(BLOCK_DEPTH), right);
+		}
 	}
 
 	private setPeer(tr: Transaction, offset: number) {
@@ -695,7 +726,12 @@ export class PageLayoutManager {
 			return null;
 		}
 
-		const nextPage = this.getPage(view, pageNumber + 1);
+		const adjacentPage = this.getPage(view, pageNumber + 1);
+		// Treat a section start as the end of this section, in both directions of reflow.
+		const nextPage =
+			adjacentPage && !this.provenance?.startsSection?.(adjacentPage.pageNode)
+				? adjacentPage
+				: null;
 		if (this.isEmptyPage(pageDetails) && !nextPage) {
 			this.deletePage(view, pageDetails);
 			return -1;
@@ -741,29 +777,59 @@ export class PageLayoutManager {
 		nextPageDetails: PageDetails,
 	): void {
 		const boundary = tr.mapping.map(nextPageDetails.pageOffset);
+		const page = tr.doc.nodeAt(tr.mapping.map(pageDetails.pageOffset));
 		const nextPage = tr.doc.nodeAt(boundary);
-		const lastChild = tr.doc.nodeAt(tr.mapping.map(pageDetails.pageOffset))?.lastChild;
-		const potentialPeer = nextPage?.firstChild;
-		if (
-			lastChild?.type.name !== 'paragraph' ||
-			potentialPeer?.type.name !== 'paragraph' ||
-			potentialPeer.attrs.peer !== true ||
-			!nextPage
-		) {
+		if (!page || !nextPage || this.provenance?.startsSection?.(nextPage)) {
+			return;
+		}
+		const left = this.boundaryBlock(page, 'end');
+		const right = this.boundaryBlock(nextPage, 'start');
+		if (!left || !right) {
+			return;
+		}
+		const canReunite =
+			this.provenance?.canReunite(left.block, right.block) ??
+			(left.block.type.name === 'paragraph' &&
+				right.block.type.name === 'paragraph' &&
+				right.block.attrs.peer === true);
+		if (!canReunite) {
 			return;
 		}
 
-		const afterPeer = boundary + 1 + potentialPeer.nodeSize;
-		if (nextPage.childCount === 1) {
+		// A page can retain filler from an earlier reunion. Consume only the filler
+		// between a verified pair, before either fragment can move to another page.
+		if (right.fillerSize > 0) {
+			tr.delete(boundary + 1, boundary + 1 + right.fillerSize);
+		}
+		const cleanBoundary = boundary - left.fillerSize;
+		if (left.fillerSize > 0) {
+			tr.delete(cleanBoundary - 1, boundary - 1);
+		}
+		const afterPeer = cleanBoundary + 1 + right.block.nodeSize;
+		if (right.index === nextPage.childCount - 1) {
 			// Keep the next page valid until the normal pagination step can remove it.
-			tr.insert(afterPeer, nextPage.type.schema.nodes.paragraph.create());
+			tr.insert(afterPeer, this.createFiller(nextPage));
 		}
 
 		// Join across both paragraph and page boundaries, then restore the page
 		// boundary after the reunited paragraph without deleting any of its content.
-		tr.join(boundary, 2);
+		tr.join(cleanBoundary, 2);
 		tr.split(afterPeer - 4, 1, [{ type: nextPage.type, attrs: nextPage.attrs }]);
+		this.provenance?.recordReunion(tr, cleanBoundary - left.block.nodeSize - 1, right.block);
 		tr.setMeta(PEERED_TRANSACTION_META_KEY, PEERED_TRANSACTION_REUNITE_PEERS_META_VALUE);
+	}
+
+	private boundaryBlock(page: ProseMirrorNode, edge: 'start' | 'end') {
+		const stride = edge === 'start' ? 1 : -1;
+		const first = edge === 'start' ? 0 : page.childCount - 1;
+		let fillerSize = 0;
+		for (let index = first; index >= 0 && index < page.childCount; index += stride) {
+			const block = page.child(index);
+			if (!this.provenance?.isUntouchedFiller(block)) {
+				return { block, index, fillerSize };
+			}
+			fillerSize += block.nodeSize;
+		}
 	}
 
 	/**

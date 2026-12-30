@@ -1,5 +1,5 @@
 import { baseKeymap } from 'prosemirror-commands';
-import { TextSelection, type Command } from 'prosemirror-state';
+import { TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { canJoin } from 'prosemirror-transform';
 import type { Node } from 'prosemirror-model';
 
@@ -37,7 +37,11 @@ function precedingCharacterRange(paragraph: Node, offset: number) {
 }
 
 /** Handle app-owned paragraph starts; leave other deletion to the base keymap. */
-export const backspace: Command = (state, dispatch) => {
+function backspaceAtParagraphStart(
+	state: EditorState,
+	dispatch: ((transaction: Transaction) => void) | undefined,
+	allowOutdent: boolean,
+): boolean {
 	const { selection } = state;
 	if (!(selection instanceof TextSelection) || !selection.empty) {
 		return false;
@@ -53,7 +57,7 @@ export const backspace: Command = (state, dispatch) => {
 	}
 
 	const paragraph = $from.parent;
-	if (paragraph.attrs.indent > 0) {
+	if (allowOutdent && paragraph.attrs.indent > 0) {
 		if (dispatch) {
 			const attrs = { ...paragraph.attrs, indent: paragraph.attrs.indent - 1 };
 			const tr = state.tr.setNodeMarkup($from.before(2), undefined, attrs);
@@ -111,13 +115,22 @@ export const backspace: Command = (state, dispatch) => {
 		dispatch(tr.scrollIntoView());
 	}
 	return true;
-};
+}
+
+export const backspace: Command = (state, dispatch) =>
+	backspaceAtParagraphStart(state, dispatch, true);
+
+const backspaceWithoutOutdent: Command = (state, dispatch) =>
+	backspaceAtParagraphStart(state, dispatch, false);
 
 // ProseMirror matches complete key names. Do not intercept word/line deletion.
-export const backspaceKeymap: Record<string, Command> = {
-	Backspace: backspace,
-	'Shift-Backspace': backspace,
-};
-if (baseKeymap['Ctrl-h']) {
-	backspaceKeymap['Ctrl-h'] = backspace;
+function backspaceBindings(command: Command): Record<string, Command> {
+	return {
+		Backspace: command,
+		'Shift-Backspace': command,
+		...(baseKeymap['Ctrl-h'] && { 'Ctrl-h': command }),
+	};
 }
+
+export const backspaceKeymap = backspaceBindings(backspace);
+export const backspaceWithoutOutdentKeymap = backspaceBindings(backspaceWithoutOutdent);

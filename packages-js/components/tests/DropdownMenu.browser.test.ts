@@ -34,6 +34,30 @@ test('navigates radio and disabled items without activating the external highlig
 	await expect(page.getByRole('menu')).toBeHidden();
 });
 
+test('shares one active highlight between pointer and keyboard navigation', async ({ page }) => {
+	await page.visit(story);
+	const trigger = page.getByRole('button', { name: 'Bar settings' });
+	await trigger.click();
+	const menu = page.getByRole('menu');
+	const top = menu.getByRole('menuitemradio', { name: 'Top' });
+	const move = menu.getByRole('menuitem', { name: 'Move' });
+	const locked = menu.getByRole('menuitem', { name: 'Locked' });
+	await expect(top).toBeFocused();
+	await move.hover();
+	await expect(move).toBeFocused();
+	await expect(move).toHaveCSS('background-color', 'rgb(30, 64, 175)');
+	await expect(top).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+	await page.keyboard.press('ArrowDown');
+	await expect(locked).toBeFocused();
+	await expect(locked).toHaveCSS('background-color', 'rgb(30, 64, 175)');
+	await expect(move).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+	await page.keyboard.press('Enter');
+	await expect(menu).toBeVisible();
+	await expect(page.getByText('Move count: 0')).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(trigger).toBeFocused();
+});
+
 test('flips above a transformed anchor and dismisses on Escape or outside click', async ({
 	page,
 }) => {

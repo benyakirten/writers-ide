@@ -1,10 +1,22 @@
 import type { ManifestRuntimeComponent, ManifestRuntimeIdentity } from './manifest-runtime-catalog';
 import { freezePlanningData, type PlanningCatalog } from './enablement-planner-model';
+import {
+	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
+	BUNDLED_BASIC_MENU_IDENTITY as consumer,
+	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
+	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
+	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
+	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
+	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
+	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as fileUpdates,
+	BUNDLED_PROJECT_FILE_UPDATE_ENTRY as fileUpdatesEntry,
+	BUNDLED_REVISION_HISTORY_IDENTITY as revisions,
+	BUNDLED_REVISION_HISTORY_ENTRY as revisionsEntry,
+} from './bundled-identities';
 
 const catalogs = new WeakSet<object>();
 const encoder = new TextEncoder();
-const provider = { packageId: '@writers-ide/word-processing', componentId: 'editor' } as const;
-const consumer = { packageId: '@writers-ide/basic-menu', componentId: 'toolbar' } as const;
 const api = { id: 'writers-ide.word-processing', major: 1 } as const;
 
 export function isBundledPlanningCatalog(value: unknown): value is PlanningCatalog {
@@ -208,6 +220,117 @@ export function captureBundledPlanningCatalog(input: unknown): PlanningCatalog {
 		packages,
 		components,
 		resolution: { components: resolutions, requiredOrder, requiredCycles: [] },
+	});
+	catalogs.add(result);
+	return result;
+}
+
+/** Append the fixed application-only registrations to a captured V1 static catalog. */
+export function extendBundledSessionCatalog(
+	base: unknown,
+	includeTrialHistory = false,
+	includeProjectFileUpdates = false,
+	includeRevisionHistory = false,
+	includeLegacyElements = true,
+): PlanningCatalog {
+	if (
+		!isBundledPlanningCatalog(base) ||
+		base.components.length !== 2 ||
+		base.supportedProfiles[0] !== 'bundled'
+	) {
+		fail();
+	}
+	const providerEntry = base.components.find((row) => row.packageId === provider.packageId)?.entry;
+	const consumerEntry = base.components.find((row) => row.packageId === consumer.packageId)?.entry;
+	if (providerEntry !== 'bundled-word-processing' || consumerEntry !== 'bundled-basic-menu') {
+		fail();
+	}
+
+	const registrations: Pick<
+		ManifestRuntimeComponent,
+		'packageId' | 'componentId' | 'entry' | 'displayName' | 'description'
+	>[] = [
+		{
+			...outline,
+			entry: outlineEntry,
+			displayName: 'Project Outline',
+			description: 'Navigate and organize chapters in the open project.',
+		},
+	];
+	if (includeLegacyElements) {
+		registrations.push({
+			...elements,
+			entry: elementsEntry,
+			displayName: 'Insert Elements',
+			description:
+				'Set paragraphs and headings or insert explicit page breaks in the project editor.',
+		});
+	}
+	if (includeTrialHistory) {
+		registrations.push({
+			...history,
+			entry: historyEntry,
+			displayName: 'Commit History',
+			description: 'See and revisit retained revisions of the trial copy.',
+		});
+	}
+	if (includeProjectFileUpdates) {
+		registrations.push({
+			...fileUpdates,
+			entry: fileUpdatesEntry,
+			displayName: 'Project File Update Scheduler',
+			description: 'Requests periodic file updates after you allow it in the open project.',
+		});
+	}
+	if (includeRevisionHistory) {
+		registrations.push({
+			...revisions,
+			entry: revisionsEntry,
+			displayName: 'Revision History',
+			description: 'View and visit retained revisions in the open project.',
+		});
+	}
+	const toolbarPackages = new Set<string>([
+		outline.packageId,
+		history.packageId,
+		revisions.packageId,
+	]);
+	const packages = registrations.map(({ packageId, displayName, description }) => ({
+		packageId,
+		displayName,
+		description,
+		version: '0.1.0',
+	}));
+	const components = registrations.map((registration): ManifestRuntimeComponent => ({
+		...registration,
+		scope: 'application',
+		styles: [],
+		runtimeProfile: 'bundled',
+		defaultEnabled: registration.packageId !== fileUpdates.packageId,
+		capabilities: toolbarPackages.has(registration.packageId) ? ['contributions.toolbar'] : [],
+		permissions: [],
+		provides: [],
+		commands: [],
+		dependencies: [],
+	}));
+	const identities = registrations.map(({ packageId, componentId }) => ({
+		packageId,
+		componentId,
+	}));
+	const resolutions = identities.map((identity) => ({
+		...identity,
+		blockers: [],
+		dependencies: [],
+	}));
+	const result: PlanningCatalog = freezePlanningData({
+		...base,
+		packages: [...base.packages, ...packages],
+		components: [...base.components, ...components],
+		resolution: {
+			components: [...base.resolution.components, ...resolutions],
+			requiredOrder: [...base.resolution.requiredOrder, ...identities],
+			requiredCycles: base.resolution.requiredCycles,
+		},
 	});
 	catalogs.add(result);
 	return result;

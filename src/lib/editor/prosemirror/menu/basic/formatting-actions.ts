@@ -2,7 +2,13 @@ import type { EditorView } from 'prosemirror-view';
 import type { EditorState, Transaction } from 'prosemirror-state';
 import type { Node as ProseMirrorNode } from 'prosemirror-model';
 import { groupSelectedBlocks } from '@writers-ide/word-processing/structure';
-import { clampIndent, INDENT_MIN, type TextAlignment } from './formatting-policy';
+import {
+	caretTypingMark,
+	caretTypingMarks,
+	clampIndent,
+	INDENT_MIN,
+	type TextAlignment,
+} from './formatting-policy';
 import { doesSelectionHaveTextMark } from './selection-coverage';
 
 /**
@@ -24,7 +30,17 @@ export function toggleTextMark(
 	const { tr } = view.state;
 	const { from, to } = tr.selection;
 	if (from === to) {
-		return false;
+		const type = caretTypingMark(view.state, mark);
+		if (!type) {
+			return false;
+		}
+		if (type.isInSet(caretTypingMarks(view.state))) {
+			tr.removeStoredMark(type);
+		} else {
+			tr.addStoredMark(type.create());
+		}
+		dispatch(tr);
+		return true;
 	}
 
 	if (doesSelectionHaveTextMark(tr.selection, tr.doc, mark)) {

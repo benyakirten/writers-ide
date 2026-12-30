@@ -70,7 +70,7 @@ export function captureBundledPlanningSnapshot(input: unknown): BundledPlanningS
 		facts.overrides.length ||
 		facts.windows.length > 1 ||
 		facts.windows.some((window) => window.openings.length) ||
-		facts.instances.length > 2 ||
+		facts.instances.length > row.catalog.components.length ||
 		facts.retryPolicy !== 'automatic' ||
 		facts.applications.some((row) => row.choice === 'unconfigured')
 	) {

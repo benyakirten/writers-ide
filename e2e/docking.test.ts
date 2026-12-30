@@ -36,6 +36,7 @@ async function dropOn(page: Page, handle: Locator, target: Locator) {
 		'Toolbar layout updated.',
 	);
 	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
+	await expect(page.locator('.dock-gap')).toHaveCount(0);
 }
 
 async function floatBar(page: Page, handle: Locator) {
@@ -94,23 +95,27 @@ test('floats the whole toolbar on the workbench and redocks it', async ({ page }
 	await expect(page.locator(rightDock).getByRole('button', basicItem)).toHaveCount(1);
 });
 
-test('extracts an individual item into a new bar at an explicit dock gap', async ({ page }) => {
+test('extracts an individual item into a new bar at an adjacent same-dock gap', async ({
+	page,
+}) => {
 	await page.getByRole('combobox').selectOption('horizontal');
 	await page.getByRole('button', { name: 'Add null to bar', exact: true }).click();
 	const top = page.locator(topDock);
 	await expect(top.locator('.renderer')).toHaveCount(2);
 
-	await dropOn(
-		page,
-		top.getByRole('button', basicItem),
-		page.locator(rightDock).locator('.dock-gap'),
-	);
+	await startDrag(page, top.getByRole('button', basicItem));
+	const gaps = top.locator('.dock-gap');
+	await expect(gaps).toHaveCount(2);
+	const destination = gaps.last();
+	await hoverTarget(page, destination);
+	await expect(destination).toHaveAttribute('data-dock-valid', 'true');
+	await page.mouse.up();
 
-	await expect(top.getByRole('button', wholeBar)).toHaveCount(1);
-	await expect(top.locator('.renderer')).toHaveCount(1);
-	await expect(top.getByRole('button', basicItem)).toHaveCount(0);
-	await expect(page.locator(rightDock).getByRole('button', basicItem)).toHaveCount(1);
-	await expect(page.locator('.renderer')).toHaveCount(2);
+	const bars = top.locator('.horizontal-slice');
+	await expect(bars).toHaveCount(2);
+	await expect(bars.first().locator('.renderer')).toHaveCount(1);
+	await expect(bars.last().getByRole('button', basicItem)).toHaveCount(1);
+	await expect(page.locator('.dock-gap')).toHaveCount(0);
 });
 
 test('floats an individual item and removes its now-empty source bar', async ({ page }) => {
@@ -373,19 +378,47 @@ test('keeps the floating handle visible and reachable after the viewport shrinks
 	await expect(page.locator('.floater').getByRole('button', basicItem)).toHaveCount(1);
 });
 
+for (const placement of ['top', 'right', 'floating'] as const) {
+	test(`does not offer same-position item drops in a ${placement} toolbar`, async ({ page }) => {
+		const top = page.locator(topDock);
+		const right = page.locator(rightDock);
+		const floaters = page.locator('.floater');
+		if (placement === 'right') {
+			await dropOn(page, top.getByRole('button', wholeBar), right.locator('.dock-gap'));
+		} else if (placement === 'floating') {
+			await floatBar(page, top.getByRole('button', wholeBar));
+		}
+		const bar = placement === 'top' ? top : placement === 'right' ? right : floaters;
+		const handle = bar.getByRole('button', basicItem);
+		const boundaries = bar.locator('.dock-slot[data-dock-target="bar"]');
+		await expect(boundaries).toHaveCount(2);
+		for (const boundary of await boundaries.all()) {
+			await startDrag(page, handle);
+			await expect(bar.locator('[data-dock-target="bar"][data-dock-active]')).toHaveCount(0);
+			await hoverTarget(page, boundary);
+			await expect(page.locator('.drop-description')).toContainText(/release to cancel/i);
+			await page.mouse.up();
+			await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
+			await expect(handle).toBeVisible();
+			await expect(floaters).toHaveCount(placement === 'floating' ? 1 : 0);
+		}
+	});
+}
+
 test('reorders items at same-bar insertion boundaries in both directions', async ({ page }) => {
 	await page.getByRole('combobox').selectOption('horizontal');
 	await page.getByRole('button', { name: 'Add null to bar', exact: true }).click();
 	const top = page.locator(topDock);
 	const items = top.locator('.renderer');
 	const boundaries = top.locator('.items > [data-dock-target="bar"]');
+	const activeBoundaries = boundaries.filter({ has: page.locator('.dock-hit.dock-active') });
 	await expect(items).toHaveCount(2);
 	await expect(items.first().getByRole('button', basicItem)).toHaveCount(1);
 
-	await dropOn(page, top.getByRole('button', basicItem), boundaries.last());
+	await dropOn(page, top.getByRole('button', basicItem), activeBoundaries);
 	await expect(items.first().getByRole('button', basicItem)).toHaveCount(0);
 	await expect(items.last().getByRole('button', basicItem)).toHaveCount(1);
-	await dropOn(page, top.getByRole('button', basicItem), boundaries.first());
+	await dropOn(page, top.getByRole('button', basicItem), activeBoundaries);
 	await expect(items.first().getByRole('button', basicItem)).toHaveCount(1);
 	await expect(items.last().getByRole('button', basicItem)).toHaveCount(0);
 	await expect(items).toHaveCount(2);

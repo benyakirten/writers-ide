@@ -1,5 +1,6 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from './fixtures/smoke';
+import { appShortcutModifier } from './fixtures/shortcut-modifier';
 import { replaceDocument, selectTextRange } from './fixtures/pagination-selection';
 
 const placementId =
@@ -48,17 +49,36 @@ async function openWithKeyboard(launcher: Locator) {
 	await launcher.press('Enter');
 }
 
+test('the Settings shortcut opens General and restores editor focus on close', async ({
+	page,
+	app,
+}) => {
+	const modifier = await appShortcutModifier(page);
+	await app.editor.focus();
+	await page.keyboard.press(`${modifier}+Comma`);
+	const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+	await expect(settings.getByRole('tab', { name: 'General', exact: true })).toBeFocused();
+	await page.keyboard.press('ArrowRight');
+	await expect(settings.getByRole('tab', { name: 'Plugins', exact: true })).toHaveAttribute(
+		'aria-selected',
+		'true',
+	);
+	await page.keyboard.press('Escape');
+	await expect(settings).not.toBeVisible();
+	await expect(app.editor).toBeFocused();
+});
+
 test('keyboard launch establishes focus after another callback displaces it', async ({
 	page,
 	app,
 }) => {
 	await app.editor.focus();
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
 	await launcher.evaluate((button) => {
 		button.addEventListener('focus', () => queueMicrotask(() => button.blur()), { once: true });
 	});
 	await openWithKeyboard(launcher);
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 	await expect(manager).toBeVisible();
 	await page.keyboard.press('Escape');
 	await expect(manager).not.toBeVisible();
@@ -70,10 +90,11 @@ test('opens with the keyboard, discards an unconfirmed review on close, and rest
 	app,
 }) => {
 	await expect(app.editor).toBeVisible();
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
 	await openWithKeyboard(launcher);
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 	await expect(manager).toBeVisible();
+	await manager.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	for (const text of [
 		notice,
 		'@writers-ide/basic-menu',
@@ -85,7 +106,7 @@ test('opens with the keyboard, discards an unconfirmed review on close, and rest
 	]) {
 		await expect(manager).toContainText(text);
 	}
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active', 'Active']);
 	await expect(manager.getByRole('button', { name: /install/i })).toHaveCount(0);
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
@@ -99,9 +120,10 @@ test('opens with the keyboard, discards an unconfirmed review on close, and rest
 	await expect(manager).not.toBeVisible();
 	await expect(launcher).toBeFocused();
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(review).toHaveCount(0);
 	await expect(feature(manager, 'Basic Menu').getByRole('status')).toHaveText('Active');
-	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+	await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 	await expect(launcher).toBeFocused();
 });
 
@@ -124,10 +146,11 @@ test('reviews formatting toggles and preserves the editor, content, selection, f
 	const originalText = await app.editor.textContent();
 	const selection = await page.evaluate(() => window.getSelection()?.toString());
 
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
 	for (let cycle = 0; cycle < 2; cycle++) {
 		await launcher.click();
+		await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 		await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 		await expect(feature(manager, 'Basic Menu').getByRole('status')).toHaveText('Active');
 		await confirm(manager);
@@ -137,16 +160,17 @@ test('reviews formatting toggles and preserves the editor, content, selection, f
 		await expect(manager).toContainText('Runtime: stopped');
 		await expect(source.locator('button[aria-label*="Bold"]')).toHaveCount(0);
 		await expect(source).toHaveAttribute('data-dock-bar-id', originalBar!);
-		await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+		await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 		await expect.poll(() => app.editor.textContent()).toBe(originalText);
 		await expect(marked).toHaveCount(1);
 
 		await launcher.click();
+		await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 		await expect(manager).toContainText('Choice result: Updated for this session');
 		await manager.getByRole('button', { name: 'Enable Basic Menu', exact: true }).click();
 		await confirm(manager);
 		await expect(feature(manager, 'Basic Menu').getByRole('status')).toHaveText('Active');
-		await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+		await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 		await expect(source).toHaveAttribute('data-dock-bar-id', originalBar!);
 	}
 	expect(await editorNode!.evaluate((node) => node.isConnected)).toBe(true);
@@ -184,12 +208,13 @@ for (const name of ['Basic Menu', 'Editor integration']) {
 		const marked = app.editor.locator('strong').filter({ hasText: text });
 		await expect(marked).toHaveCount(1);
 		const originalText = await app.editor.textContent();
-		const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-		const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+		const launcher = page.getByRole('button', { name: 'Settings', exact: true });
+		const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 		await launcher.click();
+		await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 		await manager.getByRole('button', { name: `Disable ${name}`, exact: true }).click();
 		await confirm(manager, name === 'Editor integration');
-		await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+		await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 		await page.evaluate(
 			() =>
 				new Promise<void>((resolve) =>
@@ -212,10 +237,16 @@ for (const name of ['Basic Menu', 'Editor integration']) {
 		await selectTextRange(app.editor, text.length, 0);
 		for (let cycle = 0; cycle < 2; cycle++) {
 			await launcher.click();
+			await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 			await manager.getByRole('button', { name: `Enable ${name}`, exact: true }).click();
 			await confirm(manager);
-			await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
-			await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+			await expect(manager.getByRole('status')).toHaveText([
+				'Active',
+				'Active',
+				'Active',
+				'Active',
+			]);
+			await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 			await page.evaluate(
 				() =>
 					new Promise<void>((resolve) =>
@@ -230,9 +261,10 @@ for (const name of ['Basic Menu', 'Editor integration']) {
 			await expect(marked).toHaveCount(1);
 			if (cycle === 0) {
 				await launcher.click();
+				await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 				await manager.getByRole('button', { name: `Disable ${name}`, exact: true }).click();
 				await confirm(manager, name === 'Editor integration');
-				await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+				await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 			}
 		}
 		expect(await app.editor.evaluate((node, original) => node === original, editorNode)).toBe(true);
@@ -245,9 +277,10 @@ test('reviews provider cascade, preserves menu intent, and discloses dependency 
 }) => {
 	const originalText = await app.editor.textContent();
 	const editorNode = await app.editor.elementHandle();
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await manager.getByRole('button', { name: 'Disable Editor integration', exact: true }).click();
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
 	await expect(review.getByRole('list').nth(1).getByRole('listitem')).toHaveText([
@@ -263,7 +296,7 @@ test('reviews provider cascade, preserves menu intent, and discloses dependency 
 	);
 	await manager.getByRole('button', { name: 'Enable Editor integration', exact: true }).click();
 	await confirm(manager);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active', 'Active']);
 	// Explicitly disable the menu too, so enabling it must propose both choices.
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 	await confirm(manager);
@@ -277,8 +310,8 @@ test('reviews provider cascade, preserves menu intent, and discloses dependency 
 	await expect(review).toContainText('Basic Menu: disabled → enabled');
 	await expect(review).toContainText('Editor integration: disabled → enabled (required provider)');
 	await confirm(manager, true);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
-	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active', 'Active']);
+	await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 	expect(await editorNode!.evaluate((node) => node.isConnected)).toBe(true);
 	await expect.poll(() => app.editor.textContent()).toBe(originalText);
 });
@@ -288,14 +321,15 @@ test('session auto-confirm skips routine reviews but retains dependency consent 
 	app,
 }) => {
 	await expect(app.editor).toBeVisible();
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 	const preference = manager.getByRole('checkbox', {
 		name: 'Apply routine changes without confirmation',
 		exact: true,
 	});
 	const review = manager.getByRole('group', { name: 'Review plugin change', exact: true });
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(preference).not.toBeChecked();
 	await preference.check();
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
@@ -305,8 +339,9 @@ test('session auto-confirm skips routine reviews but retains dependency consent 
 	await manager.getByRole('button', { name: 'Enable Basic Menu', exact: true }).click();
 	await expect(feature(manager, 'Basic Menu').getByRole('status')).toHaveText('Active');
 	await expect(review).toHaveCount(0);
-	await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+	await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(preference).toBeChecked();
 
 	await manager.getByRole('button', { name: 'Disable Editor integration', exact: true }).click();
@@ -320,7 +355,7 @@ test('session auto-confirm skips routine reviews but retains dependency consent 
 	await manager.getByRole('button', { name: 'Enable Basic Menu', exact: true }).click();
 	await expect(review).toContainText('Editor integration: disabled → enabled (required provider)');
 	await confirm(manager, true);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active', 'Active']);
 
 	await preference.uncheck();
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
@@ -330,6 +365,7 @@ test('session auto-confirm skips routine reviews but retains dependency consent 
 	await page.reload();
 	await expect(app.editor).toBeVisible();
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(preference).not.toBeChecked();
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 	await expect(review).toBeVisible();
@@ -340,17 +376,19 @@ test('reload restores the default Enabled choices rather than persisting session
 	app,
 }) => {
 	await expect(app.editor).toBeVisible();
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 	await confirm(manager);
 	await expect(feature(manager, 'Basic Menu')).toContainText('Disabled');
 	await page.reload();
 	await expect(app.editor).toBeVisible();
 	await launcher.click();
+	await page.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(manager).toContainText(notice);
-	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active']);
+	await expect(manager.getByRole('status')).toHaveText(['Active', 'Active', 'Active', 'Active']);
 	for (const name of ['Editor integration', 'Basic Menu']) {
 		await expect(feature(manager, name)).toContainText('Enabled');
 	}
@@ -364,23 +402,24 @@ test('retains the qualified toolbar placement through vertical docking, floating
 	await expect(app.editor).toBeVisible();
 	const source = page.locator(toolbar);
 	await expect(source).toHaveAttribute('data-dock-item-id', placementId);
-	const launcher = page.getByRole('button', { name: 'Plugins', exact: true });
-	const manager = page.getByRole('dialog', { name: 'Plugin manager', exact: true });
+	const launcher = page.getByRole('button', { name: 'Settings', exact: true });
+	const manager = page.getByRole('dialog', { name: 'Settings', exact: true });
 	const rightDock = page.locator('[data-dock="INLINE_END"]');
 
 	async function dragBar(target: Locator) {
 		const handle = page.getByRole('button', { name: 'Drag toolbar', exact: true });
 		await expect(handle).toBeVisible();
 		const start = await handle.boundingBox();
-		const end = await target.boundingBox();
 		expect(start).not.toBeNull();
-		expect(end).not.toBeNull();
 		const x = start!.x + start!.width / 2;
 		const y = start!.y + start!.height / 2;
 		await page.mouse.move(x, y);
 		await page.mouse.down();
 		await page.mouse.move(x + 8, y + 8, { steps: 4 });
 		await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(1);
+		await expect(target).toBeVisible();
+		const end = await target.boundingBox();
+		expect(end).not.toBeNull();
 		await page.mouse.move(end!.x + end!.width / 2, end!.y + end!.height / 2, { steps: 20 });
 		await page.mouse.up();
 		await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
@@ -393,6 +432,7 @@ test('retains the qualified toolbar placement through vertical docking, floating
 		await launcher.focus();
 		await page.keyboard.press('Enter');
 		await expect(manager).toBeVisible();
+		await manager.getByRole('tab', { name: 'Plugins', exact: true }).click();
 		await manager.getByRole('button', { name: 'Disable Basic Menu', exact: true }).click();
 		await confirm(manager);
 		await expect(source).toHaveAttribute('data-dock-item-id', placementId);
@@ -400,7 +440,7 @@ test('retains the qualified toolbar placement through vertical docking, floating
 		await expect(source.locator('button[aria-label*="Bold"]')).toHaveCount(0);
 		await manager.getByRole('button', { name: 'Enable Basic Menu', exact: true }).click();
 		await confirm(manager);
-		await manager.getByRole('button', { name: 'Close plugin manager', exact: true }).click();
+		await manager.getByRole('button', { name: 'Close Settings', exact: true }).click();
 		await expect(
 			source.getByRole('button', { name: 'Add Bold to text.', exact: true }),
 		).toBeVisible();

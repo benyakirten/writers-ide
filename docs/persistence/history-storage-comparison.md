@@ -70,6 +70,35 @@ The runner reports UTF-8 bytes for the new body and affected metadata rows by ta
 
 This single-chapter baseline copies the selected chapter's metadata as well as writing its new body. The grouped trial below reuses metadata for text-only changes. Neither trial measures recovery after process interruption or power loss.
 
+## Matched Git and SQLite branching Undo
+
+The [native comparison](../../src-tauri/src/local_project/manuscript_benchmark/comparison.rs) uses the same generated data and restore requests for embedded Git and SQLite. Each temporary store starts with 64 chapters and 60 earlier revisions. B and C each change two different chapter bodies from A. The benchmark returns to B and saves, reopens at B, then revisits C, A, and B. Undo from B fetches two changed bodies. Switching B → C fetches four. Reopen reads the catalog and eight chapter bodies. Neither path scans the full history.
+
+Git keeps loose compressed objects and uses separate refs to retain both branches. SQLite stores uncompressed chapter JSON. Its history points have a complete list of references to body versions, as in the [incremental SQLite trial](#incremental-sqlite-save). SQLite uses a write-ahead log with `synchronous=FULL`. Git uses the library's default settings. The comparison does not equalize or verify crash or power-loss durability.
+
+The table shows median native times in milliseconds from ten release trials per store on an Apple M2 Max, macOS 27.0.1, with 64 GiB RAM. No WebView runs in this measurement. The caches are warm. Reopen includes closing the old connection or repository handle and opening a new one.
+
+| Action             | Git (ms) | SQLite (ms) |
+| ------------------ | -------: | ----------: |
+| Write and retain B |    2.372 |       0.215 |
+| Undo B → A         |    0.098 |       0.017 |
+| Mark B saved       |    0.420 |       0.039 |
+| Close and reopen B |    0.646 |       2.868 |
+| Switch B → C       |    0.286 |       0.029 |
+
+After the seed, keeping 60 earlier edits and the two forks added about **159 kB with Git** and **1,634 kB with SQLite**. Total store sizes were about 186 kB and 2,511 kB. These numbers sum file lengths, not allocated disk blocks. The SQLite measurement follows a write-ahead log checkpoint. The generated chapters repeat the same passage, so Git's compression advantage here is not a prediction for real manuscripts or a comparison with compressed SQLite bodies or packed Git history.
+
+SQLite was faster on the measured writes and switches, and Git was faster to close and reopen. Neither result selects a production history engine. The [packaged run](../browser-performance/context.md#compare-git-and-sqlite-for-multi-chapter-undo) measured the same workload with the original paginator. The native differences did not produce a clear difference in Undo or branch-switch time through the editor.
+
+To reproduce the native results, use the repository toolchain and run from the project root on macOS. This command needs the benchmark bundle configuration but does not create a window:
+
+```sh
+TAURI_CONFIG="$(cat src-tauri/tauri.manuscript-benchmark.conf.json)" \
+  cargo test --locked --release --manifest-path src-tauri/Cargo.toml \
+  --features manuscript-window-benchmark --lib benchmark_matched_history_storage \
+  -- --ignored --nocapture --test-threads=1
+```
+
 ## Grouped save and Undo
 
 The [grouped runner](../../prototypes/save-reopen/history-storage/run-grouped.mjs) edits Chapter Five and a note it already references. It also moves Chapter Six to the end of a different book. The harness captures those changes in one request to a separate writer process. It does not send Chapter Six's body. The [grouped writer](../../prototypes/save-reopen/history-storage/grouped-store.mjs) checks that the active point matches the captured starting point and that the requested note link and move are valid.

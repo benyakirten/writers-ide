@@ -1,14 +1,14 @@
 import { isHistoryTransaction, redoDepth, undoDepth } from 'prosemirror-history';
 import { Mark, type Node, type ResolvedPos } from 'prosemirror-model';
 import {
+	EditorState,
 	Plugin,
 	TextSelection,
 	type Command,
-	type EditorState,
 	type Transaction,
 } from 'prosemirror-state';
 import { AttrStep, canSplit, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
-import { markerSchema } from './layout-marker-model';
+import { encodeMarkedContent, markerSchema } from './layout-marker-model';
 
 const { page, paragraph, heading } = markerSchema.nodes;
 
@@ -102,6 +102,112 @@ function boundaryPair(doc: Node, rightPageIndex: number): BoundaryPair | null {
 		right,
 		rightPage,
 	};
+}
+
+// Prepare only a plain-text edit through one verified heading split. Let normal history
+// record the text replacement after the page wrappers have been removed from the edit range.
+export function prepareJoinedHeadingEdit(
+	state: EditorState,
+	text: string,
+): Transaction | undefined {
+	const { selection } = state;
+	if (!text || /[\r\n]/.test(text) || !(selection instanceof TextSelection) || selection.empty) {
+		return;
+	}
+	const { $from, $to } = selection;
+	if (
+		!directTextblock($from) ||
+		!directTextblock($to) ||
+		$from.parent.type !== heading ||
+		$to.parent.type !== heading ||
+		$from.parentOffset === 0 ||
+		$to.parentOffset === $to.parent.content.size
+	) {
+		return;
+	}
+	const leftPage = $from.index(0);
+	const rightPage = $to.index(0);
+	if (rightPage !== leftPage + 1) {
+		return;
+	}
+	const pair = boundaryPair(state.doc, rightPage);
+	if (!pair || pair.leftPos !== $from.before() || pair.rightPos !== $to.before()) {
+		return;
+	}
+	const left = $from.parent;
+	const right = $to.parent;
+	if (
+		(left.attrs.layoutIn && boundaryPair(state.doc, leftPage)?.rightPos !== pair.leftPos) ||
+		(right.attrs.layoutOut && boundaryPair(state.doc, rightPage + 1)?.leftPos !== pair.rightPos)
+	) {
+		return;
+	}
+
+	const layout = reuniteMarkedBoundary(state, rightPage);
+	const joined = layout.doc.nodeAt(pair.leftPos);
+	const mapped = layout.selection;
+	const content = left.content.append(right.content);
+	const backward = selection.anchor > selection.head;
+	if (
+		!joined?.content.eq(content) ||
+		!(mapped instanceof TextSelection) ||
+		mapped.$from.parent !== joined ||
+		mapped.$to.parent !== joined ||
+		mapped.$from.parentOffset !== $from.parentOffset ||
+		mapped.$to.parentOffset !== left.content.size + $to.parentOffset ||
+		mapped.anchor > mapped.head !== backward
+	) {
+		return;
+	}
+	return layout;
+}
+
+function removeUntouchedFillers(tr: Transaction): void {
+	const ranges: { from: number; to: number }[] = [];
+	tr.doc.forEach((pageNode, pagePos) => {
+		if (pageNode.children.every(untouchedFiller)) {
+			ranges.push({ from: pagePos, to: pagePos + pageNode.nodeSize });
+			return;
+		}
+		pageNode.forEach((block, offset) => {
+			if (untouchedFiller(block)) {
+				const from = pagePos + 1 + offset;
+				ranges.push({ from, to: from + block.nodeSize });
+			}
+		});
+	});
+	for (const { from, to } of ranges.reverse()) {
+		tr.delete(from, to);
+	}
+}
+
+// The fixture history entry targets the document's only authored heading.
+// Preflight the whole layout change before handing it to the live editor.
+export function prepareSingleHeadingHistory(state: EditorState): Transaction {
+	const before = encodeMarkedContent(state.doc);
+	const blocks: { type: string }[] = JSON.parse(before);
+	if (blocks.length !== 1 || blocks[0].type !== 'heading' || state.doc.childCount > 40) {
+		throw new Error(
+			'History preparation requires one verified heading within the fixture page limit',
+		);
+	}
+	const layout = state.tr;
+	removeUntouchedFillers(layout);
+	while (layout.doc.firstChild?.lastChild?.attrs.layoutOut) {
+		const staged = EditorState.create({ doc: layout.doc, selection: layout.selection });
+		const reunion = reuniteMarkedBoundary(staged, 1);
+		for (const step of reunion.steps) {
+			layout.step(step);
+		}
+		removeUntouchedFillers(layout);
+		if (layout.doc.childCount >= staged.doc.childCount) {
+			throw new Error('History preparation failed to consume a verified page split');
+		}
+	}
+	if (layout.doc.childCount !== 1 || encodeMarkedContent(layout.doc) !== before) {
+		throw new Error('History preparation did not preserve the authored heading');
+	}
+	return automatic(state, layout);
 }
 
 function preserveStoredMarks(tr: Transaction, marks: Transaction['storedMarks']): Transaction {

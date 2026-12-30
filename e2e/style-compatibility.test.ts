@@ -2,8 +2,9 @@ import { expect, test } from '@playwright/test';
 
 test('applies light and dark theme variables to the real plugin manager', async ({ page }) => {
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Plugins', exact: true }).click();
-	const dialog = page.getByRole('dialog', { name: 'Plugin manager' });
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Settings' });
+	await dialog.getByRole('tab', { name: 'Plugins', exact: true }).click();
 	await expect(dialog).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 	await expect(dialog).toHaveCSS('color', 'rgb(2, 8, 23)');
 	await expect(dialog).toHaveCSS('border-color', 'rgb(226, 232, 240)');
@@ -18,6 +19,33 @@ test('applies light and dark theme variables to the real plugin manager', async 
 	expect(bounds).not.toBeNull();
 	const viewport = page.viewportSize()!;
 	expect(Math.abs(bounds!.x + bounds!.width / 2 - viewport.width / 2)).toBeLessThan(1);
+});
+
+test('keeps Settings the same size across tabs and scrolls only the panel', async ({ page }) => {
+	await page.setViewportSize({ width: 1000, height: 600 });
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Settings' });
+	await expect(dialog).toHaveCSS('width', '700px');
+	await expect(dialog).toHaveCSS('height', '468px');
+	const tabs = dialog.getByRole('tablist');
+	await tabs.getByRole('tab', { name: 'Plugins', exact: true }).click();
+	await expect(dialog).toHaveCSS('width', '700px');
+	await expect(dialog).toHaveCSS('height', '468px');
+
+	const panel = dialog.getByRole('tabpanel', { name: 'Plugins', exact: true });
+	const close = dialog.getByRole('button', { name: 'Close Settings', exact: true });
+	const before = await close.boundingBox();
+	await expect
+		.poll(() => panel.evaluate((node) => node.scrollHeight > node.clientHeight))
+		.toBe(true);
+	await panel.hover();
+	await page.mouse.wheel(0, 450);
+	await expect.poll(() => panel.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+	await expect(tabs).toBeInViewport();
+	await expect(close).toBeInViewport();
+	expect(await close.boundingBox()).toEqual(before);
+	expect(await dialog.evaluate((node) => node.scrollTop)).toBe(0);
 });
 
 test('keeps the demo layout centered with a 1400px maximum and 2rem padding', async ({ page }) => {

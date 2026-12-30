@@ -162,24 +162,13 @@ export class AuthoredProjectHistory {
 	}
 
 	pasteAcrossAdjacentParagraphs(layout: Node, selection: AuthoredSelection, slice: Slice): void {
-		if (slice.openStart !== 1 || slice.openEnd !== 1 || slice.content.childCount !== 2) {
-			throw new RangeError('Expected a paste slice with two open paragraphs');
-		}
-		slice.content.forEach((block) => {
-			const { layoutIn, layoutOut, layoutFiller, peer } = block.attrs;
-			if (
-				block.type !== markerSchema.nodes.paragraph ||
-				layoutIn != null ||
-				layoutOut != null ||
-				layoutFiller ||
-				peer
-			) {
-				throw new RangeError('Expected authored paragraphs without layout markers');
-			}
-		});
-		const state = this.#replacementState(layout, selection, true);
-		const tr = state.tr.replaceSelection(slice);
-		this.#recordReplacement(state, tr, this.#current.notes);
+		const { state, transaction } = prepareAdjacentParagraphPaste(
+			this.#current.doc,
+			layout,
+			selection,
+			slice,
+		);
+		this.#recordReplacement(state, transaction, this.#current.notes);
 	}
 
 	replaceAndAddNote(
@@ -247,41 +236,13 @@ export class AuthoredProjectHistory {
 		if (text.length === 0) {
 			throw new RangeError('Expected nonempty replacement text');
 		}
-		const state = this.#replacementState(layout, selection, adjacentParagraphs);
+		const state = replacementState(this.#current.doc, layout, selection, adjacentParagraphs);
 		const tr = state.tr.insertText(text);
 		if (note) {
 			const link = markerSchema.marks.link.create({ href: `#${note.id}` });
 			tr.addMark(state.selection.from, tr.selection.head, link);
 		}
 		this.#recordReplacement(state, tr, nextNotes);
-	}
-
-	#replacementState(
-		layout: Node,
-		selection: AuthoredSelection,
-		adjacentParagraphs = false,
-	): EditorState {
-		const { doc } = this.#current;
-		const fragments = mapTextFragments(layout, doc);
-		const anchor = locateLayoutEndpoint(fragments, selection.anchor);
-		const head = locateLayoutEndpoint(fragments, selection.head);
-		const blockDistance = Math.abs(anchor.blockIndex - head.blockIndex);
-		const expectedDistance = adjacentParagraphs ? 1 : 0;
-		if (anchor.pageIndex === head.pageIndex || blockDistance !== expectedDistance) {
-			throw new RangeError(
-				adjacentParagraphs
-					? 'Expected a selection across pages in two adjacent logical paragraphs'
-					: 'Expected a selection across pages in one logical paragraph',
-			);
-		}
-
-		const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
-		const headPos = head.authoredStart + (selection.head - head.layoutStart);
-		if (anchorPos === headPos) {
-			throw new RangeError('The layout selection contains no authored content');
-		}
-		const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
-		return EditorState.create({ doc, selection: authoredSelection });
 	}
 
 	#recordReplacement(state: EditorState, tr: Transaction, nextNotes: readonly ProjectNote[]): void {
@@ -308,4 +269,217 @@ export class AuthoredProjectHistory {
 		this.#redo.length = 0;
 		this.#current = after;
 	}
+}
+
+function replacementState(
+	doc: Node,
+	layout: Node,
+	selection: AuthoredSelection,
+	adjacentParagraphs = false,
+): EditorState {
+	const fragments = mapTextFragments(layout, doc);
+	const anchor = locateLayoutEndpoint(fragments, selection.anchor);
+	const head = locateLayoutEndpoint(fragments, selection.head);
+	const blockDistance = Math.abs(anchor.blockIndex - head.blockIndex);
+	const expectedDistance = adjacentParagraphs ? 1 : 0;
+	if (anchor.pageIndex === head.pageIndex || blockDistance !== expectedDistance) {
+		throw new RangeError(
+			adjacentParagraphs
+				? 'Expected a selection across pages in two adjacent logical paragraphs'
+				: 'Expected a selection across pages in one logical paragraph',
+		);
+	}
+	const anchorPos = anchor.authoredStart + (selection.anchor - anchor.layoutStart);
+	const headPos = head.authoredStart + (selection.head - head.layoutStart);
+	if (anchorPos === headPos) {
+		throw new RangeError('The layout selection contains no authored content');
+	}
+	const authoredSelection = TextSelection.create(doc, anchorPos, headPos);
+	return EditorState.create({ doc, selection: authoredSelection });
+}
+
+type ChapterEdit = { kind: 'replace'; text: string } | { kind: 'delete'; direction: -1 | 1 };
+
+function hasChapterDivider(doc: Node, from: number, to: number): boolean {
+	let found = false;
+	doc.nodesBetween(from, to, (node) => {
+		if (node.type === markerSchema.nodes.chapterBoundary) {
+			found = true;
+		}
+		return !found;
+	});
+	return found;
+}
+
+export function prepareChapterBoundaryEdit(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+	edit: ChapterEdit,
+): { transaction: Transaction; retiredId: string } | undefined {
+	if (
+		selection.empty
+			? edit.kind !== 'delete'
+			: !hasChapterDivider(layout, selection.from, selection.to)
+	) {
+		return;
+	}
+	const fragments = mapTextFragments(layout, authored);
+	function project(pos: number): number | undefined {
+		const fragment = fragments.find(
+			({ layoutStart, size }) => pos >= layoutStart && pos <= layoutStart + size,
+		);
+		return fragment && fragment.authoredStart + pos - fragment.layoutStart;
+	}
+	const anchor = project(selection.anchor);
+	const head = project(selection.head);
+	if (anchor === undefined || head === undefined) {
+		return;
+	}
+	const authoredSelection = TextSelection.create(authored, anchor, head);
+	const state = EditorState.create({ doc: authored, selection: authoredSelection });
+	if (edit.kind === 'delete' && authoredSelection.empty) {
+		const { $head } = authoredSelection;
+		const backward = edit.direction < 0;
+		const end = backward ? 0 : $head.parent.content.size;
+		if ($head.parentOffset !== end) {
+			return;
+		}
+		const edge = authored.resolve(backward ? $head.before() : $head.after());
+		const divider = backward ? edge.nodeBefore : edge.nodeAfter;
+		if (divider?.type !== markerSchema.nodes.chapterBoundary) {
+			return;
+		}
+		const from = backward ? edge.pos - divider.nodeSize : edge.pos;
+		return {
+			transaction: state.tr.delete(from, from + divider.nodeSize),
+			retiredId: divider.attrs.nextId,
+		};
+	}
+	const dividers: Node[] = [];
+	authored.nodesBetween(authoredSelection.from, authoredSelection.to, (node) => {
+		if (node.type === markerSchema.nodes.chapterBoundary) {
+			dividers.push(node);
+		}
+	});
+	if (
+		dividers.length !== 1 ||
+		authoredSelection.$from.parent.type !== markerSchema.nodes.paragraph ||
+		authoredSelection.$to.parent.type !== markerSchema.nodes.paragraph
+	) {
+		throw new Error('Select text in two paragraphs across one chapter divider.');
+	}
+	const transaction =
+		edit.kind === 'replace' ? state.tr.insertText(edit.text) : state.tr.deleteSelection();
+	return { transaction, retiredId: dividers[0].attrs.nextId };
+}
+
+export function projectLayoutParagraphSelection(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+): TextSelection {
+	const fragments = mapTextFragments(layout, authored);
+	function project(pos: number): number {
+		const fragment = locateLayoutEndpoint(fragments, pos);
+		return fragment.authoredStart + pos - fragment.layoutStart;
+	}
+	return TextSelection.create(authored, project(selection.anchor), project(selection.head));
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+export function prepareParagraphDeletion(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+	direction: -1 | 1,
+): Transaction | undefined {
+	const { $from, $to } = selection;
+	const paragraphType = markerSchema.nodes.paragraph;
+	if (
+		$from.parent.type !== paragraphType ||
+		$to.parent.type !== paragraphType ||
+		$from.parent.attrs.layoutFiller ||
+		$to.parent.attrs.layoutFiller
+	) {
+		return;
+	}
+	const projected = projectLayoutParagraphSelection(authored, layout, selection);
+	if (!projected.$from.sameParent(projected.$to) || (!selection.empty && projected.empty)) {
+		return;
+	}
+	const { $head } = projected;
+	let hasInlineObject = false;
+	$head.parent.forEach((child) => {
+		if (!child.isText) {
+			hasInlineObject = true;
+		}
+	});
+	if (hasInlineObject) {
+		return;
+	}
+	const state = EditorState.create({ doc: authored, selection: projected });
+	if (!projected.empty) {
+		return state.tr.deleteSelection();
+	}
+	const offset = $head.parentOffset + (direction < 0 ? -1 : 0);
+	const segment = graphemes.segment($head.parent.textContent).containing(offset);
+	if (!segment) {
+		return;
+	}
+	const from = $head.start() + segment.index;
+	return state.tr.delete(from, from + segment.segment.length);
+}
+
+export function manuscriptClipboardState(
+	authored: Node,
+	layout: Node,
+	selection: TextSelection,
+): EditorState {
+	const projected = projectLayoutParagraphSelection(authored, layout, selection);
+	if (!selection.empty && projected.empty) {
+		throw new Error('The selection contains only page layout.');
+	}
+	return EditorState.create({ doc: authored, selection: projected });
+}
+
+export function manuscriptClipboardRetirement(state: EditorState): string | undefined {
+	const { from, to } = state.selection;
+	const retired: string[] = [];
+	state.doc.nodesBetween(from, to, (node) => {
+		if (node.type === markerSchema.nodes.chapterBoundary) {
+			retired.push(node.attrs.nextId);
+		}
+	});
+	if (retired.length > 1) {
+		throw new Error('Cut or paste across only one chapter divider at a time.');
+	}
+	return retired[0];
+}
+
+export function prepareAdjacentParagraphPaste(
+	doc: Node,
+	layout: Node,
+	selection: AuthoredSelection,
+	slice: Slice,
+) {
+	if (slice.openStart !== 1 || slice.openEnd !== 1 || slice.content.childCount !== 2) {
+		throw new RangeError('Expected a paste slice with two open paragraphs');
+	}
+	slice.content.forEach((block) => {
+		const { layoutIn, layoutOut, layoutFiller, peer } = block.attrs;
+		if (
+			block.type !== markerSchema.nodes.paragraph ||
+			layoutIn != null ||
+			layoutOut != null ||
+			layoutFiller ||
+			peer
+		) {
+			throw new RangeError('Expected authored paragraphs without layout markers');
+		}
+	});
+	const state = replacementState(doc, layout, selection, true);
+	const transaction = state.tr.replaceSelection(slice);
+	return { state, transaction };
 }

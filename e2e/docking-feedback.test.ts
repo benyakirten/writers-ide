@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from './fixtures/smoke';
 
 const topDock = '[data-dock="WINDOW_BLOCK_START"]';
+const bottomDock = '[data-dock="WINDOW_BLOCK_END"]';
 const rightDock = '[data-dock="INLINE_END"]';
 const leftDock = '[data-dock="INLINE_START"]';
 const wholeBar = { name: 'Drag toolbar', exact: true };
@@ -36,21 +37,6 @@ async function cancelDrag(page: Page) {
 	await expect(page.locator('[data-dock-dragging="true"]')).toHaveCount(0);
 }
 
-async function appearance(target: Locator) {
-	return target.evaluate((element) =>
-		[element, ...element.querySelectorAll('.dock-hit')].map((node) => {
-			const style = getComputedStyle(node);
-			return {
-				background: style.backgroundColor,
-				border: style.borderColor,
-				outline: style.outline,
-				shadow: style.boxShadow,
-				opacity: style.opacity,
-			};
-		}),
-	);
-}
-
 async function expectStableBounds(locator: Locator, before: Awaited<ReturnType<typeof bounds>>) {
 	await expect
 		.poll(async () => {
@@ -68,26 +54,36 @@ test.beforeEach(async ({ app }) => {
 	await expect(app.editor).toBeVisible();
 });
 
-test('dock gaps have generous baseline hit areas before dragging', async ({ page }) => {
-	for (const dock of [topDock, rightDock, leftDock]) {
-		const gaps = page.locator(dock).locator('.dock-gap[data-dock-target]');
-		expect(await gaps.count()).toBeGreaterThan(0);
-		for (const gap of await gaps.all()) {
+for (const handle of [wholeBar, basicItem]) {
+	test(`${handle.name} reveals usable edge gaps but no no-op gap in the source dock`, async ({
+		page,
+		app,
+	}) => {
+		const top = page.locator(topDock);
+		const idleEditor = await bounds(app.viewport);
+		await expect(page.locator('.dock-gap')).toHaveCount(0);
+		await startDrag(page, top.getByRole('button', handle));
+		await expect(top.locator('.dock-gap')).toHaveCount(0);
+		for (const dock of [bottomDock, rightDock, leftDock]) {
+			const gap = page.locator(dock).locator('.dock-gap');
+			await expect(gap).toHaveCount(1);
 			const slot = await bounds(gap);
 			const hit = await bounds(gap.locator('.dock-hit'));
-			const axis = dock === topDock ? 'height' : 'width';
+			const axis = dock === bottomDock ? 'height' : 'width';
 			expect(slot[axis]).toBeGreaterThanOrEqual(24);
 			expect(hit[axis]).toBeGreaterThanOrEqual(24);
 		}
-	}
-});
+		await cancelDrag(page);
+		await expect(page.locator('.dock-gap')).toHaveCount(0);
+		await expectStableBounds(app.viewport, idleEditor);
+	});
+}
 
 test('eligible destinations remain visibly active remotely and gain a near cue', async ({
 	page,
 }) => {
 	const remote = page.locator(leftDock).locator('.dock-gap[data-dock-target]');
 	const destination = page.locator(rightDock).locator('.dock-gap[data-dock-target]');
-	const idleAppearance = await appearance(remote);
 
 	await startDrag(page, page.locator(topDock).getByRole('button', wholeBar));
 	await moveToCenter(page, page.locator('main.main'));
@@ -96,7 +92,7 @@ test('eligible destinations remain visibly active remotely and gain a near cue',
 		await expect(target).toHaveAttribute('data-dock-active', 'true');
 		await expect(target).not.toHaveAttribute('data-dock-near', 'true');
 	}
-	await expect.poll(() => appearance(remote)).not.toEqual(idleAppearance);
+	await expect(remote.locator('.dock-hit')).toHaveCSS('outline-style', 'dashed');
 
 	await moveToCenter(page, destination);
 	await expect(destination).toHaveAttribute('data-dock-near', 'true');
@@ -139,10 +135,8 @@ test('proximity grows the actual hit area without moving the slot or editor', as
 	await cancelDrag(page);
 });
 
-test('Escape removes active and near cues and restores hit geometry', async ({ page }) => {
+test('Escape removes the active slots, cues, and drag preview', async ({ page }) => {
 	const target = page.locator(rightDock).locator('.dock-gap[data-dock-target]');
-	const hitBefore = await bounds(target.locator('.dock-hit'));
-	const idleAppearance = await appearance(target);
 	await startDrag(page, page.locator(topDock).getByRole('button', basicItem));
 	await moveToCenter(page, target);
 	await expect(target).toHaveAttribute('data-dock-active', 'true');
@@ -152,8 +146,7 @@ test('Escape removes active and near cues and restores hit geometry', async ({ p
 	await expect(page.locator('[data-dock-active="true"]')).toHaveCount(0);
 	await expect(page.locator('[data-dock-near="true"]')).toHaveCount(0);
 	await expect(page.locator('.drag-preview')).toHaveCount(0);
-	await expectStableBounds(target.locator('.dock-hit'), hitBefore);
-	await expect.poll(() => appearance(target)).toEqual(idleAppearance);
+	await expect(page.locator('.dock-gap')).toHaveCount(0);
 	await expect(page.locator(topDock).getByRole('button', basicItem)).toBeVisible();
 	await expect(page.locator(rightDock).getByRole('button', wholeBar)).toHaveCount(0);
 });

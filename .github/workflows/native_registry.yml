@@ -6,11 +6,7 @@ on:
       - 'src-tauri/**'
       - 'tooling/registry-lab/**'
       - '.github/workflows/native_registry.yml'
-  pull_request:
-    paths:
-      - 'src-tauri/**'
-      - 'tooling/registry-lab/**'
-      - '.github/workflows/native_registry.yml'
+
   workflow_dispatch:
 
 permissions:

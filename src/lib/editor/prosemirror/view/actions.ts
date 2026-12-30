@@ -10,7 +10,7 @@ import {
 	newlineInCode,
 	splitBlockAs,
 } from 'prosemirror-commands';
-import { schema } from './schema';
+
 import PageLayout from '$lib/editor/state/page-layout.svelte';
 
 export type UseableMarkName = keyof typeof marks;
@@ -68,8 +68,11 @@ export class ActionUtilities {
 		createParagraphNear,
 		liftEmptyBlock,
 		PageLayout.breakPeering,
-		splitBlockAs(() => {
-			return schema.node('paragraph', { indent: PageLayout.defaultParagraphIndent });
+		splitBlockAs((node) => {
+			return {
+				type: node.type.schema.nodes.paragraph,
+				attrs: { indent: PageLayout.defaultParagraphIndent },
+			};
 		}),
 	);
 }

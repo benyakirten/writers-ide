@@ -1,18 +1,60 @@
-import type { SveltePresentation } from '@writers-ide/plugins/svelte';
+import {
+	defineSveltePresentation,
+	type SvelteFrontendEntry,
+	type SveltePresentation,
+} from '@writers-ide/plugins/svelte';
+import type { Component } from 'svelte';
+import type {
+	CommitHistoryAccess,
+	CommitHistoryProps,
+} from '../editor/local-project/commit-history';
 import { wordProcessingApi } from '@writers-ide/word-processing';
+import {
+	createInsertElementsFrontendEntry,
+	InsertElementsSlot,
+} from '../editor/local-project/insert-elements.svelte';
+import {
+	createProjectOutlineFrontendEntry,
+	ProjectOutlineSlot,
+} from '../editor/local-project/project-outline.svelte';
+import {
+	createProjectFileUpdateFrontendEntry,
+	type ProjectFileUpdateSlot,
+} from '../editor/local-project/project-file-updates';
+import {
+	createProjectRevisionHistoryEntry,
+	type ProjectRevisionHistorySlot,
+} from '../editor/local-project/project-revision-history.svelte';
 import { createWordProcessingFrontendEntry } from '../editor/prosemirror/word-processing.svelte';
 import { createFormattingFrontendEntry } from '../editor/prosemirror/menu/basic/menu';
 import { captureBundledPlanningCatalog, type PlanningCatalog } from './enablement-core';
+import { extendBundledSessionCatalog } from './enablement-core-catalog';
 import type { TrustedManifestEntry } from './manifest-component-assembly';
 import descriptor from './bundled-catalog.json';
 import {
 	BUNDLED_WORD_PROCESSING_IDENTITY as provider,
 	BUNDLED_BASIC_MENU_IDENTITY as consumer,
+	BUNDLED_PROJECT_OUTLINE_IDENTITY as outline,
+	BUNDLED_PROJECT_OUTLINE_ENTRY as outlineEntry,
+	BUNDLED_INSERT_ELEMENTS_IDENTITY as elements,
+	BUNDLED_INSERT_ELEMENTS_ENTRY as elementsEntry,
+	BUNDLED_TRIAL_COMMIT_HISTORY_IDENTITY as history,
+	BUNDLED_TRIAL_COMMIT_HISTORY_ENTRY as historyEntry,
+	BUNDLED_TRIAL_COMMIT_HISTORY_TOOLBAR as historyToolbar,
+	BUNDLED_PROJECT_FILE_UPDATE_IDENTITY as fileUpdates,
+	BUNDLED_PROJECT_FILE_UPDATE_ENTRY as fileUpdatesEntry,
+	BUNDLED_REVISION_HISTORY_IDENTITY as revisions,
+	BUNDLED_REVISION_HISTORY_ENTRY as revisionsEntry,
 } from './bundled-identities';
 
 export type BundledCatalog = {
 	readonly catalog: PlanningCatalog;
 	readonly entries: readonly TrustedManifestEntry<SveltePresentation>[];
+};
+
+export type TrialCommitHistoryRegistration = {
+	access: CommitHistoryAccess;
+	component: Component<CommitHistoryProps>;
 };
 
 type BundledRegistration = {
@@ -199,8 +241,76 @@ function createStaticEntry(
 /** Each owner retains this one capture for its entire session. */
 export function createBundledCatalog(
 	ownCleanup?: (cleanup: Promise<void>) => void,
+	outlineSlot = new ProjectOutlineSlot(),
+	elementsSlot: InsertElementsSlot | null = new InsertElementsSlot(),
+	trialCommitHistory?: TrialCommitHistoryRegistration,
+	fileUpdateSlot?: ProjectFileUpdateSlot,
+	revisionHistorySlot?: ProjectRevisionHistorySlot,
 ): BundledCatalog {
-	const catalog = captureBundledCatalogStructure(descriptor);
-	const entries = catalog.components.map((component) => createStaticEntry(component, ownCleanup));
+	const base = captureBundledCatalogStructure(descriptor);
+	const catalog = extendBundledSessionCatalog(
+		base,
+		!!trialCommitHistory,
+		!!fileUpdateSlot,
+		!!revisionHistorySlot,
+		!!elementsSlot,
+	);
+	const entries = base.components.map((component) => createStaticEntry(component, ownCleanup));
+	const implementation = createProjectOutlineFrontendEntry(outlineSlot);
+	entries.push(
+		Object.freeze({
+			...outline,
+			entry: outlineEntry,
+			implementation: Object.freeze(implementation),
+		}),
+	);
+	if (elementsSlot) {
+		entries.push(
+			Object.freeze({
+				...elements,
+				entry: elementsEntry,
+				implementation: Object.freeze(createInsertElementsFrontendEntry(elementsSlot)),
+			}),
+		);
+	}
+	if (trialCommitHistory) {
+		const { access, component } = trialCommitHistory;
+		const implementation: SvelteFrontendEntry = {
+			activate(context) {
+				const presentation = defineSveltePresentation(component, { access });
+				context.contributions.toolbar({
+					id: historyToolbar,
+					name: 'Commit History',
+					horizontal: { presentation, size: 3 },
+					vertical: { presentation, size: 3 },
+				});
+			},
+		};
+		entries.push(
+			Object.freeze({
+				...history,
+				entry: historyEntry,
+				implementation: Object.freeze(implementation),
+			}),
+		);
+	}
+	if (fileUpdateSlot) {
+		entries.push(
+			Object.freeze({
+				...fileUpdates,
+				entry: fileUpdatesEntry,
+				implementation: Object.freeze(createProjectFileUpdateFrontendEntry(fileUpdateSlot)),
+			}),
+		);
+	}
+	if (revisionHistorySlot) {
+		entries.push(
+			Object.freeze({
+				...revisions,
+				entry: revisionsEntry,
+				implementation: Object.freeze(createProjectRevisionHistoryEntry(revisionHistorySlot)),
+			}),
+		);
+	}
 	return Object.freeze({ catalog, entries: Object.freeze(entries) });
 }

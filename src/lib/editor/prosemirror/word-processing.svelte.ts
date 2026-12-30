@@ -24,6 +24,12 @@ export const defaultWordProcessingSources: WordProcessingSources = {
 	listViews: () => Object.values(Editors.editors),
 	invalidateLayout: (viewId: string) => PageObserver.invalidate(viewId),
 	activeViewId: () => {
+		const projectChapter = Object.values(Editors.editors).find(
+			(entry) => entry.projectChapterLayout,
+		);
+		if (projectChapter) {
+			return projectChapter.viewId;
+		}
 		const documentId = TabState.active;
 		return documentId ? Editors.get(documentId)?.viewId : null;
 	},
@@ -32,7 +38,8 @@ export const defaultWordProcessingSources: WordProcessingSources = {
 			if (
 				event.type === ProseMirrorEventBusEventType.Init ||
 				event.type === ProseMirrorEventBusEventType.Update ||
-				event.type === ProseMirrorEventBusEventType.SetActiveTab
+				event.type === ProseMirrorEventBusEventType.SetActiveTab ||
+				event.type === ProseMirrorEventBusEventType.ActiveProjectViewChanged
 			) {
 				listener();
 			}

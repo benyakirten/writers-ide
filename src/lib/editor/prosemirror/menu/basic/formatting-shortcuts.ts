@@ -61,7 +61,7 @@ export function registerFormattingShortcuts(api: WordProcessingApi): Dispose {
 								current = next;
 							}
 						});
-						// Preserve shortcut consumption even for caret mark no-ops.
+						// Consume recognized formatting shortcuts even when an action is unavailable.
 						return true;
 					},
 				},

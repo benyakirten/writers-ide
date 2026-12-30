@@ -606,8 +606,11 @@ describe('formatting semantics', () => {
 		}
 	});
 
-	it('keeps caret mark toggling a disabled no-op and queries without changing state', () => {
-		const view = createView();
+	it('reports inherited caret marks and toggles only the next typed text', () => {
+		const marked = schema.node('paragraph', null, [
+			schema.text('abcdefg', [schema.marks.bold.create(), schema.marks.italic.create()]),
+		]);
+		const view = createView([marked]);
 		view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)));
 		const before = view.state;
 		const dispatch = vi.spyOn(view, 'dispatch');
@@ -615,12 +618,23 @@ describe('formatting semantics', () => {
 		f.listen();
 		expect(view.state).toBe(before);
 		expect(dispatch).not.toHaveBeenCalled();
-		for (const mark of markNames) {
-			expect(f.latest.marks[mark]).toBe(0);
+		expect(f.latest.marks).toMatchObject({ bold: 1, italic: 1 });
+		expect(f.latest.enabled).toMatchObject({ bold: true, italic: true });
+		for (const mark of markNames.filter((mark) => mark !== 'bold' && mark !== 'italic')) {
 			expect(f.latest.enabled[mark]).toBe(false);
 			expect(f.service.execute(f.request(mark))).toBe(false);
 		}
 		expect(view.state).toBe(before);
+		expect(f.service.execute(f.request('bold'))).toBe(true);
+		expect(f.latest.marks).toMatchObject({ bold: 0, italic: 1 });
+		expect(f.service.execute(f.request('italic'))).toBe(true);
+		expect(f.latest.marks).toMatchObject({ bold: 0, italic: 0 });
+		expect(view.state.doc).toBe(before.doc);
+		view.dispatch(view.state.tr.insertText('X'));
+		const contents = view.state.doc.child(0).child(0);
+		expect(contents.textContent).toBe('aXbcdefg');
+		expect(contents.child(1).marks).toEqual([]);
+		expect(contents.child(0).marks.map(({ type }) => type.name)).toEqual(['bold', 'italic']);
 	});
 
 	it('reports weighted marks and Snippets indentation/alignment ratios', () => {

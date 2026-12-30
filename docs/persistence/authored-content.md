@@ -81,6 +81,8 @@ The marked candidate applies the parsed slice to the paginated view. The authore
 
 The sample supplies explicit paragraph alignment. In an exploratory run, an unstyled HTML paragraph parsed with an empty alignment value, which the paragraph schema does not accept as valid. The fixture did not change that parser. The comparison covers these two styled paragraphs, not arbitrary clipboard HTML, paste across more blocks, composition, or paste from a native application.
 
+The [Git project copy trial](authored-project-history.md#paste-two-formatted-paragraphs-across-a-page-boundary) uses the same authored range mapping with the original paginator. It verifies the capture after reflow and records the paste as a Git snapshot, not a ProseMirror history operation.
+
 ### Authored editor and paginated preview
 
 The [incremental desktop trial](project-session-design.md#incremental-desktop-mode) already accepts ordinary edits in an unpaginated ProseMirror view and commits them to SQLite. The [Close observation trial](project-session-design.md#input-settlement-evidence) also shows that a real input method can put provisional text into ProseMirror before the writer confirms it. These outcomes leave two separate questions. What model should saving read? When is input ready to save? A choice about the model does not resolve input settlement.
@@ -94,6 +96,30 @@ The browser test presses Enter at the end of a heading, before a blockquote. It 
 The fixture does not test editing directly on displayed pages, page headers, unfamiliar plugin content, asset storage, or pending input. Direct editing on pages would need a separate decision about selection mapping and input. The current app paginator, storage format, Undo grouping policy, input settlement and native Close behavior are unchanged. The [desktop writing trial](project-session-design.md#desktop-writing-trial) verifies that a read-only preview can reflow while SQLite saves an earlier accepted edit. Reopening the stored chapter rebuilds the preview without using it as a save source.
 
 The [editable workspace trial](prototype-plan.md#editable-workspace-trial) tests the same separation in the main workspace with a smaller generated chapter. The trial session owns the authored draft, and the read-only preview derives pages from it. The draft stays available when the preview is removed during a tab switch. The [simulated save](prototype-plan.md#simulate-a-save-while-editing) captures the authored revision from the draft, not the preview. It does not write to disk. The [desktop workspace save trial](prototype-plan.md#desktop-workspace-save-trial) sends both authored chapter bodies and their outline order across the native bridge in one project snapshot. An independent reader verifies the authored blocks, explicit break, and chapter order in temporary SQLite storage. A fresh workspace [resumes editing from the committed chapter](prototype-plan.md#resume-editing-after-a-restart) and saves the next revision. The final [read-only reopen](prototype-plan.md#reopen-the-saved-chapter) builds its page preview without using any stored page layout.
+
+## Project chapters in the original editor
+
+The [paginated project chapter probe](../../e2e/fixtures/word-processing/README.md#paginated-project-chapter-probe) opens project-format chapter bodies in the original registered ProseMirror view. It uses the normal paginator, queue, and Undo history. The probe keeps candidate snapshots in memory by chapter ID. It opens one chapter at a time. It does not invoke the native writer or test selection between chapters.
+
+At a fixed width, the test edits a heading, runs Undo and Redo, then captures and reopens the chapter. The snapshot preserves a deliberate blank, bold and italic text, and an explicit page break. The text after the break starts on the next rendered page. Opening another chapter does not change the first chapter's captured body.
+
+Three cases still block a production switch:
+
+- After a narrower reflow and Undo, the text and marks match the original. The candidate nevertheless turns one italic paragraph into two and includes an extra blank.
+- An automatically split heading still projects as separate authored headings. The current view cannot identify its fragments as parts of one heading.
+- Centering a paragraph works in the original editor, but the current project format has no paragraph alignment attribute. The probe detects the loss and rejects that candidate.
+
+These tests set a floor for the approved direction: open projects in the original paginated editor and test parity before switching the default. The safe source for authored saves and the required project format changes still need a design decision. Do not use the fixture encoder for production saves. The current project editor, native writer, and project format are unchanged.
+
+### Page size, window size, and Undo
+
+The probe changes the document page width from 500 to 250 CSS pixels while leaving the window alone. That is a page-size change, not a window resize. In a separate test, it keeps pages at 500 pixels and changes the browser window. A short viewport lays out a smaller prefix before scrolling. Once both viewport runs visit the full chapter, Chromium and WebKit produce the same page tree for both window sizes. This result covers the tested chapter and does not prove that all reflow paths are equivalent.
+
+The probe also narrows the page and then restores the original width before undoing a text edit. The candidate already has the extra paragraph fragments and blank before Undo. The fixture traces accepted pagination transactions. It records the new blank when the paginator rejoins a split paragraph and leaves a placeholder to keep the next page valid. Undo restores the heading text but does not remove those extra blocks from the candidate. Making page-size changes undoable would restore the expected page size. It would not, by itself, recover the authored block boundaries lost during reflow.
+
+### Marked run with the original paginator
+
+The [marked variant](pagination-provenance-design.md#markers-with-the-original-paginator) tracks real paginator splits, reunions, and temporary blanks in the fixture. It preserves the chapter snapshot across the tested width round trip, Undo, Redo, and reopen. It does not make arbitrary edits safe to capture. An unhandled cross-page replacement still leaves unmatched markers and is refused. The [heading replacement probe](pagination-provenance-design.md#cross-page-heading-replacement-probe) tests a separate opt-in input path for one plain-text replacement across a verified split. The default project editor and production Save are unchanged.
 
 ## Run the evidence
 
