@@ -4,7 +4,7 @@ use tauri::{
     AppHandle, Builder, Emitter, EventTarget, Manager, State, WebviewWindow, Wry,
 };
 
-use super::{history_enabled, MAIN_WINDOW};
+use super::MAIN_WINDOW;
 
 const EVENT: &str = "local-project-file-action";
 const SETTINGS_EVENT: &str = "workspace-settings-requested";
@@ -74,15 +74,17 @@ fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         .ok_or_else(|| std::io::Error::other("Tauri's macOS app menu is missing."))?;
     let settings = MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
     app_menu.insert(&settings, 1)?;
-    let write_label = if history_enabled() {
-        "Update Project Files"
-    } else {
-        "Save Project"
-    };
+
     let items = Items {
         new: MenuItem::with_id(app, NEW, "New Project…", false, Some("CmdOrCtrl+N"))?,
         open: MenuItem::with_id(app, OPEN, "Open Project…", false, Some("CmdOrCtrl+O"))?,
-        save: MenuItem::with_id(app, SAVE, write_label, false, Some("CmdOrCtrl+S"))?,
+        save: MenuItem::with_id(
+            app,
+            SAVE,
+            "Update Project Files",
+            false,
+            Some("CmdOrCtrl+S"),
+        )?,
         close: MenuItem::with_id(app, CLOSE, "Close Project", false, Some("CmdOrCtrl+K"))?,
     };
     let separator = PredefinedMenuItem::separator(app)?;

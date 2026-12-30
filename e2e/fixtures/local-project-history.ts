@@ -25,6 +25,7 @@ type CheckSaveArgs = { attempt: string; baseCommit: string };
 type SaveArgs = CheckSaveArgs & { currentCommit: string };
 type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent: boolean };
 type HistoryOptions = {
+	desktopDefaults?: boolean;
 	holdSave?: Promise<void>;
 	holdMove?: Promise<void>;
 	fileUpdateInterval?: number;
@@ -273,5 +274,11 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 		}
 	}
 
-	return mockDesktop(page, invoke, { gitUndoTrial: true });
+	return mockDesktop(
+		page,
+		invoke,
+		options.desktopDefaults
+			? { desktopDefaults: true, chapterEditor: true }
+			: { gitUndoTrial: true },
+	);
 }

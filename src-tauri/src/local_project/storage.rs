@@ -194,6 +194,7 @@ impl Project {
         })
     }
 
+    #[cfg(any(test, feature = "manuscript-window-benchmark"))]
     pub(super) fn open(folder: &Path) -> Result<Self> {
         Self::open_session(folder, false)
     }
@@ -245,6 +246,7 @@ impl Project {
         })
     }
 
+    #[cfg(any(test, feature = "manuscript-window-benchmark"))]
     pub(super) fn summary(&self) -> Summary {
         Summary {
             commit: self.saved.commit.to_string(),
@@ -280,6 +282,7 @@ impl Project {
         Ok(bytes)
     }
 
+    #[cfg(any(test, feature = "manuscript-window-benchmark"))]
     pub(super) fn save(
         &mut self,
         attempt: String,

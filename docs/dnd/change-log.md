@@ -16,6 +16,8 @@ The [Git trial Commit History toolbar](../persistence/authored-project-history.m
 
 The [Project Outline toolbar](../persistence/manuscript-editor-plan.md#file-menu-and-bundled-tools) starts in the left dock in the desktop workspace and Git trial. It reuses the existing toolbar registration and drag handles. The 64 regular workspace browser checks passed, with the two dev-only cases excluded. The docking check moved Outline from left to right and then to bottom. It preserved the manuscript, Undo, and an unapplied chapter name. The Project menu could close and reopen from the moved toolbar. See the [plugins entry](../plugins/change-log.md#bhcontinue-persistance-work--bundled-project-tools) for activation behavior. The new Outline placement has not been checked in a packaged build.
 
+The desktop editor now uses bounded Git Undo. Project Outline keeps its docking controls. Chapter rows use **Move Up** and **Move Down**. Drag reordering remains in the browser comparison. No dock transfer rules changed in the default switch.
+
 ## Merged PRs
 
 ### [PR #93](https://github.com/benyakirten/writers-ide/pull/93) — Svelte drag-and-drop diagnostics

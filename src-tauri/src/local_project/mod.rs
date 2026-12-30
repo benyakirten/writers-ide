@@ -16,27 +16,7 @@ use self::storage::{
 };
 
 const EXIT_REQUESTED: &str = "local-project-exit-requested";
-const MERGE_TRIAL_ENV: &str = "WIDE_MANUSCRIPT_MERGE_TRIAL";
-const MERGE_TRIAL_FLAG: &str =
-    "Object.defineProperty(window, '__writersIdeManuscriptMergeTrial', { value: true });";
-const CHAPTER_EDITOR_ENV: &str = "WIDE_PROJECT_CHAPTER_EDITOR";
-const CHAPTER_EDITOR_FLAG: &str =
-    "Object.defineProperty(window, '__writersIdeProjectChapterEditor', { value: true });";
 const MAIN_WINDOW: &str = "main";
-const HISTORY_TRIAL_ENV: &str = "WIDE_PROJECT_GIT_UNDO_TRIAL";
-const BOUNDED_PAGE_TRIAL_ENV: &str = "WIDE_PROJECT_BOUNDED_PAGE_TRIAL";
-
-fn history_enabled() -> bool {
-    cfg!(debug_assertions) && std::env::var(HISTORY_TRIAL_ENV).as_deref() == Ok("1")
-}
-
-fn require_history() -> Result<(), String> {
-    if history_enabled() {
-        Ok(())
-    } else {
-        Err("The Git Undo trial is not enabled.".into())
-    }
-}
 
 #[derive(Default)]
 struct Workspace {
@@ -144,17 +124,11 @@ async fn select(
         return Ok(None);
     };
     work(move || {
-        let history = history_enabled();
         let project = match selection {
             Selection::Create(title) => Project::create(&folder, &title)?,
-            Selection::Open if history => Project::open_history(&folder)?,
-            Selection::Open => Project::open(&folder)?,
+            Selection::Open => Project::open_history(&folder)?,
         };
-        let summary = if history {
-            project.history_summary()
-        } else {
-            project.summary()
-        };
+        let summary = project.history_summary();
         guard.project = Some(project);
         Ok(Some(summary))
     })
@@ -189,25 +163,6 @@ async fn local_project_chapter(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn local_project_save(
-    window: WebviewWindow,
-    session: State<'_, Session>,
-    attempt: String,
-    base_commit: String,
-    chapters: Vec<Chapter>,
-    edits: Vec<ChapterEdit>,
-    retired_chapter_ids: Option<Vec<String>>,
-) -> Result<Receipt, String> {
-    let mut guard = session.access(&window)?;
-    work(move || {
-        let project = guard.project.as_mut().ok_or("No project is open.")?;
-        let retired_chapter_ids = retired_chapter_ids.as_deref().unwrap_or_default();
-        project.save(attempt, base_commit, chapters, edits, retired_chapter_ids)
-    })
-    .await
-}
-
-#[tauri::command(rename_all = "camelCase")]
 async fn local_project_record_history(
     window: WebviewWindow,
     session: State<'_, Session>,
@@ -217,7 +172,6 @@ async fn local_project_record_history(
     retired_chapter_ids: Vec<String>,
     caret: Option<HistoryCaret>,
 ) -> Result<HistoryRevision, String> {
-    require_history()?;
     let mut guard = session.access(&window)?;
     work(move || {
         guard
@@ -237,7 +191,6 @@ async fn local_project_move_history(
     direction: HistoryMove,
     loaded: Vec<String>,
 ) -> Result<Option<HistoryVisit>, String> {
-    require_history()?;
     let mut guard = session.access(&window)?;
     work(move || {
         guard
@@ -256,7 +209,6 @@ async fn local_project_preview_history(
     commit: String,
     preferred_chapter: Option<String>,
 ) -> Result<storage::HistoryPreview, String> {
-    require_history()?;
     let guard = session.access(&window)?;
     work(move || opened(&guard)?.preview_history(&commit, preferred_chapter.as_deref())).await
 }
@@ -266,7 +218,6 @@ async fn local_project_history_revisions(
     window: WebviewWindow,
     session: State<'_, Session>,
 ) -> Result<Vec<HistoryRevision>, String> {
-    require_history()?;
     let guard = session.access(&window)?;
     work(move || opened(&guard)?.history_revisions()).await
 }
@@ -276,7 +227,6 @@ async fn local_project_file_update_interval(
     window: WebviewWindow,
     session: State<'_, Session>,
 ) -> Result<Option<u32>, String> {
-    require_history()?;
     let guard = session.access(&window)?;
     work(move || opened(&guard)?.file_update_interval()).await
 }
@@ -287,7 +237,6 @@ async fn local_project_set_file_update_interval(
     session: State<'_, Session>,
     seconds: Option<u32>,
 ) -> Result<(), String> {
-    require_history()?;
     let guard = session.access(&window)?;
     work(move || opened(&guard)?.set_file_update_interval(seconds)).await
 }
@@ -300,7 +249,6 @@ async fn local_project_save_history(
     base_commit: String,
     current_commit: String,
 ) -> Result<Receipt, String> {
-    require_history()?;
     let mut guard = session.access(&window)?;
     work(move || {
         guard
@@ -376,59 +324,11 @@ pub(super) fn install(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Session::default())
-        .append_invoke_initialization_script(
-            if std::env::var(MERGE_TRIAL_ENV).as_deref() == Ok("1") {
-                MERGE_TRIAL_FLAG
-            } else {
-                ""
-            },
-        )
-        .append_invoke_initialization_script(
-            if std::env::var(CHAPTER_EDITOR_ENV).as_deref() == Ok("1") {
-                CHAPTER_EDITOR_FLAG
-            } else {
-                ""
-            },
-        )
-        .append_invoke_initialization_script(
-            if cfg!(debug_assertions)
-                && std::env::var("WIDE_MANUSCRIPT_PAGINATION_TRIAL").as_deref() == Ok("1")
-            {
-                "Object.defineProperty(window, '__writersIdeManuscriptPaginationTrial', { value: true });"
-            } else {
-                ""
-            },
-        )
-        .append_invoke_initialization_script(
-            if cfg!(debug_assertions)
-                && std::env::var("WIDE_PROJECT_PAGED_CHAPTER_TRIAL").as_deref() == Ok("1")
-            {
-                "Object.defineProperty(window, '__writersIdePagedChapterTrial', { value: true });"
-            } else {
-                ""
-            },
-        )
-        .append_invoke_initialization_script(
-            if cfg!(debug_assertions)
-                && std::env::var("WIDE_PROJECT_PAGED_NEIGHBOR_TRIAL").as_deref() == Ok("1")
-            {
-                "Object.defineProperty(window, '__writersIdePagedNeighborTrial', { value: true });"
-            } else {
-                ""
-            },
-        )
-        .append_invoke_initialization_script(if history_enabled() {
-            "Object.defineProperty(window, '__writersIdeGitUndoTrial', { value: true });"
-        } else { "" })
-        .append_invoke_initialization_script(if history_enabled() && std::env::var(BOUNDED_PAGE_TRIAL_ENV).as_deref() == Ok("1") {
-            "Object.defineProperty(window, '__writersIdeBoundedPageTrial', { value: true });"
-        } else { "" })
         .invoke_handler(tauri::generate_handler![
             super::greet,
             local_project_create,
             local_project_open,
             local_project_chapter,
-            local_project_save,
             local_project_record_history,
             local_project_move_history,
             local_project_preview_history,

@@ -25,6 +25,8 @@ The main workspace now opens the bundled manager under **Settings → Plugins**.
 
 Basic Menu's Bold and Italic buttons now show inherited or explicitly set formatting at a text caret. The buttons and existing shortcuts change formatting for the next typed text without changing existing text. Other mark commands still require a selection. Focused unit tests and Chromium and WebKit verify both toggles. No public plugin API changed.
 
+**Desktop project tools after promotion.** The normal desktop project route now starts **Revision History** and registers the disabled-by-default **Project File Update Scheduler** without a trial flag. The scheduler's private, per-opening consent is unchanged. The sample editor and isolated plugin fixtures do not acquire project authority. The legacy **Insert Elements** toolbar is no longer registered for desktop projects. The browser comparison still registers it and exercises its legacy editor integration. The native application-integration and document-navigation fixtures still support dedicated validation workflows. The plugin-resource prototype still provides the packaged resource-loading checks. None was removed as unused. The planned backend plugin permission remains separate.
+
 ## Merged PRs
 
 ### 2026-12-19 — [#86 — Durable bundled plugins](https://github.com/benyakirten/writers-ide/pull/86)

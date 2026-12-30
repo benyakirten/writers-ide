@@ -58,6 +58,8 @@ The [bounded Git Undo option](../persistence/manuscript-editor-plan.md#try-the-b
 
 **Jump to the manuscript boundaries.** In the Git Undo workspace, `Cmd+↑` sets the caret at the start of the first chapter and scrolls its opening to the top. `Cmd+↓` places the caret at the end of the final chapter. The existing queue can temporarily target the final page without scrolling the viewport. The paged view reveals the end once that page is ready. Interaction cancels the request and restores the viewport target. Browser tests exercise a dense final chapter with an explicit break in regular and bounded rendering. The paginator and default editor are unchanged. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for the destination read and failure checks.
 
+**Default paged project editor.** Desktop projects now use the bounded page window and Git Undo without a launch flag. The browser comparisons keep the earlier gap and unbounded renderers so their layout and editor behavior can still be tested. No alternate desktop editor is exposed. The paginator still updates the page model on the shared queue. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for validation and current limits.
+
 ## Merged PRs
 
 ### `bh/initial-save-reopen-prototype` — Authored content round-trip evidence

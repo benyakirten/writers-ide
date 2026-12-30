@@ -7,6 +7,7 @@ import {
 	type FileAction,
 } from './fixtures/local-project';
 import { placeCaretAtParagraphStart, selectTextRange } from './fixtures/pagination-selection';
+import { mockProjectHistory, openingText } from './fixtures/local-project-history';
 
 const firstId = '11111111111111111111111111111111';
 const secondId = '22222222222222222222222222222222';
@@ -152,6 +153,44 @@ async function collectClipboard(editor: Locator, action: 'copy' | 'cut') {
 		return { text: data.getData('text/plain'), html: data.getData('text/html') };
 	}, action);
 }
+
+test('the built desktop route opens bounded Git Undo without trial flags', async ({ page }) => {
+	const calls = await mockProjectHistory(page, { desktopDefaults: true });
+	await page.goto('/');
+	await expectFileEnabled(page, 'Update Project Files', false);
+	await chooseFile(page, 'Open Project…');
+	const { workspace, chapterEditor } = ui(page);
+	const editor = workspace.getByRole('textbox', { name: 'Paged chapter', exact: true });
+	await expect(editor).toBeEditable();
+	await expect(chapterEditor).toHaveCount(0);
+	await expect(workspace.getByText(/Bounded page window/)).toBeVisible();
+	await expect(page.locator('summary').filter({ hasText: /^Revision History$/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	const settings = page.getByRole('dialog', { name: 'Settings' });
+	await settings.getByRole('tab', { name: 'Plugins' }).click();
+	await expect(
+		settings.getByRole('article', { name: 'Revision History', exact: true }),
+	).toBeVisible();
+	await expect(settings.getByRole('article', { name: 'Insert Elements', exact: true })).toHaveCount(
+		0,
+	);
+	await settings.getByRole('button', { name: 'Close Settings' }).click();
+	await editor.focus();
+	await placeCaretAtParagraphStart(editor, editor.getByText(openingText(1), { exact: true }));
+	await page.keyboard.insertText('Kept on reopen. ');
+	await chooseFile(page, 'Close Project');
+	await expect(editor).toHaveCount(0);
+	await chooseFile(page, 'Open Project…');
+	await expect(
+		editor.getByText(`Kept on reopen. ${openingText(1)}`, { exact: true }),
+	).toBeVisible();
+	await workspace.getByRole('button', { name: 'Undo Revision', exact: true }).click();
+	await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
+	const writes = calls.map(({ command }) => command);
+	expect(writes).toContain('local_project_record_history');
+	expect(writes).not.toContain('local_project_save_history');
+	expect(writes).not.toContain('local_project_save');
+});
 
 test('creates by title, authors in the manuscript and reopens the saved outline and bodies', async ({
 	page,

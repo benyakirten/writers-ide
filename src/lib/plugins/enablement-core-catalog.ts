@@ -231,6 +231,7 @@ export function extendBundledSessionCatalog(
 	includeTrialHistory = false,
 	includeProjectFileUpdates = false,
 	includeRevisionHistory = false,
+	includeLegacyElements = true,
 ): PlanningCatalog {
 	if (
 		!isBundledPlanningCatalog(base) ||
@@ -255,14 +256,16 @@ export function extendBundledSessionCatalog(
 			displayName: 'Project Outline',
 			description: 'Navigate and organize chapters in the open project.',
 		},
-		{
+	];
+	if (includeLegacyElements) {
+		registrations.push({
 			...elements,
 			entry: elementsEntry,
 			displayName: 'Insert Elements',
 			description:
 				'Set paragraphs and headings or insert explicit page breaks in the project editor.',
-		},
-	];
+		});
+	}
 	if (includeTrialHistory) {
 		registrations.push({
 			...history,

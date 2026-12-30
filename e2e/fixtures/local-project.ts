@@ -7,6 +7,7 @@ interface Handle {
 }
 
 type DesktopOptions = {
+	desktopDefaults?: boolean;
 	chapterEditor?: boolean;
 	gitUndoTrial?: boolean;
 	manuscriptMergeTrial?: boolean;
@@ -32,6 +33,7 @@ export async function mockDesktop(
 	});
 	await page.addInitScript(
 		({
+			desktopDefaults,
 			chapterEditor,
 			gitUndoTrial,
 			boundedPageTrial,
@@ -72,7 +74,9 @@ export async function mockDesktop(
 				callbacks.get(listener)?.({ event, id: listener, payload });
 			}
 			Object.defineProperties(window, {
-				__writersIdeLocalProjects: { value: true },
+				...(desktopDefaults
+					? { isTauri: { value: true } }
+					: { __writersIdeLocalProjects: { value: true } }),
 				...(chapterEditor && { __writersIdeProjectChapterEditor: { value: true } }),
 				...(gitUndoTrial && { __writersIdeGitUndoTrial: { value: true } }),
 				...(boundedPageTrial && { __writersIdeBoundedPageTrial: { value: true } }),

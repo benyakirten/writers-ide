@@ -1460,7 +1460,7 @@
 </script>
 
 <p class="trial-label">
-	Development trial · Fixed-size pages · {adjacentChapter
+	{gitHistory ? '' : 'Development trial · '}Fixed-size pages · {adjacentChapter
 		? 'Load chapters as you scroll'
 		: 'One chapter at a time'}
 	{#if gitHistory && boundedPages}

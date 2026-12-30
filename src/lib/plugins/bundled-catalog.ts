@@ -242,7 +242,7 @@ function createStaticEntry(
 export function createBundledCatalog(
 	ownCleanup?: (cleanup: Promise<void>) => void,
 	outlineSlot = new ProjectOutlineSlot(),
-	elementsSlot = new InsertElementsSlot(),
+	elementsSlot: InsertElementsSlot | null = new InsertElementsSlot(),
 	trialCommitHistory?: TrialCommitHistoryRegistration,
 	fileUpdateSlot?: ProjectFileUpdateSlot,
 	revisionHistorySlot?: ProjectRevisionHistorySlot,
@@ -253,6 +253,7 @@ export function createBundledCatalog(
 		!!trialCommitHistory,
 		!!fileUpdateSlot,
 		!!revisionHistorySlot,
+		!!elementsSlot,
 	);
 	const entries = base.components.map((component) => createStaticEntry(component, ownCleanup));
 	const implementation = createProjectOutlineFrontendEntry(outlineSlot);
@@ -262,12 +263,16 @@ export function createBundledCatalog(
 			entry: outlineEntry,
 			implementation: Object.freeze(implementation),
 		}),
-		Object.freeze({
-			...elements,
-			entry: elementsEntry,
-			implementation: Object.freeze(createInsertElementsFrontendEntry(elementsSlot)),
-		}),
 	);
+	if (elementsSlot) {
+		entries.push(
+			Object.freeze({
+				...elements,
+				entry: elementsEntry,
+				implementation: Object.freeze(createInsertElementsFrontendEntry(elementsSlot)),
+			}),
+		);
+	}
 	if (trialCommitHistory) {
 		const { access, component } = trialCommitHistory;
 		const implementation: SvelteFrontendEntry = {

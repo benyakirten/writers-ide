@@ -52,7 +52,7 @@ export class BundledApplicationSession {
 		const { catalog, entries } = createBundledCatalog(
 			(cleanup) => this.#ownCleanup(cleanup),
 			this.outlineSlot,
-			this.elementsSlot,
+			options.gitUndoTrial ? null : this.elementsSlot,
 			options.trialCommitHistory,
 			this.fileUpdateSlot,
 			this.revisionHistorySlot,

@@ -108,14 +108,18 @@
 					: 'session-startup-diagnostic:v1:frontend:entry:mode-mismatch',
 			);
 		}
+		const nativeDesktop = isTauri();
 		const localProjectMode =
 			!managedStartup &&
 			!nativeManaged &&
 			!isDesktopSaveTrial() &&
-			(isTauri() || Reflect.get(window, '__writersIdeLocalProjects') === true);
-		const developmentProject = import.meta.env.DEV && localProjectMode;
+			(nativeDesktop || Reflect.get(window, '__writersIdeLocalProjects') === true);
+		// Only browser fixtures may select an older editor or the unbounded comparison.
+		const browserProjectFixture = localProjectMode && !nativeDesktop;
+		const developmentProject = import.meta.env.DEV && browserProjectFixture;
 		const gitUndoEnabled =
-			developmentProject && Reflect.get(window, '__writersIdeGitUndoTrial') === true;
+			localProjectMode &&
+			(nativeDesktop || Reflect.get(window, '__writersIdeGitUndoTrial') === true);
 		const pending =
 			managedStartup !== nativeManaged
 				? Promise.reject(new Error('Workspace startup build mode does not match native mode'))
@@ -135,7 +139,8 @@
 					!managedStartup &&
 					!nativeManaged &&
 					(isDesktopSaveTrial() ||
-						new URLSearchParams(window.location.search).get('project-workspace-trial') === '1');
+						(!nativeDesktop &&
+							new URLSearchParams(window.location.search).get('project-workspace-trial') === '1'));
 				localProjectsAvailable = localProjectMode;
 				if (localProjectsAvailable) {
 					const left = VerticalBarPosition.InlineStart;
@@ -148,14 +153,11 @@
 					}
 				}
 				manuscriptMergeTrial =
-					localProjectsAvailable &&
-					Reflect.get(window, '__writersIdeManuscriptMergeTrial') === true;
+					browserProjectFixture && Reflect.get(window, '__writersIdeManuscriptMergeTrial') === true;
 				projectChapterEditor =
-					localProjectsAvailable &&
-					Reflect.get(window, '__writersIdeProjectChapterEditor') === true;
+					browserProjectFixture && Reflect.get(window, '__writersIdeProjectChapterEditor') === true;
 				manuscriptPaginationTrial =
-					import.meta.env.DEV &&
-					localProjectsAvailable &&
+					developmentProject &&
 					Reflect.get(window, '__writersIdeManuscriptPaginationTrial') === true;
 				gitUndoTrial = gitUndoEnabled;
 				if (gitUndoTrial) {
@@ -164,7 +166,8 @@
 					TransferHandler.append(right, revisions.id, BUNDLED_REVISION_HISTORY_PLACEMENT_ID);
 				}
 				boundedPageTrial =
-					gitUndoTrial && Reflect.get(window, '__writersIdeBoundedPageTrial') === true;
+					gitUndoTrial &&
+					(nativeDesktop || Reflect.get(window, '__writersIdeBoundedPageTrial') === true);
 				pagedNeighborTrial =
 					gitUndoTrial ||
 					(developmentProject && Reflect.get(window, '__writersIdePagedNeighborTrial') === true);
