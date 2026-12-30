@@ -34,6 +34,18 @@ The [main capability](../../src-tauri/capabilities/default.json) lists `core:def
 
 Before loading third-party code, verify effective permissions for direct app and built-in plugin calls, event delivery, alternate windows and calls through other components. In particular, decide how to protect existing app operations when plugin code and the workspace share a WebView. Adding a checked plugin request path alone cannot establish that boundary.
 
+## Trusted management window
+
+**Approved for the desktop app, not yet integrated.** WIDE will open a separate window on demand for package installation and update approvals, native permissions, Secure/Trust mode changes and recovery. Use a Svelte interface in an application-owned WebView instead of system confirmation dialogs. This lets the writer review the package, affected projects and requested permissions together. Ordinary workspace settings and native file pickers keep their existing roles.
+
+The management window loads a fixed application page. It may reuse trusted UI components, styles and translations. It must not start the plugin host, import plugin code or render plugin-supplied components. Recovery must work without starting the plugin workspace.
+
+1. The workspace can request a review. Rust controls the management window and prepares the review from authoritative package and permission records. The workspace cannot approve its own request.
+2. The management page obtains the review summary and an opaque plan ID from Rust over Tauri IPC. The writer reviews the effects in that window. Confirmation sends the ID, not a replacement set of grants.
+3. Rust checks the actual calling WebView, fixed page, role permissions and current document session. It rechecks the plan before applying it. Changed effects require another review. The workspace can learn the outcome without receiving management authority.
+
+The [isolated settings fixture](application-integration-plan.md) exercises caller and session checks. It does not implement production package approvals. Test direct workspace calls, stale sessions and changed plans in packaged builds before enabling external loading. A separate management window does not isolate plugins from each other or protect ordinary workspace commands by itself.
+
 ## Request path
 
 **Approved direction:** reuse Tauri IPC rather than introduce another transport. Keep plugin authors on typed services. The private application adapter would attach the activation credential and translate replies into SDK results. Rust would validate the caller, activation, current grant, operation and project opening before calling an existing domain service. The plugin must not choose its identity, project root or an arbitrary Rust command.
