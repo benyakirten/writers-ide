@@ -283,6 +283,15 @@ WIDE_PROJECT_BOUNDED_PAGE_TRIAL=1 PAGED_GIT_RETENTION_BROWSER=webkit pnpm exec p
 
 In the dense 32-chapter runs, WebKit's editor DOM had about 2,090 elements with the bounded option, down from about 12,500 with normal rendering. The longest frame gap during the automated cached click was 81–85 ms, compared with 265 ms in the preceding control run. The click interval was about 1.1 seconds. It includes automation and is not input-to-display latency. The cached jump did not read more chapter bodies. These results measure the development app in Playwright. They do not qualify a packaged WebView or an 8 GB machine.
 
+A later run repeated the 32-chapter workload once per rendering mode in each browser on an Apple M2 Max with 64 GiB RAM. Total body reads stayed at 33 in all four cases. A cached jump did not reread a body. Close removed the editor DOM.
+
+| Browser  | Editor elements, regular → bounded | Largest frame gap during cached jump, regular → bounded | JavaScript heap with 32 chapters, regular → bounded |
+| -------- | ---------------------------------: | ------------------------------------------------------: | --------------------------------------------------: |
+| Chromium |                     12,524 → 2,122 |                                             250 → 67 ms |                                     36.0 → 25.1 MiB |
+| WebKit   |                     12,495 → 2,105 |                                             241 → 67 ms |                                         Not sampled |
+
+These are individual browser samples with mocked storage. The frame gap is not physical input latency. JavaScript heap is not total renderer or desktop process memory.
+
 ### Measure bulk edits and writes in the paged Git Undo trial
 
 Run the browser and native benchmarks separately. Each creates generated projects. Neither opens an existing manuscript or changes the default editor.
@@ -599,6 +608,8 @@ Three packaged **debug** pairs per size on macOS 27.0.1 with an Apple M2 Max and
 | 16       |        65–68 (capped) |                         67–70 |               127–140 |                            19 |                          64 |
 
 At eight chapters both modes completed the same 32 steps. Measured reflow took 24–26 ms synchronously and 24–25 ms cooperatively. The cooperative mode took longer to unlock, but animation callbacks did not have to wait through the full pass. At 16 chapters, the longest individual cooperative step was 2–3 ms. Native Git and snapshot work took 1.52–1.81 ms on that path. The cooperative 16-chapter runs peaked at 113.4–113.6 MiB of native app RSS. This excludes the separate WebKit content process and does not qualify the 8 GB target. The 16-chapter rows are not an equal-work speed comparison.
+
+A later qualification run on the same class of Mac again completed all three cooperative 16-chapter opens and reached the 40-step cap in all three synchronous cases. The cooperative runs took 153–158 ms with a 22–23 ms largest frame gap. The native app process peaked at 113.3–113.8 MiB in those runs. That peak excludes the separate WebKit content process. This is the continuous benchmark fixture, not a memory measurement for the Git Undo trial workspace or the 8 GB target.
 
 ### Compare synchronous and cooperative Record revision
 

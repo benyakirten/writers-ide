@@ -154,14 +154,14 @@ The bundled **Revision History** plugin owns this trial's dockable graph and its
 
 **Organize chapters.** Select a chapter in Project Outline. **Add Chapter** inserts a blank chapter after it. **Rename Chapter** changes the title. **Move Up** and **Move Down** change its position without changing its contents. Each change is a separate Undo step. Drag reorder is not available in the trial.
 
-Run the Chromium and WebKit checks with `pnpm exec playwright test --config playwright.manuscript-pagination-trial.config.ts e2e/local-project-git-undo.test.ts`. These tests use the app route and mock native storage calls. The [wide edit benchmark](../browser-performance/context.md#measure-bulk-edits-and-writes-in-the-paged-git-undo-trial) covers up to sixteen loaded chapters. Native tests verify that updating files publishes the exact multi-chapter merge and that Undo after reopening restores the original chapters.
+Run the Chromium and WebKit checks with `pnpm exec playwright test --config playwright.manuscript-pagination-trial.config.ts e2e/local-project-git-undo.test.ts`. These tests use the app route and mock native storage calls. The regular rendering option checks a Cut and Paste of 130 paragraphs across four chapters against exact clipboard payloads and recorded content. It also checks Undo and Redo. This uses synthetic clipboard events. The [wide edit benchmark](../browser-performance/context.md#measure-bulk-edits-and-writes-in-the-paged-git-undo-trial) covers up to sixteen loaded chapters. Native tests verify that updating files publishes the exact multi-chapter merge and that Undo after reopening restores the original chapters.
 
 **Before enabling this workspace by default:**
 
 1. The owner confirmed the small macOS [Clipboard Check](#check-the-system-clipboard-and-input-method). The larger native clipboard check and system input-method check remain open. Automated clipboard events and simulated composition do not cover those native routes.
 2. Verify editing and formatting with Basic Menu and move Project Outline between docks in the desktop app. Chromium and WebKit already check that moving Project Outline into the right dock keeps the same editor mounted. They also verify that Basic Menu bold formatting records one Git revision and Undo reverses it. They cover Add, Rename, and button-based moves. Decide whether to require drag reorder before switching. The trial remains off by default.
 3. The [Chromium retention benchmark](../browser-performance/context.md#measure-retained-pages-and-chapter-bodies-in-the-git-undo-trial) now checks long projects through the app route. A distant jump removes the previous page window but keeps the loaded chapter bodies available in the session. Native memory, large-window interaction, and the 8 GB target still need checks. No unloading policy is selected.
-4. Test a forced exit on disposable projects, both while recording an edit and while updating the ordinary files. Define what can be recovered before adding any automatic repair or making this the default. A clean Close and reopen does not cover forced exit or power loss.
+4. Run the [packaged qualification walkthrough](#qualify-the-packaged-git-undo-workspace) on disposable projects. Native process tests verify the active revision and the state of the ordinary files at selected interruption points. They do not exercise the packaged UI. Decide how to notify users about an interrupted file update before making this the default.
 
 ###### Try the bounded page window
 
@@ -203,7 +203,27 @@ The command prints the folder containing **Clipboard Check** and **Clipboard Str
 4. With a real input method, compose a candidate in an ordinary paragraph. Check whether Save and Undo act while the candidate is still active. Confirm one candidate and cancel a second. Check that the confirmed text appears once in a recorded revision and the canceled text is absent. The browser regression exercises these rules with simulated composition. Only the desktop check covers the system input method.
 5. To check a visibly large Cut or Paste, open **Clipboard Stress**. Load Chapters 1–16 in order. Use the `KEEP LEFT` and `KEEP RIGHT` labels as the selection endpoints. Report any pause, lost formatting, extra deletion, or verification message. This is a manual responsiveness check, not a timing benchmark.
 
-The two projects have been generated and verified after reopening through native storage. The owner confirmed **Clipboard Check** in the macOS desktop trial. There are no separate results yet for **Clipboard Stress** or the system input-method check.
+The two projects have been generated and verified after reopening through native storage. The owner confirmed **Clipboard Check** in the macOS desktop trial. The larger browser regression uses a different generated project. It does not replace the system clipboard or input-method checks.
+
+###### Qualify the packaged Git Undo workspace
+
+From the repository root on macOS, build a separate local debug app. `NODE_ENV=development` keeps the trial available in the packaged frontend. `--debug` keeps the native trial available. This bundle has its own app identifier and is not a release build.
+
+```sh
+NODE_ENV=development pnpm exec tauri build --debug \
+  --config '{"productName":"WIDE Git Undo Qualification","identifier":"com.writers-ide.git-undo-qualification"}' \
+  --bundles app --no-sign --ci
+WIDE_PROJECT_GIT_UNDO_TRIAL=1 WIDE_PROJECT_BOUNDED_PAGE_TRIAL=1 \
+  './src-tauri/target/debug/bundle/macos/WIDE Git Undo Qualification.app/Contents/MacOS/writers-ide'
+```
+
+Generate fresh projects with the [fixture command above](#check-the-system-clipboard-and-input-method). Open them in the qualification app. Confirm it shows **Undo Revision** and **Bounded page window** before testing. Omit `WIDE_PROJECT_BOUNDED_PAGE_TRIAL` to compare regular rendering. Use a fresh disposable project for each interruption. Leave automatic file updates off.
+
+1. For a recording check, edit a generated chapter. Force-quit only the qualification app while **Recording edits…** is visible. Reopen the same project. Check the active revision and preview the retained edit if it exists. Verify that ordinary files still represent the published revision.
+2. For a file update check, wait for the edit to record. Choose **Update Project Files** and force-quit only the qualification app while the update is running. Reopen the same project. Check the active and published revisions separately. Inspect the ordinary chapter files, Git index, and any leftover locks before attempting another update. Keep that folder for diagnosis; do not remove locks or repair the files during the check. The status text does not identify the exact point where the process stopped.
+3. With a fresh project, run the larger system clipboard and real input-method checks above. For memory, record the app and its WebKit content process before Open, after loading adjacent chapters, after a cached jump, and after Close. Record the host RAM and the rendering mode. A sample of the app process alone does not include WebKit content memory.
+
+Native subprocess tests cover precise stop points that are hard to hit in the UI. A stopped file update can leave the active revision readable while the visible files or index lag behind `main`. Reopen does not repair that folder. Neither the subprocess tests nor this walkthrough qualify power-loss recovery.
 
 #### Development-only workspace pagination trial
 

@@ -2015,12 +2015,22 @@ fn interrupted_save_child() {
     panic!("The test writer should have stopped before returning a receipt.");
 }
 
-fn stop_writer(folder: &Path, temp: &Path, stop: &str, merge: bool) {
-    let child = match stop {
-        "before-select-history" | "after-select-history" => {
-            "local_project::storage::tests::interrupted_record_child"
+enum StoppedWriter {
+    Save,
+    SaveMerge,
+    Record,
+    UpdateFiles,
+}
+
+fn stop_writer(folder: &Path, temp: &Path, stop: &str, writer: StoppedWriter) {
+    let child = match writer {
+        StoppedWriter::Save | StoppedWriter::SaveMerge => {
+            "local_project::storage::tests::interrupted_save_child"
         }
-        _ => "local_project::storage::tests::interrupted_save_child",
+        StoppedWriter::Record => "local_project::storage::tests::interrupted_record_child",
+        StoppedWriter::UpdateFiles => {
+            "local_project::storage::tests::interrupted_file_update_child"
+        }
     };
     let mut command = Command::new(env::current_exe().unwrap());
     command
@@ -2032,7 +2042,7 @@ fn stop_writer(folder: &Path, temp: &Path, stop: &str, merge: bool) {
         .env("TMP", temp)
         .env_remove("PATH")
         .env_remove(CHILD_MERGE);
-    if merge {
+    if matches!(writer, StoppedWriter::SaveMerge) {
         command.env(CHILD_MERGE, "1");
     }
     let result = command.output().unwrap();
@@ -2082,7 +2092,7 @@ fn interrupted_record_preserves_the_published_files_and_a_complete_history_edge(
         drop(project);
 
         let temp = temp.path().canonicalize().unwrap();
-        stop_writer(&folder, &temp, stop, false);
+        stop_writer(&folder, &temp, stop, StoppedWriter::Record);
         let mut reopened = Project::open_history(&folder).unwrap();
         let active = reopened.history_summary().commit;
         let graph = history_graph(&reopened);
@@ -2111,6 +2121,93 @@ fn interrupted_record_preserves_the_published_files_and_a_complete_history_edge(
 }
 
 #[test]
+#[ignore = "subprocess helper"]
+fn interrupted_file_update_child() {
+    let folder = PathBuf::from(env::var_os(CHILD_PROJECT).unwrap());
+    let mut project = Project::open_history(&folder).unwrap();
+    let active = project.history_summary();
+    project
+        .save_history(
+            "stopped project file update".into(),
+            active.published_commit.unwrap(),
+            active.commit,
+        )
+        .unwrap();
+    panic!("The test writer should have stopped before returning a file update receipt.");
+}
+
+#[test]
+fn interrupted_file_update_reopens_the_active_merge_without_repairing_files_or_index() {
+    for stop in ["before", "after", "before-index"] {
+        let (temp, folder, mut project) = merge_fixture();
+        let published = project.summary();
+        let first = published.chapters[0].clone();
+        let first_path = folder.join(CHAPTERS).join(format::filename(&first.id));
+        let retired_path = folder.join(CHAPTERS).join(format::filename(SECOND));
+        let manifest_path = folder.join(MANIFEST);
+        let index_path = folder.join(".git/index");
+        let original_first = fs::read(&first_path).unwrap();
+        let original_retired = fs::read(&retired_path).unwrap();
+        let original_manifest = fs::read(&manifest_path).unwrap();
+        let original_index = fs::read(&index_path).unwrap();
+        let merged = merged_document();
+        project
+            .record_history(
+                published.commit.clone(),
+                vec![first.clone()],
+                vec![ChapterEdit {
+                    id: first.id.clone(),
+                    document: merged.clone(),
+                }],
+                &[SECOND.into()],
+            )
+            .unwrap();
+        let active = project.history_summary().commit;
+        drop(project);
+
+        let temp = temp.path().canonicalize().unwrap();
+        stop_writer(&folder, &temp, stop, StoppedWriter::UpdateFiles);
+        let mut project = Project::open_history(&folder).unwrap();
+        let reopened = project.history_summary();
+        let expected_main = if stop == "before" {
+            &published.commit
+        } else {
+            &active
+        };
+        assert_eq!(reopened.commit, active);
+        assert_eq!(reopened.published_commit.as_ref(), Some(expected_main));
+        assert_eq!(reopened.chapters, std::slice::from_ref(&first));
+        assert_eq!(&read_ref(&folder), expected_main);
+        assert_merge_body(&project, &first.id);
+        assert_old_chapters(&project, &published);
+        assert!(project
+            .save_history(
+                "refuse remaining lock".into(),
+                expected_main.clone(),
+                active
+            )
+            .is_err());
+
+        let manifest = fs::read(manifest_path).unwrap();
+        let first_body = fs::read(first_path).unwrap();
+        if stop == "before-index" {
+            assert_eq!(Manifest::decode(&manifest).unwrap().chapters, [first]);
+            assert_eq!(
+                first_body,
+                format::encode_document(merged.as_bytes()).unwrap()
+            );
+            assert!(!retired_path.exists());
+        } else {
+            assert_eq!(manifest, original_manifest);
+            assert_eq!(first_body, original_first);
+            assert_eq!(fs::read(retired_path).unwrap(), original_retired);
+        }
+        assert_eq!(fs::read(index_path).unwrap(), original_index);
+        assert!(folder.join(".git/index.lock").is_file());
+    }
+}
+
+#[test]
 fn fresh_reader_opens_the_published_state_after_a_writer_process_stops() {
     for stop in ["before", "after"] {
         let (temp, folder, project) = fixture();
@@ -2122,7 +2219,7 @@ fn fresh_reader_opens_the_published_state_after_a_writer_process_stops() {
         let old_index = fs::read(folder.join(".git/index")).unwrap();
         drop(project);
         let temp = temp.path().canonicalize().unwrap();
-        stop_writer(&folder, &temp, stop, false);
+        stop_writer(&folder, &temp, stop, StoppedWriter::Save);
         let mut reopened = Project::open(&folder).unwrap();
         let next = reopened.summary();
         let body = reopened.chapter(&summary.chapters[0].id).unwrap();
@@ -2154,7 +2251,7 @@ fn interruption_preserves_a_complete_revision_before_and_after_chapter_retiremen
         let original_body = fs::read(&retired_path).unwrap();
         drop(project);
         let temp = temp.path().canonicalize().unwrap();
-        stop_writer(&folder, &temp, stop, true);
+        stop_writer(&folder, &temp, stop, StoppedWriter::SaveMerge);
         let mut reopened = Project::open(&folder).unwrap();
         let committed = reopened.summary();
         if stop == "before" {

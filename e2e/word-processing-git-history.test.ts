@@ -1415,7 +1415,7 @@ for (const beforeBreak of [false, true]) {
 			window.getSelection()!.setBaseAndExtent(start, 0, start, 0);
 		});
 		const frame = () =>
-			page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+			page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 		await frame();
 		await page.keyboard.insertText(chunks[0]);
 		const moved = editor.locator('p[data-peer="true"]').filter({ hasText: 'The opening passage' });

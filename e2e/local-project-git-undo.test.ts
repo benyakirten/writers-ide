@@ -595,6 +595,133 @@ test.describe('Git-backed project Undo', () => {
 		});
 	}
 
+	test('large rich-text Cut and Paste across loaded chapters round-trip through Git', async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.WIDE_PROJECT_BOUNDED_PAGE_TRIAL === '1',
+			'This regression compares all rendered paragraphs; bounded pages have separate clipboard coverage.',
+		);
+		const middle = [3, 4].map((chapter) =>
+			Array.from({ length: 64 }, (_, index) =>
+				index === 0
+					? openingText(chapter)
+					: `Chapter ${chapter}, line ${index + 1}: water and reeds.`,
+			),
+		);
+		const third = middle[0].map((value) => paragraph(text(value, 'bold')));
+		const fourth = middle[1].map((value) => paragraph(text(value, 'italic')));
+		const documents = new Map(rangeDocuments);
+		documents.set(chapters[2].id, authoredDocument(...third));
+		documents.set(chapters[3].id, authoredDocument(...fourth));
+		const calls = await mockProjectHistory(page, { documents });
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		await project.history.click();
+		await expectMarker(project.revision(root), 'Current');
+		await loadRangeChapters(project);
+		await expect
+			.poll(() => editor.locator('.prosemirror-page').count())
+			.toBeGreaterThan(rangeFrontier.length + 1);
+		expect(chapterReads(calls)).toEqual(rangeFrontier);
+
+		const middleHtml = [
+			...middle[0].map((value) => `P:<strong>${value}</strong>`),
+			...middle[1].map((value) => `P:<em>${value}</em>`),
+		];
+		const retainedBlocks = ['pageEnd', `H2:${tailText}`];
+		const originalBlocks = [
+			'P:<strong>Keep</strong> left remove.',
+			...middleHtml,
+			`P:<em>${rightText}</em>`,
+			...retainedBlocks,
+		];
+		async function expectChapterStarts(ids: string[]) {
+			const markers = editor.locator('[data-chapter-start]');
+			await expect
+				.poll(() =>
+					markers.evaluateAll((nodes) =>
+						nodes.map((node) => node.getAttribute('data-chapter-start')),
+					),
+				)
+				.toEqual(ids);
+		}
+		async function undoMerge() {
+			await jump(project, 2, 'Keep');
+			await project.undo.click();
+			await expectMarker(project.revision(root), 'Current');
+			await expectOutline(project, chapters);
+			// Undo remounts the changed chapter. Re-admit the cached preceding chapter
+			// before reading the restored chapters, which were not mounted during Undo.
+			await jump(project, 1);
+			await loadRangeChapters(project);
+			await expectChapterStarts(rangeFrontier);
+			await expect.poll(() => rangeBlocks(editor)).toEqual(originalBlocks);
+		}
+
+		await expectChapterStarts(rangeFrontier);
+		await selectChapterRange(editor);
+		const cut = await rangeClipboard(editor, 'cut');
+		expect(cut.text).toBe(['remove.', ...middle.flat(), 'Right remove; '].join('\n\n'));
+		const clipboardBlocks = await editor.evaluate((element, html) => {
+			const template = element.ownerDocument.createElement('template');
+			template.innerHTML = html;
+			return Array.from(
+				template.content.children,
+				(block) => `${block.tagName}:${block.innerHTML}`,
+			);
+		}, cut.html);
+		expect(clipboardBlocks).toEqual(['P:remove.', ...middleHtml, 'P:<em>Right remove; </em>']);
+		const mergedStarts = rangeFrontier.slice(0, 2);
+		await expectMarker(project.revision(firstEdit), 'Current');
+		await expectOutline(project, mergedOutline);
+		await expectChapterStarts(mergedStarts);
+		await expect
+			.poll(() => rangeBlocks(editor))
+			.toEqual(['P:<strong>Keep</strong> left <em>kept.</em>', ...retainedBlocks]);
+
+		await undoMerge();
+		// The selection contains only paragraphs, so its HTML can replace the same wide range.
+		await selectChapterRange(editor);
+		await rangeClipboard(editor, 'paste', cut);
+		await expectMarker(project.revision(alternate), 'Current');
+		await expectOutline(project, mergedOutline);
+		await expectChapterStarts(mergedStarts);
+		await expect.poll(() => rangeBlocks(editor)).toEqual(originalBlocks);
+
+		await undoMerge();
+		await jump(project, 2, leftText);
+		await project.redo.click();
+		await expectMarker(project.revision(alternate), 'Current');
+		await expectOutline(project, mergedOutline);
+		await jump(project, 1);
+		await expectChapterStarts(mergedStarts);
+		await expect.poll(() => rangeBlocks(editor)).toEqual(originalBlocks);
+
+		const cutBody = paragraph(leftMark, text(' left '), rightMark);
+		const pastedBody = [
+			paragraph(leftMark, text(' left remove.')),
+			...third,
+			...fourth,
+			paragraph(text(rightText, 'italic')),
+		];
+		expect(recordedChanges(calls)).toEqual(
+			[[cutBody], pastedBody].map((body) => ({
+				baseCommit: root,
+				chapters: mergedOutline,
+				edits: [{ id: survivor, document: authoredDocument(...body, pageBreak, tail) }],
+				retiredChapterIds: retired,
+			})),
+		);
+		expect(argsFor(calls, commands.move)).toEqual([
+			{ baseCommit: firstEdit, direction: { kind: 'undo' }, loaded: mergedStarts },
+			{ baseCommit: alternate, direction: { kind: 'undo' }, loaded: mergedStarts },
+			{ baseCommit: root, direction: { kind: 'redo' }, loaded: rangeFrontier },
+		]);
+		expect(chapterReads(calls)).toEqual([...rangeFrontier, ...retired, ...retired]);
+	});
+
 	for (const invalid of [
 		{ name: 'Cut with a heading endpoint', endInHeading: true },
 		{

@@ -84,6 +84,10 @@ The [mounted-page slice benchmark](context.md#mount-a-smaller-slice-of-the-page-
 
 The [bounded workspace benchmark](context.md#measure-the-bounded-window-in-the-workspace) counted about 2,090 editor elements with 32 dense chapters loaded in WebKit, down from about 12,500 in the control. The longest cached-click frame gaps fell from 265 ms in the previous control to 81–85 ms in two bounded runs. A Chromium run also passed. These measurements use browser automation and a mocked native bridge. They do not establish native responsiveness or memory qualification.
 
+**Git Undo qualification rerun.** The [32-chapter retention workload](context.md#measure-the-bounded-window-in-the-workspace) passed in regular and bounded mode in Chromium and WebKit. In the reported comparison, bounded rendering used about 2,100 editor elements instead of about 12,500. The largest sampled frame gap during the automated cached jump fell from 241–250 ms to about 67 ms. In Chromium, sampled JavaScript heap at 32 chapters fell from 36.0 to 25.1 MiB. No variant reread the cached destination. These are browser results with mocked storage, not native memory or input latency.
+
+The separate [packaged continuous Open fixture](context.md#compare-synchronous-and-cooperative-open) completed all three cooperative 16-chapter runs. Its synchronous comparison reached the expected cap. At 16 chapters the cooperative runs took 153–158 ms, with a largest frame gap of 22–23 ms and 113.3–113.8 MiB peak native app RSS. That RSS excludes WebKit content memory. Two packaged continuous workspace restart checks also passed. The Git Undo qualification app opened an idle window, but no loaded-workspace memory result or 8 GB qualification was obtained. See the [persistence entry](../persistence/change-log.md#first-desktop-project-workflow) for the file update interruption checks and remaining desktop work.
+
 ## Merged PRs
 
 ### 2026-12-19 — [PR #90](https://github.com/benyakirten/writers-ide/pull/90) — prepare Storybook on clean checkouts
