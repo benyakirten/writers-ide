@@ -139,6 +139,7 @@
 	let pagedEditor:
 		| {
 				navigateChapter(id: string): boolean;
+				navigateToEnd(): void;
 				loadedChapterIds(): readonly string[];
 				captureRevisionSelection(): AuthoredSelection | undefined;
 				restoreRevisionSelection(
@@ -867,7 +868,22 @@
 		return !historyFault;
 	}
 
-	async function jumpInHistoryWorkspace(id: string): Promise<void> {
+	function jumpToManuscriptEnd(): void {
+		const last = chapters.at(-1);
+		if (!gitUndoTrial || !last || historyControlsLocked || navigationLocked) {
+			return;
+		}
+		if (pagedEditor?.loadedChapterIds().at(-1) === last.id) {
+			pagedEditor.navigateToEnd();
+		} else {
+			void jumpInHistoryWorkspace(last.id, 'end');
+		}
+	}
+
+	async function jumpInHistoryWorkspace(
+		id: string,
+		destination: 'start' | 'end' = 'start',
+	): Promise<void> {
 		if (navigationLocked || uncertain || blocked || !liveIds.has(id)) {
 			return;
 		}
@@ -884,6 +900,10 @@
 					putDraft(id, { doc, saved: doc });
 				}
 				showHistoryChapter(id);
+				if (destination === 'end') {
+					await tick();
+					pagedEditor?.navigateToEnd();
+				}
 			});
 		} catch (error) {
 			problem = `Could not load this chapter: ${errorText(error)}`;
@@ -1868,6 +1888,7 @@
 									onHistoryBoundary={flushHistory}
 									onHistoryEdit={gitUndoTrial ? noteHistoryEdit : undefined}
 									onHistoryShortcut={(kind) => navigateHistory({ kind })}
+									onManuscriptEnd={gitUndoTrial ? jumpToManuscriptEnd : undefined}
 									onCurrentChapter={pagedNeighborTrial
 										? (currentId) => showPagedChapter(id, currentId)
 										: undefined}

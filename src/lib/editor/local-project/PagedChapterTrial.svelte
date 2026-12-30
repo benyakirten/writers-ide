@@ -1,13 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import type { Node, Slice } from 'prosemirror-model';
-	import {
-		Plugin,
-		PluginKey,
-		TextSelection,
-		type Selection,
-		type Transaction,
-	} from 'prosemirror-state';
+	import { Plugin, PluginKey, TextSelection, Selection, type Transaction } from 'prosemirror-state';
 	import { closeHistory, isHistoryTransaction } from 'prosemirror-history';
 	import { ReplaceStep, Transform, type AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
@@ -88,6 +82,7 @@
 		onHistoryBoundary,
 		onHistoryEdit,
 		onHistoryShortcut,
+		onManuscriptEnd,
 	}: {
 		chapterId: string;
 		doc: Node;
@@ -102,6 +97,7 @@
 		onHistoryBoundary?: () => void;
 		onHistoryEdit?: (caret: HistoryCaret) => void;
 		onHistoryShortcut?: (direction: 'undo' | 'redo') => void;
+		onManuscriptEnd?: () => void;
 	} = $props();
 	let host: HTMLDivElement;
 	let viewport: HTMLDivElement;
@@ -114,6 +110,7 @@
 	let neighborDirection = $state<Direction>('after');
 	let retryNeighbor: (() => void) | undefined;
 	let navigate: ((id: string) => boolean) | undefined;
+	let navigateEnd: (() => void) | undefined;
 	let readLoadedIds: (() => readonly string[]) | undefined;
 	let readSelection: (() => AuthoredSelection | undefined) | undefined;
 	let restoreSelection:
@@ -123,6 +120,10 @@
 
 	export function navigateChapter(id: string): boolean {
 		return navigate?.(id) ?? false;
+	}
+
+	export function navigateToEnd(): void {
+		navigateEnd?.();
 	}
 
 	export function captureRevisionSelection(): AuthoredSelection | undefined {
@@ -175,6 +176,7 @@
 		let neighborFrame = 0;
 		let retainedAnchor:
 			| { chapter: string; top: number; kind: 'prepend' | 'outline'; alignedTop?: number }
+			| { kind: 'end'; alignedTop?: number }
 			| undefined;
 		let anchorFrame = 0;
 		let anchorComplete = false;
@@ -190,7 +192,7 @@
 		let currentChapter = chapterId;
 
 		function requestOutlineChapter(requested: string): boolean {
-			clearOutlineAnchor();
+			clearNavigationAnchor();
 			outlineDestination = undefined;
 			if (verified.has(requested)) {
 				return jumpToLoadedChapter(requested);
@@ -256,6 +258,51 @@
 				}
 			}
 			return true;
+		}
+
+		function jumpToEnd(): void {
+			const entry = Editors.get(id);
+			if (!entry || !alive || composing || entry.view.composing) {
+				return;
+			}
+			clearRetainedAnchor();
+			const { view, viewId } = entry;
+			const progress = PageObserver.map[viewId];
+			anchorComplete = !progress || progress.paginatedTo >= view.state.doc.childCount;
+			retainedAnchor = { kind: 'end' };
+			viewport.style.overflowAnchor = 'none';
+			view.focus();
+			alignManuscriptEnd(view);
+			if (anchorComplete) {
+				clearRetainedAnchor();
+			} else {
+				scheduleAnchorRestore(view);
+			}
+		}
+
+		function alignManuscriptEnd(view: EditorView): void {
+			const anchor = retainedAnchor;
+			if (anchor?.kind !== 'end') {
+				return;
+			}
+			const end = Selection.atEnd(view.state.doc);
+			if (anchorComplete) {
+				view.dispatch(
+					view.state.tr.setSelection(end).setMeta('addToHistory', false).scrollIntoView(),
+				);
+				return;
+			}
+			if (!end.eq(view.state.selection)) {
+				view.dispatch(view.state.tr.setSelection(end).setMeta('addToHistory', false));
+			}
+			const page = view.dom.lastElementChild;
+			if (!(page instanceof HTMLElement)) {
+				clearRetainedAnchor();
+				return;
+			}
+			// Keep the last page visible so the viewport-driven queue can reflow its tail.
+			viewport.scrollTop = contentTop(page) + page.offsetHeight - viewport.clientHeight;
+			anchor.alignedTop = viewport.scrollTop;
 		}
 
 		function captureCurrentSelection(): AuthoredSelection | undefined {
@@ -387,8 +434,8 @@
 			viewport.style.overflowAnchor = 'none';
 		}
 
-		function clearOutlineAnchor(): void {
-			if (retainedAnchor?.kind === 'outline') {
+		function clearNavigationAnchor(): void {
+			if (retainedAnchor && retainedAnchor.kind !== 'prepend') {
 				clearRetainedAnchor();
 			}
 		}
@@ -407,6 +454,10 @@
 			if (!retainedAnchor) {
 				return null;
 			}
+			if (retainedAnchor.kind === 'end') {
+				const last = view.dom.lastElementChild;
+				return last instanceof HTMLElement ? last : null;
+			}
 			const chapter = CSS.escape(retainedAnchor.chapter);
 			return view.dom.querySelector<HTMLElement>(`[data-chapter-start="${chapter}"]`);
 		}
@@ -423,22 +474,25 @@
 			if (!retainedAnchor) {
 				return;
 			}
+			if (pageWindow && retainedAnchor.alignedTop !== undefined) {
+				// A native scrollbar drag need not send a pointer or wheel event to the editor.
+				const scrollLimit = viewport.scrollHeight - viewport.clientHeight;
+				const expected = Math.min(retainedAnchor.alignedTop, scrollLimit);
+				if (Math.abs(viewport.scrollTop - expected) > 1) {
+					clearRetainedAnchor();
+					return;
+				}
+			}
+			if (retainedAnchor.kind === 'end') {
+				alignManuscriptEnd(view);
+				return;
+			}
 			const page = retainedPage(view);
 			if (!page) {
 				clearRetainedAnchor();
 				return;
 			}
 			if (pageWindow && retainedAnchor.kind === 'outline') {
-				const { alignedTop } = retainedAnchor;
-				if (alignedTop !== undefined) {
-					// A native scrollbar drag need not send a pointer or wheel event to the editor.
-					const scrollLimit = viewport.scrollHeight - viewport.clientHeight;
-					const expected = Math.min(alignedTop, scrollLimit);
-					if (Math.abs(viewport.scrollTop - expected) > 1) {
-						clearRetainedAnchor();
-						return;
-					}
-				}
 				alignOutlinePage(page);
 				return;
 			}
@@ -557,7 +611,7 @@
 			}
 			neighborsLocked = locked;
 			if (locked) {
-				clearOutlineAnchor();
+				clearNavigationAnchor();
 				// Unloaded chapters can change even when the parent keeps this editor mounted.
 				const interrupted = waiting ?? activeRead?.request;
 				if (interrupted) {
@@ -635,7 +689,7 @@
 		}
 
 		function scrollIntent(event: Event): void {
-			clearOutlineAnchor();
+			clearNavigationAnchor();
 			if (event instanceof PointerEvent && event.target !== viewport) {
 				return;
 			}
@@ -735,6 +789,20 @@
 		}
 
 		function handlePagedKeyDown(view: EditorView, event: KeyboardEvent): boolean {
+			if (
+				onManuscriptEnd &&
+				event.key === 'ArrowDown' &&
+				event.metaKey &&
+				!event.shiftKey &&
+				!event.altKey &&
+				!event.ctrlKey &&
+				!event.isComposing &&
+				!view.composing &&
+				!composing
+			) {
+				onManuscriptEnd();
+				return true;
+			}
 			if (event.key !== 'Enter') {
 				if (
 					!composing &&
@@ -1083,7 +1151,7 @@
 					cut: cutAcrossChapters,
 
 					compositionstart() {
-						clearOutlineAnchor();
+						clearNavigationAnchor();
 						cancelAnimationFrame(compositionFrame);
 						composing = true;
 						onComposition(true);
@@ -1192,7 +1260,7 @@
 						}
 					}
 					if (!automatic && !admission) {
-						clearOutlineAnchor();
+						clearNavigationAnchor();
 					}
 					projections.set(transaction.doc, authored);
 					if (onHistoryEdit && !automatic && !admission && !matchesBodies(before, authored)) {
@@ -1285,6 +1353,7 @@
 				layoutViewId = Editors.get(id)?.viewId;
 			}
 			navigate = requestOutlineChapter;
+			navigateEnd = jumpToEnd;
 			readLoadedIds = () => [...verified.keys()];
 			if (ownsGitHistory) {
 				readSelection = captureCurrentSelection;
@@ -1316,12 +1385,13 @@
 		viewport.addEventListener('wheel', scrollIntent, { passive: true });
 		viewport.addEventListener('touchmove', scrollIntent, { passive: true });
 		viewport.addEventListener('pointerdown', scrollIntent);
-		viewport.addEventListener('keydown', clearOutlineAnchor, true);
+		viewport.addEventListener('keydown', clearNavigationAnchor, true);
 		retryNeighbor = () => void loadNeighbor(failedRequest);
 		checkNeighbor();
 		return () => {
 			alive = false;
 			navigate = undefined;
+			navigateEnd = undefined;
 			readLoadedIds = undefined;
 			readSelection = undefined;
 			restoreSelection = undefined;
@@ -1334,7 +1404,7 @@
 			viewport.removeEventListener('wheel', scrollIntent);
 			viewport.removeEventListener('touchmove', scrollIntent);
 			viewport.removeEventListener('pointerdown', scrollIntent);
-			viewport.removeEventListener('keydown', clearOutlineAnchor, true);
+			viewport.removeEventListener('keydown', clearNavigationAnchor, true);
 			cancelAnimationFrame(compositionFrame);
 			if (composing) {
 				onComposition(false);

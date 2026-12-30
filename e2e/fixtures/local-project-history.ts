@@ -32,6 +32,7 @@ type HistoryOptions = {
 	loseSaveReply?: boolean;
 	omitCaretMetadata?: boolean;
 	fail?: 'record' | 'move';
+	failChapter?: string;
 	documents?: ReadonlyMap<string, string>;
 };
 
@@ -216,6 +217,9 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 				redo.clear();
 				return { ...summary(active), publishedCommit: saved.commit };
 			case 'local_project_chapter': {
+				if (options.failChapter !== undefined && args?.id === options.failChapter) {
+					throw new Error('Mock chapter read refused.');
+				}
 				const document = opened().documents.get(args?.id as string);
 				if (document === undefined) {
 					throw new Error(`Unexpected chapter ID: ${args?.id}`);

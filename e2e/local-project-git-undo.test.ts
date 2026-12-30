@@ -1222,6 +1222,76 @@ test.describe('Git-backed project Undo', () => {
 			.toEqual({ anchor: 1, focus: 1, collapsed: true });
 	});
 
+	test('Cmd+Down reaches the final paragraph without reading intervening chapters', async ({
+		page,
+	}) => {
+		const ending = 'Last sentence of Chapter 12.';
+		const prose = 'At sunset the water shone and the boats turned toward the familiar harbor. ';
+		const body = Array.from({ length: 192 }, (_, index) =>
+			paragraph(text(`${index + 1}. ${prose.repeat(5)}`)),
+		);
+		const finalBody = authoredDocument(...body, pageBreak, paragraph(text(ending)));
+		const calls = await mockProjectHistory(page, {
+			documents: new Map([[chapters[11].id, finalBody]]),
+		});
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor } = project;
+		async function expectManuscriptEnd(): Promise<void> {
+			await editor.focus();
+			await page.keyboard.press('Meta+ArrowDown');
+			await expect(project.chapter(12)).toHaveAttribute('aria-current', 'true');
+			const finalParagraph = editor.getByText(ending, { exact: true });
+			await expect(finalParagraph).toBeInViewport();
+			const paper = finalParagraph.locator('xpath=ancestor::div[@data-index][1]');
+			await expect
+				.poll(async () => Number(await paper.getAttribute('data-index')))
+				.toBeGreaterThan(12);
+			await expect
+				.poll(() => readViewport(editor))
+				.toMatchObject({
+					paragraph: ending,
+					prefix: ending,
+					collapsed: true,
+					focused: true,
+				});
+		}
+		await expectManuscriptEnd();
+		expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id]);
+		await jump(project, 11);
+		const sameEditor = await rememberEditor(editor);
+		await expectManuscriptEnd();
+		await sameEditor();
+		await jump(project, 1);
+		await expectManuscriptEnd();
+		expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id, chapters[10].id]);
+		expect(historyWrites(calls)).toEqual([]);
+	});
+
+	test('Cmd+Down keeps the current view and caret if the final chapter read fails', async ({
+		page,
+	}) => {
+		const calls = await mockProjectHistory(page, { failChapter: chapters[11].id });
+		await page.goto('/');
+		const project = await openProject(page);
+		const { editor, workspace } = project;
+		await editor.focus();
+		const start = await placeCaretAtParagraphStart(
+			editor,
+			editor.getByText(openingText(1), { exact: true }),
+		);
+		await selectTextRange(editor, start + 4, start + 4);
+		const before = await readViewport(editor);
+		const sameEditor = await rememberEditor(editor);
+		await page.keyboard.press('Meta+ArrowDown');
+		await expect(workspace.getByRole('alert')).toContainText('Mock chapter read refused.');
+		await sameEditor();
+		await expect(project.chapter(1)).toHaveAttribute('aria-current', 'true');
+		expect(await readViewport(editor)).toEqual(before);
+		expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id]);
+		expect(historyWrites(calls)).toEqual([]);
+	});
+
 	test('keyboard history crosses a distant chapter jump without loading the intervening chapters', async ({
 		page,
 	}) => {
