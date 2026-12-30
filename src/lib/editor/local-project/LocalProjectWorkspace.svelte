@@ -139,7 +139,7 @@
 	let pagedEditor:
 		| {
 				navigateChapter(id: string): boolean;
-				navigateToBoundary(edge: 'start' | 'end'): void;
+				navigateToBoundary(edge: 'start' | 'end', newlyOpened?: boolean): void;
 				loadedChapterIds(): readonly string[];
 				captureRevisionSelection(): AuthoredSelection | undefined;
 				restoreRevisionSelection(
@@ -900,7 +900,7 @@
 				showHistoryChapter(id);
 				if (destination) {
 					await tick();
-					pagedEditor?.navigateToBoundary(destination);
+					pagedEditor?.navigateToBoundary(destination, true);
 				}
 			});
 		} catch (error) {

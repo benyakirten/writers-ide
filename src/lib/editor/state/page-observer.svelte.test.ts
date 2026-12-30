@@ -164,6 +164,19 @@ describe('PageObserverManager', () => {
 		expect(manager.target(data)).toBe(count);
 	});
 
+	it('follows newly created pages for an end request and returns to the visible target on release', () => {
+		const view = createView();
+		manager.register('view', 'doc', view, document.createElement('div'));
+		const data = manager.map.view;
+		const release = manager.requestEnd('view');
+		expect(manager.target(data)).toBe(6);
+		const lastPage = view.state.doc.lastChild!;
+		view.dispatch(view.state.tr.insert(view.state.doc.content.size, lastPage));
+		expect(manager.target(data)).toBe(7);
+		release?.();
+		expect(manager.target(data)).toBe(2);
+	});
+
 	it('invalidates from the earliest affected predecessor without advancing an already dirty prefix', () => {
 		const view = createView();
 		manager.register('view', 'doc', view, document.createElement('div'));

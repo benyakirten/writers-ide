@@ -103,6 +103,9 @@
 	let viewport: HTMLDivElement;
 	let issue = $state('');
 	let layoutViewId = $state<string>();
+	let preparingEnd = $state<'visible' | 'hidden'>();
+	let endRequest: { viewId: string; top: number; release: () => void } | undefined;
+	let endFrame = 0;
 	const layoutCatchingUp = $derived(
 		layoutViewId !== undefined && PageQueue.isCatchingUpInline(layoutViewId),
 	);
@@ -110,7 +113,7 @@
 	let neighborDirection = $state<Direction>('after');
 	let retryNeighbor: (() => void) | undefined;
 	let navigate: ((id: string) => boolean) | undefined;
-	let navigateBoundary: ((edge: 'start' | 'end') => void) | undefined;
+	let navigateBoundary: ((edge: 'start' | 'end', newlyOpened: boolean) => void) | undefined;
 	let readLoadedIds: (() => readonly string[]) | undefined;
 	let readSelection: (() => AuthoredSelection | undefined) | undefined;
 	let restoreSelection:
@@ -122,8 +125,8 @@
 		return navigate?.(id) ?? false;
 	}
 
-	export function navigateToBoundary(edge: 'start' | 'end'): void {
-		navigateBoundary?.(edge);
+	export function navigateToBoundary(edge: 'start' | 'end', newlyOpened = false): void {
+		navigateBoundary?.(edge, newlyOpened);
 	}
 
 	export function captureRevisionSelection(): AuthoredSelection | undefined {
@@ -146,6 +149,28 @@
 		const locked = historyNavigationLocked;
 		const update = updateNeighborLock;
 		untrack(() => update?.(locked));
+	});
+
+	function cancelEndJump(): void {
+		if (!endRequest) {
+			return;
+		}
+		endRequest.release();
+		endRequest = undefined;
+		preparingEnd = undefined;
+		viewport.style.removeProperty('overflow-anchor');
+		cancelAnimationFrame(endFrame);
+		endFrame = 0;
+	}
+
+	$effect(() => {
+		if (
+			preparingEnd &&
+			PageQueue.jobs.some((job) => job.viewId === layoutViewId && job.handle.status === 'failed')
+		) {
+			cancelEndJump();
+			issue = 'Could not finish laying out the last page.';
+		}
 	});
 
 	onMount(() => {
@@ -176,8 +201,8 @@
 		let neighborFrame = 0;
 		let retainedAnchor:
 			| { chapter: string; top: number; kind: 'prepend' | 'outline'; alignedTop?: number }
-			| { kind: 'end'; alignedTop?: number }
 			| undefined;
+
 		let anchorFrame = 0;
 		let anchorComplete = false;
 		let alive = true;
@@ -260,11 +285,13 @@
 			return true;
 		}
 
-		function jumpToBoundary(edge: 'start' | 'end'): void {
+		function jumpToBoundary(edge: 'start' | 'end', newlyOpened: boolean): void {
 			const entry = Editors.get(id);
 			if (!entry || !alive || composing || entry.view.composing) {
 				return;
 			}
+			const conceal = newlyOpened || preparingEnd === 'hidden';
+			clearNavigationAnchor();
 			clearRetainedAnchor();
 			const { view, viewId } = entry;
 			if (edge === 'start') {
@@ -276,41 +303,44 @@
 				return;
 			}
 			const progress = PageObserver.map[viewId];
-			anchorComplete = !progress || progress.paginatedTo >= view.state.doc.childCount;
-			retainedAnchor = { kind: 'end' };
-			viewport.style.overflowAnchor = 'none';
-			view.focus();
-			alignManuscriptEnd(view);
-			if (anchorComplete) {
-				clearRetainedAnchor();
-			} else {
-				scheduleAnchorRestore(view);
+			if (!progress || progress.paginatedTo >= view.state.doc.childCount) {
+				revealManuscriptEnd(view);
+				return;
+			}
+			const release = PageObserver.requestEnd(viewId);
+			if (release) {
+				view.focus();
+				endRequest = { viewId, top: viewport.scrollTop, release };
+				preparingEnd = conceal ? 'hidden' : 'visible';
+				viewport.style.overflowAnchor = 'none';
 			}
 		}
 
-		function alignManuscriptEnd(view: EditorView): void {
-			const anchor = retainedAnchor;
-			if (anchor?.kind !== 'end') {
-				return;
-			}
+		function revealManuscriptEnd(view: EditorView): void {
 			const end = Selection.atEnd(view.state.doc);
-			if (anchorComplete) {
-				view.dispatch(
-					view.state.tr.setSelection(end).setMeta('addToHistory', false).scrollIntoView(),
-				);
+			view.focus();
+			view.dispatch(
+				view.state.tr.setSelection(end).setMeta('addToHistory', false).scrollIntoView(),
+			);
+		}
+
+		function finishEndJump(view: EditorView): void {
+			const request = endRequest;
+			if (!request || endFrame) {
 				return;
 			}
-			if (!end.eq(view.state.selection)) {
-				view.dispatch(view.state.tr.setSelection(end).setMeta('addToHistory', false));
-			}
-			const page = view.dom.lastElementChild;
-			if (!(page instanceof HTMLElement)) {
-				clearRetainedAnchor();
-				return;
-			}
-			// Keep the last page visible so the viewport-driven queue can reflow its tail.
-			viewport.scrollTop = contentTop(page) + page.offsetHeight - viewport.clientHeight;
-			anchor.alignedTop = viewport.scrollTop;
+			endFrame = requestAnimationFrame(() => {
+				endFrame = 0;
+				const progress = PageObserver.map[request.viewId];
+				if (
+					endRequest === request &&
+					progress &&
+					progress.paginatedTo >= view.state.doc.childCount
+				) {
+					cancelEndJump();
+					revealManuscriptEnd(view);
+				}
+			});
 		}
 
 		function captureCurrentSelection(): AuthoredSelection | undefined {
@@ -389,6 +419,7 @@
 		}
 
 		function stopLayout(): void {
+			cancelEndJump();
 			clearRetainedAnchor();
 			const entry = Editors.get(id);
 			if (entry) {
@@ -443,6 +474,7 @@
 		}
 
 		function clearNavigationAnchor(): void {
+			cancelEndJump();
 			if (retainedAnchor && retainedAnchor.kind !== 'prepend') {
 				clearRetainedAnchor();
 			}
@@ -462,10 +494,7 @@
 			if (!retainedAnchor) {
 				return null;
 			}
-			if (retainedAnchor.kind === 'end') {
-				const last = view.dom.lastElementChild;
-				return last instanceof HTMLElement ? last : null;
-			}
+
 			const chapter = CSS.escape(retainedAnchor.chapter);
 			return view.dom.querySelector<HTMLElement>(`[data-chapter-start="${chapter}"]`);
 		}
@@ -491,10 +520,7 @@
 					return;
 				}
 			}
-			if (retainedAnchor.kind === 'end') {
-				alignManuscriptEnd(view);
-				return;
-			}
+
 			const page = retainedPage(view);
 			if (!page) {
 				clearRetainedAnchor();
@@ -694,6 +720,17 @@
 			if (request) {
 				void loadNeighbor(request);
 			}
+		}
+
+		function onViewportScroll(): void {
+			if (endRequest) {
+				const scrollLimit = viewport.scrollHeight - viewport.clientHeight;
+				const expected = Math.min(endRequest.top, scrollLimit);
+				if (Math.abs(viewport.scrollTop - expected) > 1) {
+					cancelEndJump();
+				}
+			}
+			checkNeighbor();
 		}
 
 		function scrollIntent(event: Event): void {
@@ -1372,14 +1409,13 @@
 			issue = 'Could not open this chapter in the paged editor trial.';
 		}
 		const unlistenPagination = proseMirrorEventBus.subscribe(({ id: documentId, event }) => {
-			if (
-				!retainedAnchor ||
-				documentId !== id ||
-				event.type !== ProseMirrorEventBusEventType.Paginate
-			) {
+			if (documentId !== id || event.type !== ProseMirrorEventBusEventType.Paginate) {
 				return;
 			}
 			const view = Editors.get(id)?.view;
+			if (endRequest && view && event.paginatedTo >= view.state.doc.childCount) {
+				finishEndJump(view);
+			}
 			const page = view && retainedPage(view);
 			const index = page?.dataset.index;
 			if (view && index !== undefined && event.paginatedTo > Number(index)) {
@@ -1389,7 +1425,7 @@
 		});
 		const resize = adjacent ? new ResizeObserver(checkNeighbor) : undefined;
 		resize?.observe(viewport);
-		viewport.addEventListener('scroll', checkNeighbor, { passive: true });
+		viewport.addEventListener('scroll', onViewportScroll, { passive: true });
 		viewport.addEventListener('wheel', scrollIntent, { passive: true });
 		viewport.addEventListener('touchmove', scrollIntent, { passive: true });
 		viewport.addEventListener('pointerdown', scrollIntent);
@@ -1404,11 +1440,12 @@
 			readSelection = undefined;
 			restoreSelection = undefined;
 			updateNeighborLock = undefined;
+			cancelEndJump();
 			clearRetainedAnchor();
 			unlistenPagination();
 			cancelAnimationFrame(neighborFrame);
 			resize?.disconnect();
-			viewport.removeEventListener('scroll', checkNeighbor);
+			viewport.removeEventListener('scroll', onViewportScroll);
 			viewport.removeEventListener('wheel', scrollIntent);
 			viewport.removeEventListener('touchmove', scrollIntent);
 			viewport.removeEventListener('pointerdown', scrollIntent);
@@ -1429,7 +1466,13 @@
 	{#if gitHistory && boundedPages}
 		· Bounded page window{/if}
 	{#if gitHistory}
-		<span role="status">{layoutCatchingUp ? ' · Catching up with document layout…' : ''}</span>
+		<span role="status"
+			>{preparingEnd
+				? ' · Preparing the last page…'
+				: layoutCatchingUp
+					? ' · Catching up with document layout…'
+					: ''}</span
+		>
 	{/if}
 </p>
 {#if adjacentChapter}
@@ -1450,7 +1493,7 @@
 	class:bounded={gitHistory && boundedPages}
 	bind:this={viewport}
 >
-	<div class="host" bind:this={host}></div>
+	<div class="host" class:preparingEnd={preparingEnd === 'hidden'} bind:this={host}></div>
 </div>
 
 <style>
@@ -1475,6 +1518,9 @@
 	.host {
 		min-inline-size: calc(var(--editor-width) + 2 * var(--paper-gutter));
 		padding: var(--paper-gutter);
+	}
+	.host.preparingEnd {
+		opacity: 0;
 	}
 	.viewport.bounded {
 		container-type: size;

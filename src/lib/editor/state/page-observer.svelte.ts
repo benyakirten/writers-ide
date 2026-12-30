@@ -70,6 +70,7 @@ export type ObservedPage = {
 	documentId: string;
 	view: EditorView;
 	inlineCatchUp?: boolean;
+	paginateToEnd?: boolean;
 	viewedPage: number;
 	/** Exclusive end of the valid prefix. */
 	paginatedTo: number;
@@ -131,8 +132,20 @@ export class PageObserverManager {
 		};
 	}
 
+	requestEnd(viewId: string): (() => void) | undefined {
+		const data = this.map[viewId];
+		if (!data) {
+			return;
+		}
+		data.paginateToEnd = true;
+		return () => {
+			data.paginateToEnd = false;
+		};
+	}
+
 	target(data: ObservedPage) {
-		return Math.min(data.viewedPage + 2, data.view.state.doc.childCount);
+		const pages = data.view.state.doc.childCount;
+		return data.paginateToEnd ? pages : Math.min(data.viewedPage + 2, pages);
 	}
 
 	invalidate(viewId: string, page = 0) {

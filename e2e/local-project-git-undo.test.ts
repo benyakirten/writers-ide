@@ -1256,7 +1256,35 @@ test.describe('Git-backed project Undo', () => {
 					focused: true,
 				});
 		}
+		await page.evaluate((id) => {
+			const positions: number[] = [];
+			function record(event: Event): void {
+				const target = event.target;
+				if (
+					target instanceof HTMLElement &&
+					target.matches('.viewport') &&
+					target.querySelector(`[data-chapter-start="${id}"]`)
+				) {
+					positions.push(target.scrollTop);
+				}
+			}
+			document.addEventListener('scroll', record, true);
+			Reflect.set(window, 'endJumpPositions', positions);
+			Reflect.set(window, 'stopMeasuringEndJump', () =>
+				document.removeEventListener('scroll', record, true),
+			);
+		}, chapters[11].id);
 		await expectManuscriptEnd();
+		const finish = await readViewport(editor);
+		const readPositions = () =>
+			page.evaluate(() => Reflect.get(window, 'endJumpPositions') as number[]);
+		expect(finish.scrollTop).toBeGreaterThan(0);
+		await expect.poll(readPositions).toContain(finish.scrollTop);
+		await page.evaluate(() => Reflect.get(window, 'stopMeasuringEndJump')());
+		const positions = await readPositions();
+		for (const top of positions) {
+			expect(Math.min(Math.abs(top), Math.abs(top - finish.scrollTop))).toBeLessThanOrEqual(1);
+		}
 		expect(chapterReads(calls)).toEqual([chapters[0].id, chapters[11].id]);
 		await jump(project, 11);
 		const sameEditor = await rememberEditor(editor);
