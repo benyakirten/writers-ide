@@ -15,8 +15,12 @@ export type OutlineAction =
 	| { kind: 'rename'; id: string; title: string }
 	| { kind: 'cancel-rename' };
 
+export type OutlinePosition = { chapterId: string; percent: number };
+
 export type OutlineProps = {
 	projectLoaded: boolean;
+	projectTitle?: string;
+	position?: OutlinePosition;
 	projectMenu: readonly DropdownMenuGroup[];
 	chapters: readonly Chapter[];
 	currentId?: string;

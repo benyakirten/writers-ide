@@ -6,6 +6,7 @@
 	import { ReplaceStep, Transform, type AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
+	import type { OutlinePosition } from './project-outline.svelte';
 	import { createView } from '../prosemirror/view/editor';
 	import { PAGINATION_TRANSACTION_META_KEY } from '../prosemirror/view/constants';
 	import Editors from '../prosemirror/prose-mirror-editor.svelte';
@@ -75,6 +76,8 @@
 		onOpeningChange,
 		onComposition,
 		onCurrentChapter,
+		onOutlinePosition,
+		hideTrialLabel = false,
 		adjacentChapter,
 		gitHistory = false,
 		boundedPages = false,
@@ -90,6 +93,8 @@
 		onOpeningChange: (doc: Node | undefined, precedingId?: string) => void;
 		onComposition: (active: boolean) => void;
 		onCurrentChapter?: (id: string) => void;
+		onOutlinePosition?: (position: OutlinePosition) => void;
+		hideTrialLabel?: boolean;
 		adjacentChapter?: (referenceId: string, direction: Direction) => Neighbor | undefined;
 		gitHistory?: boolean;
 		boundedPages?: boolean;
@@ -722,7 +727,72 @@
 			}
 		}
 
+		let outlineFrame = 0;
+		let chapterRange: { doc: Node; start: number; end: number } | undefined;
+		let lastOutlinePosition: OutlinePosition | undefined;
+
+		function measureOutlinePosition(): void {
+			const view = Editors.get(id)?.view;
+			if (!view || preparingEnd === 'hidden') {
+				return;
+			}
+			const { doc } = view.state;
+			const pages = view.dom.children;
+			if (pages.length !== doc.childCount || !pages.length) {
+				return;
+			}
+			const top = viewport.getBoundingClientRect().top;
+			// Bounded rendering keeps a fixed-size element for every page, even offscreen.
+			let low = 0;
+			let high = pages.length - 1;
+			while (low < high) {
+				const middle = Math.floor((low + high) / 2);
+				if (pages[middle].getBoundingClientRect().bottom <= top) {
+					low = middle + 1;
+				} else {
+					high = middle;
+				}
+			}
+			if (
+				!chapterRange ||
+				chapterRange.doc !== doc ||
+				low < chapterRange.start ||
+				low > chapterRange.end
+			) {
+				let start = low;
+				let end = low;
+				while (start > 0 && !doc.child(start).attrs.chapterStart) {
+					start--;
+				}
+				while (end + 1 < doc.childCount && !doc.child(end + 1).attrs.chapterStart) {
+					end++;
+				}
+				chapterRange = { doc, start, end };
+			}
+			const { start, end } = chapterRange;
+			const chapterTop = pages[start].getBoundingClientRect().top;
+			const chapterBottom = pages[end].getBoundingClientRect().bottom;
+			const chapterId: string = doc.child(start).attrs.chapterStart ?? firstId();
+			const fraction = (top - chapterTop) / Math.max(1, chapterBottom - chapterTop);
+			const percent = Math.round(100 * Math.min(1, Math.max(0, fraction)));
+			if (lastOutlinePosition?.chapterId !== chapterId || lastOutlinePosition.percent !== percent) {
+				lastOutlinePosition = { chapterId, percent };
+				onOutlinePosition?.(lastOutlinePosition);
+			}
+		}
+
+		function scheduleOutlinePosition(): void {
+			if (!onOutlinePosition || outlineFrame || !alive) {
+				return;
+			}
+			outlineFrame = requestAnimationFrame(() => {
+				outlineFrame = 0;
+				measureOutlinePosition();
+			});
+		}
+
 		function onViewportScroll(): void {
+			scheduleOutlinePosition();
 			if (endRequest) {
 				const scrollLimit = viewport.scrollHeight - viewport.clientHeight;
 				const expected = Math.min(endRequest.top, scrollLimit);
@@ -1375,6 +1445,9 @@
 								onCurrentChapter(head);
 							}
 						}
+						if (previousState.doc !== view.state.doc) {
+							scheduleOutlinePosition();
+						}
 						checkNeighbor();
 					},
 				};
@@ -1423,7 +1496,12 @@
 				scheduleAnchorRestore(view);
 			}
 		});
-		const resize = adjacent ? new ResizeObserver(checkNeighbor) : undefined;
+		const resize = adjacent
+			? new ResizeObserver(() => {
+					checkNeighbor();
+					scheduleOutlinePosition();
+				})
+			: undefined;
 		resize?.observe(viewport);
 		viewport.addEventListener('scroll', onViewportScroll, { passive: true });
 		viewport.addEventListener('wheel', scrollIntent, { passive: true });
@@ -1432,6 +1510,7 @@
 		viewport.addEventListener('keydown', clearNavigationAnchor, true);
 		retryNeighbor = () => void loadNeighbor(failedRequest);
 		checkNeighbor();
+		scheduleOutlinePosition();
 		return () => {
 			alive = false;
 			navigate = undefined;
@@ -1444,6 +1523,7 @@
 			clearRetainedAnchor();
 			unlistenPagination();
 			cancelAnimationFrame(neighborFrame);
+			cancelAnimationFrame(outlineFrame);
 			resize?.disconnect();
 			viewport.removeEventListener('scroll', onViewportScroll);
 			viewport.removeEventListener('wheel', scrollIntent);
@@ -1459,23 +1539,29 @@
 	});
 </script>
 
-<p class="trial-label">
-	{gitHistory ? '' : 'Development trial · '}Fixed-size pages · {adjacentChapter
-		? 'Load chapters as you scroll'
-		: 'One chapter at a time'}
-	{#if gitHistory && boundedPages}
-		· Bounded page window{/if}
-	{#if gitHistory}
-		<span role="status"
-			>{preparingEnd
-				? ' · Preparing the last page…'
-				: layoutCatchingUp
-					? ' · Catching up with document layout…'
-					: ''}</span
-		>
-	{/if}
-</p>
-{#if adjacentChapter}
+{#if !hideTrialLabel}
+	<p class="trial-label">
+		{gitHistory ? '' : 'Development trial · '}Fixed-size pages · {adjacentChapter
+			? 'Load chapters as you scroll'
+			: 'One chapter at a time'}
+		{#if gitHistory && boundedPages}
+			· Bounded page window{/if}
+		{#if gitHistory}
+			<span role="status"
+				>{preparingEnd
+					? ' · Preparing the last page…'
+					: layoutCatchingUp
+						? ' · Catching up with document layout…'
+						: ''}</span
+			>
+		{/if}
+	</p>
+{:else if preparingEnd || layoutCatchingUp}
+	<p class="trial-label" role="status">
+		{preparingEnd ? 'Preparing the last page…' : 'Catching up with document layout…'}
+	</p>
+{/if}
+{#if adjacentChapter && (!hideTrialLabel || neighborStatus !== 'idle')}
 	<div class="neighbor-feedback" aria-live="polite">
 		{#if neighborStatus === 'loading'}
 			Loading the {neighborDirection === 'before' ? 'previous' : 'next'} chapter…

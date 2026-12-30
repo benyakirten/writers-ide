@@ -7,7 +7,12 @@ import {
 	type FileAction,
 } from './fixtures/local-project';
 import { placeCaretAtParagraphStart, selectTextRange } from './fixtures/pagination-selection';
-import { mockProjectHistory, openingText } from './fixtures/local-project-history';
+import {
+	chapters as historyChapters,
+	mockProjectHistory,
+	openingText,
+	projectTitle,
+} from './fixtures/local-project-history';
 import { appShortcutModifier } from './fixtures/shortcut-modifier';
 
 const firstId = '11111111111111111111111111111111';
@@ -160,11 +165,14 @@ test('the built desktop route opens bounded Git Undo without trial flags', async
 	await page.goto('/');
 	await expectFileEnabled(page, 'Update Project Files', false);
 	await chooseFile(page, 'Open Project…');
-	const { workspace, chapterEditor } = ui(page);
+	const { workspace, outline, chapterEditor } = ui(page);
 	const editor = workspace.getByRole('textbox', { name: 'Paged chapter', exact: true });
 	await expect(editor).toBeEditable();
 	await expect(chapterEditor).toHaveCount(0);
-	await expect(workspace.getByText(/Bounded page window/)).toBeVisible();
+	await expect(outline.getByRole('heading', { name: projectTitle })).toBeVisible();
+	await expect(workspace.getByRole('heading')).toHaveCount(0);
+	await expect(workspace.getByText(/Fixed-size pages|Project files are current/)).toHaveCount(0);
+	await expect(workspace.getByRole('button', { name: /^(Undo|Redo) Revision$/ })).toHaveCount(0);
 	await expect(page.locator('summary').filter({ hasText: /^Revision History$/ })).toBeVisible();
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	const settings = page.getByRole('dialog', { name: 'Settings' });
@@ -185,12 +193,67 @@ test('the built desktop route opens bounded Git Undo without trial flags', async
 	await expect(
 		editor.getByText(`Kept on reopen. ${openingText(1)}`, { exact: true }),
 	).toBeVisible();
-	await workspace.getByRole('button', { name: 'Undo Revision', exact: true }).click();
+	const modifier = await appShortcutModifier(page);
+	await editor.press(`${modifier}+z`);
 	await expect(editor.getByText(openingText(1), { exact: true })).toBeVisible();
 	const writes = calls.map(({ command }) => command);
 	expect(writes).toContain('local_project_record_history');
 	expect(writes).not.toContain('local_project_save_history');
 	expect(writes).not.toContain('local_project_save');
+	await editor.press(`${modifier}+Shift+z`);
+	await expect(
+		editor.getByText(`Kept on reopen. ${openingText(1)}`, { exact: true }),
+	).toBeVisible();
+	await chooseFile(page, 'Update Project Files');
+	await expect(page.getByText('Project files updated.', { exact: true })).toBeVisible();
+});
+
+test('the desktop outline tracks scrolling and chapter progress without moving the caret', async ({
+	page,
+}) => {
+	const calls = await mockProjectHistory(page, { desktopDefaults: true });
+	await page.goto('/');
+	await chooseFile(page, 'Open Project…');
+	const { workspace, outline } = ui(page);
+	const editor = workspace.getByRole('textbox', { name: 'Paged chapter', exact: true });
+	const viewport = workspace.locator('.viewport.bounded');
+	const chapterOne = outline.getByRole('button', { name: 'Chapter 1', exact: true });
+	const chapterTwo = outline.getByRole('button', { name: 'Chapter 2', exact: true });
+	const progress = outline.getByRole('progressbar', { name: 'Reading progress in Chapter 1' });
+	await expect(chapterOne).toHaveAttribute('aria-current', 'true');
+	await expect(progress).toHaveAttribute('value', '0');
+	await editor.focus();
+	await placeCaretAtParagraphStart(editor, editor.getByText(openingText(1), { exact: true }));
+	const caret = () =>
+		editor.evaluate((node) => {
+			const selection = getSelection();
+			return selection?.anchorNode && node.contains(selection.anchorNode)
+				? { text: selection.anchorNode.textContent, offset: selection.anchorOffset }
+				: null;
+		});
+	const before = await caret();
+	expect(before).not.toBeNull();
+	await expect(editor.locator(':scope > .prosemirror-page').nth(1)).toBeAttached();
+	await viewport.evaluate((element) => (element.scrollTop = 350));
+	await expect.poll(async () => Number(await progress.getAttribute('value'))).toBeGreaterThan(0);
+	await viewport.evaluate((element) => (element.scrollTop = element.scrollHeight));
+	const nextPage = editor.locator(`[data-chapter-start="${historyChapters[1].id}"]`);
+	await expect(nextPage).toBeAttached();
+	await nextPage.evaluate((element) => {
+		const viewport = element.closest('.viewport')!;
+		viewport.scrollTop +=
+			element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+	});
+	await expect(chapterTwo).toHaveAttribute('aria-current', 'true');
+	await expect(chapterOne).not.toHaveAttribute('aria-current');
+	await expect(
+		outline.getByRole('progressbar', { name: 'Reading progress in Chapter 2' }),
+	).toBeVisible();
+	expect(await caret()).toEqual(before);
+	await viewport.evaluate((element) => (element.scrollTop = 0));
+	await expect(chapterOne).toHaveAttribute('aria-current', 'true');
+	await expect(progress).toHaveAttribute('value', '0');
+	expect(calls.some(({ command }) => command === 'local_project_record_history')).toBe(false);
 });
 
 test('creates by title, authors in the manuscript and reopens the saved outline and bodies', async ({

@@ -41,6 +41,7 @@
 	let startupError = $state('');
 	let showProjectTrial = $state(false);
 	let localProjectsAvailable = $state(false);
+	let desktopProject = $state(false);
 	let manuscriptMergeTrial = $state(false);
 	let projectChapterEditor = $state(false);
 	let manuscriptPaginationTrial = $state(false);
@@ -142,6 +143,7 @@
 						(!nativeDesktop &&
 							new URLSearchParams(window.location.search).get('project-workspace-trial') === '1'));
 				localProjectsAvailable = localProjectMode;
+				desktopProject = nativeDesktop;
 				if (localProjectsAvailable) {
 					const left = VerticalBarPosition.InlineStart;
 					const outline = VerticalBars.add({ width: 260 }, left);
@@ -361,6 +363,7 @@
 				{pagedNeighborTrial}
 				{gitUndoTrial}
 				{boundedPageTrial}
+				{desktopProject}
 			/>
 		{/if}
 	{:catch}

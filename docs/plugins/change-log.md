@@ -29,6 +29,8 @@ Basic Menu's Bold and Italic buttons now show inherited or explicitly set format
 
 **CI compatibility checks.** The Bold caret unit test verifies that toggling inherited Bold changes the marks for the next typed text, not the document. The Settings shortcut browser test uses the modifier the workspace expects from WebKit's user agent. It passed in the full Ubuntu 24.04 WebKit smoke run. Two registry readiness tests use stack pinning to address the reported Clippy diagnostic. The full native library suite passed 774 tests with nine ignored on macOS, including all five opening-attempt tests. Rust formatting and all-target Clippy passed. The unit pipeline passed with Node 26. No plugin or registry behavior changed.
 
+**Desktop Project Outline.** The panel displays the project title and keeps the highlighted chapter's progress in view as the writer scrolls the manuscript. Chapter organization follows the highlighted chapter. The toolbar and its private workspace connection remain bundled. Chromium and WebKit exercise the panel through the built desktop route with mocked storage.
+
 ## Merged PRs
 
 ### 2026-12-19 — [#86 — Durable bundled plugins](https://github.com/benyakirten/writers-ide/pull/86)

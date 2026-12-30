@@ -107,7 +107,7 @@ The [selective apply experiment](project-session-design.md#preview-and-apply-an-
 
 Both actions open the [paged Git Undo editor](manuscript-editor-plan.md#git-undo-in-the-desktop-workspace). The workspace reads the outline and only the first body at Open. It holds a writer lease until Close. The installed app uses this editor without any launch flags.
 
-**Project Outline** starts in the left dock. It supports Add, Rename, Move Up, and Move Down. **Basic Menu** provides formatting and **Revision History** shows retained revisions. Turning off a bundled toolbar does not turn off history. Chapter bodies load on demand. Scrolling and layout do not create revisions. The older editor and layout comparisons run with mocked storage in browser tests. They are not opt-out paths for desktop projects.
+**Project Outline** starts in the left dock and displays the project title. It highlights the chapter at the top of the manuscript viewport and shows progress through that chapter's laid-out pages. It supports Add, Rename, Move Up, and Move Down. **Basic Menu** provides formatting and **Revision History** shows retained revisions. Turning off a bundled toolbar does not turn off history. Chapter bodies load on demand. Scrolling and layout do not create revisions. The older editor and layout comparisons run with mocked storage in browser tests. They are not opt-out paths for desktop projects.
 
 <a name="git-undo-in-the-paged-workspace-trial"></a>
 
@@ -134,7 +134,7 @@ Native interruption tests cover active revision selection and the three main fil
 
 ### Project file updates
 
-In the desktop editor, choose **File → Update Project Files** or press `Cmd/Ctrl+S` to write the active revision to the ordinary files. This also works after Undo or Redo. It does not create an Undo step or decide what reopens. The app checks for outside changes and refuses to overwrite a conflict. If the active revision already matches the published revision and no edits are pending, the command is unavailable.
+In the desktop editor, choose **File → Update Project Files** or press `Cmd/Ctrl+S` to write the active revision to the ordinary files. This also works after Undo or Redo. It does not create an Undo step or decide what reopens. The app checks for outside changes and refuses to overwrite a conflict. A toast confirms successful updates. If the active revision already matches the published revision and no edits are pending, the command is unavailable.
 
 Open **Settings → General** and find **Current Project → Automatic Project File Updates** to enable a timer. Check **Update files automatically**, enter an interval from 1 to 3600 seconds, and choose **Apply File Update Settings**. The setting is off by default and belongs to this project. Reopening restores it. Undo and Redo do not change it.
 

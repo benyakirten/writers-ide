@@ -4,6 +4,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import type { DropdownMenuGroup } from '@writers-ide/components';
 	import { isMac } from '$lib/utils/misc';
+	import ToastManager from '$lib/services/toaster.svelte';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import PagedChapterTrial from './PagedChapterTrial.svelte';
 	import type { ProjectRevisionHistorySlot } from './project-revision-history.svelte';
@@ -22,7 +23,12 @@
 	import { mountProjectFileToolbar } from './project-file-toolbar';
 	import type { ProjectFileUpdateSlot } from './project-file-updates';
 	import type { InsertElementsSlot } from './insert-elements.svelte';
-	import type { OutlineAction, OutlinePanel, ProjectOutlineSlot } from './project-outline.svelte';
+	import type {
+		OutlineAction,
+		OutlinePanel,
+		OutlinePosition,
+		ProjectOutlineSlot,
+	} from './project-outline.svelte';
 	import {
 		bodyIsDirty,
 		checkProjectSave,
@@ -76,6 +82,7 @@
 		pagedNeighborTrial = false,
 		gitUndoTrial = false,
 		boundedPageTrial = false,
+		desktopProject = false,
 	}: {
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
@@ -89,6 +96,7 @@
 		pagedNeighborTrial?: boolean;
 		gitUndoTrial?: boolean;
 		boundedPageTrial?: boolean;
+		desktopProject?: boolean;
 	} = $props();
 
 	let base = $state.raw<ProjectOutline>();
@@ -151,6 +159,11 @@
 		| undefined = $state();
 	let pagedViewVersion = $state(0);
 	let pagedCurrentId = $state<string>();
+	let outlinePosition = $state.raw<OutlinePosition>();
+	const liveIds = $derived(new Set(chapters.map(({ id }) => id)));
+	const visiblePosition = $derived(
+		outlinePosition && liveIds.has(outlinePosition.chapterId) ? outlinePosition : undefined,
+	);
 	let pagedOpeningChapter = $state.raw<Chapter>();
 
 	const RECORD_IDLE_MS = 350;
@@ -188,11 +201,12 @@
 	const onOutlineAction = $derived(outlineActions(outlinePanel, base));
 
 	const selectedIndex = $derived(chapters.findIndex((chapter) => chapter.id === selectedId));
-	const outlineCurrentId = $derived(gitUndoTrial ? (pagedCurrentId ?? selectedId) : selectedId);
+	const outlineCurrentId = $derived(
+		gitUndoTrial ? (visiblePosition?.chapterId ?? pagedCurrentId ?? selectedId) : selectedId,
+	);
 	const selectedChapter = $derived(chapters[selectedIndex] ?? pagedOpeningChapter);
 	const pagedCurrentChapter = $derived(chapters.find((chapter) => chapter.id === pagedCurrentId));
 	const selectedDraft = $derived(selectedId ? drafts.get(selectedId) : undefined);
-	const liveIds = $derived(new Set(chapters.map(({ id }) => id)));
 	const dirtyBodies = $derived.by(() => {
 		const changed = new Map<string, Node>();
 		for (const [id, draft] of drafts) {
@@ -334,6 +348,7 @@
 			? chapters.find((chapter) => chapter.id === id)
 			: undefined;
 		pagedCurrentId = undefined;
+		outlinePosition = undefined;
 		chapterError = '';
 		if (drafts.has(id)) {
 			return;
@@ -406,6 +421,13 @@
 		if (selectedId === openingId && liveIds.has(currentId)) {
 			pagedCurrentId = currentId;
 		}
+	}
+
+	function showOutlinePosition(position: OutlinePosition): void {
+		if (position.chapterId !== outlineCurrentId) {
+			renamingChapter = false;
+		}
+		outlinePosition = position;
 	}
 
 	function addChapter(): void {
@@ -917,6 +939,7 @@
 		selectedId = id;
 		pagedOpeningChapter = undefined;
 		pagedCurrentId = undefined;
+		outlinePosition = undefined;
 		chapterError = '';
 	}
 
@@ -1218,6 +1241,9 @@
 		const filesCurrent = receipt.visibleFilesCurrent && receipt.indexCurrent;
 		if (gitUndoTrial) {
 			automaticUpdatesPaused = !filesCurrent;
+			if (desktopProject && filesCurrent) {
+				ToastManager.addToast('Project files updated.');
+			}
 		}
 		if (!filesCurrent) {
 			const stale =
@@ -1489,6 +1515,7 @@
 			selectedId = undefined;
 			pagedOpeningChapter = undefined;
 			pagedCurrentId = undefined;
+			outlinePosition = undefined;
 			chapterError = '';
 			uncertain = undefined;
 			uncertainHistoryCommit = undefined;
@@ -1566,9 +1593,13 @@
 		);
 		const disconnectOutline = outlineSlot.connect(() => ({
 			projectLoaded: !!base,
+			projectTitle: desktopProject ? base?.title : undefined,
+			position: visiblePosition,
 			projectMenu: outlineMenu,
 			chapters,
-			currentId: incremental ? manuscriptCurrentId : (pagedCurrentChapter?.id ?? selectedId),
+			currentId: incremental
+				? manuscriptCurrentId
+				: (visiblePosition?.chapterId ?? pagedCurrentChapter?.id ?? selectedId),
 			locked: !base || !!manuscript || (incremental ? incrementalNavigationLocked : outlineLocked),
 			organize: !!base && !manuscript && (!pagedNeighborTrial || gitUndoTrial),
 			canDrag: !!incremental,
@@ -1725,7 +1756,7 @@
 	}}
 >
 	<div class="project-main">
-		{#if base}
+		{#if base && !desktopProject}
 			<header aria-label="Open project">
 				<h1>{base.title}</h1>
 				<p role="status">
@@ -1761,6 +1792,14 @@
 			</header>
 		{/if}
 		<div class="workspace-content" class:main-surface={!!incremental || pagedChapterTrial || !base}>
+			{#if base && desktopProject}
+				{@render restoreFile()}
+				{#if operation === 'save'}
+					<p role="status">Updating project files…</p>
+				{:else if operation === 'check'}
+					<p role="status">Checking file update…</p>
+				{/if}
+			{/if}
 			{#if !base}
 				<div class="empty-state">
 					<h1>No project open</h1>
@@ -1865,7 +1904,7 @@
 				<section class="writing" class:manuscript={pagedChapterTrial} aria-label="Chapter editor">
 					{#if selectedChapter}
 						{@const id = selectedChapter.id}
-						<h2>{(pagedCurrentChapter ?? selectedChapter).title}</h2>
+						{#if !desktopProject}<h2>{(pagedCurrentChapter ?? selectedChapter).title}</h2>{/if}
 						{#if selectedDraft && pagedChapterTrial}
 							{#key `${id}:${pagedViewVersion}`}
 								{@const openingChapter = selectedChapter}
@@ -1882,6 +1921,8 @@
 									onComposition={settlePagedComposition}
 									gitHistory={gitUndoTrial}
 									boundedPages={boundedPageTrial}
+									hideTrialLabel={desktopProject}
+									onOutlinePosition={desktopProject ? showOutlinePosition : undefined}
 									{historyNavigationLocked}
 									onHistoryBoundary={flushHistory}
 									onHistoryEdit={gitUndoTrial ? noteHistoryEdit : undefined}

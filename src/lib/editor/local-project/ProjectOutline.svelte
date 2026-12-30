@@ -12,6 +12,8 @@
 	const {
 		renameDraft,
 		projectLoaded,
+		projectTitle,
+		position,
 		projectMenu,
 		chapters,
 		currentId,
@@ -169,7 +171,7 @@
 
 <nav aria-label="Project outline" ondragleave={leaveOutline}>
 	<header>
-		<h2>Project Outline</h2>
+		<h2>{projectTitle ?? 'Project Outline'}</h2>
 		<DropdownMenu label="Project" groups={projectMenu} />
 	</header>
 	{#if !projectLoaded}
@@ -190,7 +192,7 @@
 						aria-hidden="true"
 					></span>
 				{/if}
-				<div class:draggable-row={organize && canDrag}>
+				<div class:draggable-row={organize && canDrag} class:reading-row={!!projectTitle}>
 					{#if organize && canDrag}
 						<span
 							class="drag-handle"
@@ -212,6 +214,21 @@
 								extend: canExtendSelection && event.shiftKey,
 							})}>{chapter.title}</button
 					>
+					{#if position?.chapterId === chapter.id}
+						<span
+							class="reading-progress"
+							{@attach (element) => {
+								element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+							}}
+						>
+							<progress
+								aria-label={`Reading progress in ${chapter.title}`}
+								max={100}
+								value={position.percent}
+							></progress>
+							<span aria-hidden="true">{position.percent}%</span>
+						</span>
+					{/if}
 				</div>
 				{#if showDropSlots && index === chapters.length - 1 && isDropSlot(index + 1)}
 					<span
@@ -292,6 +309,7 @@
 	h2 {
 		font-size: 1.15rem;
 		font-weight: bold;
+		overflow-wrap: anywhere;
 	}
 
 	ol {
@@ -301,6 +319,25 @@
 
 	li {
 		margin-block: 0.25rem;
+	}
+
+	.reading-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem;
+	}
+
+	.reading-progress {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		font-size: 0.75rem;
+		color: hsl(var(--muted-foreground));
+	}
+
+	.reading-progress progress {
+		inline-size: 2.5rem;
 	}
 
 	.draggable-row {
