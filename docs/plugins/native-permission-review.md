@@ -18,7 +18,7 @@ The host calls `activate(context)` when starting a frontend component. The plann
 
 ## How Rust decides
 
-These rules summarize the [approved consent policy](implementation-plan.md#permissions-and-acknowledgement) and [activation lifecycle](implementation-plan.md#native-request-attribution-and-authorization). Declaration validation and stored decision evaluation exist internally. The [isolated Rust gate](native-ipc-review.md#isolated-activation-state) uses test identities, not live registry decisions.
+These rules summarize the [approved consent policy](implementation-plan.md#permissions-and-acknowledgement) and [activation lifecycle](implementation-plan.md#native-request-attribution-and-authorization). Declaration validation and stored decision evaluation exist internally. The [isolated Rust checks](#isolated-rust-permission-checks) use registry types and test inputs. The app does not supply live decisions.
 
 1. **Determine requirements.** Take the union of package and component declarations. Do not inherit sibling permissions. Reject application components that inherit project file requirements. Every effective requirement is mandatory. Enablement, a provider connection and a project reference are not grants.
 2. **Check coverage.** Match the component, exact pair and applicable project or application decisions. A matching denial wins at either level. Secure mode accepts explicit approval only. Trust mode also accepts recorded automatic approval. Do not infer approval from the mode alone. Project decisions default to one registration. Application components need application-wide coverage.
@@ -28,6 +28,16 @@ These rules summarize the [approved consent policy](implementation-plan.md#permi
 6. **Revoke without waiting for JavaScript.** Reject new and queued calls, stop subscriptions, signal running work and suppress late results. Stop the affected component and required dependents without deleting enablement choices. Reapproval or reopening requires fresh credentials. An OS handoff or data already delivered cannot be recalled.
 
 New authority requires a durable save. If a revocation save fails, keep the live restriction and warn that it may not survive restart. If Rust cannot reconcile live authority with the registry, invalidate credentials and block protected requests. The [trusted management window](native-services-plan.md#trusted-management-window) owns review, not enforcement.
+
+## Isolated Rust permission checks
+
+The [activation module](../../src-tauri/src/plugin_native/activation/mod.rs) checks permissions before offering a ticket. Its Rust caller supplies an already selected component, permission mode, document and, for project components, one opening. The [registry reader](../../src-tauri/src/plugin_registry/store/enablement.rs) combines package and component requirements. The [permission module](../../src-tauri/src/plugin_native/activation/permissions.rs) uses the registry's [coverage evaluator](../../src-tauri/src/plugin_registry/model.rs) for every requirement. A component without native requirements stays on the host's synchronous path. It needs no ticket.
+
+`Activation::authorize` checks a decoded service request against the caller, credential, opening and covered declarations. It derives the permission from the operation. Both index operations require list access. Read and link opening have separate checks. A valid call during setup receives `WaitForSetup`, not permission to execute. The attachment reply reports which service groups have at least one covered operation. Those flags do not authorize individual calls.
+
+An opening is a Rust-owned lifetime, not just a project registration number. Even application-wide coverage cannot transfer an activation between openings. Dropping an opening invalidates its project activations. The owner must call `Authorization::revalidate` with the current mode and complete applicable decisions when coverage changes. Losing any requirement invalidates the entire binding. Restored coverage requires fresh authorization. The owner must also discard the binding if the selected artifact or dependencies change.
+
+The [tests](../../src-tauri/src/plugin_native/activation/tests.rs) supply registry-shaped records and opening identities. Run `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native` from the repository root. The tests do not establish real caller identity, select an artifact, check dependencies or synchronize revocation with registry commits. No service executes. The app still needs those checks and a way to stop affected components and pending work.
 
 ## Approved decisions A–D
 
@@ -68,6 +78,6 @@ This may require adapting existing workspace flows. A main-window label cannot d
 
 - **Catalog changes:** the [parser](../../src-tauri/src/plugin_manifest/parse.rs) currently caps each permission list at three. The [registry model](../../src-tauri/src/plugin_registry/model.rs) and [schema checks](../../src-tauri/src/plugin_registry/schema/mod.rs) also recognize only the initial pairs. Review list limits, compatibility and a forward migration together before adding pairs. Never reinterpret saved file grants as history grants.
 - **Existing tests:** [manifest tests](../../src-tauri/src/plugin_manifest/parse_tests.rs) cover exact pairs, inheritance and invalid scopes. [Registry tests](../../src-tauri/src/plugin_registry/store/tests.rs) cover denial precedence, Trust mode, atomic reviews and dropped approvals. These are not live enforcement tests.
-- **Rust authorization tests:** start with a harmless test operation. Cover undeclared requests despite saved coverage, wrong windows, stale tickets, project replacement, failed setup, overloaded queues, failed saves and revocation during work. Verify that no denied request probes a target.
+- **Next Rust integration tests:** use a harmless operation. Cover actual callers, failed setup, overloaded queues, failed saves and revocation during work. Verify that no denied request probes a target.
 - **Service tests:** exercise list-only and read-only access independently. Verify reserved storage stays hidden after an index refresh. Check credential-bearing URLs, historical reads without navigation, stale checkpoint and restore targets, namespace isolation and retry after a partial save.
 - **Packaged tests:** attempt direct IPC from the workspace, management and unrelated windows. Check built-in routes, retained handles after reopening, and confirmation after a reviewed target changes. Browser mocks cannot establish these guarantees.

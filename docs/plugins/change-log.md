@@ -11,9 +11,11 @@ Read [context.md](context.md) for the current design and terminology.
 
 The private Rust codec rejects malformed requests and bounds JSON and binary replies. It registers no Tauri commands. The SDK union and guard now recognize `deadline-exceeded` and `file-changed`. Rust and TypeScript tests share all eleven error records. SDK type checking, 659 package tests and 33 portable SDK tests passed.
 
-The [isolated Rust activation state](native-ipc-review.md#isolated-activation-state) binds one-use tickets and credentials to a document and authorization lifetime. It checks expiry, gates execution on confirmation and permits bounded recovery. A replacement document or authorization cannot revive an old credential. The tests supply these identities. The app still has no credential delivery, live grant checks, request scheduling, cancellation or frontend transport. All 14 focused tests passed, including six lifecycle cases. The native library suite passed with 788 tests and nine ignored. Rust formatting and all-target Clippy with warnings denied passed.
+The [isolated Rust activation state](native-ipc-review.md#isolated-activation-state) binds one-use tickets and credentials to a document and authorization lifetime. It checks expiry, gates execution on confirmation and permits bounded recovery. A replacement document or authorization cannot revive an old credential. The tests supply these identities.
 
-**Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). Native plugin enforcement is not implemented.
+The [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks) use registry component records and the existing coverage evaluator. Rust derives availability flags and checks each operation separately. Closing the bound opening or losing any mandatory permission on revalidation invalidates the binding. Reapproval cannot revive a credential. The app still has no credential delivery, registry synchronization, request scheduling, cancellation or frontend transport. All 20 focused tests passed, including six permission cases. The native library suite passed with 794 tests and nine ignored. Rust formatting and all-target Clippy with warnings denied passed.
+
+**Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools
 

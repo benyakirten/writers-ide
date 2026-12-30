@@ -1,6 +1,11 @@
 //! One isolated native start. The Rust owner must serialize lifecycle events and checks.
 //! Neither the document nor the authorization comes from a wire message.
+mod permissions;
+
 use super::wire::{reply, request::Request, Code};
+use crate::plugin_registry::{EnablementComponent, PermissionDecision, PermissionMode};
+use permissions::Grants;
+pub(super) use permissions::Opening;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -13,23 +18,41 @@ const CONFIRM: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct Document(Arc<()>);
 
-// A stand-in for one exact Rust authorization, not a permission evaluator. The owner
-// drops it when the snapshot, opening, dependencies or grants cease to be valid.
-pub(super) struct Authorization(Arc<Binding>);
+// The owner must drop this binding on artifact or dependency replacement.
+pub(super) struct Authorization(Option<Arc<Binding>>);
 
 struct Binding {
     document: Weak<()>,
-    project_files: bool,
-    external_links: bool,
+    grants: Grants,
 }
 
 impl Authorization {
-    pub(super) fn new(document: &Document, project_files: bool, external_links: bool) -> Self {
-        Self(Arc::new(Binding {
+    pub(super) fn new(
+        document: &Document,
+        component: &EnablementComponent,
+        mode: PermissionMode,
+        opening: Option<&Opening>,
+    ) -> Result<Self, Code> {
+        let grants = Grants::evaluate(component, mode, opening)?;
+        let binding = Binding {
             document: Arc::downgrade(&document.0),
-            project_files,
-            external_links,
-        }))
+            grants,
+        };
+        Ok(Self(Some(Arc::new(binding))))
+    }
+
+    // Recheck the entire mandatory set. A later approval requires a new authorization.
+    pub(super) fn revalidate(
+        &mut self,
+        mode: PermissionMode,
+        decisions: &[PermissionDecision],
+    ) -> Result<(), Code> {
+        let binding = self.0.as_ref().ok_or(Code::Revoked)?;
+        let result = binding.grants.check_coverage(mode, decisions);
+        if result.is_err() {
+            self.0 = None;
+        }
+        result
     }
 }
 
@@ -65,11 +88,12 @@ impl Activation {
         authorization: &Authorization,
         now: Instant,
     ) -> Result<(Self, Vec<u8>), Code> {
-        Self::offer(&authorization.0, now)
+        let binding = authorization.0.as_ref().ok_or(Code::Revoked)?;
+        Self::offer(binding, now)
     }
 
     fn offer(authorization: &Arc<Binding>, now: Instant) -> Result<(Self, Vec<u8>), Code> {
-        if authorization.document.upgrade().is_none() {
+        if authorization.document.upgrade().is_none() || !authorization.grants.live() {
             return Err(Code::Revoked);
         }
         let attempt_id = opaque_id()?;
@@ -100,6 +124,7 @@ impl Activation {
         let live = self
             .authorization
             .upgrade()
+            .filter(|auth| auth.grants.live())
             .and_then(|auth| auth.document.upgrade());
         if expired || live.is_none() {
             self.revoke();
@@ -157,8 +182,8 @@ impl Activation {
                 let credential = opaque_id()?;
                 let response = reply::attached(reply::Attachment {
                     credential: &credential,
-                    project_files: auth.project_files,
-                    external_links: auth.external_links,
+                    project_files: auth.grants.project_files(),
+                    external_links: auth.grants.external_links(),
                 })?;
                 self.phase = Phase::Pending {
                     credential,
@@ -210,15 +235,26 @@ impl Activation {
         }
     }
 
-    // Confirmation alone never authorizes a service operation.
-    pub(super) fn gate(
+    // The target is resolved by Rust, never selected by a request field.
+    pub(super) fn authorize(
         &mut self,
         caller: &Document,
-        credential: &str,
+        target: Option<&Opening>,
+        request: &Request,
         now: Instant,
     ) -> Result<Gate, Code> {
-        self.check(caller, now)?;
-        self.credential_gate(credential)
+        let Request::Service {
+            credential,
+            operation,
+            ..
+        } = request
+        else {
+            return Err(Code::InvalidInput);
+        };
+        let binding = self.check(caller, now)?;
+        let gate = self.credential_gate(credential)?;
+        binding.grants.check_service(operation, target)?;
+        Ok(gate)
     }
 
     fn credential_gate(&self, credential: &str) -> Result<Gate, Code> {

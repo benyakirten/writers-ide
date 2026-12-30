@@ -1,8 +1,61 @@
 use super::*;
-use crate::plugin_native::wire::request::{decode, Route};
+use crate::plugin_native::wire::request::{decode, Route, Service};
+use crate::plugin_registry::{
+    ActivationScope, ApprovalSource, ComponentId, Coverage, DecisionKey, NativePermission,
+    NativePermission::*, PermissionMode::*, ProjectId,
+};
 use serde_json::{json, Value};
 
+const PROJECT: ProjectId = ProjectId(7);
+
+fn approval(permission: NativePermission, coverage: Coverage) -> PermissionDecision {
+    PermissionDecision {
+        key: DecisionKey {
+            component: ComponentId(1),
+            permission,
+            coverage,
+        },
+        approval: Some(ApprovalSource::Explicit),
+        denied: false,
+        recovered: None,
+    }
+}
+
+fn component(requirements: &[NativePermission]) -> EnablementComponent {
+    let decisions = requirements
+        .iter()
+        .map(|p| approval(*p, Coverage::Project(PROJECT)))
+        .collect();
+    EnablementComponent {
+        id: ComponentId(1),
+        local_id: "reader".into(),
+        scope: ActivationScope::Project,
+        requirements: requirements.to_vec(),
+        application_choice: Some(true),
+        project_overrides: vec![],
+        baseline: None,
+        blocker: None,
+        acknowledgement: None,
+        decisions,
+    }
+}
+
+fn request(credential: &str, operation: Service) -> Request {
+    Request::Service {
+        credential: credential.into(),
+        request_id: "1".into(),
+        operation,
+    }
+}
+
+fn read() -> Service {
+    Service::Read {
+        path: "chapter.txt".into(),
+    }
+}
+
 struct Start {
+    opening: Option<Opening>,
     now: Instant,
     document: Document,
     authorization: Authorization,
@@ -16,11 +69,18 @@ fn parse(bytes: Vec<u8>) -> Value {
 
 impl Start {
     fn new() -> Self {
+        Self::with(&component(&[ProjectFilesRead]), Secure)
+    }
+
+    fn with(component: &EnablementComponent, mode: PermissionMode) -> Self {
         let now = Instant::now();
         let document = Document::default();
-        let authorization = Authorization::new(&document, true, false);
+        let opening = (component.scope == ActivationScope::Project).then(|| Opening::new(PROJECT));
+        let authorization =
+            Authorization::new(&document, component, mode, opening.as_ref()).unwrap();
         let (activation, offer) = Activation::start(&authorization, now).unwrap();
         Self {
+            opening,
             now,
             document,
             authorization,
@@ -42,10 +102,14 @@ impl Start {
     }
 
     fn attach(&mut self) -> String {
+        self.attach_groups(true, false)
+    }
+
+    fn attach_groups(&mut self, files: bool, links: bool) -> String {
         let response = self.send(self.attach_request()).unwrap();
         let result = &response["result"];
-        assert_eq!(result["projectFiles"], true);
-        assert_eq!(result["externalLinks"], false);
+        assert_eq!(result["projectFiles"], files);
+        assert_eq!(result["externalLinks"], links);
         result["credential"].as_str().unwrap().to_owned()
     }
 
@@ -67,7 +131,199 @@ impl Start {
     }
 
     fn gate(&mut self, credential: &str) -> Result<Gate, Code> {
-        self.activation.gate(&self.document, credential, self.now)
+        self.service(credential, read())
+    }
+
+    fn service(&mut self, credential: &str, operation: Service) -> Result<Gate, Code> {
+        self.activation.authorize(
+            &self.document,
+            self.opening.as_ref(),
+            &request(credential, operation),
+            self.now,
+        )
+    }
+}
+
+fn link() -> Service {
+    Service::Open {
+        url: "https://example.org/".into(),
+    }
+}
+
+#[test]
+fn each_operation_requires_its_own_declaration_even_with_saved_approvals() {
+    for permission in [ProjectFilesList, ProjectFilesRead, ExternalOpen] {
+        let mut selected = component(&[permission]);
+        selected.decisions =
+            component(&[ProjectFilesList, ProjectFilesRead, ExternalOpen]).decisions;
+        let mut run = Start::with(&selected, Secure);
+        let token = run.attach_groups(permission != ExternalOpen, permission == ExternalOpen);
+        for gate in [Gate::WaitForSetup, Gate::Confirmed] {
+            if gate == Gate::Confirmed {
+                run.send(run.confirm(&token)).unwrap();
+            }
+            let query = Service::QueryIndex {
+                directory: ".".into(),
+                after: None,
+            };
+            for (operation, required) in [
+                (read(), ProjectFilesRead),
+                (query, ProjectFilesList),
+                (Service::SubscribeIndex, ProjectFilesList),
+                (link(), ExternalOpen),
+            ] {
+                let result = run.service(&token, operation);
+                if permission == required {
+                    assert_eq!(result.as_ref(), Ok(&gate));
+                } else {
+                    assert_eq!(result, Err(Code::PermissionDenied));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_ticket_for_partial_sibling_recovered_or_wrong_project_coverage() {
+    let document = Document::default();
+    let opening = Opening::new(PROJECT);
+    let denied = |selected: &EnablementComponent| {
+        assert!(matches!(
+            Authorization::new(&document, selected, Trust, Some(&opening)),
+            Err(Code::PermissionDenied)
+        ));
+    };
+    denied(&component(&[]));
+    let mut selected = component(&[ProjectFilesRead, ExternalOpen]);
+    let mut missing = selected.decisions.pop().unwrap();
+    denied(&selected);
+    missing.key.component = ComponentId(2);
+    selected.decisions.push(missing);
+    denied(&selected);
+    selected
+        .decisions
+        .push(approval(ExternalOpen, Coverage::Project(ProjectId(8))));
+    denied(&selected);
+    let mut recovered = approval(ExternalOpen, Coverage::Application);
+    recovered.approval = None;
+    recovered.recovered = Some((true, true));
+    selected.decisions.push(recovered);
+    denied(&selected);
+}
+
+#[test]
+fn application_requires_application_link_coverage_and_no_project() {
+    let document = Document::default();
+    let opening = Opening::new(PROJECT);
+    let mut selected = component(&[ExternalOpen]);
+    assert!(matches!(
+        Authorization::new(&document, &selected, Secure, None),
+        Err(Code::PermissionDenied)
+    ));
+    selected.scope = ActivationScope::Application;
+    assert!(matches!(
+        Authorization::new(&document, &selected, Secure, None),
+        Err(Code::PermissionDenied)
+    ));
+    selected.decisions = vec![approval(ExternalOpen, Coverage::Application)];
+    assert!(matches!(
+        Authorization::new(&document, &selected, Secure, Some(&opening)),
+        Err(Code::PermissionDenied)
+    ));
+    let mut run = Start::with(&selected, Secure);
+    let token = run.attach_groups(false, true);
+    run.send(run.confirm(&token)).unwrap();
+    assert_eq!(run.service(&token, link()), Ok(Gate::Confirmed));
+    assert_eq!(run.gate(&token), Err(Code::PermissionDenied));
+    selected.requirements.push(ProjectFilesRead);
+    selected
+        .decisions
+        .push(approval(ProjectFilesRead, Coverage::Application));
+    assert!(matches!(
+        Authorization::new(&document, &selected, Secure, None),
+        Err(Code::PermissionDenied)
+    ));
+}
+
+#[test]
+fn application_coverage_never_transfers_an_opening() {
+    let mut selected = component(&[ProjectFilesRead, ExternalOpen]);
+    for decision in &mut selected.decisions {
+        decision.key.coverage = Coverage::Application;
+    }
+    let mut run = Start::with(&selected, Secure);
+    let token = run.attach_groups(true, true);
+    run.send(run.confirm(&token)).unwrap();
+    let other = Opening::new(PROJECT);
+    for target in [None, Some(&other)] {
+        assert_eq!(
+            run.activation
+                .authorize(&run.document, target, &request(&token, read()), run.now),
+            Err(Code::PermissionDenied)
+        );
+    }
+    assert_eq!(run.gate(&token), Ok(Gate::Confirmed));
+    run.opening = Some(other);
+    assert_eq!(run.service(&token, link()), Err(Code::Revoked));
+    assert_eq!(run.gate(&token), Err(Code::Revoked));
+    assert!(matches!(
+        Activation::start(&run.authorization, run.now),
+        Err(Code::Revoked)
+    ));
+}
+
+#[test]
+fn denial_at_either_scope_revokes_all_operations_and_cannot_be_undone_in_place() {
+    for coverage in [Coverage::Application, Coverage::Project(PROJECT)] {
+        let selected = component(&[ProjectFilesRead, ExternalOpen]);
+        let mut run = Start::with(&selected, Secure);
+        let token = run.attach_groups(true, true);
+        run.send(run.confirm(&token)).unwrap();
+        let mut changed = selected.decisions.clone();
+        changed[1].key.coverage = if coverage == Coverage::Application {
+            Coverage::Project(PROJECT)
+        } else {
+            Coverage::Application
+        };
+        let mut denial = approval(ExternalOpen, coverage);
+        denial.denied = true;
+        changed.push(denial);
+        assert_eq!(
+            run.authorization.revalidate(Trust, &changed),
+            Err(Code::PermissionDenied)
+        );
+        assert_eq!(
+            run.authorization.revalidate(Secure, &selected.decisions),
+            Err(Code::Revoked)
+        );
+        assert_eq!(run.gate(&token), Err(Code::Revoked));
+        assert_eq!(run.send(run.confirm(&token)), Err(Code::Revoked));
+        assert!(matches!(
+            Activation::start(&run.authorization, run.now),
+            Err(Code::Revoked)
+        ));
+    }
+}
+
+#[test]
+fn switching_to_secure_invalidates_automatic_coverage_during_setup() {
+    let mut selected = component(&[ProjectFilesRead]);
+    selected.decisions[0].approval = Some(ApprovalSource::Automatic);
+    for attached in [false, true] {
+        let mut run = Start::with(&selected, Trust);
+        let token = attached.then(|| run.attach());
+        run.authorization
+            .revalidate(Trust, &selected.decisions)
+            .unwrap();
+        assert_eq!(
+            run.authorization.revalidate(Secure, &selected.decisions),
+            Err(Code::PermissionDenied)
+        );
+        if let Some(token) = token {
+            assert_eq!(run.send(run.confirm(&token)), Err(Code::Revoked));
+        } else {
+            assert_eq!(run.send(run.attach_request()), Err(Code::Revoked));
+        }
     }
 }
 
@@ -98,9 +354,9 @@ fn redemption_is_one_use_and_confirmation_is_bounded() {
 fn foreign_documents_and_other_attempts_cannot_change_setup() {
     let mut run = Start::new();
     let other = Document::default();
-    let request = run.attach_request();
+    let attach = run.attach_request();
     assert_eq!(
-        run.activation.handle(&other, request, run.now),
+        run.activation.handle(&other, attach, run.now),
         Err(Code::Revoked)
     );
     let (mut sibling, offer) = Activation::start(&run.authorization, run.now).unwrap();
@@ -135,7 +391,12 @@ fn foreign_documents_and_other_attempts_cannot_change_setup() {
         );
     }
     assert_eq!(
-        run.activation.gate(&other, &token, run.now),
+        run.activation.authorize(
+            &other,
+            run.opening.as_ref(),
+            &request(&token, read()),
+            run.now
+        ),
         Err(Code::Revoked)
     );
     assert_eq!(run.gate(&token), Ok(Gate::WaitForSetup));
@@ -213,7 +474,13 @@ fn replacement_authorization_cannot_revive_an_old_start() {
         } else if stage == Abandoned {
             run.abandon().unwrap();
         }
-        run.authorization = Authorization::new(&run.document, true, false);
+        run.authorization = Authorization::new(
+            &run.document,
+            &component(&[ProjectFilesRead]),
+            Secure,
+            run.opening.as_ref(),
+        )
+        .unwrap();
         assert_eq!(run.send(run.attach_request()), Err(Code::Revoked));
         if let Some(token) = token {
             assert_eq!(run.send(run.confirm(&token)), Err(Code::Revoked));

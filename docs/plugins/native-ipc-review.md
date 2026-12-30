@@ -1,6 +1,6 @@
 # Private native IPC contract
 
-**Sections 1–4 and W1–W3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state) and SDK error vocabulary are implemented. No plugin commands are registered.
+**Sections 1–4 and W1–W3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state), [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks) and SDK error vocabulary are implemented. No plugin commands are registered.
 
 ## 1. Route by responsibility
 
@@ -101,12 +101,12 @@ pnpm --filter @writers-ide/plugins test
 
 ### Isolated activation state
 
-The [Rust activation module](../../src-tauri/src/plugin_native/activation/mod.rs) models one start at a time per instance. Its [tests](../../src-tauri/src/plugin_native/activation/tests.rs) run with the same Cargo command above. The test owner supplies a document identity, an authorization lifetime, service availability flags and a monotonic clock. They stand in for decisions the real host must make. A wire message cannot supply them.
+The [Rust activation module](../../src-tauri/src/plugin_native/activation/mod.rs) models one start at a time per instance. Its [tests](../../src-tauri/src/plugin_native/activation/tests.rs) run with the same Cargo command above. The test owner supplies a document identity, registry records, a permission mode, a project opening when applicable and a monotonic clock. Rust derives the service flags from covered declarations. They stand in for decisions the real host must make. A wire message cannot supply them.
 
 The module generates random attempt IDs, tickets and credentials. An offer expires after 10 seconds. Redemption consumes the ticket and starts a 30-second confirmation window. The gate reports `WaitForSetup` until confirmation and `Confirmed` afterwards. It accepts one repeat confirmation without starting setup again. Confirmed credentials have no periodic expiry. An `end` message or explicit revocation ends the activation. Dropping the document or authorization also invalidates it. A replacement cannot restore the old credential.
 
 Only an unconfirmed attempt can be abandoned. After acknowledgement the owner can request one fresh offer while the original binding remains valid. This replaces the attempt ID and invalidates any late reply. The module checks expiry on access and when its owner calls `expire`. It does not run a timer or detect lost messages. The future host must serialize these events, recheck real authorization, schedule cleanup, discard late replies and end uncertain activations after recovery fails.
 
-`Confirmed` is not permission to run an operation. There is no WebView enrollment, live registry lookup, service queue or frontend activation driver. Request ID tracking, target validation, grant enforcement, reservations, concurrency, service deadlines and subscription cleanup remain unimplemented.
+Setup confirmation alone grants no operation. The [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks) also check the requested service and opening. There is no WebView enrollment, registry synchronization, service queue or frontend activation driver. Request ID tracking, path and URL validation, reservations, concurrency, service deadlines and subscription cleanup remain unimplemented.
 
 Start with a harmless internal operation and shared Rust and TypeScript test messages. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load. Verify binary replies and bounded subscription delivery in packaged Tauri builds before accessing manuscript data. Review document enrollment, control capacity, disconnect detection and channel backpressure before production wiring.
