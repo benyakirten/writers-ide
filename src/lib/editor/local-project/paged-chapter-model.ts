@@ -4,7 +4,7 @@ import { isHistoryTransaction } from 'prosemirror-history';
 import { AttrStep, ReplaceStep, canJoin } from 'prosemirror-transform';
 import { PROSEMIRROR_PAGE_CLASS } from '../prosemirror/view/constants';
 import { nodes } from '../prosemirror/view/nodes';
-import type { PageLayoutProvenance } from '../state/page-layout.svelte';
+import type { PageLayoutProvenance } from '../state/pagination/page-layout.svelte';
 import { authoredSchema } from './document';
 
 const continuation = { layoutIn: { default: null }, layoutOut: { default: null } };

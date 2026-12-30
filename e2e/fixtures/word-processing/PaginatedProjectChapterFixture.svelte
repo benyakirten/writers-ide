@@ -1,5 +1,5 @@
 <script module lang="ts">
-	import type { CommitHistorySnapshot } from '$lib/editor/local-project/commit-history';
+	import type { CommitHistorySnapshot } from '$lib/editor/local-project/revision-history/commit-history';
 
 	export interface RestartGraphProbe {
 		verify(history: CommitHistorySnapshot): Promise<void>;
@@ -26,13 +26,13 @@
 	import { EditorState, Selection, TextSelection, type Transaction } from 'prosemirror-state';
 	import { AddMarkStep, RemoveMarkStep } from 'prosemirror-transform';
 	import { EditorView } from 'prosemirror-view';
-	import TabState from '$lib/editor/state/tab-state.svelte';
-	import type { CommitHistoryRevision } from '$lib/editor/local-project/commit-history';
+	import TabState from '$lib/editor/state/tabs/tab-state.svelte';
+	import type { CommitHistoryRevision } from '$lib/editor/local-project/revision-history/commit-history';
 	import { decodeChapter, createPreviewState } from '$lib/editor/local-project/document';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
-	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
-	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+	import { PageObserver } from '$lib/editor/state/pagination/page-observer.svelte';
+	import { PageLayoutManager } from '$lib/editor/state/pagination/page-layout.svelte';
 	import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 	import { createView } from '$lib/editor/prosemirror/view/editor';
 	import { PAGINATION_TRANSACTION_META_KEY } from '$lib/editor/prosemirror/view/constants';

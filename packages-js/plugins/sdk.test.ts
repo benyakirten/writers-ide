@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import {
 	CommandInvocationError,
@@ -6,7 +6,8 @@ import {
 	definePluginCommand,
 	isCommandInvocationError,
 } from '@writers-ide/plugins';
-import { isNativeServiceError } from '@writers-ide/plugins/native';
+import { isNativeServiceError, type NativeErrorCode } from '@writers-ide/plugins/native';
+import nativeErrors from './native-errors.test.json';
 
 const undefinedSchema = {
 	'~standard': {
@@ -94,14 +95,27 @@ const commandCodes = [
 const nativeCodes = [
 	'revoked',
 	'cancelled',
+	'deadline-exceeded',
 	'permission-denied',
 	'invalid-input',
 	'unavailable',
 	'not-found',
+	'file-changed',
 	'limit-exceeded',
 	'unsupported-entry',
 	'io',
-];
+] as const;
+
+it('matches the native error union and guard to the version 1 wire fixture', () => {
+	expectTypeOf<NativeErrorCode>().toEqualTypeOf<(typeof nativeCodes)[number]>();
+	const expected = nativeCodes.map((code) => ({ v: 1, code }));
+	expect(nativeErrors).toStrictEqual(expected);
+	for (const record of nativeErrors) {
+		expect(isNativeServiceError(record)).toBe(false);
+		const error = Object.assign(new Error('failure'), { code: record.code });
+		expect(isNativeServiceError(error)).toBe(true);
+	}
+});
 
 for (const [name, guard, codes] of [
 	['command', isCommandInvocationError, commandCodes],

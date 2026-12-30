@@ -18,7 +18,7 @@ import { normalizePageIndexes } from './page-indexes';
 import { backspaceKeymap, backspaceWithoutOutdentKeymap } from './backspace';
 import { GuardedEditorView } from './guarded-editor-view';
 import { editorMutationGate } from '../../state/editor-mutation-gate';
-import type { PageLayoutManager } from '../../state/page-layout.svelte';
+import type { PageLayoutManager } from '../../state/pagination/page-layout.svelte';
 
 type ProjectPageView = {
 	layout: PageLayoutManager;

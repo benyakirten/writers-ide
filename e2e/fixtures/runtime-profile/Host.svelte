@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { setContext, onDestroy, untrack } from 'svelte';
 	import { TooltipProvider } from '@writers-ide/components';
-	import PluginPresentation from '../../../src/lib/plugins/PluginPresentation.svelte';
-	import type { CommandComponentHost } from '../../../packages-js/plugins/command-component-host';
+	import PluginPresentation from '../../../src/lib/plugins/presentation/PluginPresentation.svelte';
+	import type { CommandComponentHost } from '../../../packages-js/plugins/host/command-component-host';
 	import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 	let { host }: { host: CommandComponentHost<SveltePresentation> } = $props();
 	setContext('fixture-context', 'same-runtime-context');

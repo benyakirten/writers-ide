@@ -8,7 +8,7 @@
 	} from '@writers-ide/word-processing';
 	import { Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 	import { closeHistory } from 'prosemirror-history';
-	import { PluginHost } from '$lib/plugins/plugin-host';
+	import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 	import {
 		createSmartPunctuationPlugin,
 		SMART_PUNCTUATION_PLUGIN_ID,

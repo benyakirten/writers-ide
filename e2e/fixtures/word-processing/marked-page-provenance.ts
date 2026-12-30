@@ -1,7 +1,7 @@
 import type { Node, NodeType } from 'prosemirror-model';
 import type { Transaction } from 'prosemirror-state';
 import { INDENT_MIN } from '$lib/editor/prosemirror/view/constants';
-import type { PageLayoutProvenance } from '$lib/editor/state/page-layout.svelte';
+import type { PageLayoutProvenance } from '$lib/editor/state/pagination/page-layout.svelte';
 import { isUntouchedLayoutFiller, markerSchema } from './layout-marker-model';
 
 const { paragraph, heading } = markerSchema.nodes;

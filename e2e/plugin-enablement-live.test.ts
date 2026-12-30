@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { EnablementLiveSnapshot } from '../src/lib/plugins/enablement-live';
-import type { EnablementPreview } from '../src/lib/plugins/enablement-planner-model';
+import type { EnablementLiveSnapshot } from '../src/lib/plugins/enablement/live/enablement-live';
+import type { EnablementPreview } from '../src/lib/plugins/enablement/planner/model';
 
 async function json<T>(page: Page, id: string): Promise<T> {
 	const text = await page.getByTestId(id).textContent();

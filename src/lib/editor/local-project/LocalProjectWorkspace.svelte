@@ -7,10 +7,10 @@
 	import ToastManager from '$lib/services/toaster.svelte';
 	import ChapterEditor from './ChapterEditor.svelte';
 	import PagedChapterTrial from './PagedChapterTrial.svelte';
-	import type { ProjectRevisionHistorySlot } from './project-revision-history.svelte';
+	import type { ProjectRevisionHistorySlot } from './revision-history/project-revision-history.svelte';
 	import type { WorkspaceSettingsSlot } from '../workspace-settings.svelte';
 	import ChapterPreview from './ChapterPreview.svelte';
-	import HistoryPreviewDialog from './HistoryPreviewDialog.svelte';
+	import HistoryPreviewDialog from './revision-history/HistoryPreviewDialog.svelte';
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
@@ -19,16 +19,16 @@
 		AuthoredSelection,
 		HistoryCaret,
 	} from './paged-chapter-endpoints';
-	import { attachNativeFileMenu, type NativeFileMenu } from './native-file-menu';
-	import { mountProjectFileToolbar } from './project-file-toolbar';
-	import type { ProjectFileUpdateSlot } from './project-file-updates';
-	import type { InsertElementsSlot } from './insert-elements.svelte';
+	import { attachNativeFileMenu, type NativeFileMenu } from './file-menu/native-file-menu';
+	import { mountProjectFileToolbar } from './file-menu/project-file-toolbar';
+	import type { ProjectFileUpdateSlot } from './file-updates/project-file-updates';
+	import type { InsertElementsSlot } from './insert-elements/insert-elements.svelte';
 	import type {
 		OutlineAction,
 		OutlinePanel,
 		OutlinePosition,
 		ProjectOutlineSlot,
-	} from './project-outline.svelte';
+	} from './outline/project-outline.svelte';
 	import {
 		bodyIsDirty,
 		checkProjectSave,

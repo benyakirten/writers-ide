@@ -10,7 +10,7 @@
 	import { createPreviewState, decodeChapter } from '$lib/editor/local-project/document';
 	import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 	import { createView } from '$lib/editor/prosemirror/view/editor';
-	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
+	import { PageObserver } from '$lib/editor/state/pagination/page-observer.svelte';
 	import { check } from './native-manuscript-reader';
 
 	const { store }: { store?: 'git' | 'sqlite' } = $props();

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { SortableContext } from '@dnd-kit-svelte/sortable';
 
-	import TabRegistry from './state/tab-state-registry.svelte';
-	import TabState from './state/tab-state.svelte';
+	import TabRegistry from './state/tabs/tab-state-registry.svelte';
+	import TabState from './state/tabs/tab-state.svelte';
 	import Tab from './Tab.svelte';
 
 	const visibleWindows = $derived(

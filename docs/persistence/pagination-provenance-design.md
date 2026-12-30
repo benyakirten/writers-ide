@@ -79,7 +79,7 @@ This proves one part of the input and history path. It does not handle paste, IM
 From the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/testing/layout-marker-model.test.ts src/lib/testing/layout-marker-transactions.test.ts
+pnpm exec vitest run src/lib/testing/word-processing/layout-marker-model.test.ts src/lib/testing/word-processing/layout-marker-transactions.test.ts
 pnpm test:word-processing e2e/word-processing-layout-markers.test.ts
 ```
 

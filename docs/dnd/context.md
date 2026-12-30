@@ -98,7 +98,7 @@ Paths below are repository-relative.
 State ownership is split as follows:
 
 - Private `@writers-ide/layout` owns reusable registry/capacity mechanics, item/bar state, transfers, floating geometry, feedback and drag/target primitives. Its entry points are `packages-js/layout/index.ts` and `packages-js/layout/src/`. `createWorkbench` receives explicit registry, ID, title and item-factory dependencies. Independent instances do not share app state.
-- `src/lib/editor/state/workbench.svelte.ts` owns the app compatibility instance. Existing state paths adapt or re-export it. The app still owns custom feature rendering and workbench composition.
+- `src/lib/editor/state/docking/workbench.svelte.ts` owns the app compatibility instance. Existing state paths adapt or re-export it. The app still owns custom feature rendering and workbench composition.
 - `src/lib/editor/Editor.svelte` composes docks, sensors, collision handling, preview, commit/cancel and keyboard focus.
 - Features own meaningful feature state outside their presentations. The layout engine owns placement, not arbitrary component-local state.
 
@@ -108,9 +108,9 @@ Other source entry points:
 - `src/lib/dnd/dock-feedback.ts` and `dock-colors.css` adapt package feedback and colors for the app.
 - `@writers-ide/components` owns reusable tooltip state, its provider and suppression leases. `src/lib/services/tooltip.svelte.ts` supplies the shared app manager. The route provides it around `Editor` with `renderPointer={false}` because the app keeps its own pointer.
 - `src/lib/editor/bars/` renders docked/floating bars, item boundaries, relocation menus, orientation controls and resizing.
-- `src/lib/editor/state/bar-transfer-handler.svelte.ts` exposes sources, targets, `getBar()`, `isVertical()`, `canDrop()`, `drop()` and menu transfers.
-- `src/lib/editor/state/bar-items.svelte.ts` and `bar-item-registry.svelte.ts` expose item IDs, orientation costs/components, capacity and fallback rendering.
-- `src/lib/editor/state/horizontal-bar-state.svelte.ts`, `vertical-bar-state.svelte.ts` and `floater-state.svelte.ts` expose geometry, collections, stacking, orientation and bounds.
+- `src/lib/editor/state/docking/bar-transfer-handler.svelte.ts` exposes sources, targets, `getBar()`, `isVertical()`, `canDrop()`, `drop()` and menu transfers.
+- `src/lib/editor/state/docking/bar-items.svelte.ts` and `bar-item-registry.svelte.ts` expose item IDs, orientation costs/components, capacity and fallback rendering.
+- `src/lib/editor/state/docking/horizontal-bar-state.svelte.ts`, `vertical-bar-state.svelte.ts` and `floater-state.svelte.ts` expose geometry, collections, stacking, orientation and bounds.
 
 `src/lib/editor/prosemirror/menu/basic/` owns the bundled formatting plugin. Its horizontal and vertical presentations use copied state summaries and shared controls. `defineSveltePresentation(component, props)` supplies typed, explicit feature props. Components receive the dependencies supplied by the feature. Formatting services belong to that feature.
 
@@ -119,7 +119,7 @@ Other source entry points:
 Test entry points:
 
 - `src/lib/testing/layout-library.svelte.test.ts` and `components-library.svelte.test.ts` cover injected dependencies, independent state and explicit tooltip providers.
-- `src/lib/editor/state/dock-transfer.svelte.test.ts` and the bar/item/registry/floater state tests cover transfer rules, preservation, capacity, ordering and bounds.
+- `src/lib/editor/state/docking/dock-transfer.svelte.test.ts` and the bar/item/registry/floater state tests cover transfer rules, preservation, capacity, ordering and bounds.
 - `e2e/docking.test.ts`, `e2e/docking-feedback.test.ts` and `e2e/docking-destinations.test.ts` cover Chromium/WebKit geometry and gestures. They check cancellation, focus, overlaps, target visibility, proximity hit areas, layout stability, colors, descriptions and tooltip suppression/resumption.
 - `src/lib/dnd/dock-feedback.test.ts` covers descriptions and classification, including right-to-left layouts, insertion boundaries and invalid moves.
 - `src/lib/services/tooltip.svelte.test.ts` covers suppression lifetime, pending timers, nested leases and fresh requests.

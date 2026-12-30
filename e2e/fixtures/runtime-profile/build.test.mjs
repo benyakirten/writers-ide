@@ -117,14 +117,15 @@ test('relative and absolute private setup imports are rejected', () => {
 	assert.throws(
 		() =>
 			checkImport(
-				'../../../packages-js/plugins/command-component-host.ts',
+				'../../../packages-js/plugins/host/command-component-host.ts',
 				exact,
 				path.resolve('e2e/fixtures/runtime-profile/host.ts'),
 			),
 		/Private setup source import/,
 	);
 	assert.throws(
-		() => checkImport(path.resolve('src/lib/plugins/PluginPresentation.svelte'), exact),
+		() =>
+			checkImport(path.resolve('src/lib/plugins/presentation/PluginPresentation.svelte'), exact),
 		/Private setup source import/,
 	);
 });

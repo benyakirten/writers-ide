@@ -24,7 +24,7 @@ The harness supplies these internal control methods for tests and trusted applic
 | `selectProject(referenceOrNull)` | Sets the explicit selection and notifies subscribers. Does not enable providers or retarget existing connections.                             |
 | `closeProject(reference)`        | Invalidates the opening, ends its component activations and connections, and clears selection if needed. Application components stay running. |
 
-These are not public SDK exports or persistent project-registration operations. They do not open a directory dialog, inspect files or grant permissions. [`component-project-registry.ts`](../../packages-js/plugins/component-project-registry.ts) owns reference identity and selection notifications. The host guards mutations during lifecycle and notification callbacks.
+These are not public SDK exports or persistent project-registration operations. They do not open a directory dialog, inspect files or grant permissions. [`component-project-registry.ts`](../../packages-js/plugins/host/projects/component-project-registry.ts) owns reference identity and selection notifications. The host guards mutations during lifecycle and notification callbacks.
 
 A project component descriptor must identify a live opening in this host. Registration and activation reject unknown or closed openings. A closed descriptor cannot silently switch to a reopened project; application assembly must register the appropriate new opening. The host rejects duplicate package/component/opening registrations rather than choosing one by registration order.
 
@@ -113,10 +113,10 @@ Pending command outcomes are fixed during the revocation mark phase. Abort callb
 
 Running implementations retain command reservations until they settle and cleanup finishes. A lease does not stop arbitrary asynchronous code or undo completed effects. Pass the lease or provider-connection signal to tasks and check cancellation before later effects. Do not dispose the application component's entire task service when only one lease ends.
 
-[`component-project-connections.ts`](../../packages-js/plugins/component-project-connections.ts) owns independent scopes. [`component-project-routing.ts`](../../packages-js/plugins/component-project-routing.ts) validates routes and exact instance identity. The existing API manager and command dispatcher execute the calls; leases do not duplicate those implementations.
+[`component-project-connections.ts`](../../packages-js/plugins/host/projects/component-project-connections.ts) owns independent scopes. [`component-project-routing.ts`](../../packages-js/plugins/host/projects/component-project-routing.ts) validates routes and exact instance identity. The existing API manager and command dispatcher execute the calls; leases do not duplicate those implementations.
 
 ## Validation boundary
 
-`packages-js/plugins/component-project-*.test.ts` covers registry provenance, scope combinations, independent caches, provider arrival, selection delivery, pending commands, teardown ordering, callback guards and close/reopen behavior. The [cumulative changelog](change-log.md) records verified checks.
+`packages-js/plugins/host/projects/component-project-*.test.ts` covers registry provenance, scope combinations, independent caches, provider arrival, selection delivery, pending commands, teardown ordering, callback guards and close/reopen behavior. The [cumulative changelog](change-log.md) records verified checks.
 
 These are internal JavaScript lifecycle tests. They do not verify native project registration, SQLite persistence, filesystem permissions, external package loading or packaged Tauri behavior.

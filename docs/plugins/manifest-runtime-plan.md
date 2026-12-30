@@ -10,13 +10,13 @@ This guide describes that bounded, opt-in integration. It does not enable third-
 
 ## Implementation boundaries
 
-| Existing subsystem                                                            | What it supplies                                                                                                          | Boundary that remains                                                                              |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| [Manifest parser and resolver](manifest-resolution.md)                        | Normalized declarations, static blockers, dependency issues, possible bindings and provider-first required order          | Eligibility is not user enablement, active availability or authority.                              |
-| [`ComponentDescriptor`](../../packages-js/plugins/command-component-model.ts) | A slot, activation identity inputs, API/command declarations, bound dependencies, capabilities and a synchronous callback | It carries no package-version policy, static blocker, saved choice or permission grant.            |
-| [`CommandComponentHost`](../../packages-js/plugins/command-component-host.ts) | Publication checks, activation order, rollback, connections, tasks, cancellation and cascade removal                      | Its `disabled` status means inactive. It does not prohibit a required provider from being started. |
-| [Application assembly](command-dispatcher.md#internal-application-assembly)   | Real bar/tab adapters, the shared work queue, locale and a complete no-native context                                     | It accepts hand-written descriptors. It is neither a manifest consumer nor a loader.               |
-| [Project connections](project-connections.md)                                 | Host-issued references and independently revocable, fixed-opening leases                                                  | Serialized project fields cannot recreate a valid reference. Selection does not retarget a lease.  |
+| Existing subsystem                                                                 | What it supplies                                                                                                          | Boundary that remains                                                                              |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| [Manifest parser and resolver](manifest-resolution.md)                             | Normalized declarations, static blockers, dependency issues, possible bindings and provider-first required order          | Eligibility is not user enablement, active availability or authority.                              |
+| [`ComponentDescriptor`](../../packages-js/plugins/host/command-component-model.ts) | A slot, activation identity inputs, API/command declarations, bound dependencies, capabilities and a synchronous callback | It carries no package-version policy, static blocker, saved choice or permission grant.            |
+| [`CommandComponentHost`](../../packages-js/plugins/host/command-component-host.ts) | Publication checks, activation order, rollback, connections, tasks, cancellation and cascade removal                      | Its `disabled` status means inactive. It does not prohibit a required provider from being started. |
+| [Application assembly](command-dispatcher.md#internal-application-assembly)        | Real bar/tab adapters, the shared work queue, locale and a complete no-native context                                     | It accepts hand-written descriptors. It is neither a manifest consumer nor a loader.               |
+| [Project connections](project-connections.md)                                      | Host-issued references and independently revocable, fixed-opening leases                                                  | Serialized project fields cannot recreate a valid reference. Selection does not retarget a lease.  |
 
 The integration layer handles four responsibilities outside the reusable host:
 
@@ -236,7 +236,7 @@ Run these commands from the repository root after installing repository dependen
 cargo fetch --locked --manifest-path tooling/manifest-runtime/Cargo.toml
 pnpm build:manifest-runtime
 pnpm test:manifest-runtime:build
-pnpm exec vitest run src/lib/plugins/manifest-runtime-catalog.test.ts src/lib/plugins/manifest-component-assembly.test.ts
+pnpm exec vitest run src/lib/plugins/manifest/manifest-runtime-catalog.test.ts src/lib/plugins/manifest/manifest-component-assembly.test.ts
 pnpm test:manifest-runtime
 ```
 
@@ -259,12 +259,12 @@ For a complete runnable caller, see [`runtime.ts`](../../e2e/fixtures/manifest-r
 ## Source and test entry points
 
 - Private producer and generator: [`tooling/manifest-runtime/README.md`](../../tooling/manifest-runtime/README.md), [`src/lib.rs`](../../tooling/manifest-runtime/src/lib.rs), [`generate.mjs`](../../tooling/manifest-runtime/generate.mjs).
-- Catalog and owner: [`manifest-runtime-catalog.ts`](../../src/lib/plugins/manifest-runtime-catalog.ts), [`manifest-component-assembly.ts`](../../src/lib/plugins/manifest-component-assembly.ts), with adjacent unit tests.
-- Unavailable targets: [`component-unavailable-targets.test.ts`](../../packages-js/plugins/component-unavailable-targets.test.ts).
+- Catalog and owner: [`manifest-runtime-catalog.ts`](../../src/lib/plugins/manifest/manifest-runtime-catalog.ts), [`manifest-component-assembly.ts`](../../src/lib/plugins/manifest/manifest-component-assembly.ts), with adjacent unit tests.
+- Unavailable targets: [`component-unavailable-targets.test.ts`](../../packages-js/plugins/host/component-unavailable-targets.test.ts).
 - Browser integration: [`ManifestFixture.svelte`](../../e2e/fixtures/manifest-runtime/ManifestFixture.svelte), [`plugin-manifest-runtime.test.ts`](../../e2e/plugin-manifest-runtime.test.ts), [`playwright.manifest-runtime.config.ts`](../../playwright.manifest-runtime.config.ts).
 - Rust declarations and resolution: [`model.rs`](../../src-tauri/src/plugin_manifest/model.rs), [`parse.rs`](../../src-tauri/src/plugin_manifest/parse.rs), [`resolve.rs`](../../src-tauri/src/plugin_manifest/resolve.rs), [`parse_tests.rs`](../../src-tauri/src/plugin_manifest/parse_tests.rs), [`resolve_tests.rs`](../../src-tauri/src/plugin_manifest/resolve_tests.rs).
-- Internal runtime model and planning: [`command-component-model.ts`](../../packages-js/plugins/command-component-model.ts), [`command-component-host.ts`](../../packages-js/plugins/command-component-host.ts), [`command-component-host.test.ts`](../../packages-js/plugins/command-component-host.test.ts), [`command-component-regressions.test.ts`](../../packages-js/plugins/command-component-regressions.test.ts).
-- Project routing: [`component-project-routing.ts`](../../packages-js/plugins/component-project-routing.ts), [`component-project-connections.ts`](../../packages-js/plugins/component-project-connections.ts), [`project-connections.md`](project-connections.md).
-- Application adapters: [`application-component-host.svelte.ts`](../../src/lib/plugins/application-component-host.svelte.ts), [`application-component-host.svelte.test.ts`](../../src/lib/plugins/application-component-host.svelte.test.ts).
+- Internal runtime model and planning: [`command-component-model.ts`](../../packages-js/plugins/host/command-component-model.ts), [`command-component-host.ts`](../../packages-js/plugins/host/command-component-host.ts), [`command-component-host.test.ts`](../../packages-js/plugins/host/command-component-host.test.ts), [`command-component-regressions.test.ts`](../../packages-js/plugins/host/command-component-regressions.test.ts).
+- Project routing: [`component-project-routing.ts`](../../packages-js/plugins/host/projects/component-project-routing.ts), [`component-project-connections.ts`](../../packages-js/plugins/host/projects/component-project-connections.ts), [`project-connections.md`](project-connections.md).
+- Application adapters: [`application-component-host.svelte.ts`](../../src/lib/plugins/host/application-component-host.svelte.ts), [`application-component-host.svelte.test.ts`](../../src/lib/plugins/host/application-component-host.svelte.test.ts).
 - Existing browser integration: [`ApplicationFixture.svelte`](../../e2e/fixtures/plugins/ApplicationFixture.svelte), [`plugin-application-host.test.ts`](../../e2e/plugin-application-host.test.ts).
 - Author contracts remain [`frontend.ts`](../../packages-js/plugins/frontend.ts). New fixture handoff and owner contracts are not author APIs.

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Node } from 'prosemirror-model';
 	import { onMount } from 'svelte';
-	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
+	import type { TabComponentProps } from '../state/tabs/tab-state-registry.svelte';
 	import { isGitCatalogEditTrial } from './desktop-mode';
 	import {
 		readGitCatalogChapter,

@@ -62,6 +62,8 @@ Before substantive work, read [docs/project-context.md](docs/project-context.md)
 
 ## Required code style
 
+- [Organize code around APIs and ownership](CONTRIBUTING.md#organize-code-around-apis-and-ownership). For repository-wide moves, read the [organization context](docs/organization/context.md) and its [change log](docs/organization/change-log.md).
+
 - Use `type` for struct-like data, including records, props, options, snapshots, contexts and callback-bearing registrations. Use `interface` for behavioral contracts, including service/lifecycle operations and callable function signatures. Behavioral contracts may include supporting state. Keep interfaces required for declaration merging or module augmentation. See [TypeScript declaration style](CONTRIBUTING.md#use-types-for-data-and-interfaces-for-behavior) for examples and refactoring constraints.
 - Keep roughly one meaningful processing action per statement. Name intermediate transformations and collection construction before inspecting results or using them in conditions. Keep simple function composition, short predicates and fluent APIs readable without splitting every call. Preserve evaluation order and short-circuiting. See [separate processing steps](CONTRIBUTING.md#keep-processing-steps-separate).
 - Extract long inline implementation callbacks into named helpers when they obscure their surrounding call or declaration. Short predicates/projections and cohesive test, lifecycle or browser-evaluation callbacks may stay inline. See [named inline implementations](CONTRIBUTING.md#give-long-inline-implementations-a-name). These rules require review; formatting alone does not enforce them.

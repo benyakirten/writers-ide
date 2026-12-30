@@ -204,7 +204,7 @@ The following are the approved acceptance requirements, not a claim that this do
 
 Paths are relative to the repository root. These are private implementation entry points, not SDK exports.
 
-- `src-tauri/src/plugin_registry/bundled_model.rs`, `store/bundled.rs`, `store/bundled_tests.rs` and `worker/bundled_tests.rs`: bundled management acquisition and its coherence, stamp, bounds and invalid-state regressions. `bundled_catalog.rs` validates the shared `src/lib/plugins/bundled-catalog.json` descriptor.
+- `src-tauri/src/plugin_registry/bundled_model.rs`, `store/bundled.rs`, `store/bundled_tests.rs` and `worker/bundled_tests.rs`: bundled management acquisition and its coherence, stamp, bounds and invalid-state regressions. `bundled_catalog.rs` validates the shared `src/lib/plugins/bundled/bundled-catalog.json` descriptor.
 - `src-tauri/src/plugin_registry/enablement_model.rs`: owned snapshot/edit/result types, canonical revision serde and opaque stamps.
 - `src-tauri/src/plugin_registry/store/enablement.rs` and `store/enablement_tests.rs`: bounded projection, selected-artifact batches, policy operations and focused regressions.
 

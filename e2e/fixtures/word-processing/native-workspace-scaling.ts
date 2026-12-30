@@ -3,7 +3,7 @@ import { tick } from 'svelte';
 import type { Node } from 'prosemirror-model';
 import { TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
-import type { CommitHistorySnapshot } from '$lib/editor/local-project/commit-history';
+import type { CommitHistorySnapshot } from '$lib/editor/local-project/revision-history/commit-history';
 import { decodeChapter } from '$lib/editor/local-project/document';
 import { projectLayoutParagraphSelection } from './authored-project-history';
 

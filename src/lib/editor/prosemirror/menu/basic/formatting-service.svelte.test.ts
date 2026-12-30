@@ -14,7 +14,7 @@ import { INDENT_MAX } from '$lib/editor/prosemirror/view/constants';
 import * as structure from '@writers-ide/word-processing/structure';
 import { ActionUtilities } from '$lib/editor/prosemirror/view/actions';
 import { schema as productionSchema } from '$lib/editor/prosemirror/view/schema';
-import TabState from '$lib/editor/state/tab-state.svelte';
+import TabState from '$lib/editor/state/tabs/tab-state.svelte';
 import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 
 const markNames = [

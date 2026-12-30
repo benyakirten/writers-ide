@@ -9,7 +9,7 @@
 	import { defineSvelteNodeView, defineSvelteMarkView } from '@writers-ide/word-processing/svelte';
 	import { TextSelection } from 'prosemirror-state';
 	import { undo, closeHistory } from 'prosemirror-history';
-	import { PluginHost } from '$lib/plugins/plugin-host';
+	import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 	import {
 		createWordProcessingPlugin,
 		defaultWordProcessingSources,
@@ -17,7 +17,7 @@
 	import { createView } from '$lib/editor/prosemirror/view/editor';
 	import { schema } from '$lib/editor/prosemirror/view/schema';
 	import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
-	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
+	import { PageObserver } from '$lib/editor/state/pagination/page-observer.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 	import PaginatedRendererNode from './PaginatedRendererNode.svelte';

@@ -74,13 +74,13 @@ test('reference planner builds without generated SvelteKit configuration', async
 	const root = await mkdtemp(path.join(os.tmpdir(), 'enablement-parity-clean-'));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const source = path.join(root, 'src/lib/plugins');
-	await mkdir(source, { recursive: true });
 	for (const file of [
-		'enablement-planner.ts',
-		'enablement-planner-model.ts',
-		'enablement-planner-snapshot.ts',
-		'manifest-runtime-catalog.ts',
+		'enablement/planner/planner.ts',
+		'enablement/planner/model.ts',
+		'enablement/planner/snapshot.ts',
+		'manifest/manifest-runtime-catalog.ts',
 	]) {
+		await mkdir(path.dirname(path.join(source, file)), { recursive: true });
 		await copyFile(path.join(repository, 'src/lib/plugins', file), path.join(source, file));
 	}
 	await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({ extends: '$app/tsconfig' }));

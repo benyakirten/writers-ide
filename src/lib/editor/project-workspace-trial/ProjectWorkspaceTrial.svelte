@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import tabState from '../state/tab-state.svelte';
-	import tabRegistry, { type TabComponent } from '../state/tab-state-registry.svelte';
+	import tabState from '../state/tabs/tab-state.svelte';
+	import tabRegistry, { type TabComponent } from '../state/tabs/tab-state-registry.svelte';
 	import {
 		isDesktopManualTrial,
 		isDesktopSaveTrial,

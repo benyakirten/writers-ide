@@ -12,7 +12,7 @@ For the experiment the encoder writes an ordered JSON array of blocks. The decod
 
 The [browser fixture](../../e2e/fixtures/word-processing/AuthoredContentFixture.svelte) lays out the same chapter in pages 280 and 520 CSS pixels wide. Both layouts use real browser measurements and split a long, formatted paragraph. The fixture runs a bounded pass through the existing paginator. It does not test the application's pagination queue. The raw ProseMirror JSON differs because the pages and fragments differ. The authored JSON matches the original chapter at both widths. It retains the paragraph's alignment and indentation, bold and italic text, and an explicit page break. The decoder reconstructs the original single-page model. Reflowing it again yields valid pages with the same authored JSON.
 
-The [model tests](../../src/lib/testing/authored-content-probe.test.ts) cover multiple continuations, split marked runs, inline breaks, image attributes and nested authored blocks. They also check that adjacent paragraphs remain separate without a continuation marker and that invalid continuation shapes are refused. These tests check model data rather than rendering or asset import.
+The [model tests](../../src/lib/testing/persistence/authored-content-probe.test.ts) cover multiple continuations, split marked runs, inline breaks, image attributes and nested authored blocks. They also check that adjacent paragraphs remain separate without a continuation marker and that invalid continuation shapes are refused. These tests check model data rather than rendering or asset import.
 
 ## Where the live model is ambiguous
 
@@ -126,7 +126,7 @@ The [marked variant](pagination-provenance-design.md#markers-with-the-original-p
 From the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/testing/authored-content-probe.test.ts
+pnpm exec vitest run src/lib/testing/persistence/authored-content-probe.test.ts
 pnpm test:word-processing e2e/word-processing-authored-content.test.ts e2e/word-processing-authored-save-source.test.ts e2e/word-processing-authored-preview.test.ts
 ```
 

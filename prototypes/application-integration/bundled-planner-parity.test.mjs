@@ -23,7 +23,7 @@ before(async () => {
 	Planner = await loadReferencePlanner(repository);
 	scratch = await mkdtemp(path.join(os.tmpdir(), 'bundled-planner-parity-'));
 	const descriptor = JSON.parse(
-		await readFile(path.join(repository, 'src/lib/plugins/bundled-catalog.json'), 'utf8'),
+		await readFile(path.join(repository, 'src/lib/plugins/bundled/bundled-catalog.json'), 'utf8'),
 	);
 	assert.equal(descriptor.catalogId, 'writers-ide.bundled/1');
 	assert.equal(descriptor.components.length, 2);

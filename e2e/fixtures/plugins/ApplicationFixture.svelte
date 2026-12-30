@@ -2,20 +2,20 @@
 	import { onDestroy } from 'svelte';
 	import type { FrontendContext } from '@writers-ide/plugins';
 	import { defineSveltePresentation, type SveltePresentation } from '@writers-ide/plugins/svelte';
-	import type { ComponentDescriptor } from '../../../packages-js/plugins/command-component-model';
+	import type { ComponentDescriptor } from '../../../packages-js/plugins/host/command-component-model';
 	import {
 		createApplicationComponentHost,
 		applicationComponentPlacementId,
-	} from '$lib/plugins/application-component-host.svelte';
-	import Workspace from '$lib/plugins/ApplicationComponentWorkspaceFixture.svelte';
-	import Registry from '$lib/editor/state/bar-item-registry.svelte';
-	import TabRegistry from '$lib/editor/state/tab-state-registry.svelte';
-	import TabState from '$lib/editor/state/tab-state.svelte';
+	} from '$lib/plugins/host/application-component-host.svelte';
+	import Workspace from '$lib/plugins/host/ApplicationComponentWorkspaceFixture.svelte';
+	import Registry from '$lib/editor/state/docking/bar-item-registry.svelte';
+	import TabRegistry from '$lib/editor/state/tabs/tab-state-registry.svelte';
+	import TabState from '$lib/editor/state/tabs/tab-state.svelte';
 	import LocaleManager from '$lib/services/locale-manager.svelte';
 	import PresentationProbe from './PresentationProbe.svelte';
-	import FloaterBarState from '$lib/editor/state/floater-state.svelte';
-	import { BarItems } from '$lib/editor/state/bar-items.svelte';
-	import type { HorizontalBar } from '$lib/editor/state/horizontal-bar-state.svelte';
+	import FloaterBarState from '$lib/editor/state/docking/floater-state.svelte';
+	import { BarItems } from '$lib/editor/state/docking/bar-items.svelte';
+	import type { HorizontalBar } from '$lib/editor/state/docking/horizontal-bar-state.svelte';
 
 	const assembly = createApplicationComponentHost();
 	const { host } = assembly;

@@ -30,7 +30,7 @@ const { path, bytes, catalog } = await generateManifestRuntimeCatalog();
 
 This example belongs in a build script at the repository root. That script calls the generator before building a fixture that consumes the catalog. `path` names the complete output file. `bytes` contains its encoded JSON. `catalog` is a copied, deeply frozen value validated by the same TypeScript boundary used by the fixture. An optional `{ outFile }` argument changes the build output destination, not the package inputs.
 
-`readManifestRuntimeCatalogFile(path, expectedCaseId)` reads at most 2 MiB plus one byte before decoding. It then validates the catalog. The default expected case is `manifest-runtime-v1`. Browser code uses the pure `parseManifestRuntimeCatalog(bytes, expectedCaseId)` or `captureManifestRuntimeCatalog(value, expectedCaseId)` exports from `src/lib/plugins/manifest-runtime-catalog.ts`. The object entry point copies data before freezing it. Neither function authenticates the producer or reruns dependency resolution.
+`readManifestRuntimeCatalogFile(path, expectedCaseId)` reads at most 2 MiB plus one byte before decoding. It then validates the catalog. The default expected case is `manifest-runtime-v1`. Browser code uses the pure `parseManifestRuntimeCatalog(bytes, expectedCaseId)` or `captureManifestRuntimeCatalog(value, expectedCaseId)` exports from `src/lib/plugins/manifest/manifest-runtime-catalog.ts`. The object entry point copies data before freezing it. Neither function authenticates the producer or reruns dependency resolution.
 
 ## Fixed inputs and integrity expectations
 
@@ -66,7 +66,7 @@ cargo test --offline --locked --manifest-path tooling/manifest-runtime/Cargo.tom
 cargo clippy --offline --locked --manifest-path tooling/manifest-runtime/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path tooling/manifest-runtime/Cargo.toml --check
 node --test tooling/manifest-runtime/generate.test.mjs tooling/manifest-runtime/build.test.mjs
-pnpm exec vitest run src/lib/plugins/manifest-runtime-catalog.test.ts
+pnpm exec vitest run src/lib/plugins/manifest/manifest-runtime-catalog.test.ts
 ```
 
 Rust tests include the imported integrity/parser/resolver suites. Fixture tests cover package/component limits, verified resource membership, changed bytes and bounded output. Node tests regenerate the real catalog and exercise bounded file acquisition. A temporary Git repository reproduces CRLF checkout conversion, then applies the repository attributes and verifies every package file against its unchanged expected byte length and SHA-256. The test uses only its temporary index and creates no commit. TypeScript tests also regenerate it before checking the strict schema, exact identifiers, references, encoded byte cap, copies and freezing. The clean-source Node build test verifies that the standalone browser build generates Paraglide output without SvelteKit-generated configuration. Owner tests and the two-page Chromium/WebKit fixture provide separate integration coverage; see the [internal integration guide](../../docs/plugins/manifest-runtime-plan.md). The complete producer/tooling checks also run through `pnpm test:manifest-runtime:build`. None of these checks establishes production import gates or native permissions.

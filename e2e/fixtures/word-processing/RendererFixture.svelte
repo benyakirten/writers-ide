@@ -10,7 +10,7 @@
 	import { DOMSerializer } from 'prosemirror-model';
 	import { NodeSelection, TextSelection } from 'prosemirror-state';
 	import { closeHistory, undoDepth, redoDepth } from 'prosemirror-history';
-	import { PluginHost } from '$lib/plugins/plugin-host';
+	import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 	import RendererNode from './RendererNode.svelte';
 	import RendererMark from './RendererMark.svelte';
 	import AsyncFailureRendererNode from './AsyncFailureRendererNode.svelte';

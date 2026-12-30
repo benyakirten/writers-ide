@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorState } from 'prosemirror-state';
 import { schema } from 'prosemirror-schema-basic';
 import { EditorMutationGate, editorMutationGate } from './editor-mutation-gate';
-import { TabState } from './tab-state.svelte';
-import { TabStateRegistry } from './tab-state-registry.svelte';
+import { TabState } from './tabs/tab-state.svelte';
+import { TabStateRegistry } from './tabs/tab-state-registry.svelte';
 import { ProseMirrorEditors } from '../prosemirror/prose-mirror-editor.svelte';
 import { GuardedEditorView } from '../prosemirror/view/guarded-editor-view';
-import { PageObserver } from './page-observer.svelte';
+import { PageObserver } from './pagination/page-observer.svelte';
 import { workQueue } from './work-queue.svelte';
 
 const cleanups: (() => void)[] = [];

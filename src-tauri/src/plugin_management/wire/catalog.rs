@@ -1,7 +1,7 @@
 use super::List;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
-const SOURCE: &str = include_str!("../../../../src/lib/plugins/bundled-catalog.json");
+const SOURCE: &str = include_str!("../../../../src/lib/plugins/bundled/bundled-catalog.json");
 
 // Registry descriptor types are private. Reuse their source, not a second catalog constant.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

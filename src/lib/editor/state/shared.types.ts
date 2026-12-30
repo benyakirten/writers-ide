@@ -3,10 +3,10 @@ import { type Component } from 'svelte';
 import type { ActionUtilities } from '../prosemirror/view/actions';
 import type { SelectionUtilities } from '../prosemirror/view/selection';
 import type { ProseMirrorEventBus } from './event-bus.svelte';
-import type { VerticalBarState } from './vertical-bar-state.svelte';
-import type { HorizontalBarState } from './horizontal-bar-state.svelte';
-import type { FloaterBarState } from './floater-state.svelte';
-import type { TabState } from './tab-state.svelte';
+import type { VerticalBarState } from './docking/vertical-bar-state.svelte';
+import type { HorizontalBarState } from './docking/horizontal-bar-state.svelte';
+import type { FloaterBarState } from './docking/floater-state.svelte';
+import type { TabState } from './tabs/tab-state.svelte';
 import type { schema } from '../prosemirror/view/schema';
 import type { ProseMirrorEditors } from '../prosemirror/prose-mirror-editor.svelte';
 

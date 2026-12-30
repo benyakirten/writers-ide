@@ -12,7 +12,7 @@
 		pagedChapterDestination,
 	} from '$lib/editor/local-project/paged-chapter-model';
 	import { normalizePageIndexes } from '$lib/editor/prosemirror/view/page-indexes';
-	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+	import { PageLayoutManager } from '$lib/editor/state/pagination/page-layout.svelte';
 	import { editMountedPageRange, type RangeEdit } from './mounted-page-window-edits';
 
 	import {

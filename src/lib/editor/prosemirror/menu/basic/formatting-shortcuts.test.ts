@@ -11,10 +11,10 @@ import {
 } from '@writers-ide/word-processing';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import Shortcuts from '$lib/services/shortcuts.svelte';
-import { PluginHost } from '$lib/plugins/plugin-host';
-import { createApplicationComponentHost } from '$lib/plugins/application-component-host.svelte';
-import { BarItemRegistry } from '$lib/editor/state/bar-item-registry.svelte';
-import { TabStateRegistry } from '$lib/editor/state/tab-state-registry.svelte';
+import { PluginHost } from '$lib/plugins/legacy/plugin-host';
+import { createApplicationComponentHost } from '$lib/plugins/host/application-component-host.svelte';
+import { BarItemRegistry } from '$lib/editor/state/docking/bar-item-registry.svelte';
+import { TabStateRegistry } from '$lib/editor/state/tabs/tab-state-registry.svelte';
 import {
 	createWordProcessingFrontendEntry,
 	createWordProcessingPlugin,

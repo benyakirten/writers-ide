@@ -17,7 +17,7 @@ export async function loadReferencePlanner(repository) {
 			minify: false,
 			target: 'esnext',
 			lib: {
-				entry: path.join(root, 'src/lib/plugins/enablement-planner.ts'),
+				entry: path.join(root, 'src/lib/plugins/enablement/planner/planner.ts'),
 				formats: ['es'],
 				fileName: 'reference',
 			},

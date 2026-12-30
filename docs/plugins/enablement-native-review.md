@@ -393,9 +393,9 @@ Paths are relative to the repository root. The implementation map below separate
 
 - `src-tauri/src/plugin_registry/enablement_model.rs`, `store/enablement.rs` and `worker/enablement_tests.rs`: durable projection, opaque stamps, batches, policy and lifetime tests.
 - `src-tauri/src/plugin_registry/store/mod.rs`, `worker/mod.rs`, `worker/lifecycle/observation.rs` and `worker/lifecycle/mod.rs`: mutation revision, queue admission and service invalidation. There is no ordinary-commit observer.
-- `src/lib/plugins/enablement-planner.ts`, `enablement-planner-model.ts` and planner/capture tests: reference semantics for native parity.
-- `src/lib/plugins/enablement-live.ts`, `enablement-live-window.ts` and `enablement-live.test.ts`: in-process owner behavior to preserve, not a remote adapter already in place.
-- `packages-js/plugins/command-component-host.ts` and `component-setup-observation.test.ts`: setup recorder health, publication observations and genuine references.
+- `src/lib/plugins/enablement/planner/planner.ts`, `model.ts` and planner/capture tests: reference semantics for native parity.
+- `src/lib/plugins/enablement/live/enablement-live.ts`, `enablement-live-window.ts` and `enablement-live.test.ts`: in-process owner behavior to preserve, not a remote adapter already in place.
+- `packages-js/plugins/host/command-component-host.ts` and `component-setup-observation.test.ts`: setup recorder health, publication observations and genuine references.
 - `src-tauri/src/plugin_manifest/` and `tooling/manifest-runtime/src/lib.rs`: parser/resolver and trusted producer pattern; its fixed catalog must not substitute for registry-selected provenance.
 - `prototypes/application-integration/src-tauri/src/commands.rs`, `policy.rs`, `transport.rs`, `windows.rs`, `router.rs` and `wire.rs`: actual-caller, lifetime, native completion, attachment and bounded-message patterns.
 - `prototypes/application-integration/src-tauri/src/seed_modules.rs`, `upgrade_data.rs`, `resources.rs` and `campaign.rs`: current seed/resource scope and campaign ownership.

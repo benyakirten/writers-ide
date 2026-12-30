@@ -11,8 +11,11 @@ export async function installPaginationStepProbe(page: Page) {
 		const { workQueue }: typeof import('../src/lib/editor/state/work-queue.svelte') = await import(
 			paths.queue
 		);
-		const { PageLayoutManager }: typeof import('../src/lib/editor/state/page-layout.svelte') =
-			await import(paths.layout);
+		const {
+			PageLayoutManager,
+		}: typeof import('../src/lib/editor/state/pagination/page-layout.svelte') = await import(
+			paths.layout
+		);
 		const enqueue = workQueue.enqueue;
 		const paginate = PageLayoutManager.prototype.paginate;
 		let capture: { steps: Step[]; frameTimes: number[] } | undefined;

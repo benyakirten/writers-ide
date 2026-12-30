@@ -1,5 +1,5 @@
-import type { EnablementSnapshot } from '$lib/plugins/enablement-planner-model';
-import type { ManifestRuntimeComponent } from '$lib/plugins/manifest-runtime-catalog';
+import type { EnablementSnapshot } from '$lib/plugins/enablement/planner/model';
+import type { ManifestRuntimeComponent } from '$lib/plugins/manifest/manifest-runtime-catalog';
 
 export const caseId = 'enablement-live-browser-v1';
 export const identity = (componentId: string) => ({

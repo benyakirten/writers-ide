@@ -1,12 +1,12 @@
 import { Channel } from '@tauri-apps/api/core';
 import { defineSveltePresentation } from '@writers-ide/plugins/svelte';
-import { EnablementLiveWindow } from '../../../src/lib/plugins/enablement-live-window.ts';
+import { EnablementLiveWindow } from '../../../src/lib/plugins/enablement/live/enablement-live-window.ts';
 import {
 	createApplicationComponentHost,
 	applicationComponentPlacementId,
-} from '../../../src/lib/plugins/application-component-host.svelte.ts';
-import { BarItemRegistry } from '../../../src/lib/editor/state/bar-item-registry.svelte.ts';
-import { TabStateRegistry } from '../../../src/lib/editor/state/tab-state-registry.svelte.ts';
+} from '../../../src/lib/plugins/host/application-component-host.svelte.ts';
+import { BarItemRegistry } from '../../../src/lib/editor/state/docking/bar-item-registry.svelte.ts';
+import { TabStateRegistry } from '../../../src/lib/editor/state/tabs/tab-state-registry.svelte.ts';
 import { createWorkbench } from '../../../packages-js/layout/src/workbench.svelte.ts';
 import { control, decode, denialCases, PACKAGE_ID } from './enablement-wire.mjs';
 import { EnablementOwner } from './enablement-owner.mjs';

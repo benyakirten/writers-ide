@@ -1,13 +1,13 @@
 import type { FrontendContext, ProjectReference } from '@writers-ide/plugins';
 import { defineSveltePresentation, type SveltePresentation } from '@writers-ide/plugins/svelte';
-import { EnablementLiveCoordinator } from '$lib/plugins/enablement-live';
-import { EnablementLiveSource } from '$lib/plugins/enablement-live-source';
+import { EnablementLiveCoordinator } from '$lib/plugins/enablement/live/enablement-live';
+import { EnablementLiveSource } from '$lib/plugins/enablement/live/enablement-live-source';
 import {
 	createApplicationComponentHost,
 	applicationComponentPlacementId,
-} from '$lib/plugins/application-component-host.svelte';
-import { BarItemRegistry } from '$lib/editor/state/bar-item-registry.svelte';
-import { TabStateRegistry } from '$lib/editor/state/tab-state-registry.svelte';
+} from '$lib/plugins/host/application-component-host.svelte';
+import { BarItemRegistry } from '$lib/editor/state/docking/bar-item-registry.svelte';
+import { TabStateRegistry } from '$lib/editor/state/tabs/tab-state-registry.svelte';
 import { createDocument } from './document';
 import Document from './Document.svelte';
 import Tools from './Tools.svelte';

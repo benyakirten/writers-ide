@@ -6,7 +6,7 @@
 	import { ReplaceStep, Transform, type AttrStep } from 'prosemirror-transform';
 	import type { EditorView } from 'prosemirror-view';
 	import 'prosemirror-view/style/prosemirror.css';
-	import type { OutlinePosition } from './project-outline.svelte';
+	import type { OutlinePosition } from './outline/project-outline.svelte';
 	import { createView } from '../prosemirror/view/editor';
 	import { PAGINATION_TRANSACTION_META_KEY } from '../prosemirror/view/constants';
 	import Editors from '../prosemirror/prose-mirror-editor.svelte';
@@ -26,8 +26,11 @@
 		type AuthoredSelection,
 		type HistoryCaret,
 	} from './paged-chapter-endpoints';
-	import { PageLayoutManager, PageLayoutMetaTransactionType } from '../state/page-layout.svelte';
-	import { PageObserver } from '../state/page-observer.svelte';
+	import {
+		PageLayoutManager,
+		PageLayoutMetaTransactionType,
+	} from '../state/pagination/page-layout.svelte';
+	import { PageObserver } from '../state/pagination/page-observer.svelte';
 	import proseMirrorEventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 	import { workQueue } from '../state/work-queue.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';

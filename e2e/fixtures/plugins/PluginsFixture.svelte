@@ -7,8 +7,8 @@
 		type PluginDependency,
 		type PluginManifest,
 	} from '@writers-ide/plugins';
-	import PluginManager from '../../../src/lib/plugins/PluginManager.svelte';
-	import { PluginHost } from '../../../src/lib/plugins/plugin-host';
+	import PluginManager from '../../../src/lib/plugins/legacy/PluginManager.svelte';
+	import { PluginHost } from '../../../src/lib/plugins/legacy/plugin-host';
 
 	interface ExampleApi {
 		read(): string;

@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	MANIFEST_RUNTIME_LIMITS,
 	parseManifestRuntimeCatalog,
-} from '../../src/lib/plugins/manifest-runtime-catalog.ts';
+} from '../../src/lib/plugins/manifest/manifest-runtime-catalog.ts';
 
 export const MANIFEST_RUNTIME_CASE_ID = 'manifest-runtime-v1';
 export const MANIFEST_RUNTIME_OUTPUT = fileURLToPath(

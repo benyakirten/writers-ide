@@ -18,7 +18,7 @@ The host maintains the index and exposes bounded metadata queries to authorized 
 
 Metadata queries must finish their SQLite statements and read transactions before returning a page. Pagination must not retain a filesystem iterator, directory handle, SQLite statement or read transaction between plugin requests. Continuations use the approved stateless keyset design below. The query method and page envelope are approved below; production integration remains outstanding.
 
-**Approved discovery policy; not implemented:** do not automatically apply `.gitignore` or other Git ignore rules to indexing. Version-control tracking does not determine whether an entry appears in plugin queries. Index entries within the registered project subject to containment, unsupported-entry handling and host resource limits. Explicit host-configurable indexing exclusions are future work. Their effect on query completeness and status must be defined before introduction.
+**Approved discovery policy; not implemented:** do not automatically apply `.gitignore` or other Git ignore rules to indexing. Version-control tracking does not determine whether an entry appears in plugin queries. Exclude [reserved storage](native-permission-review.md#approved-decisions-ad) from scans, cached results and notifications. This includes Git administration entries, WIDE markers, locks, staging files and private databases with their journals. Apply the same rule to direct reads. Ordinary dotfiles remain eligible. Enforce containment, unsupported-entry handling and host resource limits. Explicit host-configurable indexing exclusions are future work. Their effect on query completeness and status must be defined before introduction.
 
 The indexer itself necessarily accesses the filesystem. Its active scans and watchers may hold native resources and must have bounded work, cancellation and cleanup. Removing resource-owning pagination does not remove the need to manage those resources.
 
@@ -172,6 +172,8 @@ subscribeIndex(
 ```
 
 This method belongs to the project-file service and requires `project.files.list` authority. Native authorization/setup failures reject its promise. Establish the subscription, deliver an initial `FileIndexStatus`, then resolve with an idempotent cleanup function. Subsequent deliveries contain coalesced status/invalidation updates, not every intermediate revision. Coordinate initial and ongoing delivery without losing an intervening committed update.
+
+The [private TypeScript adapter](native-ipc-review.md#private-typescript-adapter) tests the subscription handshake and cleanup against a test transport. The [packaged read fixture](native-ipc-review.md#packaged-read-fixture) uses a Tauri channel for activation offers, not index subscriptions. There is no live index.
 
 The subscription remains activation-owned even if its caller drops the cleanup handle. Cancellation, access revocation and project closure end it. Cancellation during setup must release resources even if native setup finishes late. Isolate listener failures and report them through plugin diagnostics.
 

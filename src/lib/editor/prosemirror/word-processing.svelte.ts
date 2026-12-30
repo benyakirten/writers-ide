@@ -14,9 +14,9 @@ import {
 import { createFencedWordProcessingService } from '../../../../packages-js/word-processing/src/service.svelte';
 import { editorMutationGate } from '../state/editor-mutation-gate';
 import Editors from './prose-mirror-editor.svelte';
-import { PageObserver } from '../state/page-observer.svelte';
+import { PageObserver } from '../state/pagination/page-observer.svelte';
 import { normalizePageIndexes } from './view/page-indexes';
-import TabState from '../state/tab-state.svelte';
+import TabState from '../state/tabs/tab-state.svelte';
 import eventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 
 /** Application composition only; plugin consumers use the public provider contract. */

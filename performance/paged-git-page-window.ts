@@ -2,8 +2,11 @@ import type { Page } from '@playwright/test';
 
 export async function startRenderedPageWindow(page: Page) {
 	return page.evaluateHandle(async (path) => {
-		const { PageObserver }: typeof import('../src/lib/editor/state/page-observer.svelte') =
-			await import(path);
+		const {
+			PageObserver,
+		}: typeof import('../src/lib/editor/state/pagination/page-observer.svelte') = await import(
+			path
+		);
 		if (!CSS.supports('content-visibility', 'hidden')) {
 			throw new Error('This browser does not support skipping page contents.');
 		}

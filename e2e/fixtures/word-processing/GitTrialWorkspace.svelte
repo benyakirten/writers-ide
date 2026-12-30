@@ -1,25 +1,27 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { TooltipProvider, type DropdownMenuGroup } from '@writers-ide/components';
-	import type { OutlineAction } from '$lib/editor/local-project/project-outline.svelte';
-	import type { CommitHistoryAccess } from '$lib/editor/local-project/commit-history';
+	import type { OutlineAction } from '$lib/editor/local-project/outline/project-outline.svelte';
+	import type { CommitHistoryAccess } from '$lib/editor/local-project/revision-history/commit-history';
 	import Editor from '$lib/editor/Editor.svelte';
 	import {
 		BUNDLED_BASIC_MENU_PLACEMENT_ID,
 		BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID,
 		BUNDLED_TRIAL_COMMIT_HISTORY_PLACEMENT_ID,
-	} from '$lib/plugins/bundled-identities';
+	} from '$lib/plugins/bundled/bundled-identities';
 	import HorizontalBars, {
 		HorizontalBarPosition,
-	} from '$lib/editor/state/horizontal-bar-state.svelte';
-	import VerticalBars, { VerticalBarPosition } from '$lib/editor/state/vertical-bar-state.svelte';
-	import TransferHandler from '$lib/editor/state/bar-transfer-handler.svelte';
+	} from '$lib/editor/state/docking/horizontal-bar-state.svelte';
+	import VerticalBars, {
+		VerticalBarPosition,
+	} from '$lib/editor/state/docking/vertical-bar-state.svelte';
+	import TransferHandler from '$lib/editor/state/docking/bar-transfer-handler.svelte';
 	import TooltipManager from '$lib/services/tooltip.svelte';
-	import BundledPluginManager from '$lib/plugins/BundledPluginManager.svelte';
+	import BundledPluginManager from '$lib/plugins/bundled/BundledPluginManager.svelte';
 	import {
 		acquireBundledApplicationSession,
 		type BundledSessionLease,
-	} from '$lib/plugins/bundled-application-session';
+	} from '$lib/plugins/bundled/bundled-application-session';
 	import '../../../src/app.css';
 	import PaginatedProjectChapterFixture, {
 		type RestartGraphProbe,

@@ -1,17 +1,17 @@
 <script lang="ts">
 	import type { SveltePresentation } from '@writers-ide/plugins/svelte';
-	import PluginPresentation from '$lib/plugins/PluginPresentation.svelte';
+	import PluginPresentation from '$lib/plugins/presentation/PluginPresentation.svelte';
 	import Editors from './prosemirror/prose-mirror-editor.svelte';
 	import LocaleManager from '$lib/services/locale-manager.svelte';
-	import TabState from './state/tab-state.svelte';
+	import TabState from './state/tabs/tab-state.svelte';
 	import ProseMirrorEventBus from './state/event-bus.svelte';
 	import { ActionUtilities } from './prosemirror/view/actions';
 	import { SelectionUtilities } from './prosemirror/view/selection';
-	import FloaterBarState from './state/floater-state.svelte';
-	import HorizontalBarState from './state/horizontal-bar-state.svelte';
-	import VerticalBarState from './state/vertical-bar-state.svelte';
+	import FloaterBarState from './state/docking/floater-state.svelte';
+	import HorizontalBarState from './state/docking/horizontal-bar-state.svelte';
+	import VerticalBarState from './state/docking/vertical-bar-state.svelte';
 	import { schema } from './prosemirror/view/schema';
-	import type { TabComponent } from './state/tab-state-registry.svelte';
+	import type { TabComponent } from './state/tabs/tab-state-registry.svelte';
 
 	let {
 		id,

@@ -17,12 +17,12 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { installBenchmark } from '../../lib/testing/browser-benchmark';
-	import { findTextSplitOffset } from '../../lib/editor/state/text-split-measurement';
+	import { findTextSplitOffset } from '../../lib/editor/state/pagination/text-split-measurement';
 	import {
 		hybridSplitSearch,
 		sequentialSplitSearch,
 		type SplitSearchStrategy,
-	} from '../../lib/editor/state/split-search';
+	} from '../../lib/editor/state/pagination/split-search';
 
 	let {
 		repetitions = 1000,

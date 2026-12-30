@@ -8,13 +8,13 @@ import {
 	type WordProcessingApi,
 } from '@writers-ide/word-processing';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
-import { PluginHost } from '$lib/plugins/plugin-host';
+import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 import { createView } from './editor';
 import { schema } from './schema';
 import Editors from '../prose-mirror-editor.svelte';
 import { createWordProcessingPlugin } from '../word-processing.svelte';
 import eventBus, { ProseMirrorEventBusEventType } from '../../state/event-bus.svelte';
-import { PageObserverManager } from '../../state/page-observer.svelte';
+import { PageObserverManager } from '../../state/pagination/page-observer.svelte';
 
 class IntersectionObserverMock {
 	observe() {}

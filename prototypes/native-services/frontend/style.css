@@ -1,0 +1,25 @@
+body {
+	font:
+		1rem/1.5 system-ui,
+		sans-serif;
+	margin: 2rem;
+	color: #192940;
+	background: #f6f8fb;
+}
+
+h1 {
+	font-size: 1.4rem;
+}
+
+p {
+	font-weight: 600;
+	color: #245698;
+}
+
+p[data-state='failed'] {
+	color: #a51a2b;
+}
+
+p[data-state='passed'] {
+	color: #10643b;
+}

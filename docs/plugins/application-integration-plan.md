@@ -4,6 +4,8 @@
 
 ## Purpose and current boundary
 
+The desktop app will use an [on-demand Svelte management window](native-services-plan.md#trusted-management-window) for privileged reviews and recovery. This guide describes the isolated fixture, not a production permission prompt.
+
 Application integration connects startup ownership, a plugin-free manager, durable settings saves and per-workspace application. These responsibilities cannot be implemented safely as unrelated UI wrappers. This guide records their approved contracts and the implemented isolated fixture. It also identifies production work that remains planned.
 
 The current [Tauri builder](../../src-tauri/src/lib.rs) registers `greet` and opener, not the registry. [Application configuration](../../src-tauri/tauri.conf.json) creates one window with CSP disabled. Its [capability](../../src-tauri/capabilities/default.json) grants core/opener defaults to `main`. The [main route](../../src/routes/+page.svelte) imports and activates bundled plugins and renders its manager in that same WebView. That dialog is not the approved separate native management boundary.

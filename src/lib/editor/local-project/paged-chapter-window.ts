@@ -2,7 +2,10 @@ import type { Node } from 'prosemirror-model';
 import { Plugin, PluginKey } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { PROSEMIRROR_PAGE_CLASS } from '../prosemirror/view/constants';
-import { PageLayoutManager, type PageLayoutProvenance } from '../state/page-layout.svelte';
+import {
+	PageLayoutManager,
+	type PageLayoutProvenance,
+} from '../state/pagination/page-layout.svelte';
 
 type Range = { from: number; to: number };
 const buffer = 3;

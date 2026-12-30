@@ -39,6 +39,18 @@ Firefox is not part of the Tauri test matrix described below.
 
 See [dependency maintenance](docs/dependencies.md) for upgrade commands and outstanding advisories.
 
+## Organize code around APIs and ownership
+
+Group TypeScript, Svelte and Rust files by the capability they provide. An API is the set of operations and types that other code should use. It can be internal to the application. A directory does not make its contents part of the public plugin SDK.
+
+- Give each substantial module an obvious entry point. A descriptive file such as `planner.ts` works as well as `index.ts`. In Rust, use a named module file or `mod.rs`. Follow the surrounding convention.
+- Keep the implementation, types, tests and fixtures close to their owner. For example, an enablement planner can own `planner.ts`, `model.ts`, `snapshot.ts` and `planner.test.ts` in one folder. Keep integration tests at the level they exercise.
+- Nest a helper under the one API that owns it. Put a genuinely shared capability at the nearest common level. Coordinators call narrower modules. Avoid imports back into the coordinator and cycles through entry points. The tree shows ownership, not every call.
+- Import another module through its intended entry point. Keep private helpers private. In Rust, expose only the items callers need and use the narrowest practical visibility. Keep workspace-only TypeScript entry points separate from package exports for plugin authors.
+- A small API can stay in one file. Avoid folders for individual helpers, broad collections of unrelated types or utilities, and naming rules based on file counts.
+
+When moving files, preserve supported imports and behavior. Check build scripts, test discovery, fixtures, generated SDK inputs and current guides as well as source imports. See the [organization plan](docs/organization/context.md) for the review order and checks.
+
 ## Code style
 
 These rules apply to JavaScript, TypeScript and Svelte `<script>` blocks.
@@ -236,7 +248,7 @@ Run these commands from the repository root:
 ```sh
 pnpm --filter @writers-ide/plugins test
 pnpm --filter @writers-ide/plugins check
-pnpm exec vitest run src/lib/plugins/application-command-resource-settings.svelte.test.ts src/lib/plugins/application-component-host.svelte.test.ts
+pnpm exec vitest run src/lib/plugins/host/application-command-resource-settings.svelte.test.ts src/lib/plugins/host/application-component-host.svelte.test.ts
 ```
 
 The package suite includes coordinator/client, reservation and dispatcher tests. The application tests cover opt-in injection, initial admission, updates, lowered limits, unfinished cancellation, disconnects, explicit reattachment and disposal. Neither fake delivery nor browser unit tests validate production multi-window IPC. The Rust coordinator has separate real-worker tests. Internal lifecycle observation, live-store invalidation and the native settings validity watcher are implemented. The separate application-integration fixture now adds frontend transport and native window notifications. Production IPC/window integration remains absent. Production saved-resource-settings loading, IPC, native startup, UI, external loading and publication remain separately gated. The default bundled host now uses the component assembly with session-only enablement; it does not load saved resource settings. See the [cumulative validation record](docs/plugins/change-log.md#resource-settings-persistence-and-distribution) for results and outstanding checks.
@@ -248,7 +260,7 @@ The default application uses the component host for bundled Word processing and 
 Run focused tests from the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/plugins/enablement-core.test.ts src/lib/plugins/bundled-session-source.test.ts src/lib/plugins/bundled-catalog.svelte.test.ts src/lib/plugins/bundled-application-session.svelte.test.ts src/lib/plugins/BundledPluginManager.svelte.test.ts
+pnpm exec vitest run src/lib/plugins/enablement/core/enablement-core.test.ts src/lib/plugins/bundled/bundled-session-source.test.ts src/lib/plugins/bundled/bundled-catalog.svelte.test.ts src/lib/plugins/bundled/bundled-application-session.svelte.test.ts src/lib/plugins/bundled/BundledPluginManager.svelte.test.ts
 pnpm test:smoke --workers=2
 ```
 
@@ -257,7 +269,7 @@ The browser suite uses the actual workspace in Chromium and WebKit. It checks re
 The separate private [workspace discard fence](docs/plugins/enablement-bundled-durable-review.md#approved-and-implemented-exact-fence-contract) has focused unit and browser coverage. Run from the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/editor/prosemirror/view/guarded-editor-view.test.ts src/lib/editor/state/workspace-discard-fence.svelte.test.ts src/lib/editor/state/discard-membership.svelte.test.ts src/lib/components/pagination/queue-fence.svelte.test.ts src/lib/testing/word-processing-fence.svelte.test.ts
+pnpm exec vitest run src/lib/editor/prosemirror/view/guarded-editor-view.test.ts src/lib/editor/state/workspace-discard-fence.svelte.test.ts src/lib/editor/state/discard-membership.svelte.test.ts src/lib/components/pagination/queue-fence.svelte.test.ts src/lib/testing/word-processing/word-processing-fence.svelte.test.ts
 pnpm test:word-processing e2e/word-processing-discard-fence.test.ts
 ```
 
@@ -317,7 +329,7 @@ The first Node suite preserves strict artifact-fixture parity and rejection cove
 The [live enablement guide](docs/plugins/enablement-live-review.md#internal-caller-setup-and-inputs) documents the owner-approved internal in-process fixture. Its source requires a valid complete planner snapshot with empty `windows` and `instances`; the coordinator supplies live observations. Use Node 26 on `PATH` and run from the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/plugins/enablement-live.test.ts src/lib/plugins/enablement-planner.test.ts src/lib/plugins/enablement-planner-snapshot.test.ts
+pnpm exec vitest run src/lib/plugins/enablement/live/enablement-live.test.ts src/lib/plugins/enablement/planner/planner.test.ts src/lib/plugins/enablement/planner/snapshot.test.ts
 pnpm --filter @writers-ide/plugins test
 pnpm --filter @writers-ide/plugins check
 pnpm test:enablement-live:build
@@ -326,6 +338,18 @@ pnpm test:enablement-live --project=webkit
 ```
 
 The core suite's real catalog handoff needs the [locked Rust producer dependencies](docs/plugins/manifest-runtime-plan.md#setup-and-validation-commands). The separate [browser fixture](e2e/fixtures/enablement-live/README.md) uses a synthetic graph, two logical owners in one page, real hosts with independent injected workspace registries, and activation-independent ProseMirror document/history state. The build command builds only that fixture. The browser command builds, serves and tests it in Chromium and WebKit through `playwright.enablement-live.config.ts`. Run it explicitly with its dedicated server. The default `playwright.config.ts` excludes `plugin-enablement-live.test.ts`; run the dedicated command alongside app e2e. Browser checks do not establish full singleton-workbench integration, Rust persistence, native IPC or multi-WebView behavior. See the [cumulative validation record](docs/plugins/change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for final local focused, full-unit-pipeline and browser results, plus the existing whole-app typecheck limitation.
+
+### Isolated native services read fixture
+
+The [native services fixture](prototypes/native-services/README.md) connects the private TypeScript adapter to a Rust worker through Tauri. It reads only fixed bytes from memory. It is separate from the application-integration campaigns below. After [preparing dependencies](prototypes/native-services/README.md#check-without-launching), run these checks from the repository root:
+
+```sh
+pnpm exec tsc -p prototypes/native-services/tsconfig.json
+node prototypes/native-services/build.mjs
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
+```
+
+These commands do not launch a WebView. Follow the [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) to check actual Tauri permissions and transport.
 
 ### Isolated application-integration fixture
 

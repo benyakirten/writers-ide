@@ -11,7 +11,7 @@ import {
 	splitBlockAs,
 } from 'prosemirror-commands';
 
-import PageLayout from '$lib/editor/state/page-layout.svelte';
+import PageLayout from '$lib/editor/state/pagination/page-layout.svelte';
 
 export type UseableMarkName = keyof typeof marks;
 export type TextAlignment = 'start' | 'end' | 'left' | 'center' | 'right' | 'justify';

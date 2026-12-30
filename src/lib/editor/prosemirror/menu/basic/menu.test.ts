@@ -11,7 +11,7 @@ import {
 	WORD_PROCESSING_PLUGIN_ID,
 	wordProcessingApi,
 } from '@writers-ide/word-processing';
-import PluginPresentationFixture from '$lib/testing/PluginPresentationFixture.svelte';
+import PluginPresentationFixture from '$lib/testing/presentations/PluginPresentationFixture.svelte';
 
 const components: ReturnType<typeof mount>[] = [];
 

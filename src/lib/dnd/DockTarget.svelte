@@ -4,7 +4,7 @@
 	import { DockTarget } from '@writers-ide/layout';
 	import TransferHandler, {
 		type DockDragSource,
-	} from '$lib/editor/state/bar-transfer-handler.svelte';
+	} from '$lib/editor/state/docking/bar-transfer-handler.svelte';
 	import { isSameItemPosition } from './dock-feedback';
 
 	let props: Omit<ComponentProps<typeof DockTarget>, 'controller'> = $props();

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::bundled_model::{BundledCatalogId, BundledComponent};
 use super::error::{RegistryError, Result};
 
-const SOURCE: &str = include_str!("../../../src/lib/plugins/bundled-catalog.json");
+const SOURCE: &str = include_str!("../../../src/lib/plugins/bundled/bundled-catalog.json");
 // Bound allocations before deserialization, including malformed developer/test inputs.
 const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024;
 const COMPONENTS: [BundledComponent; 2] = [

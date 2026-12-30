@@ -1,9 +1,9 @@
 import type { EditorView } from 'prosemirror-view';
 import { EditorMutationGate, editorMutationGate } from '../state/editor-mutation-gate';
 import { GuardedEditorView } from './view/guarded-editor-view';
-import { PageObserver } from '../state/page-observer.svelte';
+import { PageObserver } from '../state/pagination/page-observer.svelte';
 import { workQueue } from '../state/work-queue.svelte';
-import type { PageLayoutManager } from '../state/page-layout.svelte';
+import type { PageLayoutManager } from '../state/pagination/page-layout.svelte';
 import eventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 
 export type EditorDetails = {

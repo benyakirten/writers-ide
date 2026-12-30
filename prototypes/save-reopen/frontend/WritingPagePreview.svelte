@@ -3,7 +3,7 @@
 	import type { Node } from 'prosemirror-model';
 	import { EditorState } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+	import { PageLayoutManager } from '$lib/editor/state/pagination/page-layout.svelte';
 	import { decodeAuthoredContent } from '../../../e2e/fixtures/word-processing/authored-content-probe';
 	import { encodeMarkedContent } from '../../../e2e/fixtures/word-processing/layout-marker-model';
 	import { writingPreviewNodeViews } from './writing-preview-image';
