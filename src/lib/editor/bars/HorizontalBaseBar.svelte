@@ -1,10 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
-	import TransferHandler from '../state/bar-transfer-handler.svelte';
-	import FloaterBarState from '../state/floater-state.svelte';
-	import HorizontalBarState, { HorizontalBarPosition } from '../state/horizontal-bar-state.svelte';
-	import VerticalBarState, { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
+	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled/bundled-identities';
+	import TransferHandler from '../state/docking/bar-transfer-handler.svelte';
+	import FloaterBarState from '../state/docking/floater-state.svelte';
+	import HorizontalBarState, {
+		HorizontalBarPosition,
+	} from '../state/docking/horizontal-bar-state.svelte';
+	import VerticalBarState, {
+		VerticalBarPosition,
+	} from '../state/docking/vertical-bar-state.svelte';
 
 	let {
 		onsettings,

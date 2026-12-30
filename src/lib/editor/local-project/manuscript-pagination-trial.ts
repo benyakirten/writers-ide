@@ -2,7 +2,7 @@ import { Schema, type Node } from 'prosemirror-model';
 import { EditorState } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { nodes } from '../prosemirror/view/nodes';
-import { PageLayoutManager } from '../state/page-layout.svelte';
+import { PageLayoutManager } from '../state/pagination/page-layout.svelte';
 import { workQueue, type WorkHandle } from '../state/work-queue.svelte';
 import { authoredSchema } from './document';
 

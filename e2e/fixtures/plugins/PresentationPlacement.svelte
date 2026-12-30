@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { SveltePresentation } from '@writers-ide/plugins/svelte';
-	import type { PresentationRecord } from '../../../packages-js/plugins/command-component-host';
-	import PluginPresentation from '../../../src/lib/plugins/PluginPresentation.svelte';
+	import type { PresentationRecord } from '../../../packages-js/plugins/host/command-component-host';
+	import PluginPresentation from '../../../src/lib/plugins/presentation/PluginPresentation.svelte';
 
 	let {
 		record,

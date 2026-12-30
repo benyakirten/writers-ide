@@ -503,10 +503,7 @@ fn verification_status_transport_only_connects_and_reads_the_exact_registration(
 
 #[test]
 fn graceful_terminal_effect_waits_for_exact_status_destruction() {
-    use crate::{
-        startup_evidence::{withhold_host_release, StatusClose},
-        startup_exit::dispatch_exit,
-    };
+    use crate::startup::{dispatch_exit, withhold_host_release, StatusClose};
 
     for (platform, requested) in [
         (Platform::MacOs, false),
@@ -847,7 +844,7 @@ fn linux_without_status_requires_exact_destruction_before_consuming_exit() {
     let effects = driver.destroyed().unwrap();
     assert!(!driver.core.consume_exit_permit(&expected));
     assert_eq!(
-        crate::startup_exit::dispatch_exit(&mut driver.core, effects, &expected.tag),
+        crate::startup::dispatch_exit(&mut driver.core, effects, &expected.tag),
         Ok(expected.clone())
     );
     assert!(driver.core.consume_exit_permit(&expected));
@@ -1042,7 +1039,7 @@ fn dispatch_refuses_effect_from_another_core_with_identical_wire_ids() {
 fn startup_read_cannot_authorize_host_release_before_exact_hide_confirmation() {
     use crate::{
         plugin_management::lifecycle::{Completion, Failure},
-        startup_evidence::withhold_host_release,
+        startup::withhold_host_release,
     };
 
     let mut driver = Driver::new(Platform::Linux);

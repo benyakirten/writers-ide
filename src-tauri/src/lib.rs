@@ -29,17 +29,7 @@ mod local_project;
 #[cfg(feature = "project-save-trial")]
 mod project_save_trial;
 
-#[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
-mod startup_evidence;
-#[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
-mod startup_exit;
-#[cfg(all(feature = "session-close-safety", target_os = "linux"))]
-mod startup_linux;
-mod startup_mode;
-#[cfg(all(feature = "session-close-safety", target_os = "linux"))]
-mod startup_status_linux;
-#[cfg(any(test, all(feature = "session-close-safety", target_os = "linux")))]
-mod startup_work;
+mod startup;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[cfg(any(
@@ -58,7 +48,7 @@ fn startup_context() -> tauri::Context<tauri::Wry> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = startup_context();
-    startup_mode::check(&context).expect("invalid startup mode");
+    startup::check(&context).expect("invalid startup mode");
     run_mode(context);
 }
 
@@ -103,7 +93,7 @@ fn run_mode(context: tauri::Context<tauri::Wry>) {
     not(feature = "manuscript-window-benchmark")
 ))]
 fn run_mode(context: tauri::Context<tauri::Wry>) {
-    startup_linux::run(context);
+    startup::run(context);
 }
 
 #[cfg(all(

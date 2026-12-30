@@ -248,7 +248,7 @@ Run these commands from the repository root:
 ```sh
 pnpm --filter @writers-ide/plugins test
 pnpm --filter @writers-ide/plugins check
-pnpm exec vitest run src/lib/plugins/application-command-resource-settings.svelte.test.ts src/lib/plugins/application-component-host.svelte.test.ts
+pnpm exec vitest run src/lib/plugins/host/application-command-resource-settings.svelte.test.ts src/lib/plugins/host/application-component-host.svelte.test.ts
 ```
 
 The package suite includes coordinator/client, reservation and dispatcher tests. The application tests cover opt-in injection, initial admission, updates, lowered limits, unfinished cancellation, disconnects, explicit reattachment and disposal. Neither fake delivery nor browser unit tests validate production multi-window IPC. The Rust coordinator has separate real-worker tests. Internal lifecycle observation, live-store invalidation and the native settings validity watcher are implemented. The separate application-integration fixture now adds frontend transport and native window notifications. Production IPC/window integration remains absent. Production saved-resource-settings loading, IPC, native startup, UI, external loading and publication remain separately gated. The default bundled host now uses the component assembly with session-only enablement; it does not load saved resource settings. See the [cumulative validation record](docs/plugins/change-log.md#resource-settings-persistence-and-distribution) for results and outstanding checks.
@@ -260,7 +260,7 @@ The default application uses the component host for bundled Word processing and 
 Run focused tests from the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/plugins/enablement-core.test.ts src/lib/plugins/bundled-session-source.test.ts src/lib/plugins/bundled-catalog.svelte.test.ts src/lib/plugins/bundled-application-session.svelte.test.ts src/lib/plugins/BundledPluginManager.svelte.test.ts
+pnpm exec vitest run src/lib/plugins/enablement/core/enablement-core.test.ts src/lib/plugins/bundled/bundled-session-source.test.ts src/lib/plugins/bundled/bundled-catalog.svelte.test.ts src/lib/plugins/bundled/bundled-application-session.svelte.test.ts src/lib/plugins/bundled/BundledPluginManager.svelte.test.ts
 pnpm test:smoke --workers=2
 ```
 
@@ -269,7 +269,7 @@ The browser suite uses the actual workspace in Chromium and WebKit. It checks re
 The separate private [workspace discard fence](docs/plugins/enablement-bundled-durable-review.md#approved-and-implemented-exact-fence-contract) has focused unit and browser coverage. Run from the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/editor/prosemirror/view/guarded-editor-view.test.ts src/lib/editor/state/workspace-discard-fence.svelte.test.ts src/lib/editor/state/discard-membership.svelte.test.ts src/lib/components/pagination/queue-fence.svelte.test.ts src/lib/testing/word-processing-fence.svelte.test.ts
+pnpm exec vitest run src/lib/editor/prosemirror/view/guarded-editor-view.test.ts src/lib/editor/state/workspace-discard-fence.svelte.test.ts src/lib/editor/state/discard-membership.svelte.test.ts src/lib/components/pagination/queue-fence.svelte.test.ts src/lib/testing/word-processing/word-processing-fence.svelte.test.ts
 pnpm test:word-processing e2e/word-processing-discard-fence.test.ts
 ```
 
@@ -329,7 +329,7 @@ The first Node suite preserves strict artifact-fixture parity and rejection cove
 The [live enablement guide](docs/plugins/enablement-live-review.md#internal-caller-setup-and-inputs) documents the owner-approved internal in-process fixture. Its source requires a valid complete planner snapshot with empty `windows` and `instances`; the coordinator supplies live observations. Use Node 26 on `PATH` and run from the repository root:
 
 ```sh
-pnpm exec vitest run src/lib/plugins/enablement-live.test.ts src/lib/plugins/enablement-planner.test.ts src/lib/plugins/enablement-planner-snapshot.test.ts
+pnpm exec vitest run src/lib/plugins/enablement/live/enablement-live.test.ts src/lib/plugins/enablement/planner/planner.test.ts src/lib/plugins/enablement/planner/snapshot.test.ts
 pnpm --filter @writers-ide/plugins test
 pnpm --filter @writers-ide/plugins check
 pnpm test:enablement-live:build

@@ -24,10 +24,12 @@
 		type DockDragSource,
 		type DockDropTarget,
 		type BarTransferLocation,
-	} from './state/bar-transfer-handler.svelte';
-	import VerticalBarState, { VerticalBarPosition } from './state/vertical-bar-state.svelte';
-	import HorizontalBarState, { HorizontalBarPosition } from './state/horizontal-bar-state.svelte';
-	import FloaterBarState from './state/floater-state.svelte';
+	} from './state/docking/bar-transfer-handler.svelte';
+	import VerticalBarState, { VerticalBarPosition } from './state/docking/vertical-bar-state.svelte';
+	import HorizontalBarState, {
+		HorizontalBarPosition,
+	} from './state/docking/horizontal-bar-state.svelte';
+	import FloaterBarState from './state/docking/floater-state.svelte';
 	import MainView from './MainView.svelte';
 	import VerticalBar from './bars/VerticalBar.svelte';
 	import HorizontalBar from './bars/HorizontalBar.svelte';
@@ -36,7 +38,7 @@
 	import HorizontalBaseBar from './bars/HorizontalBaseBar.svelte';
 	import Pointer from '$lib/components/tooltip/Pointer.svelte';
 	import Toaster from '$lib/components/toaster/Toaster.svelte';
-	import PageLayout from './state/page-layout.svelte';
+	import PageLayout from './state/pagination/page-layout.svelte';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
 
 	let {

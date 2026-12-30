@@ -6,17 +6,17 @@
 	import MainView from '$lib/editor/MainView.svelte';
 	import ProseMirrorView from '$lib/editor/prosemirror/view/ProseMirrorView.svelte';
 	import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
-	import TabState from '$lib/editor/state/tab-state.svelte';
-	import TabRegistry from '$lib/editor/state/tab-state-registry.svelte';
+	import TabState from '$lib/editor/state/tabs/tab-state.svelte';
+	import TabRegistry from '$lib/editor/state/tabs/tab-state-registry.svelte';
 	import {
 		workspaceDiscardFence,
 		type WorkspaceDiscardCapture,
 	} from '$lib/editor/state/workspace-discard-fence.svelte';
 	import { TransactionHandlerRegistry } from '$lib/editor/prosemirror/view/editor';
-	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
+	import { PageObserver } from '$lib/editor/state/pagination/page-observer.svelte';
 	import { PageQueue } from '$lib/components/pagination/queue.svelte';
 	import Paginator from '$lib/components/pagination/Paginator.svelte';
-	import { BundledApplicationSession } from '$lib/plugins/bundled-application-session';
+	import { BundledApplicationSession } from '$lib/plugins/bundled/bundled-application-session';
 	import Shortcuts from '$lib/services/shortcuts.svelte';
 	import { builtInShortcuts } from '../../../src/routes/shortcuts';
 

@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import 'prosemirror-view/style/prosemirror.css';
 
-	import type { TabComponentProps } from '$lib/editor/state/tab-state-registry.svelte';
+	import type { TabComponentProps } from '$lib/editor/state/tabs/tab-state-registry.svelte';
 	import { paginationSampleDocument } from './sample-data';
 	import { ProseMirrorEventBusEventType } from '@/editor/state/event-bus.svelte';
 	import { createView } from './editor';

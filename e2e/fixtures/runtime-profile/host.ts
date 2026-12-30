@@ -7,7 +7,7 @@ import type { SveltePresentation } from '@writers-ide/plugins/svelte';
 import {
 	CommandComponentHost,
 	type WorkerModuleSource,
-} from '../../../packages-js/plugins/command-component-host';
+} from '../../../packages-js/plugins/host/command-component-host';
 import { probeApi, publishedApi, double } from './plugin/contracts';
 import { Resources } from './resources';
 import Host from './Host.svelte';

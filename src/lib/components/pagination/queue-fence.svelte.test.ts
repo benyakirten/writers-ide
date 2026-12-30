@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import type { EditorView } from 'prosemirror-view';
 import { EditorMutationGate } from '$lib/editor/state/editor-mutation-gate';
-import { PageObserver, type ObservedPage } from '$lib/editor/state/page-observer.svelte';
-import PageLayout from '$lib/editor/state/page-layout.svelte';
+import { PageObserver, type ObservedPage } from '$lib/editor/state/pagination/page-observer.svelte';
+import PageLayout from '$lib/editor/state/pagination/page-layout.svelte';
 import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 import { workQueue } from '$lib/editor/state/work-queue.svelte';
 import { PaginationQueue } from './queue.svelte';
 
-vi.mock('$lib/editor/state/page-observer.svelte', () => {
+vi.mock('$lib/editor/state/pagination/page-observer.svelte', () => {
 	class ObserverMock {
 		map = $state<Record<string, ObservedPage>>({});
 		target(data: ObservedPage) {
@@ -17,7 +17,7 @@ vi.mock('$lib/editor/state/page-observer.svelte', () => {
 	}
 	return { PageObserver: new ObserverMock() };
 });
-vi.mock('$lib/editor/state/page-layout.svelte', () => ({
+vi.mock('$lib/editor/state/pagination/page-layout.svelte', () => ({
 	default: { paginateRange: vi.fn() },
 }));
 vi.mock('$lib/editor/prosemirror/prose-mirror-editor.svelte', () => ({

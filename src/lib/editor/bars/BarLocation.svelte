@@ -14,9 +14,9 @@
 
 	import * as m from '$lib/paraglide/messages';
 
-	import type { BarTransferLocation } from '../state/bar-transfer-handler.svelte';
-	import { HorizontalBarPosition } from '../state/horizontal-bar-state.svelte';
-	import { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
+	import type { BarTransferLocation } from '../state/docking/bar-transfer-handler.svelte';
+	import { HorizontalBarPosition } from '../state/docking/horizontal-bar-state.svelte';
+	import { VerticalBarPosition } from '../state/docking/vertical-bar-state.svelte';
 	import { DropdownMenu, type DropdownMenuGroup } from '@writers-ide/components';
 	import Shortcuts from '$lib/services/shortcuts.svelte';
 	import TooltipManager from '$lib/services/tooltip.svelte';

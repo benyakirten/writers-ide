@@ -5,8 +5,8 @@
 	import {
 		CommandComponentHost,
 		type PresentationRecord,
-	} from '../../../packages-js/plugins/command-component-host';
-	import type { ComponentDescriptor } from '../../../packages-js/plugins/command-component-model';
+	} from '../../../packages-js/plugins/host/command-component-host';
+	import type { ComponentDescriptor } from '../../../packages-js/plugins/host/command-component-model';
 	import PresentationPlacement from './PresentationPlacement.svelte';
 	import PresentationProbe from './PresentationProbe.svelte';
 

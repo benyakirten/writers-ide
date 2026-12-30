@@ -2,7 +2,7 @@
 	import type { Node } from 'prosemirror-model';
 	import { EditorView } from 'prosemirror-view';
 	import { PAGINATION_TRANSACTION_META_KEY } from '../prosemirror/view/constants';
-	import { PageLayoutManager } from '../state/page-layout.svelte';
+	import { PageLayoutManager } from '../state/pagination/page-layout.svelte';
 	import { createPreviewState } from './document';
 
 	const { doc, id }: { doc: Node; id: string } = $props();

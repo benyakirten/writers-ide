@@ -105,6 +105,8 @@ The [selective apply experiment](project-session-design.md#preview-and-apply-an-
 
 ## First desktop project workflow
 
+The [workspace](../../src/lib/editor/local-project/LocalProjectWorkspace.svelte) coordinates the shared project client. Its sibling folders `outline/`, `revision-history/`, `file-menu/`, `file-updates/` and `insert-elements/` group their own presentations and adapters. The [history graph](../../src/lib/editor/local-project/revision-history/commit-history-graph.ts) presents revisions. Native storage owns their contents.
+
 **Implemented in the regular desktop app.** The main editor starts with **New Project** and **Open Project**. These actions are also in the [File menu](manuscript-editor-plan.md#file-menu-and-bundled-tools). To create a project, enter a title, then choose a parent folder in the native picker. The app creates a folder named after the title with one blank chapter. If that folder already exists, nothing is replaced. To resume writing, choose **Open Project** and select the project folder itself.
 
 Both actions open the [paged Git Undo editor](manuscript-editor-plan.md#git-undo-in-the-desktop-workspace). The workspace reads the outline and only the first body at Open. It holds a writer lease until Close. The installed app uses this editor without any launch flags.

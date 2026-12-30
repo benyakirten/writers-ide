@@ -38,7 +38,7 @@ Current sources: [`plugins/index.ts`](../../packages-js/plugins/index.ts) and [`
 
 The actual `PluginHost` class is in application source, not an export of `@writers-ide/plugins`. Moving it to a new public entry point is not required by this review.
 
-**Representative consumers:** [`plugin-host.ts`](../../src/lib/plugins/plugin-host.ts), [`application-plugin-host.ts`](../../src/lib/plugins/application-plugin-host.ts), [`PluginManager.svelte`](../../src/lib/plugins/PluginManager.svelte), and [`Basic Menu`](../../src/lib/editor/prosemirror/menu/basic/menu.ts).
+**Representative consumers:** [`plugin-host.ts`](../../src/lib/plugins/legacy/plugin-host.ts), [`application-plugin-host.ts`](../../src/lib/plugins/legacy/application-plugin-host.ts), [`PluginManager.svelte`](../../src/lib/plugins/legacy/PluginManager.svelte), and [`Basic Menu`](../../src/lib/editor/prosemirror/menu/basic/menu.ts).
 
 **Identity types and opt-in no-native assembly implemented:** the external context supplies read-only `identity` with stable canonical `packageId`, stable package-local `componentId`, temporary `activationId` and `projectOpeningId`. Each activation has a fresh activation ID. Project-scoped activations identify their live opening; application-scoped activations use `null` and do not follow selected-project changes. Activation/opening IDs are opaque and must not be used as durable settings keys. This is descriptive metadata, not a native credential or proof of caller authority. See the [context contract](package-api-proposal.md#4-the-activation-context) for the data shape. `ComponentIdentity` and `ActivationIdentity` are approved author-facing data types from `@writers-ide/plugins`. The assembled context is approved below.
 
@@ -172,7 +172,7 @@ Use `context.tasks` for ordinary plugin work. Construct an independent queue onl
 
 Authors must supply cancellation, cleanup and error reporting for independently constructed services. Bind a service to the activation signal and own its disposal. Managed services acquire queue scheduling leases automatically. Raw queue users acquire/release their own leases and cancel owned jobs; releasing the last lease only suspends work. See [advanced queue ownership](../../packages-js/tasks/README.md#advanced-use-create-an-independent-queue) for a complete example. Production external-profile integration remains outstanding.
 
-**Representative consumers:** [`plugin-host.ts`](../../src/lib/plugins/plugin-host.ts), the [task library guide](../../packages-js/tasks/README.md#host-integration), [`TasksFixture.svelte`](../../e2e/fixtures/tasks/TasksFixture.svelte), and [`uppercase.worker.ts`](../../e2e/fixtures/word-processing/uppercase.worker.ts).
+**Representative consumers:** [`plugin-host.ts`](../../src/lib/plugins/legacy/plugin-host.ts), the [task library guide](../../packages-js/tasks/README.md#host-integration), [`TasksFixture.svelte`](../../e2e/fixtures/tasks/TasksFixture.svelte), and [`uppercase.worker.ts`](../../e2e/fixtures/word-processing/uppercase.worker.ts).
 
 ## 4. Optional UI components
 
@@ -219,7 +219,7 @@ This supplies library code, not the application's workbench instance or a suppor
 
 Bundle `@writers-ide/layout/dock-colors.css` as a build-time input into emitted plugin CSS and declare that output through manifest `styles`. CSS is not a JavaScript import-map module; add no special runtime CSS API. The independent browser fixture checks bundled dock-color CSS and stylesheet lifetime. The builder records shared DnD module identity. Full independent drag interaction and packaged integration remain to be verified before shipping.
 
-**Evidence:** [`layout/index.ts`](../../packages-js/layout/index.ts), [`layout/package.json`](../../packages-js/layout/package.json), [`application workbench setup`](../../src/lib/editor/state/workbench.svelte.ts), [`Editor.svelte`](../../src/lib/editor/Editor.svelte), and [`independent-workbench tests`](../../src/lib/testing/layout-library.svelte.test.ts). See the [layout context](../dnd/context.md) for the library's contracts.
+**Evidence:** [`layout/index.ts`](../../packages-js/layout/index.ts), [`layout/package.json`](../../packages-js/layout/package.json), [`application workbench setup`](../../src/lib/editor/state/docking/workbench.svelte.ts), [`Editor.svelte`](../../src/lib/editor/Editor.svelte), and [`independent-workbench tests`](../../src/lib/testing/layout-library.svelte.test.ts). See the [layout context](../dnd/context.md) for the library's contracts.
 
 ## Shared-command availability and publication
 

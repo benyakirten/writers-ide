@@ -4,6 +4,10 @@ Read [context.md](context.md) for current behavior and terms. Create one cumulat
 
 ## In progress
 
+### [#95](https://github.com/benyakirten/writers-ide/pull/95) — Docking state ownership
+
+**In progress / unmerged.** Application bar registries, transfers, placement state, workbench and tests now live in `src/lib/editor/state/docking/`. The shared layout package and placement rules are unchanged. The unit pipeline, smoke suite and plugin browser checks passed. See [organization validation](../organization/change-log.md). No native drag behavior was tested.
+
 ### File and Project Outline docking
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

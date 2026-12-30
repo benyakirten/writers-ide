@@ -15,7 +15,7 @@ import {
 import {
 	MANIFEST_RUNTIME_LIMITS,
 	parseManifestRuntimeCatalog,
-} from '../../src/lib/plugins/manifest-runtime-catalog.ts';
+} from '../../src/lib/plugins/manifest/manifest-runtime-catalog.ts';
 
 const generated = await generateManifestRuntimeCatalog();
 

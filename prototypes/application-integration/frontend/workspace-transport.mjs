@@ -1,4 +1,4 @@
-import { createCommandResourceSettingsClient } from '../../../packages-js/plugins/command-resource-settings.ts';
+import { createCommandResourceSettingsClient } from '../../../packages-js/plugins/dispatch/command-resource-settings.ts';
 import {
 	attachment,
 	event,

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Dispose, PluginContext } from '@writers-ide/plugins';
 import type { SveltePresentation, SvelteToolbarContribution } from '@writers-ide/plugins/svelte';
-import { PluginHost } from '$lib/plugins/plugin-host';
+import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 import type { FormattingRequest, FormattingService, FormattingSnapshot } from './contracts';
 import { scopeFormattingService } from './scope-formatting-service';
 import { Schema } from 'prosemirror-model';

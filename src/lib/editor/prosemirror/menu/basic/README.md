@@ -232,7 +232,7 @@ move.
 - [`formatting-service.svelte.test.ts`](formatting-service.svelte.test.ts) checks
   snapshots, revision/live-state validation, tab/view identity, lazy cleanup,
   quiet availability queries, and editing semantics.
-- [`generic-presentation.svelte.test.ts`](../../../../plugins/generic-presentation.svelte.test.ts)
+- [`generic-presentation.svelte.test.ts`](../../../../plugins/presentation/generic-presentation.svelte.test.ts)
   checks generic typed props without a formatting dependency. Host tests remain
   under `src/lib/plugins`.
 - [Docking browser tests](../../../../../../e2e/docking.test.ts) and

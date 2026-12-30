@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { PageQueue } from './queue.svelte';
-	import PageLayout from '$lib/editor/state/page-layout.svelte';
-	import { PageObserver } from '$lib/editor/state/page-observer.svelte';
+	import PageLayout from '$lib/editor/state/pagination/page-layout.svelte';
+	import { PageObserver } from '$lib/editor/state/pagination/page-observer.svelte';
 
 	let dialog: HTMLDialogElement;
 	const catchUp = $derived(PageQueue.catchUp);

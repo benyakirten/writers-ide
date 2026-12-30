@@ -2,12 +2,14 @@ import Handler, {
 	type BarTransferLocation,
 	type DockDragSource,
 	type DockDropTarget,
-} from '$lib/editor/state/bar-transfer-handler.svelte';
-import Floating from '$lib/editor/state/floater-state.svelte';
+} from '$lib/editor/state/docking/bar-transfer-handler.svelte';
+import Floating from '$lib/editor/state/docking/floater-state.svelte';
 import Horizontal, {
 	HorizontalBarPosition as H,
-} from '$lib/editor/state/horizontal-bar-state.svelte';
-import Vertical, { VerticalBarPosition as V } from '$lib/editor/state/vertical-bar-state.svelte';
+} from '$lib/editor/state/docking/horizontal-bar-state.svelte';
+import Vertical, {
+	VerticalBarPosition as V,
+} from '$lib/editor/state/docking/vertical-bar-state.svelte';
 
 export { getDockColor, type DockColor } from '@writers-ide/layout';
 

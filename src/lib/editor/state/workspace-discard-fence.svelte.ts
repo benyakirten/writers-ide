@@ -2,8 +2,8 @@ import type { EditorState } from 'prosemirror-state';
 import Editors, { ProseMirrorEditors } from '../prosemirror/prose-mirror-editor.svelte';
 import { GuardedEditorView } from '../prosemirror/view/guarded-editor-view';
 import ProseMirrorView from '../prosemirror/view/ProseMirrorView.svelte';
-import TabState, { TabState as WorkspaceTabs } from './tab-state.svelte';
-import TabRegistry, { TabStateRegistry } from './tab-state-registry.svelte';
+import TabState, { TabState as WorkspaceTabs } from './tabs/tab-state.svelte';
+import TabRegistry, { TabStateRegistry } from './tabs/tab-state-registry.svelte';
 import { EditorMutationGate, editorMutationGate } from './editor-mutation-gate';
 
 export type WorkspaceDiscardCapture = {

@@ -261,7 +261,7 @@ Disabling a toolbar removes its presentation while retaining in-memory placement
 
 ## Connecting and managing plugins
 
-The following setup applies to the opt-in legacy host, not the default route. It imports bundled definitions explicitly; nothing scans directories or executes project-supplied code. [`createApplicationPluginHost()`](../../src/lib/plugins/application-plugin-host.ts) supplies the application's shared queue and toolbar, view, and command registry adapters to [`PluginHost`](../../src/lib/plugins/plugin-host.ts), not feature services. A different integration supplies its own `ContributionRegistry.register(ownerId, contribution)` adapters and their removal handles.
+The following setup applies to the opt-in legacy host, not the default route. It imports bundled definitions explicitly; nothing scans directories or executes project-supplied code. [`createApplicationPluginHost()`](../../src/lib/plugins/legacy/application-plugin-host.ts) supplies the application's shared queue and toolbar, view, and command registry adapters to [`PluginHost`](../../src/lib/plugins/legacy/plugin-host.ts), not feature services. A different integration supplies its own `ContributionRegistry.register(ownerId, contribution)` adapters and their removal handles.
 
 ### Register and enable
 
@@ -280,7 +280,7 @@ A **required dependent** is a plugin that needs the target provider, directly or
 
 `deactivate(id)` refuses to stop affected dependents without consent. Use `deactivate(id, { cascade: true })` to stop them before their provider. This is a **cascade**: disabling a provider together with the plugins that require it. Optional consumers stay enabled and receive `null`.
 
-The host-owned [`PluginManager.svelte`](../../src/lib/plugins/PluginManager.svelte) accepts a `management` prop implementing `PluginManagementService`; `PluginHost` implements it. The panel shows the affected list and asks for confirmation. It rechecks the plan before acting and asks again if it changed. Optional `requiredPluginIds` blocks panel cascades whose plans include protected plugins. This also protects providers needed by those plugins. It is UI policy, not a manifest permission or a host enforcement rule.
+The host-owned [`PluginManager.svelte`](../../src/lib/plugins/legacy/PluginManager.svelte) accepts a `management` prop implementing `PluginManagementService`; `PluginHost` implements it. The panel shows the affected list and asks for confirmation. It rechecks the plan before acting and asks again if it changed. Optional `requiredPluginIds` blocks panel cascades whose plans include protected plugins. This also protects providers needed by those plugins. It is UI policy, not a manifest permission or a host enforcement rule.
 
 The parent owns the launcher and dialog wrapper, so disabling a feature cannot remove the management shell. Activation preferences are not persisted.
 

@@ -5,10 +5,10 @@
 
 	import * as m from '$lib/paraglide/messages';
 	import IconButton from '$lib/components/IconButton.svelte';
-	import type { BarTransferLocation } from '../state/bar-transfer-handler.svelte';
-	import { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
+	import type { BarTransferLocation } from '../state/docking/bar-transfer-handler.svelte';
+	import { VerticalBarPosition } from '../state/docking/vertical-bar-state.svelte';
 	import BarLocation, { type MoveDetails } from './BarLocation.svelte';
-	import TransferHandler from '../state/bar-transfer-handler.svelte';
+	import TransferHandler from '../state/docking/bar-transfer-handler.svelte';
 
 	let {
 		canMoveForward,

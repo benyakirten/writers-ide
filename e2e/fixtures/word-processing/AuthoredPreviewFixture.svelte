@@ -8,7 +8,7 @@
 	import { EditorView } from 'prosemirror-view';
 	import { nodes } from '$lib/editor/prosemirror/view/nodes';
 	import { marks } from '$lib/editor/prosemirror/view/marks';
-	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+	import { PageLayoutManager } from '$lib/editor/state/pagination/page-layout.svelte';
 	import { decodeAuthoredContent } from './authored-content-probe';
 	import chapter from './authored-preview-chapter.json';
 	import 'prosemirror-view/style/prosemirror.css';

@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import PluginPresentation from '$lib/plugins/PluginPresentation.svelte';
+	import PluginPresentation from '$lib/plugins/presentation/PluginPresentation.svelte';
 	import type {
 		EnablementInstanceTarget,
 		EnablementPreview,
 		EnablementRequest,
-	} from '$lib/plugins/enablement-planner-model';
+	} from '$lib/plugins/enablement/planner/model';
 	import { createFixture } from './runtime.svelte';
 	import { identity } from './input';
 

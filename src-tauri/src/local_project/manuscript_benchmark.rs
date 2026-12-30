@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use tokio::sync::Mutex;
 
 use super::{pick_folder, storage, work, Chapter, ChapterEdit, Project};
-use crate::startup_mode::MANUSCRIPT_PRODUCT;
+use crate::startup::MANUSCRIPT_PRODUCT;
 
 mod branching;
 mod comparison;
@@ -461,7 +461,7 @@ fn create_window(app: &mut App<Wry>, path: &str) -> tauri::Result<WebviewWindow>
 }
 
 fn check_config(context: &Context<Wry>) -> storage::Result<()> {
-    crate::startup_mode::check(context)?;
+    crate::startup::check(context)?;
     let config = context.config();
     let expected: Value = serde_json::from_str(OPT_IN)?;
     let approved: AppConfig = serde_json::from_value(expected["app"].clone())?;

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
+	import type { TabComponentProps } from '../state/tabs/tab-state-registry.svelte';
 
 	let { id: _id }: Partial<TabComponentProps> = $props();
 </script>

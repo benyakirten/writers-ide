@@ -222,12 +222,12 @@ These checks cannot detect hidden intervening changes if the supplier neither ad
 
 ## Internal usage example
 
-This helper belongs in a trusted repository test beside the planner tests, not in a plugin's activation entry. The test calls it after constructing two complete snapshots under [fixture setup](#internal-fixture-setup-and-complete-snapshot). `initialInput` is the state shown for review. `currentInput` is a later fixture observation whose owner has maintained the [revision contract](#review-provenance-and-revisions). The test supplies a selected project component identity, a registered project ID and the expected catalog case ID. It can use the local `snapshot()` and graph builders in `enablement-planner.test.ts`; those helpers are not application acquisition services.
+This helper belongs in a trusted repository test beside the planner tests, not in a plugin's activation entry. The test calls it after constructing two complete snapshots under [fixture setup](#internal-fixture-setup-and-complete-snapshot). `initialInput` is the state shown for review. `currentInput` is a later fixture observation whose owner has maintained the [revision contract](#review-provenance-and-revisions). The test supplies a selected project component identity, a registered project ID and the expected catalog case ID. It can use the local `snapshot()` and graph builders in `planner.test.ts`; those helpers are not application acquisition services.
 
 ```ts
-import { EnablementPlanner } from './enablement-planner';
-import type { EnablementSnapshot } from './enablement-planner-model';
-import type { ManifestRuntimeIdentity } from './manifest-runtime-catalog';
+import { EnablementPlanner } from './planner';
+import type { EnablementSnapshot } from './model';
+import type { ManifestRuntimeIdentity } from '../../manifest/manifest-runtime-catalog';
 
 function reviewProjectEnablement(
 	initialInput: EnablementSnapshot,
@@ -306,15 +306,15 @@ The planner, native storage, bounded 3A fixture and bounded 3B native fixture ar
 
 Paths below are relative to the repository root.
 
-- `src/lib/plugins/enablement-planner-model.ts`: all private snapshot/request/preview/comparison types, identity keys and approved caps.
-- `src/lib/plugins/enablement-planner-snapshot.ts`: strict snapshot/request validation, coverage, copied frozen records and fixture provenance checks.
-- `src/lib/plugins/enablement-planner.ts`: effective choice composition, blocker propagation, ordered start/stop previews and issued-review comparison.
-- `src/lib/plugins/enablement-planner-snapshot.test.ts` and `enablement-planner.test.ts`: capture boundaries, graph/choice behavior, history, freshness, exact/excess caps and real Rust catalog handoff without executable entry imports.
+- `src/lib/plugins/enablement/planner/model.ts`: all private snapshot/request/preview/comparison types, identity keys and approved caps.
+- `src/lib/plugins/enablement/planner/snapshot.ts`: strict snapshot/request validation, coverage, copied frozen records and fixture provenance checks.
+- `src/lib/plugins/enablement/planner/planner.ts`: effective choice composition, blocker propagation, ordered start/stop previews and issued-review comparison.
+- `src/lib/plugins/enablement/planner/snapshot.test.ts` and `planner.test.ts`: capture boundaries, graph/choice behavior, history, freshness, exact/excess caps and real Rust catalog handoff without executable entry imports.
 
 Run the focused suites from the repository root with the [supported toolchain](../../CONTRIBUTING.md#toolchain). Real producer generation needs the [locked Rust dependency setup](manifest-runtime-plan.md#setup-and-validation-commands):
 
 ```sh
-pnpm exec vitest run src/lib/plugins/enablement-planner-snapshot.test.ts src/lib/plugins/enablement-planner.test.ts
+pnpm exec vitest run src/lib/plugins/enablement/planner/snapshot.test.ts src/lib/plugins/enablement/planner/planner.test.ts
 ```
 
 These are Node-environment planner tests, not browser layout, live management or packaged-runtime validation. See the [cumulative validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for verified results and scope. Existing foundation entry points follow:
@@ -324,8 +324,8 @@ These are Node-environment planner tests, not browser layout, live management or
 - `src-tauri/src/plugin_registry/store/mod.rs`: `package_details`, `project_details`, `change_installation` and transaction entry points.
 - `src-tauri/src/plugin_registry/store/decisions.rs`: expected-value enablement updates, scope review and permission decisions.
 - `src-tauri/src/plugin_registry/store/tests.rs` and `worker/tests.rs`: retained choices, overrides, review freshness, transaction rollback and write-lifetime tests.
-- `src/lib/plugins/manifest-runtime-catalog.ts` and `manifest-component-assembly.ts`: fixed fixture capture, admission, slot mapping and immutable-choice limits.
-- `packages-js/plugins/command-component-model.ts`: internal `activationPlan` and `removalPlan` algorithms.
-- `packages-js/plugins/command-component-host.ts`: execution, publication checks, `planDeactivation`, callbacks and teardown.
-- `packages-js/plugins/component-project-registry.ts`, `component-project-routing.ts` and `component-project-connections.ts`: live reference provenance, fixed routing and independent leases.
-- `src/lib/plugins/manifest-component-assembly.test.ts`, `packages-js/plugins/command-component-host.test.ts` and `e2e/plugin-manifest-runtime.test.ts`: existing runtime and mapping evidence, separate from planner validation.
+- `src/lib/plugins/manifest/manifest-runtime-catalog.ts` and `manifest-component-assembly.ts`: fixed fixture capture, admission, slot mapping and immutable-choice limits.
+- `packages-js/plugins/host/command-component-model.ts`: internal `activationPlan` and `removalPlan` algorithms.
+- `packages-js/plugins/host/command-component-host.ts`: execution, publication checks, `planDeactivation`, callbacks and teardown.
+- `packages-js/plugins/host/projects/component-project-registry.ts`, `component-project-routing.ts` and `component-project-connections.ts`: live reference provenance, fixed routing and independent leases.
+- `src/lib/plugins/manifest/manifest-component-assembly.test.ts`, `packages-js/plugins/host/command-component-host.test.ts` and `e2e/plugin-manifest-runtime.test.ts`: existing runtime and mapping evidence, separate from planner validation.

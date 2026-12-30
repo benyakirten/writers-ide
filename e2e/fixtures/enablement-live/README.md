@@ -30,7 +30,7 @@ pnpm exec svelte-check --tsconfig e2e/fixtures/enablement-live/tsconfig.json
 
 These are two logical owners in **one JavaScript process**, not two OS windows or WebViews. Each owner receives its own real `BarItemRegistry` and `TabStateRegistry`. The coordinator constructs `createApplicationComponentHost` with these registries and its setup recorder. Management actions use only coordinator methods. They do not activate raw host slots.
 
-The fixture uses synthetic declarations because the eligible Rust fixture components do not declare toolbar or view capabilities. It does not alter their declarations. Real Rust catalog integration is covered separately by `src/lib/plugins/enablement-live.test.ts` and the manifest-runtime suite. This browser suite does not invoke Rust, import catalog entry strings, load native components or grant native authority.
+The fixture uses synthetic declarations because the eligible Rust fixture components do not declare toolbar or view capabilities. It does not alter their declarations. Real Rust catalog integration is covered separately by `src/lib/plugins/enablement/live/enablement-live.test.ts` and the manifest-runtime suite. This browser suite does not invoke Rust, import catalog entry strings, load native components or grant native authority.
 
 The application-owned panel subscribes once to the coordinator. It displays application defaults, project overrides, full dependency/cascade review, exact Retry targets, policy, pending status and separate write/runtime results. It retains the original issued preview for confirmation. Retry projects only the five target fields from the observed instance. It never substitutes the selected project.
 

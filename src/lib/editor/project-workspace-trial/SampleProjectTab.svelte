@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { Selection } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
-	import type { TabComponentProps } from '../state/tab-state-registry.svelte';
+	import type { TabComponentProps } from '../state/tabs/tab-state-registry.svelte';
 	import type { DesktopProjectSnapshot, ManualProjectTabData } from './desktop-project';
 	import { createChapterDraft, createSampleChapterSix, createSampleDraft } from './draft';
 	import {

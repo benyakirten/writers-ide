@@ -4,7 +4,7 @@
 	import { EditorState } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { schema } from '$lib/editor/prosemirror/view/schema';
-	import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+	import { PageLayoutManager } from '$lib/editor/state/pagination/page-layout.svelte';
 	import { decodeAuthoredContent, encodeAuthoredContent } from './authored-content-probe';
 
 	const layout = new PageLayoutManager();

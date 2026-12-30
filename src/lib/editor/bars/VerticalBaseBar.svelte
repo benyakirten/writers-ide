@@ -1,12 +1,14 @@
 <script lang="ts">
 	import ToastManager from '$lib/services/toaster.svelte';
-	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled-identities';
-	import { PageObserver } from '../state/page-observer.svelte';
-	import TransferHandler, { type BarTransferLocation } from '../state/bar-transfer-handler.svelte';
-	import { HorizontalBarPosition } from '../state/horizontal-bar-state.svelte';
+	import { BUNDLED_BASIC_MENU_PLACEMENT_ID } from '$lib/plugins/bundled/bundled-identities';
+	import { PageObserver } from '../state/pagination/page-observer.svelte';
+	import TransferHandler, {
+		type BarTransferLocation,
+	} from '../state/docking/bar-transfer-handler.svelte';
+	import { HorizontalBarPosition } from '../state/docking/horizontal-bar-state.svelte';
 
-	import tabState from '../state/tab-state.svelte';
-	import { VerticalBarPosition } from '../state/vertical-bar-state.svelte';
+	import tabState from '../state/tabs/tab-state.svelte';
+	import { VerticalBarPosition } from '../state/docking/vertical-bar-state.svelte';
 
 	let selectValue: 'vertical' | 'horizontal' | 'floating' = 'vertical';
 

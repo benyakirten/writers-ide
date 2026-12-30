@@ -5,13 +5,13 @@ import type {
 	ProjectReference,
 } from '@writers-ide/plugins';
 import type { SveltePresentation } from '@writers-ide/plugins/svelte';
-import { createApplicationComponentHost } from '$lib/plugins/application-component-host.svelte';
+import { createApplicationComponentHost } from '$lib/plugins/host/application-component-host.svelte';
 import {
 	ManifestRuntimeCoordinator,
 	type TrustedManifestEntry,
 	type ManifestEnablementChoice,
-} from '$lib/plugins/manifest-component-assembly';
-import { parseManifestRuntimeCatalog } from '$lib/plugins/manifest-runtime-catalog';
+} from '$lib/plugins/manifest/manifest-component-assembly';
+import { parseManifestRuntimeCatalog } from '$lib/plugins/manifest/manifest-runtime-catalog';
 import * as services from '../../../tooling/manifest-runtime/fixtures/packages/services/entry.js';
 import * as consumers from '../../../tooling/manifest-runtime/fixtures/packages/consumers/entry.js';
 import * as blocked from '../../../tooling/manifest-runtime/fixtures/packages/blocked/entry.js';

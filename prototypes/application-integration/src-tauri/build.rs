@@ -55,7 +55,7 @@ fn main() {
             "../../../src-tauri/src/plugin_management/primitives.rs",
             "../../../src-tauri/src/plugin_management/lifecycle",
             "../lifecycle-cases.json",
-            "../../../src/lib/plugins/bundled-catalog.json",
+            "../../../src/lib/plugins/bundled/bundled-catalog.json",
             "../../../src-tauri/src/plugin_integrity",
             "../../../src-tauri/src/plugin_manifest",
             "../../../src-tauri/src/plugin_resources",

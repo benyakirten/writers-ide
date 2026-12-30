@@ -5,32 +5,34 @@
 	import { onMount, tick } from 'svelte';
 	import { TooltipProvider } from '@writers-ide/components';
 	import TooltipManager from '$lib/services/tooltip.svelte';
-	import BundledPluginManager from '$lib/plugins/BundledPluginManager.svelte';
+	import BundledPluginManager from '$lib/plugins/bundled/BundledPluginManager.svelte';
 	import {
 		acquireBundledApplicationSession,
 		type BundledSessionLease,
-	} from '$lib/plugins/bundled-application-session';
+	} from '$lib/plugins/bundled/bundled-application-session';
 	import Editor from '$lib/editor/Editor.svelte';
 	import { WorkspaceSettingsSlot } from '$lib/editor/workspace-settings.svelte';
 	import {
 		BUNDLED_BASIC_MENU_PLACEMENT_ID,
 		BUNDLED_PROJECT_OUTLINE_PLACEMENT_ID,
 		BUNDLED_REVISION_HISTORY_PLACEMENT_ID,
-	} from '$lib/plugins/bundled-identities';
+	} from '$lib/plugins/bundled/bundled-identities';
 	import HorizontalBars, {
 		HorizontalBarPosition,
-	} from '$lib/editor/state/horizontal-bar-state.svelte';
-	import VerticalBars, { VerticalBarPosition } from '$lib/editor/state/vertical-bar-state.svelte';
-	import TransferHandler from '$lib/editor/state/bar-transfer-handler.svelte';
+	} from '$lib/editor/state/docking/horizontal-bar-state.svelte';
+	import VerticalBars, {
+		VerticalBarPosition,
+	} from '$lib/editor/state/docking/vertical-bar-state.svelte';
+	import TransferHandler from '$lib/editor/state/docking/bar-transfer-handler.svelte';
 	import { isDesktopSaveTrial } from '$lib/editor/project-workspace-trial/desktop-mode';
 
 	import Shortcuts from '$lib/services/shortcuts.svelte';
-	import TabRegistry from '$lib/editor/state/tab-state-registry.svelte';
+	import TabRegistry from '$lib/editor/state/tabs/tab-state-registry.svelte';
 	import ProseMirrorView from '$lib/editor/prosemirror/view/ProseMirrorView.svelte';
-	import tabState from '$lib/editor/state/tab-state.svelte';
+	import tabState from '$lib/editor/state/tabs/tab-state.svelte';
 	import { builtInShortcuts } from './shortcuts';
 
-	import type { CloseVerificationPhase } from '$lib/plugins/session-close-verification';
+	import type { CloseVerificationPhase } from '$lib/plugins/session/session-close-verification';
 
 	const managedStartup = import.meta.env.MODE === 'session-close-safety';
 	let closePhase = $state<CloseVerificationPhase>('idle');
@@ -64,7 +66,8 @@
 			| import('$lib/editor/state/workspace-discard-fence.svelte').WorkspaceDiscardFence
 			| undefined;
 		async function acquire() {
-			const { requireManagedWorkspace } = await import('$lib/plugins/session-startup-client');
+			const { requireManagedWorkspace } =
+				await import('$lib/plugins/session/session-startup-client');
 			document.documentElement.setAttribute('data-managed-startup-client', '');
 			const owner = await requireManagedWorkspace(window, startup.signal);
 			const verifyAccepted = Reflect.get(window, '__writersIdeVerifyAcceptedClose') === true;
@@ -75,7 +78,9 @@
 				const workspace = await import('$lib/editor/state/workspace-discard-fence.svelte');
 				discardFence = workspace.workspaceDiscardFence;
 			}
-			const verification = verify ? await import('$lib/plugins/session-close-verification') : null;
+			const verification = verify
+				? await import('$lib/plugins/session/session-close-verification')
+				: null;
 			const ipc = verify ? await import('@tauri-apps/api/core') : null;
 			startup.signal.throwIfAborted();
 			const acquired = await acquireBundledApplicationSession();

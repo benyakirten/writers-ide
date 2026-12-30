@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
-import PageLayout from '$lib/editor/state/page-layout.svelte';
-import { PageObserver } from '$lib/editor/state/page-observer.svelte';
+import PageLayout from '$lib/editor/state/pagination/page-layout.svelte';
+import { PageObserver } from '$lib/editor/state/pagination/page-observer.svelte';
 import Editors from '$lib/editor/prosemirror/prose-mirror-editor.svelte';
 import { workQueue, type WorkHandle } from '$lib/editor/state/work-queue.svelte';
 import { EditorMutationGate, editorMutationGate } from '$lib/editor/state/editor-mutation-gate';

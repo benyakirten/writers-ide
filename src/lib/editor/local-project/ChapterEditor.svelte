@@ -4,12 +4,12 @@
 	import type { Command } from 'prosemirror-state';
 	import { EditorView } from 'prosemirror-view';
 	import { bold, createEditorState, italic } from './document';
-	import InsertElementsMount from './InsertElementsMount.svelte';
+	import InsertElementsMount from './insert-elements/InsertElementsMount.svelte';
 	import {
 		applyElementAction,
 		type ElementAction,
 		type InsertElementsSlot,
-	} from './insert-elements.svelte';
+	} from './insert-elements/insert-elements.svelte';
 
 	const {
 		doc,

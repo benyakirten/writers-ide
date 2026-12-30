@@ -1,15 +1,20 @@
 <script lang="ts">
 	import DockDraggable from '$lib/dnd/DockDraggable.svelte';
 	import DockTarget from '$lib/dnd/DockTarget.svelte';
-	import Registry from '../state/bar-item-registry.svelte';
+	import Registry from '../state/docking/bar-item-registry.svelte';
 	import * as m from '$lib/paraglide/messages';
 
-	import { HorizontalBarPosition, type HorizontalBar } from '../state/horizontal-bar-state.svelte';
+	import {
+		HorizontalBarPosition,
+		type HorizontalBar,
+	} from '../state/docking/horizontal-bar-state.svelte';
 	import BarMenu from './BarMenu.svelte';
-	import type { BarItemData } from '../state/bar-items.svelte';
-	import TransferHandler, { type BarTransferLocation } from '../state/bar-transfer-handler.svelte';
+	import type { BarItemData } from '../state/docking/bar-items.svelte';
+	import TransferHandler, {
+		type BarTransferLocation,
+	} from '../state/docking/bar-transfer-handler.svelte';
 	import HorizontalItemRenderer from './HorizontalItemRenderer.svelte';
-	import HorizontalBarState from '../state/horizontal-bar-state.svelte';
+	import HorizontalBarState from '../state/docking/horizontal-bar-state.svelte';
 	import type { MoveDetails } from './BarLocation.svelte';
 
 	let {

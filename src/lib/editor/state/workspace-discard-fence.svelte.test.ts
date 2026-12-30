@@ -6,9 +6,9 @@ import { ProseMirrorEditors } from '../prosemirror/prose-mirror-editor.svelte';
 import { GuardedEditorView, type OwnedDispatch } from '../prosemirror/view/guarded-editor-view';
 import ProseMirrorView from '../prosemirror/view/ProseMirrorView.svelte';
 import { EditorMutationGate, editorMutationGate } from './editor-mutation-gate';
-import { PageObserver } from './page-observer.svelte';
-import { TabState } from './tab-state.svelte';
-import { TabStateRegistry } from './tab-state-registry.svelte';
+import { PageObserver } from './pagination/page-observer.svelte';
+import { TabState } from './tabs/tab-state.svelte';
+import { TabStateRegistry } from './tabs/tab-state-registry.svelte';
 import { workQueue } from './work-queue.svelte';
 import {
 	createWorkspaceDiscardFence,

@@ -1,5 +1,5 @@
 import { Channel } from '@tauri-apps/api/core';
-import { createApplicationComponentHost } from '../../../src/lib/plugins/application-component-host.svelte.ts';
+import { createApplicationComponentHost } from '../../../src/lib/plugins/host/application-component-host.svelte.ts';
 import { definePluginCommand } from '../../../packages-js/plugins/commands.ts';
 import { createWorkspaceTransport } from './workspace-transport.mjs';
 import { boot, button, element, invoke, report, start, status } from './ui.mjs';

@@ -10,10 +10,10 @@ import {
 	type WordProcessingSnapshot,
 } from '@writers-ide/word-processing';
 import type { SveltePlugin, SveltePresentation } from '@writers-ide/plugins/svelte';
-import { PluginHost } from '$lib/plugins/plugin-host';
+import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 import { schema } from './view/schema';
 import Editors from './prose-mirror-editor.svelte';
-import TabState from '../state/tab-state.svelte';
+import TabState from '../state/tabs/tab-state.svelte';
 import eventBus, { ProseMirrorEventBusEventType } from '../state/event-bus.svelte';
 import { createWordProcessingPlugin, defaultWordProcessingSources } from './word-processing.svelte';
 import { createQuickFormatPlugin, QUICK_FORMAT_BOLD_COMMAND_ID } from './menu/quick-format/menu';

@@ -2,9 +2,9 @@
 
 ## In progress
 
-### `bh/backend-plugins` — Revision metadata and Undo
+### [#95](https://github.com/benyakirten/writers-ide/pull/95) — Project feature ownership and revision metadata
 
-**In progress / unmerged.** The [metadata plan](revision-metadata.md) records the approved split between Git revisions and mutable SQLite metadata. Separate Undo actions keep annotation changes out of manuscript Undo. The owner approved independent SQLite history, explicit transfer with project data and one project-wide metadata step per deliberate action. Failed labels can be retried without recreating revisions. Metadata Undo and Redo start unbound. Reopening behavior, retry detection, precise grants and chord handling still need review. See the [native services plan](../plugins/native-services-plan.md) for plugin access. No storage or shortcut implementation changed. Focused Oxfmt, documentation link checks and `git diff --check` passed. No runtime tests ran for this documentation change.
+**In progress / unmerged.** The [metadata plan](revision-metadata.md) records the approved split between Git revisions and mutable SQLite metadata. Separate Undo actions keep annotation changes out of manuscript Undo. The owner approved independent SQLite history, explicit transfer with project data and one project-wide metadata step per deliberate action. Failed labels can be retried without recreating revisions. Metadata Undo and Redo start unbound. Reopening behavior, retry detection, precise grants and chord handling still need review. See the [native services plan](../plugins/native-services-plan.md) for plugin access. The local workspace now groups outline, revision history, insert elements, file menus and update scheduling separately. Storage and shortcut behavior did not change. The unit pipeline and smoke suite passed. The word-processing suite passed 357 cases with one skipped. See [organization validation](../organization/change-log.md) for native coverage.
 
 ### First desktop project workflow
 

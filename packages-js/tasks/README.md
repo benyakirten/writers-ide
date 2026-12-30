@@ -394,9 +394,9 @@ These helpers manage lifetime and convenience, not security isolation. Trusted f
 Run from the repository root:
 
 ```sh
-pnpm test:unit:ci src/lib/testing/tasks-library src/lib/editor/state/work-queue.svelte.test.ts src/lib/components/pagination/queue.svelte.test.ts
+pnpm exec vitest run src/lib/testing/tasks/ src/lib/editor/state/work-queue.svelte.test.ts src/lib/components/pagination/queue.svelte.test.ts
 ```
 
-[`package-worker-tasks.svelte.test.ts`](../../src/lib/testing/package-worker-tasks.svelte.test.ts) covers module loading, option-getter reentry, liveness, posting and cleanup. Internal component tests cover exact URL binding and guarded byte adapters. Run `pnpm test:plugin-profile` for ordinary module-worker browser coverage in both the rich plugin and portable sample. These are separate from the advanced factory fixture below.
+[`package-worker-tasks.svelte.test.ts`](../../src/lib/testing/tasks/package-worker-tasks.svelte.test.ts) covers module loading, option-getter reentry, liveness, posting and cleanup. Internal component tests cover exact URL binding and guarded byte adapters. Run `pnpm test:plugin-profile` for ordinary module-worker browser coverage in both the rich plugin and portable sample. These are separate from the advanced factory fixture below.
 
 Existing queue tests remain at their original path and exercise the compatibility export. Unit worker tests use mock transports. Run `pnpm test:tasks` for the dedicated production-built browser fixture in Chromium/WebKit: emitted module workers, real buffer transfers, cancellation, failure/recovery, and shared queue ownership. These tests do not establish packaged Tauri behavior or a performance target.

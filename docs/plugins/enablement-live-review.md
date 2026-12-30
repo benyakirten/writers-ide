@@ -10,7 +10,7 @@ Stage **3B**, native and real multi-WebView integration, has [approved contracts
 
 ## Internal caller setup and inputs
 
-A trusted repository fixture owner imports `EnablementLiveCoordinator` from `src/lib/plugins/enablement-live.ts` and `EnablementLiveSource` directly from `src/lib/plugins/enablement-live-source.ts`. The coordinator uses the private `EnablementSource` contract in `enablement-source-contract.ts`; it does not import or re-export the test source. Plugins receive neither object. The owner retains raw hosts only for fixture inspection. Management controls use the coordinator, not raw host activation.
+A trusted repository fixture owner imports `EnablementLiveCoordinator` from `src/lib/plugins/enablement/live/enablement-live.ts` and `EnablementLiveSource` directly from `src/lib/plugins/enablement/live/enablement-live-source.ts`. The coordinator uses the private `EnablementSource` contract in `enablement-source-contract.ts`; it does not import or re-export the test source. Plugins receive neither object. The owner retains raw hosts only for fixture inspection. Management controls use the coordinator, not raw host activation.
 
 Construct `new EnablementLiveSource(snapshot, caseId)` first. `snapshot` is the complete [planner input](enablement-plan.md#internal-fixture-setup-and-complete-snapshot), except that `windows` and `instances` must both be empty arrays. Supply every other field: `complete`, source association/revision, validated catalog, matching exact artifacts, all registrations including unopened ones, complete application choices, explicit project overrides, complete prerequisite contexts and retry policy. The source validates, copies and freezes the input. It owns no live references. The coordinator supplies windows and observations from its hosts.
 
@@ -24,7 +24,7 @@ createAssembly({ windowId, recordSetup, diagnostics });
 
 The coordinator calls it once for each logical window. It must return a `ManifestAssemblyBridge<Presentation>`: `{ host, dispose }`, optionally with adapter `errors`. Create a separate real host and workspace registries for each window. Pass `recordSetup` into the host's construction options. `createApplicationComponentHost` forwards this option to `CommandComponentHost`. The bridge disposer releases the assembly's resources. Do not dispose a surviving window between choice actions.
 
-The coordinator currently supplies a no-op `diagnostics` callback. Its snapshot does not aggregate command, task or workspace-adapter diagnostics. Those remain separately owned observations, not setup-failure history. For executable assembly examples, see the [browser fixture setup](../../e2e/fixtures/enablement-live/README.md) and `e2e/fixtures/enablement-live/runtime.svelte.ts`. The core test construction is in `src/lib/plugins/enablement-live.test.ts`.
+The coordinator currently supplies a no-op `diagnostics` callback. Its snapshot does not aggregate command, task or workspace-adapter diagnostics. Those remain separately owned observations, not setup-failure history. For executable assembly examples, see the [browser fixture setup](../../e2e/fixtures/enablement-live/README.md) and `e2e/fixtures/enablement-live/runtime.svelte.ts`. The core test construction is in `src/lib/plugins/enablement/live/enablement-live.test.ts`.
 
 ### Coordinator operations
 
@@ -65,7 +65,7 @@ This helper belongs in trusted fixture management code beside the live tests. Th
 
 ```ts
 import type { EnablementLiveCoordinator } from './enablement-live';
-import type { ManifestRuntimeIdentity } from './manifest-runtime-catalog';
+import type { ManifestRuntimeIdentity } from '../../manifest/manifest-runtime-catalog';
 
 function reviewProjectChoice<Presentation>(
 	coordinator: EnablementLiveCoordinator<Presentation>,
@@ -234,20 +234,20 @@ The build command only builds the fixture. The browser command builds and serves
 
 Paths are relative to the repository root:
 
-- `src/lib/plugins/enablement-live.ts`: private coordinator, review/admission, reconciliation, safety passes, panel status and awaited shutdown.
-- `src/lib/plugins/enablement-live-source.ts`: explicit in-memory source, atomic fake writes and driver barriers.
-- `src/lib/plugins/enablement-live-window.ts`: reserved slots, genuine project references, dynamic optional routing and instance history.
-- `src/lib/plugins/enablement-live.test.ts`: real-host live tests, synthetic graphs and real Rust catalog handoff.
-- `src/lib/plugins/enablement-planner-model.ts`, `enablement-planner-snapshot.ts`, `enablement-planner.ts` and their two test files: complete input, publication validation, pure impact and provenance.
-- `packages-js/plugins/command-component-host.ts` and `component-setup-observation.test.ts`: synchronous setup recording, failure health and required-publication observation.
-- `src/lib/plugins/application-component-host.svelte.ts`: real workspace assembly and recorder forwarding. `manifest-component-assembly.ts` retains the separate immutable-choice fixture.
+- `src/lib/plugins/enablement/live/enablement-live.ts`: private coordinator, review/admission, reconciliation, safety passes, panel status and awaited shutdown.
+- `src/lib/plugins/enablement/live/enablement-live-source.ts`: explicit in-memory source, atomic fake writes and driver barriers.
+- `src/lib/plugins/enablement/live/enablement-live-window.ts`: reserved slots, genuine project references, dynamic optional routing and instance history.
+- `src/lib/plugins/enablement/live/enablement-live.test.ts`: real-host live tests, synthetic graphs and real Rust catalog handoff.
+- `src/lib/plugins/enablement/planner/model.ts`, `snapshot.ts`, `planner.ts` and their two test files: complete input, publication validation, pure impact and provenance.
+- `packages-js/plugins/host/command-component-host.ts` and `component-setup-observation.test.ts`: synchronous setup recording, failure health and required-publication observation.
+- `src/lib/plugins/host/application-component-host.svelte.ts`: real workspace assembly and recorder forwarding. `manifest-component-assembly.ts` retains the separate immutable-choice fixture.
 - `e2e/fixtures/enablement-live/`, `e2e/plugin-enablement-live.test.ts` and `playwright.enablement-live.config.ts`: synthetic-graph browser controls, independent registries and activation-independent document/history ownership.
 - `src-tauri/src/plugin_registry/enablement_model.rs`, `store/enablement.rs` and `worker/enablement_tests.rs`: separate real durable contracts, not exercised by fake writes.
 
 Run focused checks from the repository root with Node 26 on `PATH`. Real catalog generation needs the [locked producer dependencies](manifest-runtime-plan.md#setup-and-validation-commands):
 
 ```sh
-pnpm exec vitest run src/lib/plugins/enablement-live.test.ts src/lib/plugins/enablement-planner.test.ts src/lib/plugins/enablement-planner-snapshot.test.ts
+pnpm exec vitest run src/lib/plugins/enablement/live/enablement-live.test.ts src/lib/plugins/enablement/planner/planner.test.ts src/lib/plugins/enablement/planner/snapshot.test.ts
 pnpm --filter @writers-ide/plugins test
 pnpm --filter @writers-ide/plugins check
 ```

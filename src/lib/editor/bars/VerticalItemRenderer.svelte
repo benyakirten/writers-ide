@@ -1,19 +1,19 @@
 <script lang="ts">
-	import Registry from '$lib/editor/state/bar-item-registry.svelte';
-	import PluginPresentation from '$lib/plugins/PluginPresentation.svelte';
+	import Registry from '$lib/editor/state/docking/bar-item-registry.svelte';
+	import PluginPresentation from '$lib/plugins/presentation/PluginPresentation.svelte';
 	import DockDraggable from '$lib/dnd/DockDraggable.svelte';
 	import LocaleManager from '$lib/services/locale-manager.svelte';
-	import TabState from '$lib/editor/state/tab-state.svelte';
+	import TabState from '$lib/editor/state/tabs/tab-state.svelte';
 	import { schema } from '$lib/editor/prosemirror/view/schema';
 	import ProseMirrorEventBus from '$lib/editor/state/event-bus.svelte';
 	import { SelectionUtilities } from '$lib/editor/prosemirror/view/selection';
 	import { ActionUtilities } from '$lib/editor/prosemirror/view/actions';
-	import VerticalBarState from '$lib/editor/state/vertical-bar-state.svelte';
-	import FloaterBarState from '$lib/editor/state/floater-state.svelte';
-	import HorizontalBarState from '$lib/editor/state/horizontal-bar-state.svelte';
-	import type { BarItemData } from '$lib/editor/state/bar-items.svelte';
+	import VerticalBarState from '$lib/editor/state/docking/vertical-bar-state.svelte';
+	import FloaterBarState from '$lib/editor/state/docking/floater-state.svelte';
+	import HorizontalBarState from '$lib/editor/state/docking/horizontal-bar-state.svelte';
+	import type { BarItemData } from '$lib/editor/state/docking/bar-items.svelte';
 	import ErrorComponent from '$lib/editor/prosemirror/menu/ErrorComponent.svelte';
-	import type { BarTransferLocation } from '$lib/editor/state/bar-transfer-handler.svelte';
+	import type { BarTransferLocation } from '$lib/editor/state/docking/bar-transfer-handler.svelte';
 	import ItemRendererMenu from './ItemRendererMenu.svelte';
 	import type { MoveDetails } from './BarLocation.svelte';
 	import Editors from '../prosemirror/prose-mirror-editor.svelte';

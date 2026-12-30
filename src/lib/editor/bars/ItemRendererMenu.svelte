@@ -4,7 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import { Icon } from '@steeze-ui/svelte-icon';
 	import BarLocation, { type MoveDetails } from './BarLocation.svelte';
-	import type { BarTransferLocation } from '../state/bar-transfer-handler.svelte';
+	import type { BarTransferLocation } from '../state/docking/bar-transfer-handler.svelte';
 
 	let {
 		title,

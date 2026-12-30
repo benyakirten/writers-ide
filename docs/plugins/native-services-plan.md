@@ -1,6 +1,6 @@
 # Native services and backend components
 
-**Approved direction, not a working plugin bridge.** Complete the [repository organization work](../organization/context.md) first in the same PR. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
+**Approved direction, not a working plugin bridge.** The [ownership map](../organization/context.md) identifies the application, SDK and native modules. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
 
 ## Two kinds of backend work
 
@@ -13,6 +13,26 @@ Later, a package may supply executable backend components for work such as langu
 The frontend host calls a component's activation function with a context. The [native SDK](../../packages-js/plugins/native.ts) describes services on that context. The bundled host supplies unavailable services. Importing the SDK grants nothing. The [internal registry](registry-implementation-review.md) stores permission decisions. It does not authorize live plugin calls today.
 
 The desktop app already uses Tauri interprocess communication (IPC). Its [project client](../../src/lib/editor/local-project/project.ts) calls `invoke`. The [Rust handlers](../../src-tauri/src/local_project/mod.rs) register commands with `generate_handler!`. For example, the app requests retained revisions with `local_project_history_revisions`. `Session::access` checks the main window and session state. It cannot distinguish two plugins in that window.
+
+## Desktop command inventory
+
+This is a source review, not a packaged authorization test. The normal [desktop entry point](../../src-tauri/src/lib.rs) installs the opener plugin. The [project handler](../../src-tauri/src/local_project/mod.rs) installs the dialog plugin and registers the following app commands. Except for `greet`, the names below omit the `local_project_` prefix.
+
+| Commands                                                       | Current access or effect                                  | Boundary to review                                                                                               |
+| -------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `create`, `open`, `copy_saved`                                 | Native picker, project selection or copy                  | Keep user-directed filesystem operations separate from project reads.                                            |
+| `chapter`, `history_revisions`, `preview_history`              | Chapter content, retained graph or historical preview     | Distinguish current content, metadata and historical text.                                                       |
+| `record_history`, `move_history`, `save_history`, `check_save` | Record an edit, navigate, publish files or verify a write | A read grant must not move the active revision or publish changes.                                               |
+| `file_update_interval`, `set_file_update_interval`             | Read or change scheduling preferences                     | Do not infer settings access from file access.                                                                   |
+| `close`, `finish_exit`                                         | Release the project or exit the app                       | Keep lifecycle authority separate from editing.                                                                  |
+| `file_menu_state` on macOS                                     | Change native menu availability                           | The [menu handler](../../src-tauri/src/local_project/file_menu.rs) checks the window label, not plugin identity. |
+| `greet`                                                        | Demo string response                                      | Review whether this belongs in a plugin-bearing window.                                                          |
+
+The [workspace](../../src/lib/editor/local-project/LocalProjectWorkspace.svelte) uses `save_history` for Git Undo file updates. The client's separate `local_project_save` call belongs to its non-Git path. It is not registered in the normal Rust command list.
+
+The [main capability](../../src-tauri/capabilities/default.json) lists `core:default` and `opener:default`. The [build script](../../src-tauri/build.rs) selects custom command permission files for the save trial and close-safety builds, not the default app. The [Linux verification driver](../../src-tauri/src/startup/linux.rs) registers separate workspace startup, workspace close and status commands. Neither verification permissions nor the isolated management fixture protect the normal workspace.
+
+Before loading third-party code, verify effective permissions for direct app and built-in plugin calls, event delivery, alternate windows and calls through other components. In particular, decide how to protect existing app operations when plugin code and the workspace share a WebView. Adding a checked plugin request path alone cannot establish that boundary.
 
 ## Request path
 

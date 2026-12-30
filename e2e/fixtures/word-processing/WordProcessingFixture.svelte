@@ -23,8 +23,8 @@
 		QUICK_FORMAT_PLUGIN_ID,
 		QUICK_FORMAT_BOLD_COMMAND_ID,
 	} from '$lib/editor/prosemirror/menu/quick-format/menu';
-	import PluginPresentation from '$lib/plugins/PluginPresentation.svelte';
-	import { PluginHost } from '$lib/plugins/plugin-host';
+	import PluginPresentation from '$lib/plugins/presentation/PluginPresentation.svelte';
+	import { PluginHost } from '$lib/plugins/legacy/plugin-host';
 	import BehaviorFixture from './BehaviorFixture.svelte';
 	import RendererFixture from './RendererFixture.svelte';
 	import PaginatedRendererFixture from './PaginatedRendererFixture.svelte';

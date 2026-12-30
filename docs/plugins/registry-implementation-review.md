@@ -309,7 +309,7 @@ No project-forgetting workflow, configuration reset, automatic generation cleanu
 
 ## Source, tests and validation
 
-- [`bundled_catalog.rs`](../../src-tauri/src/plugin_registry/bundled_catalog.rs) validates the build-time [`bundled-catalog.json`](../../src/lib/plugins/bundled-catalog.json) shared with TypeScript. It checks fixed structural agreement, not transport authentication or executable provenance.
+- [`bundled_catalog.rs`](../../src-tauri/src/plugin_registry/bundled_catalog.rs) validates the build-time [`bundled-catalog.json`](../../src/lib/plugins/bundled/bundled-catalog.json) shared with TypeScript. It checks fixed structural agreement, not transport authentication or executable provenance.
 - [`bundled_model.rs`](../../src-tauri/src/plugin_registry/bundled_model.rs), [`store/bundled.rs`](../../src-tauri/src/plugin_registry/store/bundled.rs), [`store/bundled_tests.rs`](../../src-tauri/src/plugin_registry/store/bundled_tests.rs) and [`worker/bundled_tests.rs`](../../src-tauri/src/plugin_registry/worker/bundled_tests.rs): fixed catalog, initialization, coherent reads, atomic edits, bounds, bypass rejection and worker outcomes.
 - [`migrations/20261206065512_add_bundled_catalog_state.sql`](../../src-tauri/src/plugin_registry/migrations/20261206065512_add_bundled_catalog_state.sql), [`migrations/tests/migrate_add_bundled_catalog_state_2.rs`](../../src-tauri/src/plugin_registry/migrations/tests/migrate_add_bundled_catalog_state_2.rs) and [`recovery/bundled_backup_tests.rs`](../../src-tauri/src/plugin_registry/recovery/bundled_backup_tests.rs): schema-2 definitions, backed-up upgrade, ordinary old-schema refusal and current-schema backup/restore.
 

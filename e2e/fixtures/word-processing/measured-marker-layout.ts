@@ -1,6 +1,6 @@
 import type { EditorState, Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
-import { PageLayoutManager } from '$lib/editor/state/page-layout.svelte';
+import { PageLayoutManager } from '$lib/editor/state/pagination/page-layout.svelte';
 import { markerSchema } from './layout-marker-model';
 import { insertLayoutFiller, splitMarkedBlock } from './layout-marker-transactions';
 

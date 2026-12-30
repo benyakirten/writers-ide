@@ -229,7 +229,7 @@ For a full-workbench floating target, the host calculates coordinates relative t
 
 ## Writer's IDE adapter and integration
 
-The app state modules delegate layout operations to this library. `src/lib/editor/state/workbench.svelte.ts` supplies the app ID service, fallback label, default bar title, registry, and `BarItems` constructor.
+The app state modules delegate layout operations to this library. `src/lib/editor/state/docking/workbench.svelte.ts` supplies the app ID service, fallback label, default bar title, registry, and `BarItems` constructor.
 
 The app registry adds trusted plugin presentations and application component types to the generic metadata. The package does not import those app types. `src/lib/dnd/DockTarget.svelte` supplies the app transfer controller. The other DnD facades forward the primitive and palette.
 
