@@ -627,6 +627,8 @@ Optional developer directory mode will need an explicit policy for rebuilt outpu
 
 ### Permissions and acknowledgement
 
+The [approved permission rules](native-permission-review.md) add eight planned history and metadata pairs. The parser and registry still recognize only the initial three. Review catalog migration and the [private IPC contract](native-ipc-review.md) before implementation.
+
 **Approved host-settings storage:** one required `host_settings` row uses explicit constrained `permission_mode` and `repair_conflict_policy` columns. Fresh defaults are Secure mode and Repair and keep the update; preserve saved choices on normal startup. Missing required state must not silently regenerate defaults. Schema encodings are implemented; application controls remain absent. See the [settings decision](registry-foundation.md#approved-host-settings-storage).
 
 **Requirement-change cleanup implemented in registry transactions:** at version selection, remove a continuing component's approvals for permissions no longer required by the effective package/component union. Do not remove them on staging. Commit cleanup with selection; preserve explicit denials, unrelated decisions and still-required approvals. Later reintroduction or restoration follows normal approval rules. If the selected version removes a component entirely, remove all its native approvals while preserving its stable identity, explicit denials and saved enablement choices. Reintroduction reuses choices, not removed approvals. See the [registry cleanup decision](registry-foundation.md#approved-dropped-requirement-cleanup).

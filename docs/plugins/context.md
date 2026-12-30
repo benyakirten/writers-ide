@@ -390,7 +390,9 @@ Ordinary Svelte node/mark rendering for existing schema types is implemented. Ne
 
 ## Accepted direction: frontend trust and native restrictions
 
-The [native services plan](native-services-plan.md) starts with host-provided Rust operations. Reuse Tauri IPC with Rust authorization. Plan for plugins to read and create WIDE revisions without raw Git access or revision deletion. Record authorized edits automatically. Checkpoints, restoration and changes to shared [revision metadata](../persistence/revision-metadata.md) require separate authorization. Investigate WebAssembly first for later plugin-supplied backend components. No runtime or new history permission has been selected.
+The [native permission review](native-permission-review.md) maps the three supported manifest pairs to planned services and Rust checks. The owner approved protected storage, four history pairs, four metadata pairs and separate authorization for workspace, plugin and management commands. These are not implemented. The [IPC contract](native-ipc-review.md) is a proposal.
+
+The [native services plan](native-services-plan.md) starts with host-provided Rust operations. Reuse Tauri IPC with Rust authorization. Plan for plugins to read and create WIDE revisions without raw Git access or revision deletion. Record authorized edits automatically. Checkpoints, restoration and changes to shared [revision metadata](../persistence/revision-metadata.md) require separate authorization. Investigate WebAssembly first for later plugin-supplied backend components. The executable backend runtime and history SDK signatures remain open.
 
 Frontend plugins are trusted code in the same JavaScript environment as the app. The owner approved ordinary Svelte, plugin-owned DOM rendering, and supported deep editor APIs. Preventing access to other DOM is deferred. Public APIs are the supported path, but the rule against changing another plugin's UI or private state is behavioral, not an enforced DOM boundary.
 

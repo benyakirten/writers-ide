@@ -13,7 +13,7 @@ A revision can exist without annotations. Git remains authoritative for whether 
 
 ## Recording and recovery
 
-WIDE automatically records ordinary authorized project edits. A plugin does not need a second permission to record its accepted edit. Require separate authorization for explicit checkpoints, restoration and changes to shared metadata. Permission to edit a plugin's own annotations grants no access to another plugin's namespace.
+WIDE automatically records ordinary authorized project edits. A plugin does not need a second permission to record its accepted edit. Require separate authorization for explicit checkpoints, restoration and changes to shared metadata. The [approved metadata rules](../plugins/native-permission-review.md#approved-decisions-ad) separate read and write permissions for `own` and `shared` records. Writing does not grant general read access. Neither resource grants access to another plugin's private namespace. Reserve project-wide Metadata Undo and Redo for the writer.
 
 Git and SQLite do not share a transaction. If WIDE creates a revision but cannot save its label, keep the revision. Tell the writer what succeeded and offer to retry only the metadata change. A retry must not duplicate the revision, label or Undo step.
 
@@ -41,5 +41,5 @@ These are planned defaults. The [current shortcut map](../../src/routes/shortcut
 
 - Decide where Metadata Undo and Redo resume after reopening. Preserving versions does not by itself determine the next action.
 - Define how a retry detects a metadata write that succeeded before its reply was lost.
-- Specify the exact grants and whether plugins may invoke project-wide Metadata Undo when the next entry belongs to another namespace.
+- Review the database location, project root checks, backup rules and limits on fields and batches. Exclude the database and its journals from plugin file access.
 - A chord is a sequence of key combinations that invokes one action. Decide when to support chords and how to handle conflicting bindings and incomplete sequences.

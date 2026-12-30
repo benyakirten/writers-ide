@@ -15,7 +15,7 @@ This draft describes the first external package format and the interfaces author
 - The entire manifest is parsed strictly. Unknown fields and unsupported format versions fail before plugin imports.
 - Dependencies use consumer-local aliases for both same-package and cross-package components. API dependencies match exact API majors. Optional semantic package-version ranges add another check.
 - Native permission requirements are additive across package and component declarations. Every effective requirement is mandatory for activation.
-- Native declarations separate `operation` and `resource`. Initial pairs are `project.files.list`/`project`, `project.files.read`/`project` and `external.open`/`http-https`.
+- Native declarations separate `operation` and `resource`. The parser accepts `project.files.list`/`project`, `project.files.read`/`project` and `external.open`/`http-https`. Do not declare the [approved history and metadata pairs](native-permission-review.md#approved-decisions-ad) yet. They require parser and registry changes.
 - Native project-file services belong to project components. Grants can cover the whole registered project directory. Reads return saved bytes, not live editor state.
 - File discovery will use a SQLite-backed file/metadata index, without storing file contents. Directory views remain bounded and initially nonrecursive. Native services do not follow symbolic links or Windows junctions/reparse points.
 - Asynchronous native services reject promises with structured SDK errors and stable codes. An SDK helper identifies these errors.

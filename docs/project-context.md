@@ -124,7 +124,7 @@ Possible future views include storyboards, sticky-note canvases, print layouts a
 
 ### Accepted requirements, not current guarantees
 
-Start with [host-provided native services](plugins/native-services-plan.md) using the [current ownership map](organization/context.md). Use WIDE revisions rather than raw Git for plugin history access. Investigate WebAssembly first for future executable backend components. The runtime and detailed IPC contract remain open.
+Start with [host-provided native services](plugins/native-services-plan.md) using the [current ownership map](organization/context.md). Use WIDE revisions rather than raw Git for plugin history access. The [permission review](plugins/native-permission-review.md) distinguishes the three recognized pairs from eight approved but unimplemented history and metadata pairs. Protect private storage and authorize workspace, plugin and management calls separately. The [IPC proposal](plugins/native-ipc-review.md) needs review. Investigate WebAssembly first for future executable backend components. The runtime and detailed IPC contract remain open.
 
 Frontend plugins are trusted code running in the application's JavaScript environment. They may use ordinary Svelte, supported ProseMirror APIs and external network requests.
 
