@@ -12,7 +12,7 @@ const REQUEST_BYTES: usize = 64 * 1024;
 const URL_BYTES: usize = 8 * 1024;
 const PAGE_BYTES: usize = 1024 * 1024;
 const STATUS_BYTES: usize = 16 * 1024;
-const READ_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const READ_BYTES: usize = 16 * 1024 * 1024;
 const PAGE_ENTRIES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

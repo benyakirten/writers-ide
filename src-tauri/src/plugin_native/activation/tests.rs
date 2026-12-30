@@ -1,154 +1,10 @@
 use super::*;
-use crate::plugin_native::wire::request::{decode, Route, Service};
+use crate::plugin_native::{fixture::*, wire::request::Service};
 use crate::plugin_registry::{
-    ActivationScope, ApprovalSource, ComponentId, Coverage, DecisionKey, NativePermission,
-    NativePermission::*, PermissionMode::*, ProjectId,
+    ActivationScope, ApprovalSource, ComponentId, Coverage, NativePermission::*, PermissionMode::*,
+    ProjectId,
 };
-use serde_json::{json, Value};
-
-const PROJECT: ProjectId = ProjectId(7);
-
-fn approval(permission: NativePermission, coverage: Coverage) -> PermissionDecision {
-    PermissionDecision {
-        key: DecisionKey {
-            component: ComponentId(1),
-            permission,
-            coverage,
-        },
-        approval: Some(ApprovalSource::Explicit),
-        denied: false,
-        recovered: None,
-    }
-}
-
-fn component(requirements: &[NativePermission]) -> EnablementComponent {
-    let decisions = requirements
-        .iter()
-        .map(|p| approval(*p, Coverage::Project(PROJECT)))
-        .collect();
-    EnablementComponent {
-        id: ComponentId(1),
-        local_id: "reader".into(),
-        scope: ActivationScope::Project,
-        requirements: requirements.to_vec(),
-        application_choice: Some(true),
-        project_overrides: vec![],
-        baseline: None,
-        blocker: None,
-        acknowledgement: None,
-        decisions,
-    }
-}
-
-fn request(credential: &str, operation: Service) -> Request {
-    Request::Service {
-        credential: credential.into(),
-        request_id: "1".into(),
-        operation,
-    }
-}
-
-fn read() -> Service {
-    Service::Read {
-        path: "chapter.txt".into(),
-    }
-}
-
-struct Start {
-    opening: Option<Opening>,
-    now: Instant,
-    document: Document,
-    authorization: Authorization,
-    activation: Activation,
-    offer: Value,
-}
-
-fn parse(bytes: Vec<u8>) -> Value {
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-impl Start {
-    fn new() -> Self {
-        Self::with(&component(&[ProjectFilesRead]), Secure)
-    }
-
-    fn with(component: &EnablementComponent, mode: PermissionMode) -> Self {
-        let now = Instant::now();
-        let document = Document::default();
-        let opening = (component.scope == ActivationScope::Project).then(|| Opening::new(PROJECT));
-        let authorization =
-            Authorization::new(&document, component, mode, opening.as_ref()).unwrap();
-        let (activation, offer) = Activation::start(&authorization, now).unwrap();
-        Self {
-            opening,
-            now,
-            document,
-            authorization,
-            activation,
-            offer: parse(offer),
-        }
-    }
-
-    fn attach_request(&self) -> Request {
-        let mut raw = self.offer.clone();
-        raw["op"] = json!("attach");
-        decode(Route::Activation, &raw.to_string(), false).unwrap()
-    }
-
-    fn send(&mut self, request: Request) -> Result<Value, Code> {
-        self.activation
-            .handle(&self.document, request, self.now)
-            .map(parse)
-    }
-
-    fn attach(&mut self) -> String {
-        self.attach_groups(true, false)
-    }
-
-    fn attach_groups(&mut self, files: bool, links: bool) -> String {
-        let response = self.send(self.attach_request()).unwrap();
-        let result = &response["result"];
-        assert_eq!(result["projectFiles"], files);
-        assert_eq!(result["externalLinks"], links);
-        result["credential"].as_str().unwrap().to_owned()
-    }
-
-    fn confirm(&self, credential: &str) -> Request {
-        Request::Confirm {
-            attempt_id: self.id(),
-            credential: credential.to_owned(),
-        }
-    }
-
-    fn id(&self) -> String {
-        self.offer["attemptId"].as_str().unwrap().to_owned()
-    }
-
-    fn abandon(&mut self) -> Result<Value, Code> {
-        self.send(Request::Abandon {
-            attempt_id: self.id(),
-        })
-    }
-
-    fn gate(&mut self, credential: &str) -> Result<Gate, Code> {
-        self.service(credential, read())
-    }
-
-    fn service(&mut self, credential: &str, operation: Service) -> Result<Gate, Code> {
-        self.activation.authorize(
-            &self.document,
-            self.opening.as_ref(),
-            &request(credential, operation),
-            self.now,
-        )
-    }
-}
-
-fn link() -> Service {
-    Service::Open {
-        url: "https://example.org/".into(),
-    }
-}
+use serde_json::json;
 
 #[test]
 fn each_operation_requires_its_own_declaration_even_with_saved_approvals() {
@@ -258,7 +114,8 @@ fn application_coverage_never_transfers_an_opening() {
     for target in [None, Some(&other)] {
         assert_eq!(
             run.activation
-                .authorize(&run.document, target, &request(&token, read()), run.now),
+                .authorize(&run.document, target, &request(&token, read()), run.now)
+                .and_then(|lease| lease.gate(run.now)),
             Err(Code::PermissionDenied)
         );
     }
@@ -391,12 +248,14 @@ fn foreign_documents_and_other_attempts_cannot_change_setup() {
         );
     }
     assert_eq!(
-        run.activation.authorize(
-            &other,
-            run.opening.as_ref(),
-            &request(&token, read()),
-            run.now
-        ),
+        run.activation
+            .authorize(
+                &other,
+                run.opening.as_ref(),
+                &request(&token, read()),
+                run.now
+            )
+            .and_then(|lease| lease.gate(run.now)),
         Err(Code::Revoked)
     );
     assert_eq!(run.gate(&token), Ok(Gate::WaitForSetup));

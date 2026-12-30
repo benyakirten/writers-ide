@@ -6,7 +6,7 @@ use super::wire::{reply, request::Request, Code};
 use crate::plugin_registry::{EnablementComponent, PermissionDecision, PermissionMode};
 use permissions::Grants;
 pub(super) use permissions::Opening;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -16,7 +16,22 @@ const REDEEM: Duration = Duration::from_secs(10);
 const CONFIRM: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
-pub(super) struct Document(Arc<()>);
+pub(super) struct Window(Arc<()>);
+
+#[cfg_attr(test, derive(Default))]
+pub(super) struct Document {
+    identity: Arc<()>,
+    window: Arc<()>,
+}
+
+impl Window {
+    pub(super) fn document(&self) -> Document {
+        Document {
+            identity: Arc::new(()),
+            window: self.0.clone(),
+        }
+    }
+}
 
 // The owner must drop this binding on artifact or dependency replacement.
 pub(super) struct Authorization(Option<Arc<Binding>>);
@@ -35,7 +50,7 @@ impl Authorization {
     ) -> Result<Self, Code> {
         let grants = Grants::evaluate(component, mode, opening)?;
         let binding = Binding {
-            document: Arc::downgrade(&document.0),
+            document: Arc::downgrade(&document.identity),
             grants,
         };
         Ok(Self(Some(Arc::new(binding))))
@@ -62,10 +77,53 @@ pub(super) enum Gate {
     Confirmed,
 }
 
+struct Setup {
+    until: Instant,
+    confirmed: OnceLock<()>,
+}
+
+// A pending call must observe confirmation without keeping any authority alive.
+pub(super) struct Lease {
+    binding: Weak<Binding>,
+    setup: Weak<Setup>,
+    window: Weak<()>,
+}
+
+impl Lease {
+    pub(super) fn same_activation(&self, other: &Self) -> bool {
+        self.setup.ptr_eq(&other.setup)
+    }
+
+    pub(super) fn same_window(&self, other: &Self) -> bool {
+        self.window.ptr_eq(&other.window)
+    }
+
+    pub(super) fn gate(&self, now: Instant) -> Result<Gate, Code> {
+        let binding = self.binding.upgrade().ok_or(Code::Revoked)?;
+        if binding.document.upgrade().is_none() || !binding.grants.live() {
+            return Err(Code::Revoked);
+        }
+        let setup = self.setup.upgrade().ok_or(Code::Revoked)?;
+        if setup.confirmed.get().is_some() {
+            Ok(Gate::Confirmed)
+        } else if now < setup.until {
+            Ok(Gate::WaitForSetup)
+        } else {
+            Err(Code::Revoked)
+        }
+    }
+}
+
 enum Phase {
-    Offered { ticket: String, until: Instant },
-    Pending { credential: String, until: Instant },
-    Active { credential: String, repeated: bool },
+    Offered {
+        ticket: String,
+        until: Instant,
+    },
+    Attached {
+        credential: String,
+        setup: Arc<Setup>,
+        repeated: bool,
+    },
     Abandoned,
     Ended,
 }
@@ -117,8 +175,9 @@ impl Activation {
 
     // Also callable by the owner when no messages arrive. No background timer here.
     pub(super) fn expire(&mut self, now: Instant) {
-        let expired = match self.phase {
-            Phase::Offered { until, .. } | Phase::Pending { until, .. } => now >= until,
+        let expired = match &self.phase {
+            Phase::Offered { until, .. } => now >= *until,
+            Phase::Attached { setup, .. } => setup.confirmed.get().is_none() && now >= setup.until,
             _ => false,
         };
         let live = self
@@ -137,7 +196,7 @@ impl Activation {
             return Err(Code::Revoked);
         }
         let auth = self.authorization.upgrade().ok_or(Code::Revoked)?;
-        if !auth.document.ptr_eq(&Arc::downgrade(&caller.0)) {
+        if !auth.document.ptr_eq(&Arc::downgrade(&caller.identity)) {
             return Err(Code::Revoked);
         }
         Ok(auth)
@@ -185,9 +244,13 @@ impl Activation {
                     project_files: auth.grants.project_files(),
                     external_links: auth.grants.external_links(),
                 })?;
-                self.phase = Phase::Pending {
+                self.phase = Phase::Attached {
                     credential,
-                    until: now + CONFIRM,
+                    setup: Arc::new(Setup {
+                        until: now + CONFIRM,
+                        confirmed: OnceLock::new(),
+                    }),
+                    repeated: false,
                 };
                 Ok(response)
             }
@@ -196,42 +259,43 @@ impl Activation {
                 credential,
             } if attempt_id == self.attempt_id => {
                 match &mut self.phase {
-                    Phase::Pending {
+                    Phase::Attached {
                         credential: expected,
-                        ..
-                    } if *expected == credential => {
-                        self.phase = Phase::Active {
-                            credential,
-                            repeated: false,
-                        };
-                    }
-                    Phase::Active {
-                        credential: expected,
+                        setup,
                         repeated,
                     } if *expected == credential => {
                         if *repeated {
                             return Err(Code::LimitExceeded);
                         }
-                        *repeated = true;
+                        // Only the first confirmation opens the gate. A lost reply
+                        // permits one acknowledgement of the already-open gate.
+                        *repeated = setup.confirmed.set(()).is_err();
                     }
                     _ => return Err(Code::Revoked),
                 }
                 reply::ack()
             }
             Request::Abandon { attempt_id }
-                if attempt_id == self.attempt_id
-                    && matches!(self.phase, Phase::Offered { .. } | Phase::Pending { .. }) =>
+                if attempt_id == self.attempt_id && self.can_abandon() =>
             {
                 self.phase = Phase::Abandoned;
                 reply::ack()
             }
             Request::End { credential } => {
-                self.credential_gate(&credential)?;
+                self.setup(&credential)?;
                 self.revoke();
                 reply::ack()
             }
             Request::Service { .. } | Request::Control { .. } => Err(Code::InvalidInput),
             _ => Err(Code::Revoked),
+        }
+    }
+
+    fn can_abandon(&self) -> bool {
+        match &self.phase {
+            Phase::Offered { .. } => true,
+            Phase::Attached { setup, .. } => setup.confirmed.get().is_none(),
+            _ => false,
         }
     }
 
@@ -242,7 +306,7 @@ impl Activation {
         target: Option<&Opening>,
         request: &Request,
         now: Instant,
-    ) -> Result<Gate, Code> {
+    ) -> Result<Lease, Code> {
         let Request::Service {
             credential,
             operation,
@@ -252,21 +316,37 @@ impl Activation {
             return Err(Code::InvalidInput);
         };
         let binding = self.check(caller, now)?;
-        let gate = self.credential_gate(credential)?;
+        let lease = self.lease(caller, credential)?;
         binding.grants.check_service(operation, target)?;
-        Ok(gate)
+        Ok(lease)
     }
 
-    fn credential_gate(&self, credential: &str) -> Result<Gate, Code> {
+    pub(super) fn control(
+        &mut self,
+        caller: &Document,
+        credential: &str,
+        now: Instant,
+    ) -> Result<Lease, Code> {
+        self.check(caller, now)?;
+        self.lease(caller, credential)
+    }
+
+    fn lease(&self, caller: &Document, credential: &str) -> Result<Lease, Code> {
+        let setup = self.setup(credential)?;
+        Ok(Lease {
+            binding: self.authorization.clone(),
+            setup: Arc::downgrade(setup),
+            window: Arc::downgrade(&caller.window),
+        })
+    }
+
+    fn setup(&self, credential: &str) -> Result<&Arc<Setup>, Code> {
         match &self.phase {
-            Phase::Pending {
+            Phase::Attached {
                 credential: expected,
+                setup,
                 ..
-            } if expected == credential => Ok(Gate::WaitForSetup),
-            Phase::Active {
-                credential: expected,
-                ..
-            } if expected == credential => Ok(Gate::Confirmed),
+            } if expected == credential => Ok(setup),
             _ => Err(Code::Revoked),
         }
     }
