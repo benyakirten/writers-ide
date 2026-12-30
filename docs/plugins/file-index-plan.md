@@ -173,6 +173,8 @@ subscribeIndex(
 
 This method belongs to the project-file service and requires `project.files.list` authority. Native authorization/setup failures reject its promise. Establish the subscription, deliver an initial `FileIndexStatus`, then resolve with an idempotent cleanup function. Subsequent deliveries contain coalesced status/invalidation updates, not every intermediate revision. Coordinate initial and ongoing delivery without losing an intervening committed update.
 
+The [private TypeScript adapter](native-ipc-review.md#private-typescript-adapter) tests the subscription handshake and cleanup against a test transport. It is not connected to an index or a Tauri channel.
+
 The subscription remains activation-owned even if its caller drops the cleanup handle. Cancellation, access revocation and project closure end it. Cancellation during setup must release resources even if native setup finishes late. Isolate listener failures and report them through plugin diagnostics.
 
 Setup started during activation waits behind the native activation gate. Activation remains synchronous; perform the await inside managed async work or an asynchronous UI handler, not directly in `activate()`. The returned cleanup handle supports early unsubscribe. The approved author entry point is `@writers-ide/plugins/native`; build/profile and production transport integration remain outstanding.
