@@ -1,24 +1,24 @@
-# Private native IPC contract for review
+# Private native IPC contract
 
-**Proposal, not implemented.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. The [permission rules](native-permission-review.md) and [trusted management window](native-services-plan.md#trusted-management-window) are approved. The choices below concern how the host enforces them. They do not add public SDK methods or authorize external loading.
+**Sections 1–4 are approved, not implemented.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [wire format and fixture limits](#wire-format-and-fixture-limits-for-review) still need review.
 
 ## 1. Route by responsibility
 
 Use three private Tauri commands for plugin services. Each accepts only a fixed set of typed messages. Keep management and app-only commands outside these routes. Rust checks the actual caller and live authority even when JavaScript calls Tauri directly.
 
-| Proposed command    | Messages                                                                           | Responsibility                                                                                                      |
+| Private command     | Messages                                                                           | Responsibility                                                                                                      |
 | ------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `plugin_activation` | Attach, confirm setup, abandon attachment, end activation                          | Manage the lifetime of a single Rust-authorized activation. Never accept a caller-selected grant set.               |
 | `plugin_request`    | Read saved bytes, query the index, subscribe to status, open an HTTP or HTTPS link | Decode one operation and its specific arguments. Rust selects the required permission and calls the domain service. |
 | `plugin_control`    | Cancel a request or dispose a subscription                                         | Validate ownership and release work. Keep control capacity available when service slots are full.                   |
 
-This groups operations that share admission and cleanup. One command per method would make each method visible in Tauri's command list but still require the same checks inside Rust. Never accept an arbitrary command name. Add history operations only after their SDK and storage contracts are reviewed.
+This groups operations that share admission and cleanup. Never accept an arbitrary command name. Add history operations only after their SDK and storage contracts are reviewed.
 
 ## 2. Confirm setup before publishing a native activation
 
 The [current component host](../../packages-js/plugins/host/command-component-host.ts) calls `activate(context)` synchronously. It checks the returned disposer and required publications, then marks the component active. Both native service groups are currently `null`.
 
-Keep the plugin callback synchronous. For components needing native access, let the application coordinate asynchronous attachment and confirmation around that callback. Stage contributions, APIs and dependent starts until confirmation succeeds. This delays visibility by one round trip but avoids exposing a provider that Rust might refuse. Keep the existing no-native path synchronous.
+For components needing native access, the host awaits attachment before calling the plugin. The plugin's `activate(context)` callback still returns a disposer or `undefined` synchronously. The host then awaits Rust confirmation. The callback must not wait for a native result because Rust holds those requests until setup succeeds. Stage contributions, APIs and dependent starts until confirmation succeeds. This delays visibility by one round trip but avoids exposing a provider that Rust might refuse. Keep the existing no-native path synchronous.
 
 1. Rust prepares an authorized pending activation for one WebView and document lifetime. The host receives an opaque attempt ID and a one-use ticket through the approved activation path. No plugin may request a ticket by supplying an identity.
 2. The host redeems the ticket. Rust revalidates the actual caller and authorization. It returns a private credential and the available service groups. If the reply is lost, establish cancellation of that attempt before requesting a fresh authorization. Do not redeem the same ticket twice.
@@ -40,6 +40,53 @@ The frontend adapter listens to the caller's `AbortSignal`. Do not dispatch an a
 
 For [index subscriptions](file-index-plan.md#approved-asynchronous-subscription), use a per-registration Tauri channel rather than a workspace broadcast. Bind the subscription to the activation and opening. Establish it before capturing the initial status. Deliver the initial status before resolving the SDK promise with a disposer. Coalesce changes during attachment without losing the newest status. Stop delivery immediately on disposal, cancellation or revocation. Release a late registration even if setup was cancelled. Disposal is idempotent.
 
-## Before implementation
+## Wire format and fixture limits for review
 
-Review the four choices above first. Then specify the exact wire fields, ticket delivery, expiration and retries, request ID reuse and cancellation ordering, message and queue limits, deadlines and delivery failures. Verify the Tauri transport on supported platforms. Start with a harmless internal operation and shared Rust and TypeScript test messages. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load before accessing manuscript data.
+**Proposal only.** Use these values to test the approved design in isolation. They are not release defaults or a public plugin protocol.
+
+### W1. Message shapes
+
+Send a bounded JSON string in the Tauri argument `raw`. This preserves duplicate fields for Rust to reject. Only subscription setup also accepts a dedicated Tauri channel argument. Cap the string before domain decoding. This does not prevent earlier allocation by Tauri. Use the integer `v: 1` and a string `op` in every request. The table lists all additional fields. Reject extra fields and mismatched variants.
+
+| Route               | `op`                  | Additional fields                                        | Success                                                             |
+| ------------------- | --------------------- | -------------------------------------------------------- | ------------------------------------------------------------------- |
+| `plugin_activation` | `attach`              | `attemptId`, `ticket`                                    | `credential`, `projectFiles` and `externalLinks` availability flags |
+| `plugin_activation` | `confirm`             | `attemptId`, `credential`                                | Confirmed, including a valid repeat                                 |
+| `plugin_activation` | `abandon`             | `attemptId`                                              | Pending attempt invalidated                                         |
+| `plugin_activation` | `end`                 | `credential`                                             | Activation ended                                                    |
+| `plugin_request`    | `read`                | `credential`, `requestId`, `path`                        | Binary bytes                                                        |
+| `plugin_request`    | `queryIndex`          | `credential`, `requestId`, `directory`, optional `after` | SDK `FileIndexPage`                                                 |
+| `plugin_request`    | `subscribeIndex`      | `credential`, `requestId`                                | Subscription established; initial status on channel                 |
+| `plugin_request`    | `open`                | `credential`, `requestId`, `url`                         | OS accepted the link                                                |
+| `plugin_control`    | `cancel` or `dispose` | `credential`, `requestId`                                | Control processed, not proof of rollback                            |
+
+For structured successes use `{ v: 1, result }`. Use `null` for acknowledgements. Reject through Tauri with `{ v: 1, code }` using the approved error vocabulary. Bind each reply to its invocation. The host supplies localized error text. A malformed or lost transport reply becomes `unavailable`, not proof that an effect failed. Never expose raw exception text.
+
+### W2. Attachment and ordering
+
+Deliver `{ v: 1, attemptId, ticket }` only to the intended host through its document-bound activation channel. Rust creates this offer from an authorized start, never from a plugin-selected target. Bind abandonment to the original document and attempt. It cannot end a confirmed activation. On uncertain confirmation, use `end` with the credential to invalidate pending or confirmed authority. Do not publish staged contributions after local cancellation.
+
+Use increasing positive decimal strings for request IDs within a credential lifetime. Never reuse an ID. Correlate by credential and ID, not arrival order. Reject duplicate live IDs. Use the setup request ID for the subscription until disposal. Unknown or finished control targets are harmless no-ops after caller validation. An early cancel may miss admission. The adapter must ignore late results and dispose late subscriptions. This does not guarantee exactly-once execution.
+
+Send `{ v: 1, requestId, status }` on the subscription channel. Buffer the initial status separately from the latest pending update. Resolve setup only after the acknowledgement and initial delivery. On setup timeout or channel failure, close the registration. Test lost acknowledgements and cleanup when the document disappears.
+
+### W3. Starting budgets
+
+| Boundary                                          | Proposed fixture limit                                                                                                                                                       |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Activation or control request                     | 4 KiB of UTF-8 JSON                                                                                                                                                          |
+| Service request                                   | 64 KiB of UTF-8 JSON, including escaping. URL at most 8 KiB before escaping.                                                                                                 |
+| Structured success, status or failure             | 1 MiB per page, 16 KiB per status, 4 KiB per other reply                                                                                                                     |
+| Saved read                                        | 16 MiB per result. Reserve up to 32 MiB per activation, 32 MiB per window and 64 MiB per process.                                                                            |
+| Concurrent reads                                  | 2 per activation, 4 per window, 8 per process                                                                                                                                |
+| Concurrent link opens                             | 2 per activation, 8 per window, 16 per process                                                                                                                               |
+| All admitted service calls, including setup waits | 8 per activation, 32 per window, 64 per process. Reject excess work rather than retaining a waiting queue.                                                                   |
+| Active subscriptions including setup              | 4 per activation, 16 per window, 32 per process                                                                                                                              |
+| Native deadlines from admission                   | 30 seconds for reads, 10 seconds for queries, subscription setup and link opening. No deadline on an established subscription.                                               |
+| Activation recovery                               | 10 seconds to redeem a ticket, 30 seconds from redemption to confirm. Allow one fresh attachment after confirmed abandonment and one repeat confirmation after a lost reply. |
+
+Apply the tightest applicable limit. Do not reset deadlines on confirmation retry. Keep the approved 256-entry page maximum and return fewer entries if needed. Never skip an oversized entry silently. Keep revocation independent of ordinary service capacity. Measure encoded and decoded allocations, transport copies and channel backlog before setting production limits.
+
+### First verification step
+
+Start with a harmless internal operation and shared Rust and TypeScript test messages. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load. Verify binary replies and bounded subscription delivery in packaged Tauri builds before accessing manuscript data. Review document enrollment, control capacity, disconnect detection and channel backpressure before production wiring.
