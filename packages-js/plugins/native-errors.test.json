@@ -1,0 +1,13 @@
+[
+	{ "v": 1, "code": "revoked" },
+	{ "v": 1, "code": "cancelled" },
+	{ "v": 1, "code": "deadline-exceeded" },
+	{ "v": 1, "code": "permission-denied" },
+	{ "v": 1, "code": "invalid-input" },
+	{ "v": 1, "code": "unavailable" },
+	{ "v": 1, "code": "not-found" },
+	{ "v": 1, "code": "file-changed" },
+	{ "v": 1, "code": "limit-exceeded" },
+	{ "v": 1, "code": "unsupported-entry" },
+	{ "v": 1, "code": "io" }
+]

@@ -18,6 +18,10 @@ mod plugin_registry;
 #[allow(dead_code)]
 mod plugin_management;
 
+// Private service wire types only. No commands or native authority are registered.
+#[allow(dead_code)]
+mod plugin_native;
+
 #[cfg(feature = "git2-package-trial")]
 mod git2_package_trial;
 #[cfg(any(

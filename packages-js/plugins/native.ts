@@ -50,10 +50,12 @@ export type NativeServices = {
 export type NativeErrorCode =
 	| 'revoked'
 	| 'cancelled'
+	| 'deadline-exceeded'
 	| 'permission-denied'
 	| 'invalid-input'
 	| 'unavailable'
 	| 'not-found'
+	| 'file-changed'
 	| 'limit-exceeded'
 	| 'unsupported-entry'
 	| 'io';
@@ -63,10 +65,12 @@ export type NativeServiceError = Error & { readonly code: NativeErrorCode };
 const nativeErrorCodes: ReadonlySet<string> = new Set<NativeErrorCode>([
 	'revoked',
 	'cancelled',
+	'deadline-exceeded',
 	'permission-denied',
 	'invalid-input',
 	'unavailable',
 	'not-found',
+	'file-changed',
 	'limit-exceeded',
 	'unsupported-entry',
 	'io',

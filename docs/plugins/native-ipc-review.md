@@ -1,6 +1,6 @@
 # Private native IPC contract
 
-**Sections 1–4 are approved, not implemented.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [wire format and fixture limits](#wire-format-and-fixture-limits-for-review) still need review.
+**Sections 1–4 and W1–W3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. Only the [private message codec](#implementation-and-verification) and SDK error vocabulary are implemented. No plugin commands are registered.
 
 ## 1. Route by responsibility
 
@@ -40,9 +40,9 @@ The frontend adapter listens to the caller's `AbortSignal`. Do not dispatch an a
 
 For [index subscriptions](file-index-plan.md#approved-asynchronous-subscription), use a per-registration Tauri channel rather than a workspace broadcast. Bind the subscription to the activation and opening. Establish it before capturing the initial status. Deliver the initial status before resolving the SDK promise with a disposer. Coalesce changes during attachment without losing the newest status. Stop delivery immediately on disposal, cancellation or revocation. Release a late registration even if setup was cancelled. Disposal is idempotent.
 
-## Wire format and fixture limits for review
+## Wire format and fixture limits
 
-**Proposal only.** Use these values to test the approved design in isolation. They are not release defaults or a public plugin protocol.
+**Approved for isolated tests.** Use these limits to test the design before connecting real services. They are not release defaults or a public plugin protocol.
 
 ### W1. Message shapes
 
@@ -72,7 +72,7 @@ Send `{ v: 1, requestId, status }` on the subscription channel. Buffer the initi
 
 ### W3. Starting budgets
 
-| Boundary                                          | Proposed fixture limit                                                                                                                                                       |
+| Boundary                                          | Approved fixture limit                                                                                                                                                       |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Activation or control request                     | 4 KiB of UTF-8 JSON                                                                                                                                                          |
 | Service request                                   | 64 KiB of UTF-8 JSON, including escaping. URL at most 8 KiB before escaping.                                                                                                 |
@@ -87,6 +87,18 @@ Send `{ v: 1, requestId, status }` on the subscription channel. Buffer the initi
 
 Apply the tightest applicable limit. Do not reset deadlines on confirmation retry. Keep the approved 256-entry page maximum and return fewer entries if needed. Never skip an oversized entry silently. Keep revocation independent of ordinary service capacity. Measure encoded and decoded allocations, transport copies and channel backlog before setting production limits.
 
-### First verification step
+### Implementation and verification
+
+The [private Rust codec](../../src-tauri/src/plugin_native/wire/mod.rs) handles version 1 messages without calling Tauri. The [decoder](../../src-tauri/src/plugin_native/wire/request.rs) checks the raw byte limit before parsing. It rejects duplicate and unexpected fields, incorrect routes, mismatched channel presence and malformed request IDs. It checks the decoded URL size, not the URL policy. The [reply encoder](../../src-tauri/src/plugin_native/wire/reply.rs) counts escaped JSON bytes, limits page entries and checks binary read size without copying the buffer.
+
+The [Rust tests](../../src-tauri/src/plugin_native/wire/tests.rs) and [SDK tests](../../packages-js/plugins/sdk.test.ts) share [eleven error records](../../packages-js/plugins/native-errors.test.json). A rejection record is not an SDK error object. The frontend adapter must still translate it. Run these checks from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native
+pnpm --filter @writers-ide/plugins check
+pnpm --filter @writers-ide/plugins test
+```
+
+The codec checks message structure, not authority. It does not issue credentials, track ID reuse, validate paths or enforce grants. Activation lifetimes, recovery, reservations, concurrency, deadlines and subscription cleanup still need runtime enforcement.
 
 Start with a harmless internal operation and shared Rust and TypeScript test messages. Test direct calls, malformed input, wrong callers, stale openings, failed setup, lost replies, late cancellation and cleanup under load. Verify binary replies and bounded subscription delivery in packaged Tauri builds before accessing manuscript data. Review document enrollment, control capacity, disconnect detection and channel backpressure before production wiring.

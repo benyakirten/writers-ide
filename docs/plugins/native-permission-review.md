@@ -62,7 +62,7 @@ Keep project-wide Metadata Undo and Redo as writer actions. A plugin must not re
 
 Keep management approvals exclusive to the trusted window. Reuse domain services behind Rust authorization for all equivalent native operations. Do not leave a second unguarded route through the [desktop commands](native-services-plan.md#desktop-command-inventory) or built-in opener. Do not grant the workspace an unrestricted application credential. For operations that must be exclusive to the app, require native evidence of a trusted action or move the decision to a trusted context.
 
-This may require adapting existing workspace flows. A main-window label cannot distinguish scripts in that window. Keep external loading blocked until each route has an enforceable policy. The [IPC architecture](native-ipc-review.md) is approved. Wire details and fixture limits remain open. These rules do not isolate scripts within the workspace.
+This may require adapting existing workspace flows. A main-window label cannot distinguish scripts in that window. Keep external loading blocked until each route has an enforceable policy. The [IPC architecture](native-ipc-review.md) is approved. The approved wire format and fixture limits do not authorize any operation. These rules do not isolate scripts within the workspace.
 
 ## Implementation and verification gates
 
