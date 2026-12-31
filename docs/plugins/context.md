@@ -408,6 +408,10 @@ Project-supplied requirements must not automatically install or execute code or 
 
 The native client would not inherit browser connection-pool or CORS enforcement. Its API, permission declarations/consent, destination and redirect rules, credential handling, local-network policy, concurrency/size limits, cancellation and cleanup need separate approval. Reuse the approved native attribution and authorization model; this note grants no new native authority. See the [future-work plan](implementation-plan.md#future-native-http-service).
 
+### Current project content
+
+**Approved direction, not implemented:** a [host-owned project content service](native-services-plan.md#host-owned-project-content-service) will provide the current manuscript independently of file and history access. WIDE selects the active revision, including after Undo or Redo. A plugin does not need history access just because WIDE uses Git internally. Access to a specific retained revision is a separate request. The [approved freshness modes](native-services-plan.md#content-freshness-and-snapshots) are `live` by default, including pending authored edits, and `recorded` for the active revision alone. Both support consistent snapshots with on-demand chapter reads and change subscriptions. The shared [project.content.read permission](native-permission-review.md#current-content-and-historical-access) is not yet a valid manifest declaration.
+
 ### File metadata permissions
 
 **Approved grouping; not implemented:** `project.files.list` with resource `project` covers indexed metadata queries, `FileIndexStatus` reads and coalesced invalidation subscriptions. Saved contents require `project.files.read` separately. Read-only permission permits a known-path read, not metadata enumeration/status/subscriptions. Enforce each operation independently of the project-file service object's availability. This does not add permissions for raw OS events, unrestricted SQL, other projects, unsaved content or manual rescans. Reconciliation is host-controlled initially. Plugins have no scan-request API.

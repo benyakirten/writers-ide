@@ -1,6 +1,6 @@
 # Native permissions and authorization review
 
-**Status:** the manifest parser and internal registry recognize three permission pairs. The [native SDK](../../packages-js/plugins/native.ts) defines TypeScript contracts. The normal application does not enforce live plugin grants or supply these services. The owner approved decisions A–D below. The four history pairs and four metadata pairs are not implemented. Do not declare them in a manifest yet.
+**Status:** the manifest parser and internal registry recognize three permission pairs. The [native SDK](../../packages-js/plugins/native.ts) defines TypeScript contracts. The normal application does not enforce live plugin grants or supply these services. The owner approved decisions A–D below. `project.content.read`, the four history pairs and the four metadata pairs are not implemented. Do not declare them in a manifest yet.
 
 A permission pairs an **operation** with a **resource**. The resource describes what the operation can act on. Approval coverage answers a different question: which registered projects the decision covers. An activation is one running instance of a component. Even an approval covering every project does not let that instance switch to another project opening.
 
@@ -15,6 +15,12 @@ A permission pairs an **operation** with a **resource**. The resource describes 
 The host calls `activate(context)` when starting a frontend component. The planned methods on `context.native` are `projectFiles.queryIndex` and `subscribeIndex` for listing, `projectFiles.read` for saved bytes and `externalLinks.open` for links. Unavailable groups are `null`. A non-null group never grants all its methods. Calls do not open a permission prompt. A browser's ordinary `fetch` is not the native link service.
 
 [Indexed queries](file-index-plan.md) return at most 256 entries per page. Revalidate the opening, query and grant on every page and notification. [Saved reads](context.md#saved-project-file-reads) validate the live handle rather than trusting the index. Validate the link in Rust and recheck authority immediately before OS handoff. Success means the OS accepted it, not that a page loaded. See [failure codes and resource rules](package-api-proposal.md#native-failures-and-proposed-resource-rules) for approved limits and proposed measurement defaults.
+
+## Current content and historical access
+
+**Approved permission, not yet recognized by the manifest or registry:** `project.content.read` will cover the [host-owned content service](native-services-plan.md#content-freshness-and-snapshots). It allows current manuscript reads, consistent snapshots and change subscriptions in both `live` and `recorded` modes. Neither `project.history.read` nor `project.files.read` is required. WIDE selects the active revision for that opening. Reading current content does not authorize choosing a revision by ID, enumerating branches, reading revision metadata or opening arbitrary files. A file grant can still expose older manuscript text if the ordinary files lag behind the editor.
+
+Tell writers that this permission can expose text as soon as the editor accepts it, even before an Undo step is recorded. A component choosing `recorded` mode still holds permission to request `live` content. This permission grants no edits. Do not infer it from existing grants. Review the manifest resource, component scope and migration before accepting declarations.
 
 ## How Rust decides
 
