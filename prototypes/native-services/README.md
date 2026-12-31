@@ -20,7 +20,10 @@ Follow the [toolchain setup](../../CONTRIBUTING.md#toolchain) and install the Ta
 
 ```sh
 cargo fetch --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml
+pnpm build:locales
 pnpm exec tsc -p prototypes/native-services/tsconfig.json
+pnpm exec svelte-check --tsconfig ./prototypes/native-services/tsconfig.json
+node --test prototypes/native-services/workspace.test.mjs
 pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
 node prototypes/native-services/build.mjs
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- local_project::storage::tests::capture plugin_native::fixture::content
@@ -38,6 +41,8 @@ The [Stage 4C.2 tests](../../docs/plugins/word-count-ipc-review.md#stage-4c2-evi
 ```sh
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count::writer::project
 ```
+
+The [Stage 4C.3 workspace test](workspace.test.mjs) needs the Chromium and WebKit binaries from the toolchain setup. Run `pnpm build:locales` first to generate the messages used by shared workspace modules. The test builds the Svelte editor in memory and serves its assets through Playwright request interception. It opens chapter 42, types, captures a draft, delays a recording reply, checks Undo and closes. The test supplies both transports. It does not open a Git project, start a desktop app or add a page to the packaged fixture. The [editor tests](frontend/word-count/editor.test.ts) also check interruption and upload deadlines.
 
 The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. The executable does not run the counter.
 

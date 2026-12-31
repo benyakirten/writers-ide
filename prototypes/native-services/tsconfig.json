@@ -8,7 +8,9 @@
 		"isolatedModules": true,
 		"verbatimModuleSyntax": true,
 		"lib": ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"],
-		"types": ["svelte"]
+		"types": ["svelte", "vite/client", "node"],
+		"allowJs": true,
+		"paths": { "$lib/*": ["../../src/lib/*"], "@/*": ["../../src/lib/*"] }
 	},
 	"include": ["frontend/**/*.ts"]
 }

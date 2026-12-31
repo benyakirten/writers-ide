@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Rust tests connect the private writer and capture protocol to temporary Git storage.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
+**P1–P5 are approved. Rust tests use temporary Git storage. Separate browser tests run the Svelte workspace with controlled writer and capture replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -24,6 +24,18 @@ The [Rust integration tests](../../prototypes/native-services/src-tauri/src/capt
 - A worker pauses after reading a Git body. Cancellation retains capacity until cleanup. Another recording and Close can finish. A separate storage open checks that the worker holds no writer lock. Close prevents delivery of the late result.
 
 These tests supply editor requests and pending bodies directly. They check the simple seed total, not the TypeScript incremental counter. They do not measure UI latency or exercise WebView delivery. See the [focused test command](../../prototypes/native-services/README.md#check-without-launching).
+
+## Stage 4C.3 evidence
+
+The [browser test](../../prototypes/native-services/workspace.test.mjs) builds the [isolated workspace](../../prototypes/native-services/frontend/word-count/workspace.ts) in memory. It mounts the real paged editor with Git Undo enabled. The test supplies a 100-chapter outline. It answers writer requests and acknowledges capture frames without contacting Tauri. The [private writer](../../prototypes/native-services/frontend/word-count/writer.ts) opens directly on chapter 42. It can load, record, navigate and close. The workspace does not start desktop file menus, automatic file updates or the application exit listener.
+
+The [shared capture state](../../src/lib/editor/local-project/capture-state.ts) tracks accepted edits through submission and confirmation. The [editor adapter](../../prototypes/native-services/frontend/word-count/editor.ts) takes the current writer position inside the ordered pin. After that turn, it sends a live plan and one pending document at a time. Each binary frame needs an acknowledgement. Recorded captures upload no draft data.
+
+- Chromium and WebKit each mounted one editor and requested one chapter during live capture. The uploaded draft included typing before the recording timer fired. The next recording contained the same authored document.
+- A recorded capture waited for the delayed recording reply and used its new position. Undo restored the original text and advanced the live sequence. Close prevented another capture.
+- [Controlled tests](../../prototypes/native-services/frontend/word-count/editor.test.ts) interrupt a pending pin, refuse a competing capture, delay a frame while another edit arrives and expire an unanswered frame. Unsupported workspace operations do not call desktop commands.
+
+This checks the editor side only. No browser test reads the temporary Git project or runs the full count through Tauri. The one-editor measurement covers capture, not a complete counting pass. See [how to run the checks](../../prototypes/native-services/README.md#check-without-launching).
 
 ## P1. Separate callers and dependencies
 
@@ -125,4 +137,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Stage 4C.3 would connect the Svelte workspace and capture accepted edits in the isolated fixture. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Connect the incremental consumer and editor freshness checks to the approved refresh and delivery protocol in controlled tests. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

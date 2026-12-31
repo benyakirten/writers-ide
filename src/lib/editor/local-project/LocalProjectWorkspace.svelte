@@ -14,6 +14,8 @@
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
+	import { createCaptureState } from './capture-state';
+	import { workspaceOperations, type FixtureWriter } from './workspace-operations';
 	import { openCaptureFixture } from './content-capture';
 	import type {
 		AuthoredEndpoint,
@@ -32,22 +34,8 @@
 	} from './outline/project-outline.svelte';
 	import {
 		bodyIsDirty,
-		checkProjectSave,
-		closeProject,
-		createProject,
-		finishExit,
-		moveProjectHistory,
 		newChapterId,
-		openProject,
-		previewProjectHistory,
-		readChapter,
-		readFileUpdateInterval,
-		readProjectHistory,
-		recordProjectHistory,
 		sameOutline,
-		saveProject,
-		saveProjectHistory,
-		setFileUpdateInterval,
 		type Chapter,
 		type ChapterDraft,
 		type HistoryDirection,
@@ -71,6 +59,7 @@
 	type FileUpdateGrant = { panel: FileUpdatePanel; requestUpdate: () => void };
 	type ManuscriptEntry = { chapters: readonly Chapter[]; bodies: ReadonlyMap<string, Node> };
 	const {
+		fixtureWriter,
 		outlineSlot,
 		elementsSlot,
 		fileUpdateSlot,
@@ -85,6 +74,7 @@
 		boundedPageTrial = false,
 		desktopProject = false,
 	}: {
+		fixtureWriter?: FixtureWriter;
 		outlineSlot: ProjectOutlineSlot;
 		elementsSlot: InsertElementsSlot;
 		fileUpdateSlot?: ProjectFileUpdateSlot;
@@ -99,6 +89,25 @@
 		boundedPageTrial?: boolean;
 		desktopProject?: boolean;
 	} = $props();
+
+	// A mounted workspace stays bound to one writer for its entire lifetime.
+	const writer = untrack(() => fixtureWriter);
+	const {
+		checkProjectSave,
+		closeProject,
+		createProject,
+		finishExit,
+		moveProjectHistory,
+		openProject,
+		previewProjectHistory,
+		readChapter,
+		readFileUpdateInterval,
+		readProjectHistory,
+		recordProjectHistory,
+		saveProject,
+		saveProjectHistory,
+		setFileUpdateInterval,
+	} = workspaceOperations(writer);
 
 	let base = $state.raw<ProjectOutline>();
 	let chapters = $state.raw<readonly Chapter[]>([]);
@@ -401,14 +410,19 @@
 			if (gitUndoTrial) {
 				historyCurrent = result.commit;
 				capturedOutline = result.chapters;
-				if (!desktopProject && Reflect.get(window, '__writersIdeLocalProjects') === true) {
+				if (writer) {
+					contentCapture = createCaptureState(result, inProjectOrder);
+					writer.observe(contentCapture);
+				} else if (!desktopProject && Reflect.get(window, '__writersIdeLocalProjects') === true) {
 					contentCapture = openCaptureFixture(result, inProjectOrder);
 				}
 				await loadFileUpdateSettings();
 			}
 			namingProject = false;
 			projectTitle = '';
-			const first = chapters[0];
+			const first = writer
+				? chapters.find(({ id }) => id === writer.initialChapterId())
+				: chapters[0];
 			if (first && (projectChapterEditor || manuscriptMergeTrial || pagedChapterTrial)) {
 				void selectChapter(first.id);
 			} else if (first) {
@@ -1402,7 +1416,7 @@
 	}
 
 	function fileShortcut(event: KeyboardEvent): void {
-		if (nativeFileMenu) {
+		if (writer || nativeFileMenu) {
 			return;
 		}
 		const modifier = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
@@ -1641,28 +1655,32 @@
 			renaming: renamingChapter,
 			onAction: onOutlineAction,
 		}));
-		if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') === true) {
-			nativeFileMenu = attachNativeFileMenu(handleFileAction, finishNativeMenuStartup);
-		} else {
-			showFileToolbar();
-		}
 		let stopped = false;
 		let unlisten: (() => void) | undefined;
-		void listen('local-project-exit-requested', () => {
-			requestClose('exit');
-		})
-			.then((stop) => {
-				if (stopped) {
-					stop();
-				} else {
-					unlisten = stop;
-				}
+		if (writer) {
+			void pickProject('open');
+		} else {
+			if (Reflect.get(window, '__writersIdeNativeProjectFileMenu') === true) {
+				nativeFileMenu = attachNativeFileMenu(handleFileAction, finishNativeMenuStartup);
+			} else {
+				showFileToolbar();
+			}
+			void listen('local-project-exit-requested', () => {
+				requestClose('exit');
 			})
-			.catch((error: unknown) => {
-				if (!stopped) {
-					problem = `Could not listen for window close requests: ${errorText(error)}`;
-				}
-			});
+				.then((stop) => {
+					if (stopped) {
+						stop();
+					} else {
+						unlisten = stop;
+					}
+				})
+				.catch((error: unknown) => {
+					if (!stopped) {
+						problem = `Could not listen for window close requests: ${errorText(error)}`;
+					}
+				});
+		}
 		return () => {
 			stopped = true;
 			contentCapture?.stop();
@@ -1820,7 +1838,11 @@
 						onclick={() => navigateHistory({ kind: 'redo' }, true)}>Redo Revision</button
 					>
 				{/if}
-				{@render restoreFile()}
+				{#if writer}
+					<button type="button" disabled={!canClose} onclick={closeFromFile}>Close Project</button>
+				{:else}
+					{@render restoreFile()}
+				{/if}
 			</header>
 		{/if}
 		<div class="workspace-content" class:main-surface={!!incremental || pagedChapterTrial || !base}>
@@ -1835,7 +1857,9 @@
 			{#if !base}
 				<div class="empty-state">
 					<h1>No project open</h1>
-					{#if namingProject}
+					{#if writer}
+						<p role="status">{operation ? 'Opening fixture…' : 'Fixture closed'}</p>
+					{:else if namingProject}
 						<form
 							onsubmit={(event) => {
 								event.preventDefault();

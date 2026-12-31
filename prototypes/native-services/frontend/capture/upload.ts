@@ -87,7 +87,7 @@ export function* frames(attemptId: string, stream: number, { total, parts }: Str
 	check(offset === total);
 }
 
-function receipt(value: unknown, attemptId: string, stream: number, offset: number) {
+export function receipt(value: unknown, attemptId: string, stream: number, offset: number) {
 	const reply = fields(value, 'v', 'result');
 	check(reply.v === 1);
 	const data = fields(reply.result, 'attemptId', 'stream', 'nextOffset');
