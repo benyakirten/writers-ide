@@ -1,6 +1,6 @@
 # Stage 4: count a project through the content bridge
 
-**WC1–WC5 are approved. Stage 4A is implemented in tests only.** The editor, Git and consumer are not connected. The [Stage 4B proposal](word-count-ipc-review.md) specifies private messages and lifecycle rules for owner review. Packaged execution needs separate approval.
+**WC1–WC5 and the [Stage 4B protocol](word-count-ipc-review.md) are approved.** Stage 4A and [Stage 4C.1](word-count-ipc-review.md#stage-4c1-evidence) run only in tests. The editor, Git and consumer are not connected. Packaged execution needs separate approval.
 
 Can a reader count all 100 chapters while the writer edits only chapter 42? The test should prove that a live total includes accepted typing before Git records it. A recorded total should follow the active revision, even after Undo. Neither count should depend on **Update Project Files**.
 
@@ -78,6 +78,6 @@ Compare the same writer script with analysis off and on. Check recording groups,
 ## Execution and approval order
 
 1. **4A (implemented):** check counting parity, scripted reference states and lazy version equivalence without launching the desktop app.
-2. **[4B (awaiting approval)](word-count-ipc-review.md):** decide P1–P5 before connecting WebViews. Test wrong callers, delayed delivery and writer priority with controlled clocks and barriers.
+2. **[4B (approved) and 4C.1 (implemented in tests)](word-count-ipc-review.md#stage-4c1-evidence):** P1–P5 define the transport. Controlled tests cover private codecs, writer priority and count delivery. Actual WebView callers remain untested.
 3. Build the isolated integration and run non-launch checks. Keep the existing browser ordering, native pinning and transport regressions. Ask separately before building and running a packaged desktop campaign.
 4. Record evidence and remaining gaps in the [PR #95 entry](change-log.md#95--plugin-organization-and-native-services). Production integration, permissions, public APIs, external plugin loading, production language rules and UI remain separate decisions.

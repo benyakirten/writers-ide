@@ -1,8 +1,18 @@
 # Stage 4B: private word-count transport
 
-**For owner review. P1–P5 are proposals, not implemented commands.** [WC1–WC5](word-count-review.md) approve the experiment. [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. This review covers wiring them together in the isolated `--word-count` mode. It does not authorize a packaged run.
+**P1–P5 are approved. Stage 4C.1 implements private Rust codecs and lifecycle tests only.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
+
+## Stage 4C.1 evidence
+
+The [native test model](../../prototypes/native-services/src-tauri/src/capture/count/mod.rs) runs only under Rust's test configuration. Tests supply document sessions, a controlled clock and simulated worker outcomes. They use the existing activation and content grant checks. The command names below describe the planned integration, not callable APIs.
+
+- The [writer](../../prototypes/native-services/src-tauri/src/capture/count/writer.rs) validates operations against the active outline, position and seed revision. [Writer tests](../../prototypes/native-services/src-tauri/src/capture/count/writer/tests.rs) cover interrupted pins, no-op records, navigation, lost outcomes and worker cleanup. No Git worker runs in this model.
+- The [control decoder](../../prototypes/native-services/src-tauri/src/capture/count/wire.rs) checks Tauri argument shapes and strict JSON payloads. The [pass state](../../prototypes/native-services/src-tauri/src/capture/count/pass.rs) keeps identifiers and deadlines, not chapter bodies. The [controlled tests](../../prototypes/native-services/src-tauri/src/capture/count/tests.rs) feed it capture events. One uses the Stage 3 in-memory owner to claim, read and dispose a recorded snapshot before sending a test total. It checks the delivery handshake, not the arithmetic or a rendered result.
+- Rust can combine invalidations, stop a stalled delivery and reject late acknowledgements. The tests simulate `shown` and `stale` replies. Actual WebView roles, editor freshness checks, channel delivery, temporary Git ownership and shutdown across processes still need integration.
+
+Run the [fixture checks](../../prototypes/native-services/README.md#check-without-launching) from the repository root. To select just these tests, use `cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count`.
 
 ## P1. Separate callers and dependencies
 
@@ -44,7 +54,7 @@ Use distinct random 128-bit lowercase hex tokens for sessions, positions, passes
 
 Use [workspace payloads](../../src/lib/editor/local-project/project.ts): `chapters` is the complete ordered list of `{id,title}`. Each edit is `{id,document}` with authored JSON as a string. Use the desktop [caret](../../src-tauri/src/local_project/storage/history_caret.rs) and [history](../../src-tauri/src/local_project/storage/history.rs) validators. `direction` is `{kind:'undo'}`, `{kind:'redo'}` or `{kind:'visit',commit}`. For this script, allow Visit only to the issued seed revision. Do not expose a history browser. `loaded` contains unique draft IDs, not the whole outline. Preserve changed IDs, loaded replacement bodies and caret restoration. The editor may need a `chapter` read at the returned position while applying a move.
 
-**Proposed fixture bounds:** 64 KiB for `record` input and for `open`, `chapter` and `move` replies. Other messages use the control cap. Limit this small script to 101 chapters and at most four edits, retirements or loaded IDs per list. Validate membership and exact retirements before recording. Do not truncate. A single bounded writer request preserves the desktop recording path. It is simpler than staging a second upload protocol and cannot be used by the consumer. This does not restrict desktop projects or change [binary capture limits](content-transport-review.md#t3-bound-the-editor-upload). If the script cannot fit, stop for review.
+**Approved fixture bounds:** 64 KiB for `record` input and for `open`, `chapter` and `move` replies. Other messages use the control cap. Limit this small script to 101 chapters and at most four edits, retirements or loaded IDs per list. Validate membership and exact retirements before recording. Do not truncate. A single bounded writer request preserves the desktop recording path. It is simpler than staging a second upload protocol and cannot be used by the consumer. This does not restrict desktop projects or change [binary capture limits](content-transport-review.md#t3-bound-the-editor-upload). If the script cannot fit, stop for review.
 
 **Confirm without a second write acknowledgement:** Rust rotates `positionId` after a successful record, even with the same commit, or a non-null move. The editor holds the new token privately until it applies the outcome inside `inProjectOrder`. Only then may a queued pin echo it. Rust checks the token against its current opening and active position. It never trusts a commit chosen by a reader. A delayed old pin fails. If applying or returning a transition fails, use the workspace's history fault path. Neither side infers rollback or resubmits. A lost reply leaves the editor without the next token. This avoids making every write wait on an extra analysis handshake.
 
@@ -83,7 +93,7 @@ The [counter](../../prototypes/native-services/frontend/word-count/count.ts) awa
 
 ## P5. Deadlines, teardown and evidence
 
-All new times below are proposed fixture limits, not production settings. Use monotonic clocks on each side. Do not compare wall clocks or absolute timestamps between processes.
+All new times below are approved fixture limits, not production settings. Use monotonic clocks on each side. Do not compare wall clocks or absolute timestamps between processes.
 
 | Work                                          | Bound and failure                                                                                                                                                                                                                                                     |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -104,4 +114,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Decision requested:** approve or revise P1–P5 before implementation. A first implementation slice would cover private codecs and owner transitions with controlled tests only. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Stage 4C.2 would connect the writer to a temporary Git project and serve lazy reads from pinned objects. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

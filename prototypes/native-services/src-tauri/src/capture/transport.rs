@@ -248,7 +248,7 @@ fn plugin_activation(
     structured(reply.map_err(failure)?)
 }
 
-fn json_body(body: &InvokeBody) -> Result<(&str, Option<&str>)> {
+pub(super) fn json_body(body: &InvokeBody) -> Result<(&str, Option<&str>)> {
     let InvokeBody::Json(Value::Object(frame)) = body else {
         return Err(Code::InvalidInput);
     };

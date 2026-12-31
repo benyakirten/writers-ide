@@ -11,9 +11,19 @@ mod format;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Chapter {
+pub(in crate::plugin_native::capture) struct Chapter {
     pub id: String,
     pub title: String,
+}
+
+#[cfg(test)]
+pub(in crate::plugin_native::capture) fn valid(chapters: &[Chapter]) -> bool {
+    format::outline(chapters).is_ok()
+}
+
+#[cfg(test)]
+pub(in crate::plugin_native::capture) fn hex(value: &str, len: usize) -> bool {
+    format::hex(value, len)
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -64,7 +74,7 @@ pub(super) fn plan(
 
 // Serde normally also accepts positional arrays for named structs. Require
 // JSON objects, while leaving duplicate-field checks to the typed decoder.
-struct Object<T>(T);
+pub(in crate::plugin_native::capture) struct Object<T>(pub T);
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         struct Map<T>(PhantomData<T>);
@@ -195,7 +205,7 @@ impl TryFrom<Object<Inline>> for Run {
     }
 }
 
-pub(super) fn body(bytes: &[u8]) -> std::result::Result<Vec<u8>, Code> {
+pub(in crate::plugin_native::capture) fn body(bytes: &[u8]) -> std::result::Result<Vec<u8>, Code> {
     let Object(doc) = serde_json::from_slice::<Object<Document>>(bytes).map_err(|error| {
         if error.is_data() {
             Code::UnsupportedEntry

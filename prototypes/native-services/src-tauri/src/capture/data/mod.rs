@@ -1,4 +1,4 @@
-mod authored;
+pub(super) mod authored;
 mod frame;
 #[cfg(test)]
 mod tests;
