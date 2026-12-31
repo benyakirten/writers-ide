@@ -1,6 +1,6 @@
 # Stage 4: count a project through the content bridge
 
-**WC1–WC5 and the [Stage 4B protocol](word-count-ipc-review.md) are approved.** [Rust tests](word-count-ipc-review.md#stage-4c2-evidence) connect the writer and snapshot reader to temporary Git storage. [Browser tests](word-count-ipc-review.md#stage-4c3-evidence) run the Svelte editor with controlled replies. The [coordination tests](word-count-ipc-review.md#stage-4c4-evidence) connect the TypeScript counter and editor display through a simulated host. The [initial word-count fixture](word-count-ipc-review.md#stage-4c5-evidence) connects these parts over Tauri. No desktop run has verified that connection. Packaged execution needs separate approval.
+**WC1–WC5 and the [Stage 4B protocol](word-count-ipc-review.md) are approved.** [Rust tests](word-count-ipc-review.md#stage-4c2-evidence) connect the writer and snapshot reader to temporary Git storage. [Browser tests](word-count-ipc-review.md#stage-4c3-evidence) run the Svelte editor with controlled replies. The [coordination tests](word-count-ipc-review.md#stage-4c4-evidence) connect the TypeScript counter and editor display through a simulated host. The [initial word-count fixture](word-count-ipc-review.md#stage-4c5-evidence) connects these parts over Tauri. The initial live and recorded counts passed in a packaged macOS run. Further runs need separate approval.
 
 Can a reader count all 100 chapters while the writer edits only chapter 42? The test should prove that a live total includes accepted typing before Git records it. A recorded total should follow the active revision, even after Undo. Neither count should depend on **Update Project Files**.
 
@@ -78,9 +78,9 @@ Compare the same writer script with analysis off and on. Check recording groups,
 ## Execution and approval order
 
 1. **4A (implemented):** check counting parity, scripted reference states and lazy version equivalence without launching the desktop app.
-2. **[4B (approved) and 4C.1 (implemented in tests)](word-count-ipc-review.md#stage-4c1-evidence):** P1–P5 define the transport. Controlled tests cover private codecs, writer priority and count delivery. Actual WebView callers remain untested.
+2. **[4B (approved) and 4C.1 (implemented in tests)](word-count-ipc-review.md#stage-4c1-evidence):** P1–P5 define the transport. Controlled tests cover private codecs, writer priority and count delivery.
 3. **[4C.2 (implemented in tests)](word-count-ipc-review.md#stage-4c2-evidence):** Read the generated project through the capture owner. Check lazy Git reads, pending edits, recording, navigation and cleanup.
 4. **[4C.3 (implemented in browser tests)](word-count-ipc-review.md#stage-4c3-evidence):** Mount chapter 42 and capture accepted edits through the private workspace adapter.
 5. **[4C.4 (implemented in frontend tests)](word-count-ipc-review.md#stage-4c4-evidence):** Count generated snapshots, combine refresh hints and reject stale results.
-6. **[4C.5 (implemented for initial counts)](word-count-ipc-review.md#stage-4c5-evidence):** Verify both modes against temporary Git storage in Rust. Ask separately before packaging and running this case. The full WC5 edit, navigation, failure and performance campaign remains outstanding.
+6. **[4C.5 (implemented for initial counts)](word-count-ipc-review.md#stage-4c5-evidence):** Native tests and a packaged macOS run verified both modes against temporary Git storage. The full WC5 edit, navigation, failure and performance campaign remains outstanding.
 7. Record evidence and remaining gaps in the [PR #95 entry](change-log.md#95--plugin-organization-and-native-services). Production integration, permissions, public APIs, external plugin loading, production language rules and UI remain separate decisions.

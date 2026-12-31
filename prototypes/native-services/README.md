@@ -16,7 +16,7 @@ Rust requires all three reports, the file-only refusal, four claims and an idle 
 
 ## Initial project word count
 
-Use `--word-count` as the only argument. This mode is implemented but has not run in a desktop process. **Packaging and launching this case require separate approval.** Rust creates and publishes a generated 100-chapter project in a private temporary directory. The fixture accepts no path. It does not use a writer’s project or normal application settings.
+Use `--word-count` as the only argument. The [initial packaged run](../../docs/plugins/word-count-ipc-review.md#stage-4c5-evidence) passed on macOS. **Further packaged runs require separate approval.** Rust creates and publishes a generated 100-chapter project in a private temporary directory. The fixture accepts no path. It does not use a writer’s project or normal application settings.
 
 - The [editor](frontend/word-count/editor-entry.ts) opens chapter 42 directly in the paged workspace. It alone can call `fixture_writer`, `editor_capture` and `fixture_display`. It checks for one mounted chapter and one writer load.
 - The [consumer](frontend/word-count/consumer-entry.ts) alone can use the three plugin commands and `fixture_counter`. File access must grant neither snapshot access nor counter binding. After ending that activation and reloading once, the consumer receives a separate synthetic content grant. Its TypeScript counter reads all 100 chapters for each initial count. It disposes each snapshot before sending a total. Completion waits for the editor to acknowledge that it showed the result.
