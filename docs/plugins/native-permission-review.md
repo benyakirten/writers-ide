@@ -20,7 +20,7 @@ The host calls `activate(context)` when starting a frontend component. The plann
 
 **Approved permission, not yet recognized by the manifest or registry:** `project.content.read` will cover the [host-owned content service](native-services-plan.md#content-freshness-and-snapshots). It allows current manuscript reads, consistent snapshots and change subscriptions in both `live` and `recorded` modes. Neither `project.history.read` nor `project.files.read` is required. WIDE selects the active revision for that opening. Reading current content does not authorize choosing a revision by ID, enumerating branches, reading revision metadata or opening arbitrary files. A file grant can still expose older manuscript text if the ordinary files lag behind the editor.
 
-Tell writers that this permission can expose text as soon as the editor accepts it, even before an Undo step is recorded. A component choosing `recorded` mode still holds permission to request `live` content. This permission grants no edits. Do not infer it from existing grants. Review the manifest resource, component scope and migration before accepting declarations.
+Tell writers that this permission can expose text as soon as the editor accepts it, even before an Undo step is recorded. A component choosing `recorded` mode still holds permission to request `live` content. This permission grants no edits. Do not infer it from existing grants. [C1](project-content-review.md#c1-bind-access-to-the-project-opening) specifies resource `project` for project components only. The grant covers the full manuscript, including chapters the editor has never loaded. Review parser and registry migration before accepting declarations.
 
 ## How Rust decides
 
