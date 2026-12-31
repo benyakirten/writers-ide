@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { chooseFile, openFile, type Call } from './fixtures/local-project';
+import { captureFixture } from './fixtures/content-capture';
 import {
 	closeWorkspaceSettings,
 	openWorkspaceSettings,
@@ -418,6 +419,191 @@ async function moveOutlineToRightDock(page: Page) {
 	// The drag sensor suppresses document clicks for 50 ms after release.
 	await page.waitForTimeout(60);
 }
+
+test.describe('Editor content capture', () => {
+	test('capture freezes unsubmitted text without flushing the typing group', async ({ page }) => {
+		const pin = Promise.withResolvers<void>();
+		const probe = await captureFixture(page, pin.promise);
+		const calls = await mockProjectHistory(page);
+		const now = new Date('2026-01-01T00:00:00Z');
+		await page.clock.install({ time: now });
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		const opening = editor.locator('p').first();
+		await opening.click();
+		await placeCaretAtParagraphStart(editor, opening);
+		await page.clock.pauseAt(new Date(now.getTime() + 60_000));
+		await page.keyboard.press('b');
+		const pending = await probe.begin();
+		try {
+			await expect.poll(() => probe.pins).toHaveLength(1);
+			await page.keyboard.press('c');
+			await expect.poll(probe.status).toEqual({ sequence: 2, submitted: 0, serialized: 0 });
+		} finally {
+			pin.resolve();
+		}
+		expect(await probe.finish(pending)).toMatchObject({
+			commit: root,
+			sequence: 1,
+			edits: [{ id: chapters[0].id, document: fixtureDocument(1, 'b') }],
+		});
+		expect(await probe.capture('recorded')).toEqual({ commit: root, generation: 0 });
+		expect(await probe.capture()).toMatchObject({
+			commit: root,
+			sequence: 2,
+			edits: [{ id: chapters[0].id, document: fixtureDocument(1, 'bc') }],
+		});
+		expect(historyWrites(calls)).toEqual([]);
+		await page.clock.runFor(400);
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+	});
+
+	test('a later queued recording survives confirmation of the first edit', async ({ page }) => {
+		const reply = Promise.withResolvers<void>();
+		const probe = await captureFixture(page);
+		const calls = await mockProjectHistory(page, { holdRecordingReply: reply.promise });
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		await typePrefix(page, editor, 1, 'b');
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+		const live = await probe.begin();
+		const recorded = await probe.begin('recorded');
+		try {
+			await page.keyboard.press('c');
+			await expect.poll(probe.status).toEqual({ sequence: 2, submitted: 2, serialized: 0 });
+			expect(probe.pins).toEqual([]);
+			expect(recordedChanges(calls)).toHaveLength(1);
+		} finally {
+			reply.resolve();
+		}
+		expect(await probe.finish(live)).toMatchObject({
+			commit: firstEdit,
+			generation: 1,
+			sequence: 2,
+			edits: [{ id: chapters[0].id, document: fixtureDocument(1, 'bc') }],
+			retired: [],
+		});
+		expect(await probe.finish(recorded)).toEqual({ commit: firstEdit, generation: 1 });
+		expect(await probe.capture()).toMatchObject({ commit: alternate, generation: 2, edits: [] });
+		expect(historyWrites(calls).map(({ command }) => command)).toEqual([
+			commands.record,
+			commands.record,
+		]);
+		expect(await probe.status()).toMatchObject({ serialized: 1 });
+	});
+
+	test('a verified range replacement publishes one edit and navigation changes the generation', async ({
+		page,
+	}) => {
+		const probe = await captureFixture(page);
+		const { calls, project } = await openRangeProject(page);
+		await page.setViewportSize({ width: 1230, height: 860 });
+		await selectChapterRange(project.editor);
+		expect(await probe.status()).toEqual({ sequence: 0, submitted: 0, serialized: 0 });
+		await page.keyboard.press('x');
+		await expectMarker(project.revision(firstEdit), 'Current');
+		expect(await probe.capture()).toMatchObject({
+			commit: firstEdit,
+			sequence: 1,
+			generation: 1,
+			edits: [],
+		});
+		expect(recordedChanges(calls)[0]).toMatchObject({
+			chapters: mergedOutline,
+			retiredChapterIds: retired,
+		});
+		await project.undo.click();
+		expect(await probe.capture()).toMatchObject({ commit: root, generation: 2, sequence: 2 });
+		await project.redo.click();
+		expect(await probe.capture()).toMatchObject({ commit: firstEdit, generation: 3, sequence: 3 });
+		await project.revision(root).click();
+		expect(await probe.capture()).toMatchObject({ commit: root, generation: 4, sequence: 4 });
+		expect(recordedChanges(calls)).toHaveLength(1);
+	});
+
+	test('an outstanding pin yields to recording and a closed opening cannot be reused', async ({
+		page,
+	}) => {
+		const pin = Promise.withResolvers<void>();
+		const probe = await captureFixture(page, pin.promise);
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		const pending = await probe.begin();
+		await expect.poll(() => probe.pins).toHaveLength(1);
+		await typePrefix(page, editor, 1, 'b');
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+		expect(await probe.finish(pending)).toBe('Capture interrupted');
+		const closing = await probe.begin();
+		await expect.poll(() => probe.pins).toHaveLength(2);
+		const queued = await probe.begin('recorded');
+		await chooseFile(page, 'Close Project');
+		await expect(editor).toHaveCount(0);
+		pin.resolve();
+		expect(await probe.finish(closing)).toBe('Capture interrupted');
+		expect(await probe.finish(queued)).toBe('Capture interrupted');
+		expect(probe.pins).toHaveLength(2);
+		expect(await probe.capture()).toBe('Capture unavailable');
+		await openProject(page);
+		expect(await probe.capture()).toMatchObject({
+			commit: firstEdit,
+			generation: 0,
+			sequence: 0,
+			edits: [],
+		});
+		expect(recordedChanges(calls)).toHaveLength(1);
+	});
+
+	test('a pending merge transfers the complete outline and only the surviving edit', async ({
+		page,
+	}) => {
+		const reply = Promise.withResolvers<void>();
+		const probe = await captureFixture(page);
+		const calls = await mockProjectHistory(page, {
+			documents: rangeDocuments,
+			holdRecordingReply: reply.promise,
+		});
+		await page.goto('/');
+		const project = await openProject(page);
+		await loadRangeChapters(project);
+		await jump(project, 1);
+		await typePrefix(page, project.editor, 1, 'z');
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+		const pending = await probe.begin();
+		try {
+			await selectChapterRange(project.editor);
+			await page.keyboard.press('x');
+			await expectOutline(project, mergedOutline);
+			expect(await probe.status()).toEqual({ sequence: 2, submitted: 2, serialized: 0 });
+		} finally {
+			reply.resolve();
+		}
+		const capture = await probe.finish(pending);
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(2);
+		expect(capture).toEqual({
+			commit: firstEdit,
+			generation: 1,
+			sequence: 2,
+			outline: mergedOutline,
+			retired,
+			edits: recordedChanges(calls)[1].edits,
+		});
+		expect(await probe.status()).toMatchObject({ serialized: 1 });
+	});
+
+	test('failed recording suppresses both modes without retrying a write', async ({ page }) => {
+		const probe = await captureFixture(page);
+		const calls = await mockProjectHistory(page, { fail: 'record' });
+		await page.goto('/');
+		const { editor } = await openProject(page);
+		await typePrefix(page, editor, 1, 'b');
+		await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+		expect(await probe.capture()).toBe('Capture unavailable');
+		expect(await probe.capture('recorded')).toBe('Capture unavailable');
+		expect(probe.pins).toEqual([]);
+		expect(recordedChanges(calls)).toHaveLength(1);
+	});
+});
 
 test.describe('Git-backed project Undo', () => {
 	for (const { name, left, right, beforeEnter = '', afterEnter = '' } of [
@@ -1444,6 +1630,7 @@ test.describe('Git-backed project Undo', () => {
 	test('synthetic composition blocks Save and revision navigation and records only confirmed text', async ({
 		page,
 	}) => {
+		const probe = await captureFixture(page);
 		const calls = await mockProjectHistory(page);
 		await page.goto('/');
 		const project = await openProject(page);
@@ -1463,6 +1650,7 @@ test.describe('Git-backed project Undo', () => {
 
 		await editor.dispatchEvent('compositionstart');
 		await simulateCompositionInput(editor, baseline, '取り消し', 'update');
+		expect(await probe.capture()).toMatchObject({ sequence: 1, edits: [] });
 		await expect(opening).toHaveText('取り消し' + baseline);
 		await expect(undo).toBeDisabled();
 		await expect(redo).toBeDisabled();
@@ -1486,6 +1674,7 @@ test.describe('Git-backed project Undo', () => {
 		await expect(undo).toBeEnabled();
 		await expect(previous).toBeEnabled();
 		await expect(opening).toHaveText(baseline);
+		expect(await probe.capture()).toMatchObject({ sequence: 1, edits: [] });
 		// Save flushes any pending draft, so the next composition cannot mask a canceled edit.
 		await chooseFile(page, 'Update Project Files');
 		await expectMarker(project.revision(firstEdit), 'Published');
@@ -1500,6 +1689,7 @@ test.describe('Git-backed project Undo', () => {
 		await editor.dispatchEvent('compositionend', { bubbles: true, data: '日本語' });
 		await expect(opening).toHaveText('日本語' + baseline);
 		await expectMarker(project.revision(alternate), 'Current');
+		expect(await probe.status()).toEqual({ sequence: 2, submitted: 2, serialized: 0 });
 		await chooseFile(page, 'Update Project Files');
 		await expectMarker(project.revision(alternate), 'Published');
 		expect(recordedChanges(calls)).toEqual([
@@ -1998,6 +2188,7 @@ test.describe('Git-backed project Undo', () => {
 	});
 
 	test('adding, renaming, and moving a chapter record separate Undo steps', async ({ page }) => {
+		const probe = await captureFixture(page);
 		const calls = await mockProjectHistory(page);
 		await page.goto('/');
 		const project = await openProject(page);
@@ -2022,6 +2213,7 @@ test.describe('Git-backed project Undo', () => {
 		await expect(titles.nth(3)).toHaveText('Interlude');
 		await expect(interlude).toHaveAttribute('aria-current', 'true');
 		await expect.poll(() => recordedChanges(calls)).toHaveLength(3);
+		expect(await probe.capture()).toMatchObject({ generation: 3, sequence: 3, edits: [] });
 		const changes = recordedChanges(calls);
 		for (const change of changes.slice(1)) {
 			expect(change.edits).toEqual([]);

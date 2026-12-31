@@ -5,6 +5,9 @@ use tempfile::TempDir;
 
 use super::{format::CHAPTERS, *};
 
+#[path = "capture.rs"]
+mod capture;
+
 const CHILD_PROJECT: &str = "WIDE_LOCAL_PROJECT_TEST_FOLDER";
 const CHILD_STOP: &str = "WIDE_LOCAL_PROJECT_TEST_STOP";
 const CHILD_MERGE: &str = "WIDE_LOCAL_PROJECT_TEST_MERGE";

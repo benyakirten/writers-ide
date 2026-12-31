@@ -75,7 +75,7 @@ If the writer types a sentence after undoing D, a new `live` read includes the s
 
 A snapshot captures one consistent version in the requested mode. The plugin can retrieve chapters lazily. If the writer edits, reorders chapters or uses Undo while an analysis runs, later reads from that snapshot must still agree with its original outline. A fresh snapshot tracks the new state. The host must bound retained resources. A live read must not silently fall back to older files or omit pending edits.
 
-The [private Rust model](project-content-review.md#first-implementation-and-verification) captures the active revision and pending authored changes together. It includes edits still being recorded. The [project-wide word counter](project-content-review.md#project-wide-word-count) reads generated chapters without editor views. It uses opaque body versions to skip unchanged chapters. The real capture bridge and write access need separate review.
+The [private Rust model](project-content-review.md#first-implementation-and-verification) captures the active revision and pending authored changes together. It includes edits still being recorded. The [project-wide word counter](project-content-review.md#project-wide-word-count) reads generated chapters without editor views. It uses opaque body versions to skip unchanged chapters. The [approved capture design](content-capture-review.md) orders capture with history operations and transfers only pending bodies. Browser and native tests exercise the two sides separately. The transport still needs review. Write access remains separate.
 
 ## File and history boundaries
 

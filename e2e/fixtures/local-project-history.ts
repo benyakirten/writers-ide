@@ -27,6 +27,7 @@ type SaveReceipt = { commit: string; visibleFilesCurrent: boolean; indexCurrent:
 type HistoryOptions = {
 	desktopDefaults?: boolean;
 	holdSave?: Promise<void>;
+	holdRecordingReply?: Promise<void>;
 	holdMove?: Promise<void>;
 	fileUpdateInterval?: number;
 	refuseFileUpdates?: boolean;
@@ -227,8 +228,10 @@ export async function mockProjectHistory(page: Page, options: HistoryOptions = {
 				}
 				return document;
 			}
-			case 'local_project_record_history':
-				return record(args as RecordArgs);
+			case 'local_project_record_history': {
+				const result = record(args as RecordArgs);
+				return options.holdRecordingReply?.then(() => result) ?? result;
+			}
 			case 'local_project_move_history':
 				return move(args as MoveArgs);
 			case 'local_project_preview_history': {

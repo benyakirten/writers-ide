@@ -87,6 +87,7 @@
 		historyNavigationLocked = false,
 		onHistoryBoundary,
 		onHistoryEdit,
+		onAuthoredUpdate,
 		onHistoryShortcut,
 		onManuscriptBoundary,
 	}: {
@@ -94,7 +95,7 @@
 		doc: Node;
 		title: string;
 		onOpeningChange: (doc: Node | undefined, precedingId?: string) => void;
-		onComposition: (active: boolean) => void;
+		onComposition: (active: boolean, teardown?: boolean) => void;
 		onCurrentChapter?: (id: string) => void;
 		onOutlinePosition?: (position: OutlinePosition) => void;
 		hideTrialLabel?: boolean;
@@ -104,6 +105,7 @@
 		historyNavigationLocked?: boolean;
 		onHistoryBoundary?: () => void;
 		onHistoryEdit?: (caret: HistoryCaret) => void;
+		onAuthoredUpdate?: () => void;
 		onHistoryShortcut?: (direction: 'undo' | 'redo') => void;
 		onManuscriptBoundary?: (edge: 'start' | 'end') => void;
 	} = $props();
@@ -1437,6 +1439,9 @@
 									});
 								}
 								publishChanges(previous, authored);
+								if (historyEdits.has(view.state.doc)) {
+									onAuthoredUpdate?.();
+								}
 							} finally {
 								boundary?.();
 							}
@@ -1535,7 +1540,7 @@
 			viewport.removeEventListener('keydown', clearNavigationAnchor, true);
 			cancelAnimationFrame(compositionFrame);
 			if (composing) {
-				onComposition(false);
+				onComposition(false, true);
 			}
 			dispose?.();
 		};

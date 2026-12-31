@@ -35,6 +35,10 @@ The owner approved a [host-owned project content service](native-services-plan.m
 
 All 12 focused content tests passed. They cover recording uncertainty, lazy access, history navigation, expiry, revocation, shared capacity, notification limits and incremental totals. The main library passed 830 tests with nine ignored. The standalone native fixture passed 581 tests with one ignored. Both Rust formatting checks and both all-target Clippy checks passed with warnings denied. The content tests use a controlled clock and a serialized owner. They do not measure transport memory or verify delivery races across real processes.
 
+The owner approved [B1–B5 and the first two verification stages](content-capture-review.md). The browser fixture groups chapter callbacks into one accepted edit. It orders a simulated pin with recording and navigation, then serializes only pending bodies. Tests cover delayed confirmations, a queued merge, unsubmitted typing, composition, outline changes and cancellation. The [storage fixture](../persistence/context.md#capturing-content-for-analysis) reads pinned Git objects from generated projects without using ordinary files. The two fixtures are not connected. A document check cannot identify a script in a shared WebView. No capture command or new authority was added.
+
+The Git Undo browser suite passed 94 cases with 14 skipped across Chromium and WebKit. All 16 focused cases also passed with bounded pages enabled. Six native pin tests passed. The full Rust library suite passed 836 tests with nine ignored. Rust formatting and all-target Clippy with warnings denied passed. The transport, external script trust and end-to-end count still need review.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

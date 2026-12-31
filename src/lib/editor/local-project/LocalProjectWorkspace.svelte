@@ -14,6 +14,7 @@
 	import IncrementalManuscriptEditor from './IncrementalManuscriptEditor.svelte';
 	import ManuscriptMergeEditor from './ManuscriptMergeEditor.svelte';
 	import { blankChapter, decodeChapter } from './document';
+	import { openCaptureFixture } from './content-capture';
 	import type {
 		AuthoredEndpoint,
 		AuthoredSelection,
@@ -169,6 +170,7 @@
 	const RECORD_IDLE_MS = 350;
 	const RECORD_MAX_MS = 2_000;
 	let historyTail = Promise.resolve();
+	let contentCapture: ReturnType<typeof openCaptureFixture>;
 	let recordTimer: number | undefined;
 	let recordStarted: number | undefined;
 	let pendingHistoryCaret: HistoryCaret | undefined;
@@ -399,6 +401,9 @@
 			if (gitUndoTrial) {
 				historyCurrent = result.commit;
 				capturedOutline = result.chapters;
+				if (!desktopProject && Reflect.get(window, '__writersIdeLocalProjects') === true) {
+					contentCapture = openCaptureFixture(result, inProjectOrder);
+				}
 				await loadFileUpdateSettings();
 			}
 			namingProject = false;
@@ -443,6 +448,7 @@
 			flushHistory();
 			chapters = [...chapters.slice(0, insertion), chapter, ...chapters.slice(insertion)];
 			putDraft(id, { doc: blankChapter(), saved: null });
+			acceptContent();
 			noteHistoryEdit({ before, after: { chapter: id, block: 0, offset: 0, affinity: 'after' } });
 			flushHistory();
 			void rebuildOrganizedHistoryChapter(id);
@@ -584,6 +590,7 @@
 		}
 		chapters = chapters.map((chapter) => (chapter.id === id ? { id, title } : chapter));
 		if (gitUndoTrial) {
+			acceptContent();
 			flushHistory();
 		}
 	}
@@ -623,6 +630,7 @@
 			const selection = pagedEditor?.captureRevisionSelection();
 			flushHistory();
 			chapters = order;
+			acceptContent();
 			flushHistory();
 			void rebuildOrganizedHistoryChapter(current.id, selection);
 			return;
@@ -805,6 +813,12 @@
 			: caret;
 	}
 
+	function acceptContent(): void {
+		if (!composing) {
+			contentCapture?.accept(chapters, dirtyBodies);
+		}
+	}
+
 	function captureHistory() {
 		stopRecordingTimer();
 		const caret = pendingHistoryCaret;
@@ -827,10 +841,12 @@
 		drafts = updated;
 		capturedOutline = chapters;
 		recording++;
-		return { chapters, bodies, retiredChapterIds, caret };
+		const sequence = contentCapture?.submit(bodies, retiredChapterIds);
+		return { chapters, bodies, retiredChapterIds, caret, sequence };
 	}
 
 	function blockHistory(action: string, error: unknown): void {
+		contentCapture?.stop();
 		stopRecordingTimer();
 		historyFault = `${action}: ${errorText(error)} The draft is still visible. Close and reopen the project before editing again.`;
 	}
@@ -842,9 +858,12 @@
 			if (historyFault) {
 				return;
 			}
-			const { caret, ...edit } = capture;
+			const { caret, sequence, ...edit } = capture;
 			const revision = await recordProjectHistory({ ...edit, baseCommit: historyCurrent }, caret);
 			historyCurrent = revision.commit;
+			if (sequence !== undefined) {
+				contentCapture?.confirm(sequence, revision.commit, edit.chapters);
+			}
 			if (historyOpen && !historyRevisions.some(({ commit }) => commit === revision.commit)) {
 				historyRevisions = [...historyRevisions, revision];
 			}
@@ -907,6 +926,7 @@
 		if (navigationLocked || uncertain || blocked || !liveIds.has(id)) {
 			return;
 		}
+		contentCapture?.interrupt();
 		historyTransitions++;
 		chapterError = '';
 		try {
@@ -985,6 +1005,7 @@
 		chapters = outline;
 		capturedOutline = outline;
 		historyCurrent = visit.current.commit;
+		contentCapture?.visit(visit.current);
 		if (!keepView && target) {
 			showHistoryChapter(target);
 			return target;
@@ -1012,6 +1033,7 @@
 		const editorFocused = () =>
 			document.activeElement?.getAttribute('aria-label') === 'Paged chapter';
 		const requestedFromEditor = editorFocused();
+		contentCapture?.interrupt();
 		historyTransitions++;
 		try {
 			await inProjectOrder(async () => {
@@ -1120,9 +1142,14 @@
 		}
 	}
 
-	function settlePagedComposition(active: boolean): void {
+	function settlePagedComposition(active: boolean, teardown = false): void {
 		composing = active;
 		if (!active) {
+			if (teardown) {
+				contentCapture?.stop();
+			} else {
+				acceptContent();
+			}
 			scheduleHistoryRecord();
 		}
 	}
@@ -1295,6 +1322,7 @@
 		if (!base) {
 			return;
 		}
+		contentCapture?.interrupt();
 		flushHistory();
 		const capture: SaveCapture = {
 			attempt: crypto.randomUUID(),
@@ -1489,6 +1517,7 @@
 			return;
 		}
 		operation = 'close';
+		contentCapture?.interrupt();
 		dismissClosePrompt();
 		clearFeedback();
 		try {
@@ -1508,6 +1537,8 @@
 			} else {
 				await closeProject();
 			}
+			contentCapture?.stop();
+			contentCapture = undefined;
 			readGeneration++;
 			base = undefined;
 			chapters = [];
@@ -1634,6 +1665,7 @@
 			});
 		return () => {
 			stopped = true;
+			contentCapture?.stop();
 			pluginFileUpdateGrant = undefined;
 			stopRecordingTimer();
 			disconnectOutline();
@@ -1926,6 +1958,7 @@
 									{historyNavigationLocked}
 									onHistoryBoundary={flushHistory}
 									onHistoryEdit={gitUndoTrial ? noteHistoryEdit : undefined}
+									onAuthoredUpdate={acceptContent}
 									onHistoryShortcut={(kind) => navigateHistory({ kind })}
 									onManuscriptBoundary={gitUndoTrial ? jumpToManuscriptBoundary : undefined}
 									onCurrentChapter={pagedNeighborTrial
