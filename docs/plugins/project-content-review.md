@@ -2,7 +2,7 @@
 
 **Status:** WIDE has an [approved direction for current content](native-services-plan.md#content-freshness-and-snapshots). The host supplies the current manuscript without requiring a file update. `live` includes accepted edits and is the default. `recorded` follows the active Git revision. Both support consistent snapshots, lazy reads and change notifications under `project.content.read`.
 
-**C1–C6 are the approved design for the first isolated model, not an available API.** The SDK, manifest parser, registry and Tauri bridge do not provide this service yet. The model will use generated content. [Project-wide word count](#project-wide-word-count) is the reference use case. It requires no real writer projects or third-party code.
+**The [private Rust model](#first-implementation-and-verification) exercises C1–C6 with generated content.** It includes a [project-wide word counter](#project-wide-word-count). It runs only in tests. The SDK, manifest parser, registry and Tauri bridge do not provide this service yet.
 
 ## C1. Bind access to the project opening
 
@@ -126,20 +126,32 @@ Apply the existing [native errors](package-api-proposal.md#native-failures-and-p
 
 ## Project-wide word count
 
-Plan an official word-count plugin as the reference consumer. Start with its analysis logic in the isolated model. It uses only `project.content.read`, not the file index, raw Git, history permissions or a mounted editor. The default count follows `live` content. The same algorithm can also analyze a `recorded` snapshot.
+The [reference counter](../../src-tauri/src/plugin_native/fixture/content/words.rs) exercises the analysis logic for a planned official word-count plugin. It uses only `project.content.read`, not the file index, raw Git, history permissions or a mounted editor. The default count follows `live` content. The same algorithm can also analyze a `recorded` snapshot.
 
 1. Subscribe before the first count. Use the initial notice to schedule a snapshot. Keep one analysis running and combine further requests into a pending refresh. Never run a full count inside the notification callback.
 2. Walk the snapshot's complete outline. For each chapter, reuse a cached count only if its ID and `contentVersion` match and the counting rules have not changed. Otherwise call `readChapter(id)` and count one body at a time. Keep the count and version, not the manuscript. Use bounded background work and release the snapshot in `finally`.
 3. Sum only chapters present in this capture. A rename or move requires no body reads. A removal drops a count. A merge drops retired IDs and recounts the surviving body if its version changed. Change notices help schedule work, but the fresh outline and versions determine which counts are valid. A full refresh after missed notices does not require rereading unchanged bodies.
 4. Publish a total only for a complete snapshot. If newer edits arrive, do not present the old result as current. After cancellation, expiry or failure, discard the partial total. A new analysis starts from a fresh snapshot and rechecks every reused count. Never add results from different versions of the same chapter.
 
-**Reference test:** generate 100 chapters with only chapter 42 mounted. Start with an empty cache. Count all 100 bodies without mounting another chapter. Edit chapter 42 and verify the new live total with one body read. The recorded total should change only when the edit records. Rename and reorder chapters with zero further body reads. Exercise Undo, Redo, merging, a missed notification and snapshot expiry. Compare each completed total with a full count of the same snapshot. Track body reads and peak retained data separately.
+**Reference test:** the model generates 100 chapters. It simulates an editor working on chapter 42 without mounting any views. Reading the outline loads no bodies. The first count reads all 100 bodies in each mode. Editing chapter 42 requires one live read. The recorded count changes only after confirmation. Renaming and reordering chapters require no body reads. The tests also cover revision navigation, a merge, a missed notification, expiry and reopening. They compare completed totals with a full recount using the same counting rule. They track consumer reads separately from the verification reads.
 
 The reference fixture tests incremental correctness. Production word boundaries, language selection, inclusion of titles and the plugin's UI and runtime placement still need review. In particular, a formatting change can split a word across text runs. A run boundary alone is not a word boundary.
 
 ## First implementation and verification
 
-Start with a private model and generated outlines, authored bodies, a controllable recording queue and a test clock. Use no production registry, editor IPC, disk access or public exports. Test these cases before designing a real capture bridge:
+The [Rust test owner](../../src-tauri/src/plugin_native/fixture/content/mod.rs) represents one project opening. It uses confirmed fixture activations and a separate synthetic content grant. It shares request capacity with file reads. A chapter reserves a full file read slot and its 16 MiB allowance, but the result is limited to 8 MiB. Capture and setup are serialized. A test clock simulates delays, cancellation and expiry.
+
+The [history model](../../src-tauri/src/plugin_native/fixture/content/model.rs) pins immutable revisions and generates unchanged bodies on demand. Tests submit accepted edits directly. No browser, composition events, Git repository or ordinary project files are involved. The model measures encoded outline, pending body and chapter sizes, not heap usage or transport copies.
+
+The [notification model](../../src-tauri/src/plugin_native/fixture/content/notices.rs) returns an initial notice and lets tests control later delivery and acknowledgement. It does not invoke JavaScript listeners. The counter yields after each chapter. The test owner checks the version again before publishing a total. A real bridge must address delivery races, listener errors and worker cancellation separately.
+
+Run the [focused tests](../../src-tauri/src/plugin_native/fixture/content/tests.rs) from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::content
+```
+
+The verification requirements are:
 
 1. A live snapshot includes an in-flight edit and a later edit exactly once. Recorded reads follow confirmed ordering. Neither mode changes history or file-update state.
 2. Add, merge, retire, rename and reorder chapters. Read a previously unloaded chapter after Undo. The original snapshot retains its own membership and text. Only requested bodies load.

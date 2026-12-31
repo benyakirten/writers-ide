@@ -6,6 +6,7 @@ use crate::plugin_registry::{
 use std::sync::{Arc, Weak};
 
 // A registration can have several simultaneous openings. None of them owns another's lifetime.
+#[cfg_attr(test, derive(Clone))]
 pub(in crate::plugin_native) struct Opening(Arc<ProjectId>);
 
 impl Opening {
@@ -13,7 +14,7 @@ impl Opening {
         Self(Arc::new(project))
     }
 
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    #[cfg(test)]
     pub(in crate::plugin_native) fn identity(&self) -> Weak<ProjectId> {
         Arc::downgrade(&self.0)
     }

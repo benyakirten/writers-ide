@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod content;
 pub(super) mod memory;
 #[cfg(test)]
 mod read;
@@ -102,6 +104,16 @@ impl Start {
         now: Instant,
     ) -> Self {
         let opening = (component.scope == ActivationScope::Project).then(|| Opening::new(PROJECT));
+        Self::in_opening(component, mode, document, now, opening)
+    }
+
+    fn in_opening(
+        component: &EnablementComponent,
+        mode: PermissionMode,
+        document: Document,
+        now: Instant,
+        opening: Option<Opening>,
+    ) -> Self {
         let authorization =
             Authorization::new(&document, component, mode, opening.as_ref()).unwrap();
         let (activation, offer) = Activation::start(&authorization, now).unwrap();

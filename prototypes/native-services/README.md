@@ -15,6 +15,8 @@ cargo clippy --offline --locked --manifest-path prototypes/native-services/src-t
 cargo fmt --manifest-path prototypes/native-services/src-tauri/Cargo.toml --check
 ```
 
+The Rust test target includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. The executable does not expose manuscript access.
+
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.
 
 ## Run the macOS bundle

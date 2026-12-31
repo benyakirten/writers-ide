@@ -60,6 +60,13 @@ impl Call {
     }
 }
 
+#[cfg(test)]
+pub(super) enum Reservation {
+    Capture,
+    Chapter,
+    Subscription,
+}
+
 #[derive(Default)]
 pub(super) struct Requests {
     live: Vec<Call>,
@@ -69,6 +76,32 @@ impl Requests {
     // The owner also polls on timer and revocation events, even without new requests.
     pub(super) fn poll(&mut self, now: Instant) {
         self.live.retain(|call| call.refresh(now));
+    }
+
+    // Test-only accounting for already authorized model operations. No wire request
+    // is constructed or dispatched. A chapter conservatively reserves a full file read.
+    #[cfg(test)]
+    pub(super) fn reserve(
+        &mut self,
+        lease: &Lease,
+        kind: Reservation,
+        now: Instant,
+    ) -> Result<Work, Code> {
+        self.poll(now);
+        if lease.gate(now)? != Gate::Confirmed {
+            return Err(Code::Unavailable);
+        }
+        let operation = match kind {
+            Reservation::Capture => Service::QueryIndex {
+                directory: String::new(),
+                after: None,
+            },
+            Reservation::Chapter => Service::Read {
+                path: String::new(),
+            },
+            Reservation::Subscription => Service::SubscribeIndex,
+        };
+        self.insert(lease.clone(), String::new(), operation, State::Running, now)
     }
 
     pub(super) fn admit(
@@ -96,6 +129,17 @@ impl Requests {
         {
             return Err(Code::InvalidInput);
         }
+        self.insert(lease, request_id, operation, State::Waiting, now)
+    }
+
+    fn insert(
+        &mut self,
+        lease: Lease,
+        request_id: String,
+        operation: Service,
+        state: State,
+        now: Instant,
+    ) -> Result<Work, Code> {
         let seconds = match operation {
             Service::Read { .. } => 30,
             Service::QueryIndex { .. } | Service::SubscribeIndex | Service::Open { .. } => 10,
@@ -106,7 +150,7 @@ impl Requests {
             id: request_id,
             operation,
             deadline: now + Duration::from_secs(seconds),
-            state: State::Waiting,
+            state,
             work: work.clone(),
         };
         budget::check(&self.live, &call)?;
