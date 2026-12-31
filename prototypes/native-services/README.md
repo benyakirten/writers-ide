@@ -1,6 +1,18 @@
 # Native services fixture
 
-This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). It does not start WIDE, load a plugin, open a registry or read a project. Only this fixture registers the three plugin commands. Rust selects a synthetic activation with either `project.files.read` or `project.files.list` for each document. There is no native link opener.
+This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). It does not start WIDE, load a plugin, open a registry or read a project. Only this fixture registers the three plugin commands. In the default mode, Rust selects a synthetic activation with either `project.files.read` or `project.files.list` for each workspace document. There is no native link opener.
+
+## Generated content capture
+
+The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. **Packaged capture execution and Stage 4 word counting are not approved.** Use only the non-launch checks below for capture.
+
+The [Rust host](src-tauri/src/capture/transport.rs) creates three WebViews. It starts with [three generated chapters in memory](src-tauri/src/capture/data/mod.rs). It does not connect the desktop editor to Git.
+
+- The [editor](frontend/capture/editor.ts) enrolls a channel with `editor_capture`. It pins the generated position before sending any data. For `live`, it uploads a plan and pending bodies one frame at a time. Each frame needs a matching acknowledgement. For `recorded`, it sends no data frames.
+- The [consumer](frontend/capture/consumer.ts) first requests a snapshot with file access alone. Rust must refuse before notifying the editor. After reload, a new activation has a separate synthetic content grant. The consumer requests a Unicode draft, a recorded snapshot, a 100-chapter outline and a near-limit draft. It claims each snapshot, reads selected chapters and disposes the handle. It also checks read cancellation and body versions.
+- The [capture probe](frontend/capture/probe.ts) must be denied both editor and plugin commands. The editor and consumer also check that neither can use the other's routes.
+
+Rust requires all three reports, the file-only refusal, four claims and an idle capture owner within 75 seconds. The frontend reports timings and byte counts. Rust tracks peak staged and retained bytes. These counters do not measure total process memory or recording latency.
 
 ## Check without launching
 
@@ -9,28 +21,33 @@ Follow the [toolchain setup](../../CONTRIBUTING.md#toolchain) and install the Ta
 ```sh
 cargo fetch --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml
 pnpm exec tsc -p prototypes/native-services/tsconfig.json
+pnpm exec vitest run --root prototypes/native-services frontend/capture/capture.test.ts
 node prototypes/native-services/build.mjs
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 cargo clippy --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path prototypes/native-services/src-tauri/Cargo.toml --check
 ```
 
-The Rust test target includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. The executable does not expose manuscript access.
+The application Vitest configuration only searches `src/`. The explicit fixture root selects the [capture frontend tests](frontend/capture/capture.test.ts). Build the frontend before compiling the Rust fixture. The fixture's [capture tests](src-tauri/src/capture/tests.rs) use a controlled clock. They cannot verify Tauri capability enforcement or raw WebView transfers.
+
+The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. The executable does not run the counter.
 
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.
 
 ## Run the macOS bundle
 
-From `prototypes/native-services/`, build the unsigned debug app and launch its executable from a desktop terminal:
+These instructions cover **only the default read and index mode**. From `prototypes/native-services/`, build the unsigned debug app and launch its executable from a desktop terminal:
 
 ```sh
 ../../node_modules/.bin/tauri build --debug --bundles app --no-sign -- --offline --locked
 'src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture'
 ```
 
-The build embeds both HTML entries. No development server is needed. Leave both windows open. The app exits automatically. Require exit code 0, `probe: passed`, `workspace: passed` and `Native services fixture passed`. The first two lines may appear in either order. A watchdog requests failure after 30 seconds.
+The build embeds all five HTML entries. The default mode opens only the workspace and probe. No development server is needed. Leave both windows open. The app exits automatically. Require exit code 0, `probe: passed`, `workspace: passed` and `Native services fixture passed`. The first two lines may appear in either order. A watchdog requests failure after 30 seconds.
 
 ## What the windows check
+
+This section describes the default mode.
 
 Rust creates both windows and checks the actual caller, local entry and document lifetime. Both can request a session and report a result. The [probe](frontend/probe.ts) must receive Tauri access denials for enrollment, recovery, status, advancing the synthetic index and all three plugin commands.
 

@@ -60,10 +60,10 @@ impl Call {
     }
 }
 
-#[cfg(test)]
 pub(super) enum Reservation {
     Capture,
     Chapter,
+    #[cfg(test)]
     Subscription,
 }
 
@@ -78,8 +78,6 @@ impl Requests {
         self.live.retain(|call| call.refresh(now));
     }
 
-    // Test-only accounting for already authorized model operations. No wire request
-    // is constructed or dispatched. A chapter conservatively reserves a full file read.
     #[cfg(test)]
     pub(super) fn reserve(
         &mut self,
@@ -87,7 +85,22 @@ impl Requests {
         kind: Reservation,
         now: Instant,
     ) -> Result<Work, Code> {
+        self.reserve_fixture(lease, String::new(), kind, now)
+    }
+
+    // Already authorized fixture operations use the same accounting as ordinary
+    // calls. No wire request is dispatched. A chapter reserves a full file read.
+    pub(super) fn reserve_fixture(
+        &mut self,
+        lease: &Lease,
+        id: String,
+        kind: Reservation,
+        now: Instant,
+    ) -> Result<Work, Code> {
         self.poll(now);
+        if !id.is_empty() && self.live.iter().any(|call| call.matches(lease, &id)) {
+            return Err(Code::InvalidInput);
+        }
         if lease.gate(now)? != Gate::Confirmed {
             return Err(Code::Unavailable);
         }
@@ -99,9 +112,10 @@ impl Requests {
             Reservation::Chapter => Service::Read {
                 path: String::new(),
             },
+            #[cfg(test)]
             Reservation::Subscription => Service::SubscribeIndex,
         };
-        self.insert(lease.clone(), String::new(), operation, State::Running, now)
+        self.insert(lease.clone(), id, operation, State::Running, now)
     }
 
     pub(super) fn admit(

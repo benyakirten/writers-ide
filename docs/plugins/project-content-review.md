@@ -2,7 +2,7 @@
 
 **Status:** WIDE has an [approved direction for current content](native-services-plan.md#content-freshness-and-snapshots). The host supplies the current manuscript without requiring a file update. `live` includes accepted edits and is the default. `recorded` follows the active Git revision. Both support consistent snapshots, lazy reads and change notifications under `project.content.read`.
 
-**The [private Rust model](#first-implementation-and-verification) exercises C1–C6 with generated content.** It includes a [project-wide word counter](#project-wide-word-count). It runs only in tests. The SDK, manifest parser, registry and Tauri bridge do not provide this service yet.
+**The [private Rust model](#first-implementation-and-verification) exercises C1–C6 with generated content.** It includes a [project-wide word counter](#project-wide-word-count). It runs only in tests. The [Stage 3 fixture](content-transport-review.md) implements snapshot transport for generated content only. It does not expose the counter or change subscriptions over Tauri. The SDK, manifest parser, registry and normal desktop app do not provide this service.
 
 ## C1. Bind access to the project opening
 
@@ -160,4 +160,4 @@ The verification requirements are:
 5. Verify that content access cannot select a commit, discover other branches, inspect private metadata or read an arbitrary path. Existing file grants must not authorize manuscript capture.
 6. Run the [word-count reference test](#project-wide-word-count) in both modes. Verify that obtaining the outline alone reads no chapter bodies and that closing and reopening a project invalidates the old cache.
 
-The [approved capture design](content-capture-review.md) orders editor changes and native reads. Separate browser and Rust tests exercise these operations without a real capture bridge. The [Stage 3 transport](content-transport-review.md), SDK rollout, parser and registry migration, actual backend runtime and project integration each need review before their implementation. This design does not authorize writes.
+The [approved capture design](content-capture-review.md) orders editor changes and native reads. Separate browser and Rust tests exercise these operations without a real capture bridge. The approved [T1–T5 transport](content-transport-review.md) uses a generated baseline instead. Packaged capture execution and the Stage 4 end-to-end count are not approved. SDK rollout, parser and registry migration, backend runtime and project integration each need separate review. This design does not authorize writes.

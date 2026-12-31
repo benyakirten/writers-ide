@@ -1,0 +1,452 @@
+use super::{
+    data::{Baseline, Snapshot, Upload},
+    wire::{Consumer, Operation},
+    *,
+};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::oneshot;
+
+const RETAINED: usize = 16 * 1024 * 1024;
+
+pub(super) struct Setup {
+    pub id: String,
+    pub notice: Value,
+    pub ready: oneshot::Receiver<Result<()>>,
+}
+
+struct Slot {
+    id: String,
+    request: String,
+    lease: Lease,
+    expires: Instant,
+    snapshot: Arc<Snapshot>,
+    stopped: Option<Code>,
+}
+
+impl Slot {
+    fn matches(&self, lease: &Lease, id: &str) -> bool {
+        self.id == id && self.lease.same_activation(lease)
+    }
+}
+
+enum Phase {
+    Offered,
+    Pinned(Box<Upload>),
+    Processing,
+    Ready {
+        slot: Slot,
+        description: Option<Vec<u8>>,
+    },
+}
+
+struct Pending {
+    attempt: [u8; 16],
+    id: String,
+    request: String,
+    lease: Lease,
+    live: bool,
+    work: Work,
+    phase: Phase,
+    notify: Option<oneshot::Sender<Result<()>>>,
+    stopped: Option<Code>,
+}
+
+pub(super) struct Job {
+    attempt: [u8; 16],
+    upload: Box<Upload>,
+}
+
+pub(super) enum Outcome {
+    Continue(Box<Upload>, u16, usize),
+    Complete(String, Snapshot, Vec<u8>),
+}
+
+impl Job {
+    // Run decoding, validation and encoding away from the owner lock and UI thread.
+    pub fn run(mut self, frame: Option<Vec<u8>>) -> Result<Outcome> {
+        match frame {
+            Some(bytes) => {
+                let (stream, next) = self.upload.frame(&self.attempt, &bytes)?;
+                Ok(Outcome::Continue(self.upload, stream, next))
+            }
+            None => {
+                let id = token()?;
+                let (snapshot, bytes) = self.upload.finish(&id)?;
+                Ok(Outcome::Complete(id, snapshot, bytes))
+            }
+        }
+    }
+}
+
+pub(super) struct Read {
+    work: Work,
+    id: String,
+    pub snapshot: Arc<Snapshot>,
+    pub chapter: String,
+}
+
+pub(super) struct Owner {
+    pub position: String,
+    baseline: Baseline,
+    last_sequence: Option<u64>,
+    // Remains occupied even after timeout if the renderer never took the notice.
+    unanswered: Option<String>,
+    pending: Option<Pending>,
+    slots: Vec<Slot>,
+    requests: Requests,
+    pub claims: usize,
+    pub peak_staged: usize,
+    pub peak_retained: usize,
+}
+
+impl Owner {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            position: token()?,
+            baseline: Baseline::default(),
+            last_sequence: None,
+            unanswered: None,
+            pending: None,
+            slots: vec![],
+            requests: Requests::default(),
+            claims: 0,
+            peak_staged: 0,
+            peak_retained: 0,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn advance(&mut self) {
+        self.position = token().unwrap();
+        self.baseline.advance();
+    }
+
+    pub fn idle(&self) -> bool {
+        self.pending.is_none() && self.slots.is_empty() && self.unanswered.is_none()
+    }
+
+    pub fn poll(&mut self, now: Instant) {
+        self.requests.poll(now);
+        if let Some(p) = &self.pending {
+            if let Err(code) = p.work.check() {
+                self.stop(code, now);
+            }
+        }
+        self.slots.retain_mut(|slot| {
+            if slot.stopped.is_none() {
+                if slot.lease.gate(now).is_err() {
+                    slot.stopped = Some(Code::Revoked);
+                } else if now >= slot.expires {
+                    slot.stopped = Some(Code::DeadlineExceeded);
+                }
+            }
+            slot.stopped.is_none() || Arc::strong_count(&slot.snapshot) > 1
+        });
+    }
+
+    pub fn close_editor(&mut self, now: Instant) {
+        self.unanswered = None;
+        self.stop(Code::Revoked, now);
+        for slot in &mut self.slots {
+            slot.stopped = Some(Code::Revoked);
+        }
+        self.poll(now);
+    }
+
+    fn stop(&mut self, code: Code, now: Instant) {
+        let Some(p) = &mut self.pending else {
+            return;
+        };
+        let reason = *p.stopped.get_or_insert(code);
+        if let Some(tx) = p.notify.take() {
+            let _ = tx.send(Err(reason));
+        }
+        // A cancelled worker still owns the staging buffer and reservation.
+        if !matches!(p.phase, Phase::Processing) {
+            let _ = self.requests.finish(&p.work, now);
+            self.pending = None;
+        }
+    }
+
+    pub fn start(
+        &mut self,
+        lease: Lease,
+        request: String,
+        live: bool,
+        now: Instant,
+    ) -> Result<Setup> {
+        self.poll(now);
+        if self.unanswered.is_some() || self.pending.is_some() || self.slots.len() >= 2 {
+            return Err(Code::LimitExceeded);
+        }
+        if self
+            .slots
+            .iter()
+            .any(|s| s.request == request && s.lease.same_activation(&lease))
+        {
+            return Err(Code::InvalidInput);
+        }
+        let attempt = random()?;
+        let id = format!("{:032x}", u128::from_be_bytes(attempt));
+        let work =
+            self.requests
+                .reserve_fixture(&lease, request.clone(), Reservation::Capture, now)?;
+        let (tx, ready) = oneshot::channel();
+        let freshness = if live { "live" } else { "recorded" };
+        let notice = json!({"v":1,"attemptId":id,"freshness":freshness});
+        self.unanswered = Some(id.clone());
+        self.pending = Some(Pending {
+            attempt,
+            id: id.clone(),
+            request,
+            lease,
+            live,
+            work,
+            phase: Phase::Offered,
+            notify: Some(tx),
+            stopped: None,
+        });
+        Ok(Setup { id, notice, ready })
+    }
+
+    pub fn abort(&mut self, id: &str, now: Instant) {
+        if self.unanswered.as_deref() == Some(id) {
+            self.unanswered = None;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && !matches!(p.phase, Phase::Ready { .. }))
+        {
+            self.stop(Code::Unavailable, now);
+        }
+    }
+
+    pub fn pin(
+        &mut self,
+        id: &str,
+        position: &str,
+        sequence: Option<u64>,
+        now: Instant,
+    ) -> Result<()> {
+        self.poll(now);
+        if self.unanswered.as_deref() != Some(id) {
+            return Err(Code::InvalidInput);
+        }
+        self.unanswered = None;
+        let p = self
+            .pending
+            .as_mut()
+            .filter(|p| p.id == id)
+            .ok_or(Code::Unavailable)?;
+        if p.live != sequence.is_some()
+            || position != self.position
+            || sequence
+                .zip(self.last_sequence)
+                .is_some_and(|(current, last)| current < last)
+        {
+            self.stop(Code::Unavailable, now);
+            return Err(Code::Unavailable);
+        }
+        if sequence.is_some() {
+            self.last_sequence = sequence;
+        }
+        let retained: usize = self.slots.iter().map(|s| s.snapshot.bytes()).sum();
+        let upload = Upload::new(self.baseline.clone(), p.live, RETAINED - retained);
+        p.phase = Phase::Pinned(Box::new(upload));
+        Ok(())
+    }
+
+    pub fn begin(&mut self, id: &str, now: Instant) -> Result<Job> {
+        self.poll(now);
+        let p = self
+            .pending
+            .as_mut()
+            .filter(|p| p.id == id)
+            .ok_or(Code::InvalidInput)?;
+        if !matches!(p.phase, Phase::Pinned(_)) {
+            if !matches!(p.phase, Phase::Ready { .. }) {
+                self.unanswered = None;
+                self.stop(Code::InvalidInput, now);
+            }
+            return Err(Code::InvalidInput);
+        }
+        let Phase::Pinned(upload) = std::mem::replace(&mut p.phase, Phase::Processing) else {
+            unreachable!()
+        };
+        Ok(Job {
+            attempt: p.attempt,
+            upload,
+        })
+    }
+
+    pub fn complete(&mut self, outcome: Result<Outcome>, now: Instant) -> Result<Value> {
+        self.poll(now);
+        let p = self.pending.as_mut().ok_or(Code::Revoked)?;
+        if !matches!(p.phase, Phase::Processing) {
+            return Err(Code::InvalidInput);
+        }
+        p.phase = Phase::Offered;
+        let outcome = match p.stopped.map_or(outcome, Err) {
+            Ok(result) => result,
+            Err(code) => {
+                self.stop(code, now);
+                return Err(code);
+            }
+        };
+        match outcome {
+            Outcome::Continue(upload, stream, offset) => {
+                self.peak_staged = self.peak_staged.max(upload.staged_bytes());
+                p.phase = Phase::Pinned(upload);
+                Ok(json!({"attemptId":p.id,"stream":stream,"nextOffset":offset}))
+            }
+            Outcome::Complete(id, snapshot, description) => {
+                let retained: usize = self.slots.iter().map(|s| s.snapshot.bytes()).sum();
+                self.peak_retained = self.peak_retained.max(retained + snapshot.bytes());
+                let slot = Slot {
+                    id,
+                    request: p.request.clone(),
+                    lease: p.lease.clone(),
+                    expires: now + Duration::from_secs(60),
+                    snapshot: Arc::new(snapshot),
+                    stopped: None,
+                };
+                p.phase = Phase::Ready {
+                    slot,
+                    description: Some(description),
+                };
+                if p.notify
+                    .take()
+                    .ok_or(Code::Unavailable)?
+                    .send(Ok(()))
+                    .is_err()
+                {
+                    self.stop(Code::Unavailable, now);
+                    return Err(Code::Unavailable);
+                }
+                Ok(Value::Null)
+            }
+        }
+    }
+
+    pub fn description(&mut self, id: &str, now: Instant) -> Result<Vec<u8>> {
+        self.poll(now);
+        let p = self
+            .pending
+            .as_mut()
+            .filter(|p| p.id == id)
+            .ok_or(Code::Revoked)?;
+        let Phase::Ready { description, .. } = &mut p.phase else {
+            return Err(Code::InvalidInput);
+        };
+        description.take().ok_or(Code::InvalidInput)
+    }
+
+    pub fn control(&mut self, reader: &mut Reader, msg: Consumer, now: Instant) -> Result<()> {
+        self.poll(now);
+        let Consumer {
+            credential,
+            request_id,
+            operation,
+        } = msg;
+        let lease = reader.lease(&credential, now)?;
+        let (id, claim) = match operation {
+            Operation::Cancel => {
+                let cancel = Request::Control {
+                    credential,
+                    request_id,
+                    operation: Control::Cancel,
+                };
+                self.requests
+                    .control(&mut reader.activation, &reader.document, cancel, now)?;
+                self.poll(now);
+                return Ok(());
+            }
+            Operation::Claim { snapshot_id } => (snapshot_id, true),
+            Operation::Dispose { snapshot_id } => (snapshot_id, false),
+            _ => return Err(Code::InvalidInput),
+        };
+        let matches = |s: &Slot| s.request == request_id && s.matches(&lease, &id);
+        if !claim {
+            if let Some(slot) = self.slots.iter_mut().find(|s| matches(s)) {
+                slot.stopped = Some(Code::Cancelled);
+            }
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|p| matches!(&p.phase,Phase::Ready{slot,..} if matches(slot)))
+            {
+                self.stop(Code::Cancelled, now);
+            }
+            self.poll(now);
+            return Ok(());
+        }
+        if !self.pending.as_ref().is_some_and(
+            |p| matches!(&p.phase,Phase::Ready{slot,description:None} if matches(slot)),
+        ) {
+            return Err(Code::InvalidInput);
+        }
+        let p = self.pending.take().unwrap();
+        let Phase::Ready { slot, .. } = p.phase else {
+            unreachable!()
+        };
+        self.requests.finish(&p.work, now)?;
+        self.slots.push(slot);
+        self.claims += 1;
+        Ok(())
+    }
+
+    pub fn read(
+        &mut self,
+        lease: &Lease,
+        request: String,
+        id: String,
+        chapter: String,
+        now: Instant,
+    ) -> Result<Read> {
+        self.poll(now);
+        if self
+            .slots
+            .iter()
+            .any(|s| s.request == request && s.lease.same_activation(lease))
+        {
+            return Err(Code::InvalidInput);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.matches(lease, &id) && s.stopped.is_none())
+            .ok_or(Code::Revoked)?;
+        let work = self
+            .requests
+            .reserve_fixture(lease, request, Reservation::Chapter, now)?;
+        Ok(Read {
+            work,
+            id,
+            chapter,
+            snapshot: slot.snapshot.clone(),
+        })
+    }
+
+    pub fn deliver(
+        &mut self,
+        read: Read,
+        result: Result<Vec<u8>>,
+        now: Instant,
+    ) -> Result<Vec<u8>> {
+        self.poll(now);
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.id == read.id && Arc::ptr_eq(&read.snapshot, &s.snapshot));
+        let stopped = slot.map_or(Some(Code::Revoked), |s| s.stopped);
+        let delivery = self.requests.finish(&read.work, now);
+        drop(read);
+        self.poll(now);
+        if let Some(code) = stopped {
+            return Err(code);
+        }
+        delivery?;
+        result
+    }
+}

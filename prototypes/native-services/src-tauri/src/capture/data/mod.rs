@@ -1,0 +1,269 @@
+mod authored;
+mod frame;
+#[cfg(test)]
+mod tests;
+
+use crate::plugin_native::wire::Code;
+use authored::Chapter;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, io, sync::Arc};
+
+const PLAN_LIMIT: usize = 2 * 1024 * 1024;
+const BODY_LIMIT: usize = 8 * 1024 * 1024;
+const RETAINED_LIMIT: usize = 16 * 1024 * 1024;
+const TITLE: &str = "Manuscript";
+type Bodies = HashMap<String, Arc<[u8]>>;
+
+#[derive(Clone)]
+pub(super) struct Baseline {
+    chapters: Vec<Chapter>,
+    bodies: Bodies,
+    scope: Option<[u8; 16]>,
+}
+
+impl Default for Baseline {
+    fn default() -> Self {
+        let mut chapters = Vec::new();
+        let mut bodies = Bodies::new();
+        for n in 1..=3 {
+            let id = format!("{n:032x}");
+            let body = authored::generated(format!("Recorded {n}"));
+            bodies.insert(id.clone(), body.into());
+            chapters.push(Chapter {
+                id,
+                title: format!("Chapter {n}"),
+            });
+        }
+        let mut scope = [0; 16];
+        let scope = getrandom::fill(&mut scope).ok().map(|()| scope);
+        Self {
+            chapters,
+            bodies,
+            scope,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Baseline {
+    pub(super) fn advance(&mut self) {
+        let body = authored::generated("Revised 3".into());
+        self.bodies.insert(self.chapters[2].id.clone(), body.into());
+    }
+}
+
+pub(super) struct Upload {
+    pin: Baseline,
+    live: bool,
+    limit: usize,
+    stream: frame::Stream,
+    next: u16,
+    targets: Vec<usize>,
+    pending: usize,
+    outline_bytes: usize,
+    failed: bool,
+}
+
+impl Upload {
+    pub(super) fn new(baseline: Baseline, live: bool, retained_limit: usize) -> Self {
+        Self {
+            pin: baseline,
+            live,
+            limit: retained_limit.min(RETAINED_LIMIT),
+            stream: frame::Stream::default(),
+            next: 0,
+            targets: Vec::new(),
+            pending: 0,
+            outline_bytes: 0,
+            failed: false,
+        }
+    }
+
+    pub(super) fn staged_bytes(&self) -> usize {
+        self.stream.reserved()
+    }
+
+    pub(super) fn frame(&mut self, attempt: &[u8; 16], bytes: &[u8]) -> Result<(u16, usize), Code> {
+        // A late frame for another attempt must not poison the current one.
+        if bytes.get(2..18).is_some_and(|id| id != attempt) {
+            return Err(Code::InvalidInput);
+        }
+        if self.failed {
+            return Err(Code::InvalidInput);
+        }
+        let result = self.accept(attempt, bytes);
+        if result.is_err() {
+            self.failed = true;
+            self.stream = frame::Stream::default();
+            self.pin.bodies.clear();
+            self.pin.chapters.clear();
+        }
+        result
+    }
+
+    fn accept(&mut self, attempt: &[u8; 16], bytes: &[u8]) -> Result<(u16, usize), Code> {
+        let stream = self.next;
+        if !self.live || usize::from(stream) > self.targets.len() {
+            return Err(Code::InvalidInput);
+        }
+        let (offset, complete) = self.stream.push(attempt, stream, bytes)?;
+        if let Some(input) = complete {
+            if stream == 0 {
+                let (chapters, targets) = authored::plan(&input, &self.pin.chapters)?;
+                self.outline_bytes = reserve_outline(&chapters, self.limit)?;
+                self.pin
+                    .bodies
+                    .retain(|id, _| chapters.iter().any(|c| c.id == *id));
+                self.pin.chapters = chapters;
+                self.targets = targets;
+            } else {
+                let index = self.targets[usize::from(stream) - 1];
+                let id = &self.pin.chapters[index].id;
+                let reply = authored::body(&input)?;
+                if self.pin.bodies.get(id).map(AsRef::as_ref) != Some(reply.as_slice()) {
+                    self.pending += reply.len();
+                    if self.pending > self.limit - self.outline_bytes {
+                        return Err(Code::LimitExceeded);
+                    }
+                    self.pin.bodies.insert(id.clone(), reply.into());
+                }
+            }
+            self.next += 1;
+        }
+        Ok((stream, offset))
+    }
+
+    pub(super) fn finish(self, snapshot_id: &str) -> Result<(Snapshot, Vec<u8>), Code> {
+        let expected = if self.live { self.targets.len() + 1 } else { 0 };
+        if self.failed
+            || self.staged_bytes() != 0
+            || usize::from(self.next) != expected
+            || !authored::valid_id(snapshot_id)
+        {
+            return Err(Code::InvalidInput);
+        }
+        let freshness = if self.live { "live" } else { "recorded" };
+        let scope = self.pin.scope.ok_or(Code::Unavailable)?;
+        let seed = Sha256::new().chain_update(scope).chain_update(freshness);
+        let mut version = seed.clone().chain_update(TITLE);
+        let mut chapters = Vec::with_capacity(self.pin.chapters.len());
+        for chapter in &self.pin.chapters {
+            let body = self.pin.bodies.get(&chapter.id).ok_or(Code::InvalidInput)?;
+            // Canonical block replies ignore JSON spelling and mark order. Names
+            // and positions affect the capture, never the body identity.
+            let digest = seed
+                .clone()
+                .chain_update(&chapter.id)
+                .chain_update(body)
+                .finalize();
+            version.update((chapter.title.len() as u32).to_be_bytes());
+            version.update(&chapter.title);
+            version.update(digest);
+            chapters.push(Summary {
+                id: &chapter.id,
+                title: &chapter.title,
+                content_version: format!("{digest:x}"),
+            });
+        }
+        let description = Description {
+            snapshot_id,
+            freshness,
+            version: format!("{:x}", version.finalize()),
+            title: TITLE,
+            chapters,
+        };
+        let bytes = encode(&description, PLAN_LIMIT.min(self.limit - self.pending))?;
+        let snapshot = Snapshot {
+            bodies: self.pin.bodies,
+            charge: self.pending + bytes.len(),
+        };
+        Ok((snapshot, bytes))
+    }
+}
+
+pub(super) struct Snapshot {
+    bodies: Bodies,
+    charge: usize,
+}
+impl Snapshot {
+    pub(super) fn bytes(&self) -> usize {
+        self.charge
+    }
+    pub(super) fn read(&self, id: &str) -> Result<Vec<u8>, Code> {
+        self.bodies
+            .get(id)
+            .map(|bytes| bytes.to_vec())
+            .ok_or(Code::NotFound)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Description<'a> {
+    snapshot_id: &'a str,
+    freshness: &'a str,
+    version: String,
+    title: &'a str,
+    chapters: Vec<Summary<'a>>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Summary<'a> {
+    id: &'a str,
+    title: &'a str,
+    content_version: String,
+}
+
+// All versions and handle IDs are fixed-width hex. Account for the exact
+// escaped live description before acknowledging the plan or retaining edits.
+fn reserve_outline(outline: &[Chapter], limit: usize) -> Result<usize, Code> {
+    let chapters = outline
+        .iter()
+        .map(|chapter| Summary {
+            id: &chapter.id,
+            title: &chapter.title,
+            content_version: "0".repeat(64),
+        })
+        .collect();
+    let description = Description {
+        snapshot_id: &"0".repeat(32),
+        freshness: "live",
+        version: "0".repeat(64),
+        title: TITLE,
+        chapters,
+    };
+    let bytes = encode(&description, limit.min(PLAN_LIMIT))?;
+    Ok(bytes.len())
+}
+
+struct Bounded {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl io::Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.bytes.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn encode(result: &impl Serialize, limit: usize) -> Result<Vec<u8>, Code> {
+    #[derive(Serialize)]
+    struct Envelope<T> {
+        v: u8,
+        result: T,
+    }
+    let mut output = Bounded {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut output, &Envelope { v: 1, result })
+        .map_err(|_| Code::LimitExceeded)?;
+    Ok(output.bytes)
+}

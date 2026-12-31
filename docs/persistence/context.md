@@ -138,7 +138,7 @@ Native interruption tests cover active revision selection and the three main fil
 
 ### Capturing content for analysis
 
-The [capture design](../plugins/content-capture-review.md) separates the editor's accepted changes from the last confirmed Git revision. The [browser fixture](../../src/lib/editor/local-project/content-capture.ts) tests capture during recording and navigation. The [native storage tests](../../src-tauri/src/local_project/storage/capture.rs) pin the active outline and chapter object IDs. They can read a chapter from that revision after Undo without using the ordinary files. These are separate tests. The desktop app does not expose manuscript snapshots to plugins.
+The [capture design](../plugins/content-capture-review.md) separates the editor's accepted changes from the last confirmed Git revision. The [browser fixture](../../src/lib/editor/local-project/content-capture.ts) tests capture during recording and navigation. The [native storage tests](../../src-tauri/src/local_project/storage/capture.rs) pin the active outline and chapter object IDs. They can read a chapter from that revision after Undo without using the ordinary files. The [Stage 3 Tauri fixture](../plugins/content-transport-review.md) uses a generated baseline in memory. It does not connect the browser fixture to Git storage. The desktop app does not expose manuscript snapshots to plugins.
 
 ### Project file updates
 

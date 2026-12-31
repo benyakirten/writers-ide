@@ -83,7 +83,7 @@ struct Setup {
 }
 
 // A pending call must observe confirmation without keeping any authority alive.
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(super) struct Lease {
     binding: Weak<Binding>,
     setup: Weak<Setup>,

@@ -6,6 +6,7 @@ fn main() {
         "fixture_recover",
         "fixture_status",
         "fixture_advance",
+        "editor_capture",
         "plugin_activation",
         "plugin_request",
         "plugin_control",

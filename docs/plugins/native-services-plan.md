@@ -1,6 +1,6 @@
 # Native services and backend components
 
-**Approved direction. Only the [packaged native services fixture](native-ipc-review.md#packaged-read-fixture) connects plugin requests to Tauri.** The [ownership map](../organization/context.md) identifies the application, SDK and native modules. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
+**Approved direction. Only the [native services fixture](../../prototypes/native-services/README.md) connects plugin requests to Tauri.** The [ownership map](../organization/context.md) identifies the application, SDK and native modules. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
 
 ## Two kinds of backend work
 
@@ -75,7 +75,7 @@ If the writer types a sentence after undoing D, a new `live` read includes the s
 
 A snapshot captures one consistent version in the requested mode. The plugin can retrieve chapters lazily. If the writer edits, reorders chapters or uses Undo while an analysis runs, later reads from that snapshot must still agree with its original outline. A fresh snapshot tracks the new state. The host must bound retained resources. A live read must not silently fall back to older files or omit pending edits.
 
-The [private Rust model](project-content-review.md#first-implementation-and-verification) captures the active revision and pending authored changes together. It includes edits still being recorded. The [project-wide word counter](project-content-review.md#project-wide-word-count) reads generated chapters without editor views. It uses opaque body versions to skip unchanged chapters. The [approved capture design](content-capture-review.md) orders capture with history operations and transfers only pending bodies. Browser and native tests exercise the two sides separately. The [Stage 3 transport proposal](content-transport-review.md) still needs review. Write access remains separate.
+The [private Rust model](project-content-review.md#first-implementation-and-verification) captures the active revision and pending authored changes together. It includes edits still being recorded. The [project-wide word counter](project-content-review.md#project-wide-word-count) reads generated chapters without editor views. It uses opaque body versions to skip unchanged chapters. The [approved capture design](content-capture-review.md) orders capture with history operations and transfers only pending bodies. Browser and native tests exercise the two sides separately. The approved [Stage 3 transport](content-transport-review.md) is implemented in the fixture's `--capture` mode. It uses a generated baseline instead of the desktop editor or Git. Packaged capture execution and the Stage 4 end-to-end count are not approved. Write access remains separate.
 
 ## File and history boundaries
 

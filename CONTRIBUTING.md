@@ -345,15 +345,18 @@ The [native services fixture](prototypes/native-services/README.md) connects the
 
 ```sh
 pnpm exec tsc -p prototypes/native-services/tsconfig.json
+pnpm exec vitest run --root prototypes/native-services frontend/capture/capture.test.ts
 node prototypes/native-services/build.mjs
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
+
+The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests. Neither packaged `--capture` execution nor Stage 4 word counting is approved.
 
 The Rust suite includes a [test-only project content service and word counter](docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters, not real projects. To run only these tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::content`.
 
 On macOS and Linux the Rust suite also runs [generated filesystem tests](docs/plugins/native-permission-review.md#generated-saved-reads). These need `mkfifo` and a local temporary filesystem with symbolic links and hard links. They do not open writer projects. To run only those tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read::tests::filesystem`.
 
-These commands do not launch a WebView. Follow the [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) to check actual Tauri permissions and transport.
+These commands do not launch a WebView. The [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) cover only the default read and index mode.
 
 ### Isolated application-integration fixture
 

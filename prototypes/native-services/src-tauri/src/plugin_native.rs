@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/plugin_native/activation/mod.rs"]
 mod activation;
+#[path = "capture/mod.rs"]
+mod capture;
 #[path = "../../../../src-tauri/src/plugin_native/fixture/mod.rs"]
 mod fixture;
 #[path = "host.rs"]
@@ -303,6 +305,10 @@ fn create(app: &tauri::AppHandle, host: &Arc<Host>, role: Role) -> tauri::Result
 }
 
 pub(super) fn run() {
+    let context = tauri::generate_context!();
+    if std::env::args_os().skip(1).any(|arg| arg == "--capture") {
+        return capture::run(context);
+    }
     let host = Arc::new(Host::default());
     let owner = host.clone();
     let app = tauri::Builder::default()
@@ -329,7 +335,7 @@ pub(super) fn run() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("build native services fixture");
     let code = app.run_return(|_, _| {});
     if code != 0 || !host.lock().passed() {
