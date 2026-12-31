@@ -4,7 +4,7 @@ This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/n
 
 ## Generated content capture
 
-The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. **Packaged capture execution and Stage 4 word counting are not approved.** Use only the non-launch checks below for capture.
+The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. The packaged capture checks passed locally on macOS. Stage 4 word counting remains separate.
 
 The [Rust host](src-tauri/src/capture/transport.rs) creates three WebViews. It starts with [three generated chapters in memory](src-tauri/src/capture/data/mod.rs). It does not connect the desktop editor to Git.
 
@@ -36,10 +36,23 @@ The Rust test target also includes the [generated filesystem tests](../../docs/p
 
 ## Run the macOS bundle
 
-These instructions cover **only the default read and index mode**. From `prototypes/native-services/`, build the unsigned debug app and launch its executable from a desktop terminal:
+From `prototypes/native-services/`, build the unsigned debug app. Choose one mode to run from a desktop terminal.
 
 ```sh
 ../../node_modules/.bin/tauri build --debug --bundles app --no-sign -- --offline --locked
+```
+
+For generated content capture, run:
+
+```sh
+'src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture' --capture
+```
+
+Leave the three windows open until the app exits. Require exit code 0, `capture-probe: passed`, `editor: passed`, `consumer: passed` and `Capture fixture passed` with byte counts. The three reports can arrive in any order.
+
+For the default read and index checks, run:
+
+```sh
 'src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture'
 ```
 

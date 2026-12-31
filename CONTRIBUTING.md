@@ -350,7 +350,7 @@ node prototypes/native-services/build.mjs
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
 
-The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests. Neither packaged `--capture` execution nor Stage 4 word counting is approved.
+The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests. The packaged capture checks passed locally on macOS. Stage 4 word counting remains separate.
 
 The Rust suite includes a [test-only project content service and word counter](docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters, not real projects. To run only these tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::content`.
 

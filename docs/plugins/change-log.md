@@ -43,7 +43,9 @@ The approved [Stage 3 transport](content-transport-review.md) runs only in the n
 
 The fixture build, TypeScript check and 16 frontend tests passed locally. All 27 Rust capture tests passed, including document entry checks, session replacement and malformed request rejection. The full fixture suite passed 608 tests with one ignored. The main library passed 836 tests with nine ignored. Both crates passed formatting and all-target Clippy with warnings denied. These checks do not verify WebView permissions or binary delivery in a packaged app.
 
-Packaged capture execution needs separate approval. The fixture does not connect the desktop editor to Git. Production trust, permission registration, the public SDK and the Stage 4 end-to-end word count remain separate decisions.
+The unsigned debug bundle at `8a4fa730` passed the approved `--capture` run on macOS 27.0.1 (arm64). The probe, editor and consumer reported success. Rust confirmed the file-only refusal, four snapshot claims and an idle owner. The process exited with code 0. The run exercised WebView command restrictions, binary transfers, Unicode text, recorded reads, a 100-chapter outline, a near-limit chapter and local read cancellation. Peak staged input was 8,372,342 bytes. Peak retained snapshot data was 8,372,979 bytes. Neither counter measures process memory.
+
+The fixture does not connect the desktop editor to Git. Production trust, permission registration, the public SDK and the Stage 4 end-to-end word count remain separate decisions.
 
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
