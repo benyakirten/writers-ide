@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [overlapping edits and incremental counts](#stage-4c7-evidence). The initial and eight-pass packaged macOS runs passed. The ten-pass case has not run in desktop WebViews. Further runs need separate approval.
+**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [overlapping edits and incremental counts](#stage-4c7-evidence). The ten-pass case passed in a packaged macOS run. Further runs need separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -88,7 +88,7 @@ Both pending drafts come from the editor. The ten passes therefore need 208 cons
 - The [coordination tests](../../prototypes/native-services/frontend/word-count/coordination.test.ts) use simulated storage with the TypeScript counter. A separate delayed result for the first edit is rejected after the second edit. Replaying it cannot replace the current total.
 - The [Chromium and WebKit checks](../../prototypes/native-services/workspace.test.mjs) supply totals and writer replies. They compare the two recording requests, including chapter bodies and caret data, with analysis on and off. The script checks the DOM selection between each pin and its acknowledgement. The writer loads one chapter. Undo and Redo each replace its view. Analysis does not mount a chapter.
 
-These checks passed separately. The [ten-pass packaged case](../../prototypes/native-services/README.md#incremental-project-word-count) has not run. The comparison with analysis disabled and the deliberately stale result are controlled tests only. This script does not measure typing or recording latency.
+The [ten-pass packaged case](../../prototypes/native-services/README.md#incremental-project-word-count) passed on macOS. All three WebViews reported success. Rust verified the totals and read budgets above, one editor load, two revisions and unchanged ordinary chapter bytes. The process exited successfully and removed the temporary project. See the [run record](change-log.md#95--plugin-organization-and-native-services). The comparison with analysis disabled and the deliberately stale result are controlled tests only. This script does not measure typing or recording latency.
 
 ## P1. Separate callers and dependencies
 
@@ -190,4 +190,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Request approval for the ten-pass packaged macOS check. The remaining WC5 cases need separate work. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Plan the remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount), including structural changes, Visit, failures and performance comparisons. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
