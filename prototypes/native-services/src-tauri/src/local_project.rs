@@ -48,6 +48,8 @@ pub(crate) struct Sample {
     root: TempDir,
     pub seed: String,
     pub initial: String,
+    pub chapter_ids: Vec<String>,
+    seed_file: String,
 }
 
 impl Sample {
@@ -62,6 +64,7 @@ impl Sample {
             title: format!("Chapter {number}"),
         }));
         let initial = chapters[41].id.clone();
+        let chapter_ids = chapters.iter().map(|chapter| chapter.id.clone()).collect();
         let edits = chapters.iter().map(|chapter| ChapterEdit {
             id: chapter.id.clone(),
             document: serde_json::json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":chapter.title}]}]}).to_string(),
@@ -72,11 +75,15 @@ impl Sample {
         if !receipt.visible_files_current || !receipt.index_current {
             return Err("Incomplete seed publication".into());
         }
-        Ok(Self {
+        let mut sample = Self {
             root,
             seed: receipt.commit,
             initial,
-        })
+            chapter_ids,
+            seed_file: String::new(),
+        };
+        sample.seed_file = sample.published_chapter()?;
+        Ok(sample)
     }
 
     pub fn open(&self) -> Result<Opening> {
@@ -94,7 +101,11 @@ impl Sample {
         })
     }
 
-    #[cfg(test)]
+    pub fn publication_unchanged(&self) -> bool {
+        self.published_chapter()
+            .is_ok_and(|file| file == self.seed_file)
+    }
+
     pub fn published_chapter(&self) -> Result<String> {
         let path = self
             .root

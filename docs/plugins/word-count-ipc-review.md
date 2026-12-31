@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [the initial live and recorded counts](#stage-4c5-evidence). The initial packaged macOS run passed. Further runs need separate approval.
+**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [incremental counts through Undo and Redo](#stage-4c6-evidence). The initial packaged macOS run passed. Further runs need separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -59,7 +59,27 @@ The [native integration tests](../../prototypes/native-services/src-tauri/src/ca
 - Rust read 100 distinct chapter bodies per mode and counted 200 words in each. The editor requested one chapter. Ordinary files and Git files matched their pre-analysis bytes. The test counts the simple seed text itself. It does not execute TypeScript.
 - Completion failed before disposal and stayed pending until the matching editor receipt. Unexpected navigation revoked access. Close stopped new requests without waiting for a final report. The test drained workers and removed its temporary project.
 
-The [controlled browser checks](../../prototypes/native-services/workspace.test.mjs) verify that the editor waits for both displayed totals before closing. A separate [packaged macOS run](change-log.md#95--plugin-organization-and-native-services) verified the role restrictions, file-only refusals, consumer reload and delivery across WebViews. The TypeScript counter read all 100 chapters per mode. The editor acknowledged 200 live words and 200 recorded words with one chapter loaded. Rust reported 200 Git body reads and successful project removal. The temporary parent directory was empty after exit. This checks the initial counts only, not edits during analysis or recording latency. See the [initial scenario and required evidence](../../prototypes/native-services/README.md#initial-project-word-count).
+The initial [packaged macOS run](change-log.md#95--plugin-organization-and-native-services) verified the role restrictions, file-only refusals, consumer reload and delivery across WebViews. The TypeScript counter read all 100 chapters per mode. The editor acknowledged 200 live words and 200 recorded words with one chapter loaded. Rust reported 200 Git body reads and successful project removal. The temporary parent directory was empty after exit. This checks the initial counts only, not edits during analysis or recording latency.
+
+## Stage 4C.6 evidence
+
+The [current script](../../prototypes/native-services/frontend/word-count/workspace.ts) opens chapter 42 and inserts one word through the editable view. A private fixture callback holds the idle recording timer for that edit. The script releases the normal recording operation after the editor acknowledges the live result. It then clicks Undo Revision, Redo Revision and Close Project. This test controls when recording starts. Normal editing never waits for a count. No new command or permission is involved.
+
+| Checkpoint | Live | Recorded | Consumer body reads | Git body reads |
+| ---------- | ---- | -------- | ------------------- | -------------- |
+| Open       | 200  | 200      | 100 per mode        | 200            |
+| Add a word | 201  | 200      | 1 live              | 0              |
+| Record     | 201  | 201      | 1 recorded          | 1              |
+| Undo       | 200  | 200      | 1 per mode          | 2              |
+| Redo       | 201  | 201      | 1 per mode          | 2              |
+
+The unchanged mode keeps its previous total. The live edit comes from the editor, so 206 consumer reads need only 205 Git body reads. All six reads after the initial counts are for chapter 42. These numbers exclude the writer load and verification work.
+
+- The [native integration test](../../prototypes/native-services/src-tauri/src/capture/transport/integration.rs) supplies the draft and writer requests. Rust checks each total against a full recount of the expected generated text. It checks the one new revision, its parent and both history targets. It compares persisted bytes around analysis and verifies that the ordinary chapter file still contains the seed after Redo.
+- The [coordination tests](../../prototypes/native-services/frontend/word-count/coordination.test.ts) run the TypeScript counter against simulated snapshots. They check all eight acknowledgements and reject incorrect totals, order and read counts. Separate delayed replies exercise stale-result rejection.
+- The [Chromium and WebKit checks](../../prototypes/native-services/workspace.test.mjs) supply totals and writer replies. They verify the actual edit, draft upload and recording input. The script compares the DOM selection at pin and acknowledgement. The writer loads one chapter. Undo and Redo each replace its view with the restored content. Analysis does not mount a chapter.
+
+These checks passed separately. The [extended packaged scenario](../../prototypes/native-services/README.md#incremental-project-word-count) has not run. The earlier macOS result covers only the initial counts. This script does not measure typing or recording latency.
 
 ## P1. Separate callers and dependencies
 
@@ -161,4 +181,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Plan the remaining WC5 checks, starting with an accepted edit before and after Git confirmation. Further desktop runs need separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Request approval to package and run the eight-pass case on macOS. The remaining WC5 cases need separate work. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

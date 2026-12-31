@@ -3,15 +3,15 @@ import { denyPlugin, run } from '../capture/fixture';
 import { fields, id } from '../capture/wire';
 import { step } from '../fixture';
 import { denyCounter, transport } from './transport';
-import { initialWorkspace } from './workspace';
+import { incrementalWorkspace } from './workspace';
 
 void run(async (session, context) => {
 	fields(context, 'session');
 	id(session);
 	await denyPlugin();
 	await denyCounter(session);
-	step('Opening chapter 42 and waiting for both word counts');
-	await initialWorkspace(
+	step('Opening chapter 42 for live and recorded counts through Undo and Redo');
+	await incrementalWorkspace(
 		document.querySelector('main')!,
 		document.querySelector('output')!,
 		session,
@@ -22,6 +22,6 @@ void run(async (session, context) => {
 			display: (fail) => transport('fixture_display', fail),
 		},
 	);
-	step('Both 200-word totals acknowledged. One chapter mounted and loaded. Project closed.');
+	step('Eight totals acknowledged. Only chapter 42 loaded. Project closed.');
 	return 'passed';
 });

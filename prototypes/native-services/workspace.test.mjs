@@ -8,8 +8,8 @@ const config = readFileSync(new URL('./src-tauri/tauri.conf.json', import.meta.u
 const { csp } = JSON.parse(config).app.security;
 const assets = await workspaceBuild();
 
-async function start(initial = false) {
-	const { mountWorkspace, initialWorkspace } = await import('/workspace.js');
+async function start(scripted = false) {
+	const { mountWorkspace, incrementalWorkspace } = await import('/workspace.js');
 	const session = 'a'.repeat(32);
 	const seed = 'b'.repeat(40);
 	const chapters = Array.from({ length: 100 }, (_, index) => ({
@@ -54,12 +54,14 @@ async function start(initial = false) {
 			positionId = '2'.repeat(32);
 			return { v, result: { positionId, revision: { commit: 'c'.repeat(40), parent: seed } } };
 		}
-		if (op === 'move' && message.direction.kind === 'undo') {
-			positionId = '3'.repeat(32);
+		if (op === 'move') {
+			const undo = message.direction.kind === 'undo';
+			const edit = calls.find((call) => call.op === 'record');
+			positionId = (undo ? '3' : '4').repeat(32);
 			const visit = {
-				current: outline,
+				current: undo ? outline : { ...outline, commit: 'c'.repeat(40) },
 				changed: [initialChapterId],
-				bodies: { [initialChapterId]: body },
+				bodies: { [initialChapterId]: undo ? body : edit.edits[0].document },
 			};
 			return { v, result: { positionId, visit } };
 		}
@@ -94,17 +96,17 @@ async function start(initial = false) {
 			receive = channel;
 		} else {
 			changes.push(JSON.parse(raw));
-			if (initial && changes.length === 2) {
+			if (scripted && changes.length === 2) {
 				await held.promise;
 			}
 		}
 		return { v: 1, result: null };
 	}
-	if (initial) {
+	if (scripted) {
 		let capture;
 		const target = document.createElement('main');
 		document.body.append(target);
-		const done = initialWorkspace(target, output, session, {
+		const done = incrementalWorkspace(target, output, session, {
 			writer,
 			upload,
 			enroll: () => async (raw, channel) => {
@@ -117,14 +119,24 @@ async function start(initial = false) {
 			},
 			display: () => send,
 		});
-		async function result(freshness, index) {
+		async function result(freshness, index, total = 200) {
 			const attemptId = String(index).padStart(32, '0');
 			await capture({ v: 1, attemptId, freshness });
 			const deliveryId = String(index).padStart(32, 'a');
 			const passId = String(index).padStart(32, 'b');
-			await receive({ v: 1, deliveryId, passId, attemptId, freshness, total: 200 });
+			await receive({ v: 1, deliveryId, passId, attemptId, freshness, total });
 		}
-		return { done, bound: () => !!receive, result, calls, changes, release: held.resolve, mounted };
+		return {
+			done,
+			streams,
+			controls,
+			bound: () => !!receive,
+			result,
+			calls,
+			changes,
+			release: held.resolve,
+			mounted,
+		};
 	}
 	const workspace = mountWorkspace(document.body, session, writer, upload, {
 		send,
@@ -185,7 +197,7 @@ async function workspacePage(t, engine) {
 
 for (const engine of [chromium, webkit]) {
 	test(
-		`${engine.name()}: initial workspace waits for both shown receipts before Close`,
+		`${engine.name()}: workspace counts before recording and after confirmation, Undo and Redo`,
 		{ timeout: 45000 },
 		async (t) => {
 			const { page, errors } = await workspacePage(t, engine);
@@ -209,14 +221,46 @@ for (const engine of [chromium, webkit]) {
 			await app.evaluate(async (app) => {
 				app.release();
 				await app.pending;
-				await app.done;
 			});
-			assert.deepEqual(await app.evaluate((app) => app.calls.map((m) => m.op)), [
-				'open',
-				'chapter',
-				'close',
-			]);
-			assert.equal(await app.evaluate((app) => app.mounted.size), 1);
+			async function refresh(index, modes, total) {
+				await page.waitForFunction(
+					({ app, index }) => app.changes.filter((m) => m.op === 'dirty').length >= index,
+					{ app, index },
+				);
+				const dirty = await app.evaluate((app) =>
+					app.changes.filter((m) => m.op === 'dirty').at(-1),
+				);
+				assert.deepEqual(dirty.modes, modes);
+				for (const mode of modes) {
+					await app.evaluate(
+						(app, { mode, total }) => app.result(mode, app.controls.length + 1, total),
+						{ mode, total },
+					);
+				}
+			}
+			await page.waitForFunction((app) => app.changes.length === 3, app);
+			assert.equal(await page.locator('output').textContent(), 'Live: – · Recorded: 200');
+			assert.equal(await app.evaluate((app) => app.calls.length), 2);
+			await refresh(1, ['live'], 201);
+			await refresh(2, ['recorded'], 201);
+			await refresh(3, ['live', 'recorded'], 200);
+			await refresh(4, ['live', 'recorded'], 201);
+			await app.evaluate((app) => app.done);
+			assert.deepEqual(
+				await app.evaluate((app) => app.calls.map((m) => m.direction?.kind ?? m.op)),
+				['open', 'chapter', 'record', 'undo', 'redo', 'close'],
+			);
+			assert.deepEqual(
+				await app.evaluate((app) => app.controls.filter((m) => m.sequence).map((m) => m.sequence)),
+				['0', '1', '2', '3'],
+			);
+			const draft = await app.evaluate((app) => app.streams[2]);
+			assert.equal(draft.content[0].content[0].text, 'Chapter 42 extra');
+			assert.deepEqual(
+				await app.evaluate((app) => JSON.parse(app.calls[2].edits[0].document)),
+				draft,
+			);
+			assert.equal(await app.evaluate((app) => app.mounted.size), 3);
 			assert.equal(await page.locator('output').textContent(), '');
 			assert.deepEqual(errors, []);
 		},

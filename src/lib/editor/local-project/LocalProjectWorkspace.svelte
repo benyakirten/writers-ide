@@ -815,6 +815,10 @@
 		if (composing || operation === 'close' || operation === 'check' || historyTransitions) {
 			return;
 		}
+		// Only the isolated fixture can replace the idle timer with a checkpoint barrier.
+		if (writer?.holdRecording?.(flushHistory)) {
+			return;
+		}
 		const now = performance.now();
 		recordStarted ??= now;
 		const delay = Math.max(0, Math.min(RECORD_IDLE_MS, recordStarted + RECORD_MAX_MS - now));

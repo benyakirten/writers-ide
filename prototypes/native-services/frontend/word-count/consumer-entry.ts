@@ -5,7 +5,7 @@ import { check, Failure, fields, id } from '../capture/wire';
 import { step } from '../fixture';
 import { createConsumer } from './consumer';
 import { controls } from './control';
-import { initialCounts } from './initial';
+import { countCheckpoints } from './checkpoints';
 import { denyWorkspace, transport } from './transport';
 
 async function denyBinding(session: string, credential: string) {
@@ -38,8 +38,8 @@ void run(async (session, context) => {
 		return 'reload';
 	}
 
-	step('Binding for initial live and recorded counts');
-	const initial = initialCounts();
+	step('Binding for edit, recording, Undo and Redo checks');
+	const counts = countCheckpoints();
 	let reads = 0;
 	const consumer = createConsumer(
 		session,
@@ -53,15 +53,14 @@ void run(async (session, context) => {
 		},
 		undefined,
 		(mode, total) => {
-			check(reads === 100);
-			initial.acknowledge(mode, total);
+			counts.acknowledge(mode, total, reads);
 			step(`${mode}: ${total} words, ${reads} reads, completion confirmed`);
 			reads = 0;
 		},
 	);
 	window.addEventListener('pagehide', () => consumer.stop(), { once: true });
 	await consumer.bind();
-	await initial.wait(consumer.signal);
+	await counts.through('redone', consumer.signal);
 	// Native Close owns revocation of the confirmed second activation.
 	return 'passed';
 });

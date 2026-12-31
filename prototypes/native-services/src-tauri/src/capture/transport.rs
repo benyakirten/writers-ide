@@ -147,7 +147,7 @@ impl State {
                 .count
                 .as_ref()
                 .map_or(self.owner.claims == 4, |runtime| {
-                    self.owner.claims == 2 && runtime.passed()
+                    runtime.passed(self.owner.claims)
                 })
             && self.owner.idle()
     }
@@ -180,7 +180,7 @@ impl State {
         let chapter = read.chapter.clone();
         let reply = self.owner.deliver(read, result, now);
         if let Some(runtime) = &mut self.count {
-            let outcome = reply.as_ref().map(|_| ()).map_err(|code| *code);
+            let outcome = reply.as_deref().map_err(|code| *code);
             runtime.finished(snapshot_id, request_id, &chapter, outcome, now)?;
         }
         reply

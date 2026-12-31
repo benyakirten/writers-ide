@@ -10,6 +10,7 @@ export interface FixtureWriter {
 	moveProjectHistory: typeof desktop.moveProjectHistory;
 	closeProject: typeof desktop.closeProject;
 	observe(state: CaptureState): void;
+	holdRecording?(flush: () => void): boolean;
 }
 
 function unsupported(): never {

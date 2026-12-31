@@ -126,6 +126,59 @@ pub(in crate::plugin_native::capture) struct Completion {
     outcome: Result<Outcome>,
 }
 
+impl Completion {
+    pub(super) fn is_close(&self) -> bool {
+        self.request.is_close()
+    }
+
+    pub(super) fn verify_history(
+        &self,
+        sample: &crate::local_project::Sample,
+        recorded: &mut Option<String>,
+        mutations: usize,
+    ) -> bool {
+        match (&self.request.operation, &self.outcome) {
+            (Operation::Open {}, Ok(Outcome::Open(summary))) => summary.commit == sample.seed,
+            (
+                Operation::Record {
+                    edits, chapters, ..
+                },
+                Ok(Outcome::Record(revision)),
+            ) => {
+                let valid = mutations == 1
+                    && edits.len() == 1
+                    && edits[0].id == sample.initial
+                    && chapters
+                        .iter()
+                        .map(|chapter| &chapter.id)
+                        .eq(&sample.chapter_ids)
+                    && revision.parent.as_ref() == Some(&sample.seed)
+                    && revision.commit != sample.seed;
+                *recorded = Some(revision.commit.clone());
+                valid
+            }
+            (
+                Operation::Move {
+                    direction, loaded, ..
+                },
+                Ok(Outcome::Move(Some(visit))),
+            ) => {
+                let expected = match (mutations, direction) {
+                    (2, Direction::Undo {}) => Some(&sample.seed),
+                    (3, Direction::Redo {}) => recorded.as_ref(),
+                    _ => None,
+                };
+                expected == Some(&visit.current.commit)
+                    && loaded == std::slice::from_ref(&sample.initial)
+                    && visit.changed == *loaded
+            }
+            (Operation::Chapter { .. }, Ok(Outcome::Chapter(_)))
+            | (Operation::Close {}, Ok(Outcome::Closed)) => true,
+            _ => false,
+        }
+    }
+}
+
 enum Outcome {
     Closed,
     Open(Summary),

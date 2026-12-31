@@ -1,11 +1,94 @@
 //! Connect the two role-specific control channels to trusted capture-owner transitions.
 use super::*;
 use crate::local_project::Sample;
-use crate::plugin_native::capture::{owner::Owner, wire::Operation};
+use crate::plugin_native::capture::{data::authored, owner::Owner, wire::Operation};
 use std::{collections::HashSet, sync::Arc};
 use tauri::ipc::{Channel, InvokeBody};
 
 type Notice = (Channel<Value>, Value);
+
+struct Checkpoint {
+    mode: Mode,
+    sequence: Option<u64>,
+    mutations: usize,
+    total: u64,
+    git_reads: usize,
+}
+
+impl Checkpoint {
+    const fn live(sequence: u64, mutations: usize, total: u64, git_reads: usize) -> Self {
+        Self {
+            mode: Mode::Live,
+            sequence: Some(sequence),
+            mutations,
+            total,
+            git_reads,
+        }
+    }
+
+    const fn recorded(mutations: usize, total: u64, git_reads: usize) -> Self {
+        Self {
+            mode: Mode::Recorded,
+            sequence: None,
+            mutations,
+            total,
+            git_reads,
+        }
+    }
+
+    fn matches_pin(&self, sequence: Option<u64>, mutations: usize) -> bool {
+        self.sequence == sequence && self.mutations == mutations
+    }
+
+    fn cold(&self) -> bool {
+        self.mutations == 0 && matches!(self.sequence, None | Some(0))
+    }
+
+    fn matches_read(&self, number: usize, body: &[u8]) -> bool {
+        (self.cold() || number == 42) && body == authored::generated(self.text(number))
+    }
+
+    fn matches_display(
+        &self,
+        mode: Mode,
+        total: Option<u64>,
+        reads: usize,
+        git_reads: usize,
+    ) -> bool {
+        let expected_reads = if self.cold() { 100 } else { 1 };
+        self.mode == mode
+            && total == Some(self.total)
+            && self.recount() == self.total
+            && reads == expected_reads
+            && git_reads == self.git_reads
+    }
+
+    fn text(&self, number: usize) -> String {
+        let edited = self.sequence == Some(1) || matches!(self.mutations, 1 | 3);
+        if number == 42 && edited {
+            return "Chapter 42 extra".into();
+        }
+        format!("Chapter {number}")
+    }
+
+    // Each generated body is one paragraph. Never count a cached or delivered body here.
+    fn recount(&self) -> u64 {
+        (1..=100)
+            .map(|number| self.text(number).split_whitespace().count() as u64)
+            .sum()
+    }
+}
+
+const CHECKPOINTS: [Checkpoint; 8] = [
+    Checkpoint::live(0, 0, 200, 100),
+    Checkpoint::recorded(0, 200, 200),
+    Checkpoint::live(1, 0, 201, 200),
+    Checkpoint::recorded(1, 201, 201),
+    Checkpoint::live(2, 2, 200, 202),
+    Checkpoint::recorded(2, 200, 203),
+    Checkpoint::live(3, 3, 201, 204),
+    Checkpoint::recorded(3, 201, 205),
+];
 
 pub(in crate::plugin_native::capture) struct Delivery {
     pub reply: Value,
@@ -29,15 +112,16 @@ pub(in crate::plugin_native::capture) struct Runtime {
     pub ended: bool,
     pub denied: bool,
     pub failed: bool,
-    pub closed: bool,
+    closed: bool,
     lane: Lane,
     display: Option<Channel<Value>>,
     hints: Option<Channel<Value>>,
-    // Evidence for the initial two cold passes, independent of the WebView reports.
-    modified: bool,
+    mutations: usize,
+    recorded: Option<String>,
+    consumer_reads: usize,
     loads: usize,
     reads: HashSet<String>,
-    shown: Vec<Mode>,
+    shown: usize,
     total: Option<u64>,
     git_reads: usize,
 }
@@ -54,10 +138,12 @@ impl Runtime {
             lane: Lane::default(),
             display: None,
             hints: None,
-            modified: false,
+            mutations: 0,
+            recorded: None,
+            consumer_reads: 0,
             loads: 0,
             reads: HashSet::new(),
-            shown: vec![],
+            shown: 0,
             total: None,
             git_reads: 0,
         }
@@ -79,15 +165,17 @@ impl Runtime {
             .is_some_and(writer::ProjectWriter::is_closed)
     }
 
-    pub fn passed(&self) -> bool {
+    pub fn passed(&self, claims: usize) -> bool {
         self.closed
             && !self.failed
             && self.denied
             && self.ended
-            && !self.modified
+            && self.mutations == 3
             && self.loads == 1
-            && self.shown == [Mode::Live, Mode::Recorded]
-            && self.git_reads == 200
+            && claims == CHECKPOINTS.len()
+            && self.shown == CHECKPOINTS.len()
+            && self.consumer_reads == 206
+            && self.git_reads == 205
     }
 
     pub fn poll(&mut self, now: Instant) {
@@ -115,7 +203,13 @@ impl Runtime {
             self.loads += 1;
             self.failed |= id != self.sample.initial;
         }
-        self.modified |= request.is_mutation();
+        if request.is_mutation() {
+            self.mutations += 1;
+            self.failed |= self.lane.pass.is_some()
+                || CHECKPOINTS
+                    .get(self.shown)
+                    .is_none_or(|next| next.mutations != self.mutations);
+        }
         if request.is_close() {
             self.git_reads = self.writer()?.reads().unwrap_or_default();
             self.failed |= self.lane.pass.is_some()
@@ -123,6 +217,14 @@ impl Runtime {
                 || !self.lane.pending.is_empty();
         }
         Ok(request)
+    }
+
+    pub fn settle(&mut self, done: writer::Completion, now: Instant) -> Result<Vec<u8>> {
+        let close = done.is_close();
+        self.failed |= !done.verify_history(&self.sample, &mut self.recorded, self.mutations);
+        let reply = self.writer()?.settle(done, now)?;
+        self.closed = close;
+        Ok(reply)
     }
 
     fn hint(&mut self, now: Instant) -> Result<Delivery> {
@@ -153,12 +255,12 @@ impl Runtime {
             self.display = Some(channel.clone());
         }
         if let Some(mode) = shown {
-            self.failed |= self.total.take() != Some(200) || self.reads.len() != 100;
-            if self.shown.len() < 2 {
-                self.shown.push(mode);
-            } else {
-                self.failed = true;
-            }
+            let git_reads = self.writer()?.reads()?;
+            let total = self.total.take();
+            self.failed |= CHECKPOINTS.get(self.shown).is_none_or(|expected| {
+                !expected.matches_display(mode, total, self.reads.len(), git_reads)
+            });
+            self.shown += 1;
         }
         self.hint(now)
     }
@@ -235,7 +337,9 @@ impl Runtime {
             self.writer()?.baseline(session, position)
         });
         if result.is_ok() {
-            self.modified |= sequence.is_some_and(|value| value != 0);
+            self.failed |= CHECKPOINTS
+                .get(self.shown)
+                .is_none_or(|expected| !expected.matches_pin(sequence, self.mutations));
         }
         result
     }
@@ -271,6 +375,7 @@ impl Runtime {
         }
         if claim {
             let (attempt, expires, chapters) = owner.claimed(&request, &snapshot)?;
+            self.failed |= chapters != 100;
             pass.claimed(attempt, &snapshot, chapters, expires)
         } else {
             pass.disposed(&snapshot, now, Ok(()))
@@ -286,13 +391,47 @@ impl Runtime {
         snapshot: &str,
         request: &str,
         chapter: &str,
-        outcome: Result<()>,
+        outcome: Result<&[u8]>,
         now: Instant,
     ) -> Result<()> {
         self.lane
             .current(now)?
-            .read_finished(snapshot, request, outcome)?;
-        self.reads.insert(chapter.to_owned());
+            .read_finished(snapshot, request, outcome.map(|_| ()))?;
+        self.consumer_reads += 1;
+        let fresh = self.reads.insert(chapter.to_owned());
+        let index = self.sample.chapter_ids.iter().position(|id| id == chapter);
+        let expected = CHECKPOINTS.get(self.shown).zip(index);
+        let body = outcome?;
+        self.failed |= !fresh
+            || expected.is_none_or(|(checkpoint, index)| !checkpoint.matches_read(index + 1, body));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_pass_requires_the_unrecorded_edit_not_just_three_words() {
+        let pending = &CHECKPOINTS[2];
+        assert!(!pending.matches_pin(Some(0), 0));
+        assert!(!pending.matches_pin(Some(1), 1));
+        assert!(!pending.matches_read(42, &authored::generated("Chapter 42 other".into())));
+        assert!(!pending.matches_read(41, &authored::generated("Chapter 41".into())));
+        assert!(!pending.matches_display(Mode::Live, Some(201), 1, 201));
+        assert!(!pending.matches_display(Mode::Live, Some(201), 2, 200));
+        assert!(!pending.matches_display(Mode::Recorded, Some(201), 1, 200));
+        assert!(!pending.matches_display(Mode::Live, Some(200), 1, 200));
+    }
+
+    #[test]
+    fn returning_to_identical_text_does_not_reuse_an_old_sequence() {
+        let undo = &CHECKPOINTS[4];
+        let redo = &CHECKPOINTS[6];
+        assert!(!undo.matches_pin(Some(0), 2));
+        assert!(!redo.matches_pin(Some(1), 3));
+        assert!(!undo.matches_read(42, &authored::generated("Chapter 42 extra".into())));
+        assert!(!redo.matches_read(42, &authored::generated("Chapter 42".into())));
     }
 }

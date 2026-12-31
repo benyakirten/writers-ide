@@ -79,12 +79,7 @@ async fn fixture_writer(
     let bytes = {
         let mut state = host.lock();
         let runtime = state.runtime().map_err(failure)?;
-        let bytes = runtime
-            .writer()
-            .map_err(failure)?
-            .settle(done, Instant::now())
-            .map_err(failure)?;
-        runtime.closed = close;
+        let bytes = runtime.settle(done, Instant::now()).map_err(failure)?;
         if runtime.failed {
             return Err(failure(Code::Revoked));
         }
@@ -203,11 +198,12 @@ pub(super) fn finish(host: &Host, code: i32) -> bool {
         (state.count.take().unwrap(), state.completed)
     };
     drop(runtime.writer);
+    let unchanged = runtime.sample.publication_unchanged();
     let cleaned = Arc::try_unwrap(runtime.sample).is_ok_and(|sample| sample.cleanup().is_ok());
-    if code != 0 || !completed || !cleaned {
+    if code != 0 || !completed || !unchanged || !cleaned {
         eprintln!("Word-count fixture failed; cleanup confirmed: {cleaned}");
         return false;
     }
-    println!("Word-count fixture passed: 200 live, 200 recorded, 200 Git reads, one editor load; temporary project removed");
+    println!("Word-count fixture passed: 8 passes, live/recorded 200/200, edit 201/200, record 201/201, Undo 200/200, Redo 201/201; 206 consumer reads, 205 Git reads, one editor load, one record, ordinary file unchanged; temporary project removed");
     true
 }

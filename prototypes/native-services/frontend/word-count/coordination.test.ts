@@ -6,7 +6,7 @@ import { createConsumer } from './consumer';
 import type { Control, Receive } from './control';
 import { createDisplay, type Totals } from './display';
 import { captureEditor } from './editor';
-import { initialCounts } from './initial';
+import { countCheckpoints } from './checkpoints';
 
 const token = (n: number) => n.toString(16).padStart(32, '0');
 const ack = { v: 1, result: null };
@@ -78,8 +78,9 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		recorded = text;
 		state.confirm(state.status().sequence, outline.commit, chapters);
 	}
-	function move() {
+	function move(text = recorded) {
 		state.transition('moving');
+		recorded = text;
 		position++;
 		state.visit(outline);
 	}
@@ -230,16 +231,16 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
 it('waits for both complete replies without stopping the consumer', async () => {
-	const initial = initialCounts();
+	const counts = countCheckpoints();
 	const held = Promise.withResolvers<void>();
 	const h = await setup(true, (mode, total) => {
-		initial.acknowledge(mode, total);
+		counts.acknowledge(mode, total);
 		if (mode === 'live') {
 			h.holds.set('completionAck', held.promise);
 		}
 	});
 	let reported = false;
-	const report = initial.wait(h.consumer.signal).then(() => {
+	const report = counts.through('initial', h.consumer.signal).then(() => {
 		reported = true;
 	});
 	await settle();
@@ -249,6 +250,41 @@ it('waits for both complete replies without stopping the consumer', async () => 
 	await report;
 	expect(reported).toBe(true);
 	expect(h.consumer.signal.aborted).toBe(false);
+});
+
+it('checks all eight acknowledged passes and reads only the changed chapter after warmup', async () => {
+	const counts = countCheckpoints();
+	let previous = 0;
+	const h = await setup(true, (mode, total) => {
+		const reads = h.reads.length;
+		counts.acknowledge(mode, total, reads - previous);
+		previous = reads;
+	});
+	const { signal } = h.consumer;
+	await counts.through('initial', signal);
+	h.edit('Chapter 42 extra');
+	await counts.through('edited', signal);
+	expect(h.visible()).toEqual({ live: 201, recorded: 200 });
+	h.confirm('Chapter 42 extra');
+	await counts.through('recorded', signal);
+	expect(h.visible()).toEqual({ live: 201, recorded: 201 });
+	h.move('Chapter 42');
+	await counts.through('undone', signal);
+	expect(h.visible()).toEqual({ live: 200, recorded: 200 });
+	h.move('Chapter 42 extra');
+	await counts.through('redone', signal);
+	expect(h.visible()).toEqual({ live: 201, recorded: 201 });
+	expect(h.reads.slice(200)).toEqual(Array(6).fill(token(42)));
+	expect(h.totals).toEqual([200, 200, 201, 201, 200, 200, 201, 201]);
+});
+
+it('rejects out-of-order, incorrect and over-budget acknowledgements', () => {
+	const counts = countCheckpoints();
+	expect(() => counts.acknowledge('recorded', 200, 100)).toThrow();
+	expect(() => counts.acknowledge('live', 201, 100)).toThrow();
+	counts.acknowledge('live', 200, 100);
+	counts.acknowledge('recorded', 200, 100);
+	expect(() => counts.acknowledge('live', 201, 2)).toThrow();
 });
 
 it('binds the setup ID, counts 100 chapters per mode and reuses confirmed live bodies', async () => {

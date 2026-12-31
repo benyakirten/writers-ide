@@ -212,7 +212,7 @@ pub(in crate::plugin_native::capture) fn body(bytes: &[u8]) -> std::result::Resu
     encode(&doc.content, BODY_LIMIT)
 }
 
-pub(super) fn generated(text: String) -> Vec<u8> {
+pub(in crate::plugin_native::capture) fn generated(text: String) -> Vec<u8> {
     let run = Run {
         text,
         bold: false,
