@@ -1,6 +1,6 @@
 # Stage 3: content capture over Tauri
 
-**T1–T5 are approved and implemented in the [native services fixture](../../prototypes/native-services/README.md#generated-content-capture). The non-launch checks passed locally. The packaged capture checks passed locally on macOS. Stage 4 word counting remains separate.**
+**T1–T5 are approved and implemented in the [native services fixture](../../prototypes/native-services/README.md#generated-content-capture). The non-launch checks passed locally. The packaged capture checks passed locally on macOS. The approved [Stage 4 design](word-count-review.md) has [separate counting and Git identity tests](word-count-review.md#stage-4a-evidence). The end-to-end count is not connected.**
 
 The `--capture` mode uses one [generated baseline](../../prototypes/native-services/src-tauri/src/capture/data/mod.rs) in memory. Rust supplies three recorded chapters. The editor supplies [generated drafts](../../prototypes/native-services/frontend/capture/scenarios.ts). This mode does not connect the [browser editor and Git storage tests](content-capture-review.md#verification-order) to each other. It changes no public SDK, manifest parser, registry or normal desktop command.
 

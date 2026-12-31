@@ -345,12 +345,13 @@ The [native services fixture](prototypes/native-services/README.md) connects the
 
 ```sh
 pnpm exec tsc -p prototypes/native-services/tsconfig.json
-pnpm exec vitest run --root prototypes/native-services frontend/capture/capture.test.ts
+pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
 node prototypes/native-services/build.mjs
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- local_project::storage::tests::capture plugin_native::fixture::content
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
 
-The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests. The packaged capture checks passed locally on macOS. Stage 4 word counting remains separate.
+The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests. The packaged capture checks passed locally on macOS. The [Stage 4A tests](docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. No executable runs the counter yet.
 
 The Rust suite includes a [test-only project content service and word counter](docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters, not real projects. To run only these tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::content`.
 

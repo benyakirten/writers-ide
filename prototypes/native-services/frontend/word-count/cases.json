@@ -1,0 +1,36 @@
+{
+	"rules": [
+		{ "name": "formatting within words", "blocks": [["hel", "lo wor", "ld"]], "total": 2 },
+		{ "name": "empty blocks and page breaks", "blocks": [[], null, []], "total": 0 },
+		{
+			"name": "heading and paragraph boundaries",
+			"blocks": [["A"], ["B"], null, ["C"]],
+			"total": 3
+		},
+		{
+			"name": "Unicode separators",
+			"blocks": [["one\u00a0two\u0085three\u2028four\u3000five"]],
+			"total": 5
+		},
+		{
+			"name": "BOM and zero width space are not separators",
+			"blocks": [["a\ufeffb\u200bc"]],
+			"total": 1
+		},
+		{ "name": "multibyte runs", "blocks": [["\t猫 🖋", "️\n", "café  "]], "total": 3 }
+	],
+	"checkpoints": [
+		{ "name": "initial", "live": 200, "recorded": 200, "reads": [100, 100] },
+		{ "name": "accepted", "live": 201, "recorded": 200, "reads": [1, 0] },
+		{ "name": "confirmed", "live": 201, "recorded": 201, "reads": [0, 1] },
+		{ "name": "later typing survives confirmation", "live": 203, "recorded": 202, "reads": [1, 1] },
+		{ "name": "caught up", "live": 203, "recorded": 203, "reads": [0, 1] },
+		{ "name": "renamed and moved", "live": 203, "recorded": 203, "reads": [0, 0] },
+		{ "name": "added", "live": 205, "recorded": 205, "reads": [1, 1] },
+		{ "name": "removed", "live": 203, "recorded": 203, "reads": [0, 0] },
+		{ "name": "merged", "live": 203, "recorded": 203, "reads": [1, 1] },
+		{ "name": "undo", "live": 203, "recorded": 203, "reads": [2, 2] },
+		{ "name": "redo", "live": 203, "recorded": 203, "reads": [1, 1] },
+		{ "name": "visit initial", "live": 200, "recorded": 200, "reads": [2, 2] }
+	]
+}

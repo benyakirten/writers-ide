@@ -217,10 +217,67 @@ fn lazy_reads_follow_the_pin_across_undo_redo_and_visit() {
     assert_body(&opening.pin(&opening.position()).unwrap(), DOCUMENT);
 }
 
+// Use the native recording bytes, not the plugin block reply or the raw editor JSON.
+fn pending_blob(document: &[u8]) -> Result<Oid> {
+    let encoded = format::encode_document(document)?;
+    Ok(Oid::hash_object(ObjectType::Blob, &encoded)?)
+}
+
+fn body_version(scope: [u8; 16], mode: &str, chapter: &str, object: Oid) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(scope)
+        .chain_update(mode)
+        .chain_update(chapter)
+        .chain_update(object.as_bytes())
+        .finalize();
+    format!("{digest:x}")
+}
+
+#[test]
+fn pending_identity_matches_the_recorded_blob_and_survives_navigation() {
+    let (_temp, _folder, mut project) = merge_fixture();
+    record_second(&mut project, FIRST_BODY).unwrap();
+    let original = project.current().files.chapters[SECOND];
+    let draft = merged_document();
+    let before = state(&project);
+    let predicted = pending_blob(draft.as_bytes()).unwrap();
+    let live = body_version([1; 16], "live", SECOND, predicted);
+    assert_ne!(original, predicted);
+    assert_ne!(live, body_version([1; 16], "recorded", SECOND, predicted));
+    assert_ne!(live, body_version([2; 16], "live", SECOND, predicted));
+    assert_ne!(live, body_version([1; 16], "live", SECOND, original));
+    assert!(pending_blob(b"{}").is_err());
+    assert_eq!(state(&project), before);
+
+    record_second(&mut project, &draft).unwrap();
+    let mut opening = Opening::new(project);
+    let pin = opening.pin(&opening.position()).unwrap();
+    let actual = pin.chapters[SECOND];
+    assert_eq!(predicted, actual);
+    assert_eq!(live, body_version([1; 16], "live", SECOND, actual));
+    let stored = pin.chapter(SECOND).unwrap();
+    assert_ne!(stored, draft);
+    assert_eq!(
+        stored.as_bytes(),
+        format::encode_document(draft.as_bytes()).unwrap()
+    );
+    assert_eq!(pending_blob(stored.as_bytes()).unwrap(), predicted);
+
+    opening.navigate(HistoryMove::Undo);
+    let prior = opening.pin(&opening.position()).unwrap();
+    assert_eq!(prior.chapters[SECOND], original);
+    opening.navigate(HistoryMove::Redo);
+    let restored = opening.pin(&opening.position()).unwrap();
+    assert_eq!(restored.chapters[SECOND], predicted);
+}
+
 #[test]
 fn missing_blob_is_detected_only_on_read_and_never_falls_back_to_files() {
     let (_temp, folder, mut project) = merge_fixture();
     record_second(&mut project, FIRST_BODY).unwrap();
+    let predicted = pending_blob(FIRST_BODY.as_bytes()).unwrap();
+    let expected = body_version([1; 16], "live", SECOND, predicted);
     let oid = project.current().files.chapters[SECOND].to_string();
     let (prefix, name) = oid.split_at(2);
     let blob = folder.join(".git/objects").join(prefix).join(name);
@@ -228,6 +285,12 @@ fn missing_blob_is_detected_only_on_read_and_never_falls_back_to_files() {
     fs::remove_file(&blob).unwrap();
     let opening = Opening::new(project);
     let pin = opening.pin(&opening.position()).unwrap();
+    let versions: BTreeMap<_, _> = pin
+        .chapters
+        .iter()
+        .map(|(id, oid)| (id.as_str(), body_version([1; 16], "live", id, *oid)))
+        .collect();
+    assert_eq!(versions[SECOND], expected);
     assert!(pin.chapter(SECOND).is_err());
     fs::write(blob, compressed).unwrap();
     assert_body(&pin, FIRST_BODY);

@@ -4,7 +4,7 @@ This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/n
 
 ## Generated content capture
 
-The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. The packaged capture checks passed locally on macOS. Stage 4 word counting remains separate.
+The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. The packaged capture checks passed locally on macOS. The [Stage 4A tests](../../docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. No executable runs the counter yet.
 
 The [Rust host](src-tauri/src/capture/transport.rs) creates three WebViews. It starts with [three generated chapters in memory](src-tauri/src/capture/data/mod.rs). It does not connect the desktop editor to Git.
 
@@ -21,8 +21,9 @@ Follow the [toolchain setup](../../CONTRIBUTING.md#toolchain) and install the Ta
 ```sh
 cargo fetch --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml
 pnpm exec tsc -p prototypes/native-services/tsconfig.json
-pnpm exec vitest run --root prototypes/native-services frontend/capture/capture.test.ts
+pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
 node prototypes/native-services/build.mjs
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- local_project::storage::tests::capture plugin_native::fixture::content
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 cargo clippy --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path prototypes/native-services/src-tauri/Cargo.toml --check

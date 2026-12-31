@@ -1,6 +1,7 @@
 //! Deterministic test owner. Only the host can edit, confirm or navigate history.
 mod model;
 mod notices;
+mod recount;
 mod tests;
 mod words;
 
