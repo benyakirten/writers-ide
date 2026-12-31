@@ -82,13 +82,45 @@ async function start() {
 		}
 	});
 	observer.observe(document.body, { childList: true, subtree: true });
-	const workspace = mountWorkspace(document.body, session, writer, upload);
+	const output = document.createElement('output');
+	document.body.append(output);
+	const changes = [];
+	let receive;
+	const workspace = mountWorkspace(document.body, session, writer, upload, {
+		async send(raw, channel) {
+			if (channel) {
+				receive = channel;
+			} else {
+				changes.push(JSON.parse(raw));
+			}
+			return { v: 1, result: null };
+		},
+		render({ live, recorded }) {
+			output.textContent = [live, recorded].join('/');
+		},
+	});
+	function deliver(freshness, total) {
+		const deliveryId = String(next).padStart(32, 'a');
+		const passId = String(next).padStart(32, 'b');
+		return receive({ v: 1, deliveryId, passId, attemptId, freshness, total });
+	}
 	let next = 0;
 	function capture(freshness) {
 		next++;
 		return workspace.capture({ v: 1, attemptId: String(next).padStart(32, '0'), freshness });
 	}
-	return { workspace, capture, calls, controls, streams, release: held.resolve, mounted, observer };
+	return {
+		workspace,
+		capture,
+		calls,
+		controls,
+		streams,
+		release: held.resolve,
+		mounted,
+		observer,
+		deliver,
+		changes,
+	};
 }
 
 for (const engine of [chromium, webkit]) {
@@ -126,11 +158,15 @@ for (const engine of [chromium, webkit]) {
 			await editor.waitFor();
 			assert.equal(await editor.count(), 1);
 			assert.equal(await editor.textContent(), 'Chapter 42');
+			await app.evaluate((app) => app.workspace.display.bind());
 			await editor.locator('p').first().click();
 			await page.clock.pauseAt(new Date(time.getTime() + 60000));
 			await page.keyboard.press('x');
 			const live = await app.evaluate((app) => app.capture('live'));
 			assert.equal(live.sequence, 1);
+			assert.deepEqual(await app.evaluate((app) => app.changes[0].modes), ['live']);
+			await app.evaluate((app) => app.deliver('live', 200));
+			assert.equal(await page.locator('output').textContent(), '200/');
 			const [plan, draft] = await app.evaluate((app) => app.streams);
 			assert.deepEqual(plan, { edits: [(42).toString(16).padStart(32, '0')] });
 			assert.match(draft.content[0].content[0].text, /x/);
@@ -152,6 +188,8 @@ for (const engine of [chromium, webkit]) {
 				return app.pending;
 			});
 			assert.equal(recorded.bytes, 0);
+			await app.evaluate((app) => app.deliver('recorded', 200));
+			assert.equal(await page.locator('output').textContent(), '200/200');
 			assert.equal(await app.evaluate((app) => app.controls[2].positionId), '2'.repeat(32));
 			assert.deepEqual(
 				await app.evaluate((app) => JSON.parse(app.calls[2].edits[0].document)),
@@ -164,6 +202,11 @@ for (const engine of [chromium, webkit]) {
 			);
 			const undo = await app.evaluate((app) => app.capture('live'));
 			assert.equal(undo.sequence, 2);
+			assert.equal(await page.locator('output').textContent(), '/');
+			await page.keyboard.press('y');
+			await app.evaluate((app) => app.deliver('live', 200));
+			assert.equal(await app.evaluate((app) => app.changes.at(-1).outcome), 'stale');
+			assert.equal(await page.locator('output').textContent(), '/');
 			assert.equal(await app.evaluate((app) => app.controls[4].positionId), '3'.repeat(32));
 			await page.getByRole('button', { name: 'Close Project' }).click();
 			await page.getByText('Fixture closed').waitFor();
@@ -173,6 +216,7 @@ for (const engine of [chromium, webkit]) {
 				'chapter',
 				'record',
 				'move',
+				'record',
 				'close',
 			]);
 			await app.evaluate((app) => {

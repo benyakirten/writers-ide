@@ -360,7 +360,7 @@ The Rust suite includes a [test-only project content service and word counter](d
 
 On macOS and Linux the Rust suite also runs [generated filesystem tests](docs/plugins/native-permission-review.md#generated-saved-reads). These need `mkfifo` and a local temporary filesystem with symbolic links and hard links. They do not open writer projects. To run only those tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read::tests::filesystem`.
 
-The [isolated workspace test](docs/plugins/word-count-ipc-review.md#stage-4c3-evidence) runs the Svelte editor in Chromium and WebKit with controlled replies. It uses the generated locale files. These commands do not launch a desktop WebView. The [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) cover only the default read and index mode.
+The [isolated workspace test](docs/plugins/word-count-ipc-review.md#stage-4c3-evidence) runs the Svelte editor in Chromium and WebKit with controlled replies. It uses the generated locale files. The Vitest command also checks [incremental counting and result delivery](docs/plugins/word-count-ipc-review.md#stage-4c4-evidence) with a simulated host. These commands do not launch a desktop WebView. The [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) cover only the default read and index mode.
 
 ### Isolated application-integration fixture
 

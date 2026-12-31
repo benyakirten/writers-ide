@@ -4,6 +4,8 @@ import { ProjectOutlineSlot } from '../../../../src/lib/editor/local-project/out
 import { InsertElementsSlot } from '../../../../src/lib/editor/local-project/insert-elements/insert-elements.svelte';
 import { createWriter, type WriterTransport } from './writer';
 import { captureEditor } from './editor';
+import { createDisplay, type Totals } from './display';
+import type { Control } from './control';
 import type { Send } from '../capture/upload';
 
 export function mountWorkspace(
@@ -11,8 +13,12 @@ export function mountWorkspace(
 	session: string,
 	send: WriterTransport,
 	upload: Send,
+	results?: { send: Control; render: (totals: Totals) => void },
 ) {
 	const project = createWriter(session, send);
+	const display = results
+		? createDisplay(session, project.opening, results.send, results.render)
+		: undefined;
 	const component = mount(LocalProjectWorkspace, {
 		target,
 		props: {
@@ -25,7 +31,8 @@ export function mountWorkspace(
 		},
 	});
 	return {
-		capture: captureEditor(session, project.opening, upload),
+		display,
+		capture: captureEditor(session, project.opening, upload, display),
 		loads: project.loads,
 		destroy: () => unmount(component),
 	};

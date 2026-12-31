@@ -1,6 +1,6 @@
 # Stage 4: count a project through the content bridge
 
-**WC1–WC5 and the [Stage 4B protocol](word-count-ipc-review.md) are approved.** [Rust tests](word-count-ipc-review.md#stage-4c2-evidence) connect the writer and snapshot reader to temporary Git storage. [Browser tests](word-count-ipc-review.md#stage-4c3-evidence) run the Svelte editor with controlled replies. They do not yet connect the editor to Git or the TypeScript counter. Packaged execution needs separate approval.
+**WC1–WC5 and the [Stage 4B protocol](word-count-ipc-review.md) are approved.** [Rust tests](word-count-ipc-review.md#stage-4c2-evidence) connect the writer and snapshot reader to temporary Git storage. [Browser tests](word-count-ipc-review.md#stage-4c3-evidence) run the Svelte editor with controlled replies. The [coordination tests](word-count-ipc-review.md#stage-4c4-evidence) connect the TypeScript counter and editor display through a simulated host. No WebView reads the temporary Git project yet. Packaged execution needs separate approval.
 
 Can a reader count all 100 chapters while the writer edits only chapter 42? The test should prove that a live total includes accepted typing before Git records it. A recorded total should follow the active revision, even after Undo. Neither count should depend on **Update Project Files**.
 
@@ -81,5 +81,6 @@ Compare the same writer script with analysis off and on. Check recording groups,
 2. **[4B (approved) and 4C.1 (implemented in tests)](word-count-ipc-review.md#stage-4c1-evidence):** P1–P5 define the transport. Controlled tests cover private codecs, writer priority and count delivery. Actual WebView callers remain untested.
 3. **[4C.2 (implemented in tests)](word-count-ipc-review.md#stage-4c2-evidence):** Read the generated project through the capture owner. Check lazy Git reads, pending edits, recording, navigation and cleanup.
 4. **[4C.3 (implemented in browser tests)](word-count-ipc-review.md#stage-4c3-evidence):** Mount chapter 42 and capture accepted edits through the private workspace adapter.
-5. Connect the counter and result delivery. Run non-launch checks. Keep the existing browser ordering, native pinning and transport regressions. Ask separately before building and running a packaged desktop campaign.
-6. Record evidence and remaining gaps in the [PR #95 entry](change-log.md#95--plugin-organization-and-native-services). Production integration, permissions, public APIs, external plugin loading, production language rules and UI remain separate decisions.
+5. **[4C.4 (implemented in frontend tests)](word-count-ipc-review.md#stage-4c4-evidence):** Count generated snapshots, combine refresh hints and reject stale results.
+6. Connect the isolated Tauri roles to storage. Run non-launch checks. Keep the existing browser ordering, native pinning and transport regressions. Ask separately before building and running a packaged desktop campaign.
+7. Record evidence and remaining gaps in the [PR #95 entry](change-log.md#95--plugin-organization-and-native-services). Production integration, permissions, public APIs, external plugin loading, production language rules and UI remain separate decisions.

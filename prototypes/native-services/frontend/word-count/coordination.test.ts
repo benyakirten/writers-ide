@@ -1,0 +1,403 @@
+import { Schema } from 'prosemirror-model';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createCaptureState } from '../../../../src/lib/editor/local-project/capture-state';
+import { encoder, type Mode } from '../capture/wire';
+import { createConsumer } from './consumer';
+import type { Control, Receive } from './control';
+import { createDisplay, type Totals } from './display';
+import { captureEditor } from './editor';
+
+const token = (n: number) => n.toString(16).padStart(32, '0');
+const ack = { v: 1, result: null };
+const credential = token(1000);
+const chapters = Array.from({ length: 100 }, (_, i) => ({
+	id: token(i + 1),
+	title: `Chapter ${i + 1}`,
+}));
+const outline = { commit: 'a'.repeat(40), title: 'Manuscript', chapters };
+const schema = new Schema({
+	nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} },
+});
+const binary = (result: unknown) => encoder.encode(JSON.stringify({ v: 1, result })).buffer;
+const stalled = () => new Promise<never>(() => {});
+
+beforeEach(() => {
+	vi.useFakeTimers();
+});
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+// Simulate only the host's routing and frozen storage. Both adapters use their real codecs.
+async function setup(automatic = false) {
+	const state = createCaptureState(outline, (run) => run());
+	let position = 1;
+	const opening = () => ({ state, positionId: token(position), signal: state.signal });
+	let hint: Receive;
+	let deliver: Receive;
+	let visible: Totals = {};
+	let serial = 100;
+	const fresh = () => token(++serial);
+	const events: string[] = [];
+	const totals: number[] = [];
+	const reads: string[] = [];
+	const dirty: Mode[][] = [];
+	const modes: Mode[] = [];
+	const holds = new Map<string, Promise<unknown>>();
+	let requestId = '';
+	let passId = '';
+	let attemptId = '';
+	let mode: Mode = 'live';
+	let recorded = 'Chapter 42';
+	let frozen = '';
+	let pending: Record<string, unknown> = {};
+	const versions = new Map<string, string>();
+	function version(key: string) {
+		const identity = `${mode}:${key}:${text(key)}`;
+		const existing = versions.get(identity);
+		if (existing) {
+			return existing;
+		}
+		const value = fresh();
+		versions.set(identity, value);
+		return value;
+	}
+	let disposed = false;
+	function bodies(text: string) {
+		const paragraph = schema.node('paragraph', null, schema.text(text));
+		return new Map([[token(42), schema.node('doc', null, paragraph)]]);
+	}
+	function edit(text: string) {
+		state.accept(chapters, bodies(text));
+	}
+	function confirm(text: string) {
+		state.submit(bodies(text), []);
+		state.transition('recording');
+		position++;
+		recorded = text;
+		state.confirm(state.status().sequence, outline.commit, chapters);
+	}
+	function move() {
+		state.transition('moving');
+		position++;
+		state.visit(outline);
+	}
+	const sendDisplay: Control = async (raw, receive) => {
+		const message = JSON.parse(raw);
+		expect(message.credential).toBeUndefined();
+		if (receive) {
+			deliver = receive;
+		} else if (message.op === 'dirty') {
+			dirty.push(message.modes);
+			if (automatic) {
+				await hint({ v: 1, deliveryId: fresh(), modes: message.modes });
+			}
+		} else {
+			expect(message.passId).toBe(passId);
+			events.push(message.outcome);
+		}
+		return holds.get(message.op) ?? ack;
+	};
+	const display = createDisplay(token(1), opening, sendDisplay, (value) => {
+		visible = value;
+	});
+	await display.bind();
+	const capture = captureEditor(
+		token(1),
+		opening,
+		async (input) => {
+			if (typeof input === 'string') {
+				const message = JSON.parse(input);
+				if (message.op === 'pin') {
+					expect(message.positionId).toBe(token(position));
+					frozen = recorded;
+				}
+				return ack;
+			}
+			const stream = new DataView(input.buffer).getUint16(18);
+			if (stream === 1) {
+				const doc = JSON.parse(new TextDecoder().decode(input.subarray(32)));
+				frozen = doc.content[0].content[0].text;
+			}
+			return { v: 1, result: { attemptId, stream, nextOffset: input.length - 32 } };
+		},
+		display,
+	);
+
+	const sendCounter: Control = async (raw, receive) => {
+		const message = JSON.parse(raw);
+		expect(message.credential).toBe(credential);
+		events.push(message.op);
+		if (receive) {
+			hint = receive;
+			if (automatic) {
+				await hint({ v: 1, deliveryId: fresh(), modes: ['live', 'recorded'] });
+			}
+		} else if (message.op === 'begin') {
+			mode = message.freshness;
+			modes.push(mode);
+			requestId = message.requestId;
+			passId = fresh();
+			disposed = false;
+			await holds.get('begin');
+			return { v: 1, result: { passId } };
+		} else if (message.op === 'complete') {
+			expect(disposed).toBe(true);
+			expect(message.passId).toBe(passId);
+			totals.push(message.total);
+			pending = {
+				v: 1,
+				deliveryId: fresh(),
+				attemptId,
+				passId,
+				freshness: mode,
+				total: message.total,
+			};
+			await holds.get('complete');
+			await deliver(pending);
+			return ack;
+		}
+		return holds.get(message.op) ?? ack;
+	};
+	function text(key: string) {
+		return key === token(42) ? frozen : `Chapter ${Number.parseInt(key, 16)}`;
+	}
+	async function invoke(_route: string, raw: string) {
+		const message = JSON.parse(raw);
+		const { op, chapterId } = message;
+		events.push(op);
+		if (op === 'snapshotContent') {
+			expect(message.requestId).toBe(requestId);
+			attemptId = fresh();
+			await capture({ v: 1, attemptId, freshness: mode });
+			const entries = chapters.map((chapter) => ({
+				...chapter,
+				contentVersion: version(chapter.id),
+			}));
+			return binary({
+				snapshotId: fresh(),
+				freshness: mode,
+				version: 'version',
+				title: outline.title,
+				chapters: entries,
+			});
+		}
+		if (op === 'readContent') {
+			reads.push(chapterId);
+			await holds.get(op);
+			return binary([
+				{ kind: 'paragraph', runs: [{ text: text(chapterId), bold: false, italic: false }] },
+			]);
+		}
+		if (op === 'disposeContent') {
+			disposed = true;
+		}
+		return holds.get(op) ?? ack;
+	}
+	const consumer = createConsumer(
+		token(2),
+		credential,
+		sendCounter,
+		invoke,
+		() => {},
+		async () => {},
+	);
+	await consumer.bind();
+	const schedule = (...modes: Mode[]) => hint({ v: 1, deliveryId: fresh(), modes });
+	return {
+		consumer,
+		display,
+		events,
+		reads,
+		totals,
+		dirty,
+		modes,
+		holds,
+		state,
+		edit,
+		confirm,
+		move,
+		schedule,
+		visible: () => visible,
+		delivery: () => pending,
+		receive: (message: unknown) => deliver(message),
+	};
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+it('binds the setup ID, counts 100 chapters per mode and reuses confirmed live bodies', async () => {
+	const h = await setup(true);
+	await settle();
+	expect(h.events.slice(0, 5)).toEqual([
+		'bind',
+		'scheduled',
+		'begin',
+		'snapshotContent',
+		'claimContent',
+	]);
+	expect(h.events.slice(-3)).toEqual(['disposeContent', 'complete', 'shown']);
+	expect(h.visible()).toEqual({ live: 200, recorded: 200 });
+	expect(h.reads).toHaveLength(200);
+	h.edit('Chapter 42 edited');
+	expect(h.visible()).toEqual({ recorded: 200 });
+	await settle();
+	expect(h.visible()).toEqual({ live: 201, recorded: 200 });
+	h.state.transition('recording');
+	expect(h.visible()).toEqual({ live: 201 });
+	h.confirm('Chapter 42 edited');
+	await settle();
+	await h.schedule('live');
+	await settle();
+	expect(h.visible()).toEqual({ live: 201, recorded: 201 });
+	expect(h.reads.slice(200)).toEqual([token(42), token(42)]);
+	expect(h.dirty).toEqual([['live'], ['recorded']]);
+	h.state.transition('closing');
+	expect(h.visible()).toEqual({});
+});
+
+it('rejects a result after typing and coalesces hints while awaiting the stale receipt', async () => {
+	const h = await setup();
+	const held = Promise.withResolvers<void>();
+	h.holds.set('complete', held.promise);
+	await h.schedule('live');
+	await settle();
+	h.edit('new words here');
+	for (let i = 0; i < 8; i++) {
+		await h.schedule('live', 'recorded');
+	}
+	expect(h.modes).toEqual(['live']);
+	const old = h.delivery();
+	held.resolve();
+	await settle();
+	expect(h.modes).toEqual(['live', 'recorded', 'live']);
+	expect(h.events.filter((op) => op === 'stale')).toHaveLength(1);
+	expect(h.visible()).toEqual({ live: 201, recorded: 200 });
+	await expect(h.receive(old)).rejects.toThrow();
+	await expect(h.receive(h.delivery())).rejects.toThrow();
+});
+
+it('uses positions, not matching commits, and ignores foreign attempts without consuming the pin', async () => {
+	const h = await setup();
+	const held = Promise.withResolvers<void>();
+	h.holds.set('complete', held.promise);
+	await h.schedule('recorded');
+	await settle();
+	await expect(h.receive({ ...h.delivery(), attemptId: token(999) })).rejects.toThrow();
+	h.move();
+	h.move();
+	held.resolve();
+	await settle();
+	expect(h.events.at(-1)).toBe('stale');
+	expect(h.visible()).toEqual({});
+});
+
+it('coalesces dirty signals behind one acknowledgement and isolates a stalled display from writing', async () => {
+	const h = await setup();
+	const held = Promise.withResolvers<void>();
+	h.holds.set(
+		'dirty',
+		held.promise.then(() => ack),
+	);
+	h.edit('one');
+	await settle();
+	h.edit('two');
+	h.confirm('one');
+	h.edit('three');
+	await settle();
+	expect(h.dirty).toEqual([['live']]);
+	h.holds.set('dirty', stalled());
+	held.resolve();
+	await settle();
+	expect(h.dirty).toEqual([['live'], ['live', 'recorded']]);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(h.display.signal.aborted).toBe(true);
+	h.edit('four');
+	expect(h.state.status().sequence).toBe(4);
+	expect(h.state.signal.aborted).toBe(false);
+});
+
+it('shares one setup deadline across begin and claim', async () => {
+	const h = await setup();
+	const held = Promise.withResolvers<void>();
+	h.holds.set('begin', held.promise);
+	h.holds.set('claimContent', stalled());
+	await h.schedule('live');
+	await vi.advanceTimersByTimeAsync(9500);
+	held.resolve();
+	await vi.advanceTimersByTimeAsync(500);
+	expect(h.events).toContain('abandon');
+	expect(h.events).toContain('disposeContent');
+	expect(h.totals).toEqual([]);
+});
+
+it('abandons an unconfirmed disposal without publishing a partial result', async () => {
+	const h = await setup();
+	h.holds.set('disposeContent', Promise.resolve({ v: 1, result: 'not acknowledged' }));
+	await h.schedule('live');
+	await settle();
+	expect(h.events.at(-1)).toBe('abandon');
+	expect(h.totals).toEqual([]);
+});
+
+it('cancels an active read, disposes, and drops pending work on revocation', async () => {
+	const h = await setup();
+	h.holds.set('readContent', stalled());
+	await h.schedule('live', 'recorded');
+	await settle();
+	h.consumer.stop();
+	h.display.stop();
+	await settle();
+	expect(h.events.slice(-3)).toEqual(['cancel', 'disposeContent', 'abandon']);
+	expect(h.modes).toEqual(['live']);
+	expect(h.totals).toEqual([]);
+});
+
+it('preserves live results across a no-op record but rejects the previous recorded position', async () => {
+	const h = await setup();
+	await h.schedule('live');
+	await settle();
+	const held = Promise.withResolvers<void>();
+	h.holds.set('complete', held.promise);
+	await h.schedule('recorded');
+	await settle();
+	h.confirm('Chapter 42');
+	held.resolve();
+	await settle();
+	expect(h.visible()).toEqual({ live: 200 });
+	expect(h.events.at(-1)).toBe('stale');
+	expect(h.dirty).toEqual([['recorded']]);
+});
+
+it('expires the local pin even when the host never sends a result', async () => {
+	const h = await setup();
+	h.holds.set('complete', stalled());
+	await h.schedule('live');
+	await settle();
+	const late = h.delivery();
+	await vi.advanceTimersByTimeAsync(60_000);
+	await expect(h.receive(late)).rejects.toThrow();
+	expect(h.visible()).toEqual({});
+	expect(h.consumer.signal.aborted).toBe(true);
+	expect(h.events.at(-1)).toBe('abandon');
+});
+
+it('rejects reversed and duplicate hint modes without starting work', async () => {
+	const h = await setup();
+	await expect(h.schedule('recorded', 'live')).rejects.toThrow();
+	await expect(h.schedule('live', 'live')).rejects.toThrow();
+	expect(h.events).toEqual(['bind']);
+});
+
+it('does not replay a displayed total after a lost receipt', async () => {
+	const h = await setup();
+	h.holds.set('received', stalled());
+	await h.schedule('live', 'recorded');
+	await settle();
+	expect(h.visible()).toEqual({ live: 200 });
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(h.visible()).toEqual({});
+	expect(h.consumer.signal.aborted).toBe(true);
+	expect(h.display.signal.aborted).toBe(true);
+	expect(h.totals).toEqual([200]);
+});

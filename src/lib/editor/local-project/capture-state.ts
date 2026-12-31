@@ -19,10 +19,30 @@ function sameBodies(left: ReadonlyMap<string, Node>, right: ReadonlyMap<string, 
 	return true;
 }
 
+export type CaptureChange =
+	| 'accepted'
+	| 'recording'
+	| 'confirmed'
+	| 'moving'
+	| 'unchanged'
+	| 'visited'
+	| 'closing';
 export type CaptureState = ReturnType<typeof createCaptureState>;
 export type FrozenCapture = Awaited<ReturnType<CaptureState['request']>>;
 
 export function createCaptureState(project: ProjectOutline, order: Order) {
+	let observer: ((change: CaptureChange) => void) | undefined;
+	function observe(listener: (change: CaptureChange) => void) {
+		observer = listener;
+		return () => {
+			if (observer === listener) {
+				observer = undefined;
+			}
+		};
+	}
+	function notify(change: CaptureChange) {
+		observer?.(change);
+	}
 	let confirmed = project.chapters;
 	let outline = confirmed;
 	let position = { commit: project.commit, generation: 0 };
@@ -41,6 +61,7 @@ export function createCaptureState(project: ProjectOutline, order: Order) {
 		sequence++;
 		outline = chapters;
 		dirty = bodies;
+		notify('accepted');
 	}
 
 	function submit(bodies: ReadonlyMap<string, Node>, retired: readonly string[]) {
@@ -58,7 +79,7 @@ export function createCaptureState(project: ProjectOutline, order: Order) {
 		return sequence;
 	}
 
-	function confirm(through: number, commit: string, chapters: readonly Chapter[]) {
+	function advance(through: number, commit: string, chapters: readonly Chapter[]) {
 		position = { commit, generation: position.generation + 1 };
 		confirmed = chapters;
 		for (const [id, edit] of queued) {
@@ -68,11 +89,17 @@ export function createCaptureState(project: ProjectOutline, order: Order) {
 		}
 	}
 
+	function confirm(through: number, commit: string, chapters: readonly Chapter[]) {
+		advance(through, commit, chapters);
+		notify('confirmed');
+	}
+
 	function visit(current: ProjectOutline) {
-		confirm(sequence, current.commit, current.chapters);
+		advance(sequence, current.commit, current.chapters);
 		outline = confirmed;
 		dirty = new Map();
 		sequence++;
+		notify('visited');
 	}
 
 	function freeze(mode: Mode) {
@@ -157,6 +184,8 @@ export function createCaptureState(project: ProjectOutline, order: Order) {
 	}
 
 	return {
+		observe,
+		transition: (change: 'recording' | 'moving' | 'unchanged' | 'closing') => notify(change),
 		accept,
 		submit,
 		confirm,

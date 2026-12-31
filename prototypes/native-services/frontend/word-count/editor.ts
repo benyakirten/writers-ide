@@ -2,10 +2,11 @@ import { ack } from '../../../../src/lib/plugins/native/replies';
 import { frames, receipt, type Send } from '../capture/upload';
 import { active, check, cleanup, encoder, fields, id, raw, wait } from '../capture/wire';
 import type { createWriter } from './writer';
+import type { Display } from './display';
 
 type Opening = ReturnType<typeof createWriter>['opening'];
 
-export function captureEditor(session: string, opening: Opening, send: Send) {
+export function captureEditor(session: string, opening: Opening, send: Send, display?: Display) {
 	let busy = false;
 	return async function capture(value: unknown) {
 		const deadline = performance.now() + 10_000;
@@ -34,6 +35,7 @@ export function captureEditor(session: string, opening: Opening, send: Send) {
 			// Resolve the token inside the ordered turn. A queued recording may have changed it.
 			const frozen = await state.request(mode, async (_, sequence, interrupt) => {
 				const { positionId } = opening();
+				display?.pin(attemptId, mode, sequence ?? positionId);
 				const pin = { positionId, sequence: sequence?.toString() };
 				ack(await wait(deadline, () => control('pin', pin), interrupt));
 			});
@@ -50,6 +52,7 @@ export function captureEditor(session: string, opening: Opening, send: Send) {
 			ack(await wait(deadline, () => control('finish'), signal));
 			return { bytes, sequence: frozen.sequence };
 		} catch (error) {
+			display?.discard(attemptId);
 			cleanup(() => control('abort'));
 			throw error;
 		} finally {

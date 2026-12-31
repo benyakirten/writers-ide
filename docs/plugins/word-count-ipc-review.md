@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Rust tests use temporary Git storage. Separate browser tests run the Svelte workspace with controlled writer and capture replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
+**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -10,7 +10,7 @@ The [native test model](../../prototypes/native-services/src-tauri/src/capture/c
 
 - The [writer](../../prototypes/native-services/src-tauri/src/capture/count/writer.rs) validates operations against the active outline, position and seed revision. [Writer tests](../../prototypes/native-services/src-tauri/src/capture/count/writer/tests.rs) cover interrupted pins, no-op records, navigation, lost outcomes and worker cleanup. No Git worker runs in this model.
 - The [control decoder](../../prototypes/native-services/src-tauri/src/capture/count/wire.rs) checks Tauri argument shapes and strict JSON payloads. The [pass state](../../prototypes/native-services/src-tauri/src/capture/count/pass.rs) keeps identifiers and deadlines, not chapter bodies. The [controlled tests](../../prototypes/native-services/src-tauri/src/capture/count/tests.rs) feed it capture events. One uses the Stage 3 in-memory owner to claim, read and dispose a recorded snapshot before sending a test total. It checks the delivery handshake, not the arithmetic or a rendered result.
-- Rust can combine invalidations, stop a stalled delivery and reject late acknowledgements. The tests simulate `shown` and `stale` replies. Actual WebView roles, editor freshness checks, channel delivery and shutdown across processes still need integration.
+- Rust can combine invalidations, stop a stalled delivery and reject late acknowledgements. The tests simulate `shown` and `stale` replies. Actual WebView roles, channel delivery and shutdown across processes still need integration.
 
 Run the [fixture checks](../../prototypes/native-services/README.md#check-without-launching) from the repository root. To select just these tests, use `cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count`.
 
@@ -36,6 +36,18 @@ The [shared capture state](../../src/lib/editor/local-project/capture-state.ts) 
 - [Controlled tests](../../prototypes/native-services/frontend/word-count/editor.test.ts) interrupt a pending pin, refuse a competing capture, delay a frame while another edit arrives and expire an unanswered frame. Unsupported workspace operations do not call desktop commands.
 
 This checks the editor side only. No browser test reads the temporary Git project or runs the full count through Tauri. The one-editor measurement covers capture, not a complete counting pass. See [how to run the checks](../../prototypes/native-services/README.md#check-without-launching).
+
+## Stage 4C.4 evidence
+
+The [coordination tests](../../prototypes/native-services/frontend/word-count/coordination.test.ts) connect the editor capture adapter, snapshot reader, incremental counter and display. A simulated host routes messages and provides 100 generated chapters. The [consumer](../../prototypes/native-services/frontend/word-count/consumer.ts) reserves the setup request ID before dispatch. It alternates modes when both need work. Each mode can have one pending refresh. The consumer disposes the snapshot before sending the total. It abandons a failed pass and stops rather than replaying an uncertain delivery.
+
+The [display](../../prototypes/native-services/frontend/word-count/display.ts) keeps one local capture identity. It clears a live result on accepted edits. It hides recorded results while recording and hides both during navigation. It checks the live sequence or exact recorded position before showing a total. A stale reply lets the host merge a replacement request with any pending refresh. Close or loss of the opening clears the display.
+
+- The first pass reads all 100 chapters in each mode and counts 200 words. Adding a word to chapter 42 changes only the live count to 201. Confirmation changes the recorded count to 201. Each mode reads just one changed body. A repeat live pass after confirmation reads none.
+- Controlled delays cover repeated hints, stale results, a return to the same revision, cancellation, unconfirmed disposal and missing acknowledgements. The setup deadline includes reservation and claim. Writer activity does not wait for refresh acknowledgements.
+- The [browser test](../../prototypes/native-services/workspace.test.mjs) supplies totals directly to the mounted workspace. It checks the displayed values, invalidation on Undo and refusal of a delayed total after typing. It does not run the counter or use Git.
+
+These tests do not connect separate WebViews. They do not prove native caller identity, packaged performance or cleanup across processes. The [fixture checks](../../prototypes/native-services/README.md#check-without-launching) do not launch a desktop app.
 
 ## P1. Separate callers and dependencies
 
@@ -137,4 +149,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Connect the incremental consumer and editor freshness checks to the approved refresh and delivery protocol in controlled tests. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Connect these private controls to the isolated Tauri roles and temporary Git storage. Run non-launch checks before requesting a packaged campaign. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

@@ -873,6 +873,7 @@
 				return;
 			}
 			const { caret, sequence, ...edit } = capture;
+			contentCapture?.transition('recording');
 			const revision = await recordProjectHistory({ ...edit, baseCommit: historyCurrent }, caret);
 			historyCurrent = revision.commit;
 			if (sequence !== undefined) {
@@ -1060,8 +1061,10 @@
 					const savedSelection = restore ? pagedEditor?.captureRevisionSelection() : undefined;
 					const loaded = [...drafts.keys()];
 					const fromCommit = historyCurrent;
+					contentCapture?.transition('moving');
 					const visit = await moveProjectHistory(fromCommit, direction, loaded);
 					if (!visit) {
+						contentCapture?.transition('unchanged');
 						return;
 					}
 					const to = direction.kind === 'undo' ? visit.caret?.before : visit.caret?.after;
@@ -1531,6 +1534,7 @@
 			return;
 		}
 		operation = 'close';
+		contentCapture?.transition('closing');
 		contentCapture?.interrupt();
 		dismissClosePrompt();
 		clearFeedback();
