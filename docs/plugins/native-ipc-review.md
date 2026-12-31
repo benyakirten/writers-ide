@@ -2,6 +2,8 @@
 
 **Sections 1–4, W1–W3, F1–F3 and S1–S3 are approved.** Tauri interprocess communication (IPC) carries messages between the frontend host and Rust. This design follows the [permission rules](native-permission-review.md) and the [trusted management window](native-services-plan.md#trusted-management-window) boundary. It does not add public SDK methods or authorize external loading. The [private message codec](#implementation-and-verification), [isolated activation state](#isolated-activation-state), [isolated permission checks](native-permission-review.md#isolated-rust-permission-checks), [request accounting](#isolated-request-accounting), SDK error vocabulary and [private TypeScript adapter](#private-typescript-adapter) are implemented. Only the [packaged read fixture](#packaged-read-fixture) registers the three plugin commands. The table below describes the full contract, not the operations available in the fixture.
 
+The [Stage 3 content transport proposal](content-transport-review.md) is separate from this contract. It would add fixture-only plugin operations, content-specific reply limits and an app-only editor exchange. These changes await review.
+
 ## 1. Route by responsibility
 
 Use three private Tauri commands for plugin services. Each accepts only a fixed set of typed messages. Keep management and app-only commands outside these routes. Rust checks the actual caller and live authority even when JavaScript calls Tauri directly.
