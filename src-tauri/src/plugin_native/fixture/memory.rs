@@ -16,6 +16,20 @@ pub(in crate::plugin_native) struct Pause {
     pub(super) observed: Option<oneshot::Sender<Result<(), Code>>>,
 }
 
+impl Pause {
+    pub(super) fn checkpoint(self, work: &Work) -> Result<(), Code> {
+        self.reached.send(()).map_err(|_| Code::Unavailable)?;
+        self.resume
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| Code::Unavailable)?;
+        let checkpoint = work.check();
+        if let Some(observer) = self.observed {
+            let _ = observer.send(checkpoint);
+        }
+        checkpoint
+    }
+}
+
 pub(in crate::plugin_native) fn read_memory(
     work: Work,
     found: bool,
@@ -26,21 +40,10 @@ pub(in crate::plugin_native) fn read_memory(
         return Err(Code::NotFound);
     }
     let mut bytes = CONTENT[..4].to_vec();
-    let observer = if let Some(pause) = pause {
-        pause.reached.send(()).map_err(|_| Code::Unavailable)?;
-        pause
-            .resume
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| Code::Unavailable)?;
-        pause.observed
-    } else {
-        None
-    };
-    let checkpoint = work.check();
-    if let Some(observer) = observer {
-        let _ = observer.send(checkpoint);
+    if let Some(pause) = pause {
+        pause.checkpoint(&work)?;
     }
-    checkpoint?;
+    work.check()?;
     bytes.extend_from_slice(&CONTENT[4..]);
     reply::read(bytes)
 }

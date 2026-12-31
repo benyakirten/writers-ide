@@ -129,7 +129,7 @@ The [test-only Rust driver](../../src-tauri/src/plugin_native/fixture/read/mod.r
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read
 ```
 
-The driver decodes the raw request and asks the request owner to admit it. After confirmation, a Tokio blocking worker copies fixed binary data in two chunks. The only matching name is `fixture.bin`. Other names return `not-found`. The worker never resolves a filesystem path. Each invocation gets a separate Rust response channel. Success carries bytes. A failure carries the versioned error record.
+The driver decodes the raw request and asks the request owner to admit it. The command also runs the [generated filesystem tests](native-permission-review.md#generated-saved-reads) on macOS and Linux. Those tests select a separate disk worker. The default worker runs after confirmation and copies fixed binary data in two chunks. The only matching name is `fixture.bin`. Other names return `not-found`. The worker never resolves a filesystem path. Each invocation gets a separate Rust response channel. Success carries bytes. A failure carries the versioned error record.
 
 Tests can pause the worker between chunks. Cancellation, timeout or revocation can settle the response while the worker is paused. The driver retains capacity until the worker stops and the driver joins it. It checks authority again before delivery. Dropping the receiver cannot skip cleanup. Tests advance the clock and poll explicitly. They do not measure real timer scheduling or Tauri transport.
 

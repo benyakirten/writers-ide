@@ -78,6 +78,43 @@ Keep management approvals exclusive to the trusted window. Reuse domain services
 
 This may require adapting existing workspace flows. A main-window label cannot distinguish scripts in that window. Keep external loading blocked until each route has an enforceable policy. The [IPC architecture](native-ipc-review.md) is approved. The approved wire format and fixture limits do not authorize any operation. These rules do not isolate scripts within the workspace.
 
+## Generated saved reads
+
+**R1–R3 are approved and implemented only in Rust tests.** The [disk worker](../../src-tauri/src/plugin_native/fixture/read/disk.rs) applies the [saved-read rules](context.md#saved-project-file-reads), [private storage exclusions](#a-reserve-private-project-storage) and [request budgets](native-ipc-review.md#w3-starting-budgets) to generated files. The [packaged fixture](native-ipc-review.md#packaged-read-fixture) still reads fixed bytes from memory. The normal app does not grant plugins disk access.
+
+Run the [filesystem tests](../../src-tauri/src/plugin_native/fixture/read/tests/filesystem.rs) from the repository root on macOS or Linux. The tests require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. On other targets the filter selects no tests.
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read::tests::filesystem
+```
+
+Under the approved API, the plugin host will supply `context.native.projectFiles` during activation when a component has a file grant. A plugin with `project.files.read` will be able to call `read(path)` for a known path. It gets the bytes in the ordinary file, not an editor draft or the active Git revision. For example, after Undo, a chapter file may still contain the previous version until [Update Project Files](../persistence/context.md#project-file-updates) runs. A read must not trigger an update, inspect Git or require `project.files.list`.
+
+### R1. Start with a Rust-only generated project
+
+The test generator creates a project inside a temporary directory. It binds a root handle to one synthetic opening. A weak reference identifies that exact opening without keeping it alive. The worker retains the trusted parent handle and root name to detect replacement. The [test driver](../../src-tauri/src/plugin_native/fixture/read/mod.rs) selects the source at admission. It uses the existing [request owner](../../src-tauri/src/plugin_native/requests/mod.rs) and read message. No caller supplies an absolute path.
+
+The worker uses `cap-std` and `cap-fs-ext` on macOS and Linux. The [desktop storage helper](../../src-tauri/src/local_project/storage/disk.rs) demonstrates handle-relative opens, nonblocking Unix opens and identity checks. The [package reader](../../src-tauri/src/plugin_integrity/filesystem.rs) opens a root through its parent. Reuse those techniques, not their error strings or assumptions about trusted filenames. A check on a normalized absolute path followed by a separate open would allow a path swap between the two operations.
+
+This tests real disk access without granting access to a writer's files. It does not qualify arbitrary volumes, network storage, mount changes or hostile concurrent directory moves. Do not enable a fallback that follows links or skips identity checks. Require a separate Windows review of reparse points, alternate names, streams and reliable handle metadata before enabling that worker. Other platforms still run the in-memory tests.
+
+### R2. Limit names and hide private storage
+
+Use UTF-8 paths relative to the opening, separated by `/`. Treat names literally. Do not decode URLs, normalize Unicode, expand `~` or change case to locate a file. The fixture uses the [package path validator](../../src-tauri/src/plugin_integrity/mod.rs) with explicit limits of 1,024 bytes and 16 components. Reject empty, `.` and `..` components, absolute paths, backslashes, control characters, nonportable punctuation, trailing spaces or periods and reserved device names. `.` selects the root only for directory queries. Return `invalid-input` for malformed syntax and `limit-exceeded` for exceeded bounds. This narrower test vocabulary is not a decision about all project filenames.
+
+After checking authority, return `not-found` for a well-formed reserved path whether or not it exists. Use `permission-denied` for a missing read grant. This avoids disclosing private entries through different lookup results. Reserve `.git` at any depth, `.writers-ide-project`, the `.wide-stage-` prefix and `writers-ide.writer.lock`, including ASCII case variants. Keep `project.json`, chapter files, ordinary dotfiles and Git-ignored names eligible. The tests reserve `.wide-private` for synthetic database files and their journals. This does not choose a database location or exclude every user database or lock file.
+
+The generator records eligible path spellings and parent identities. The table includes negative test entries for links and special files. The worker rejects unrecognized spellings before lookup. This prevents a filesystem alias from selecting a reserved entry without requiring per-read directory enumeration. It also means newly created names are not discoverable in this test. The table cannot authorize an operation or replace live checks. Production needs an alias-safe policy for arbitrary names shared with [index discovery](file-index-plan.md#subscriptions). The [desktop writer](../../src-tauri/src/local_project/storage.rs) still restricts root and chapter entries. Do not loosen it to admit test data.
+
+### R3. Check the path again before delivery
+
+1. The owner reserves 16 MiB before disk access. The 30-second deadline starts at admission. The owner polls a test clock and signals stops to the blocking worker. The owner dispatches work only after activation confirmation. The worker checks for stops between path components and 8 KiB chunks. The owner rechecks authority before delivery and retains capacity through cleanup. These tests do not measure real timer scheduling.
+2. Open one component at a time without following links. Verify each directory identity. Reject links even when their targets are internal. Check the final entry before opening and validate the opened handle before reading. Require a regular file with exactly one link. Never infer a safe count from missing metadata. Reject prohibited entries with `unsupported-entry`. Use `io` for an unexpected inspection failure. Never return raw paths or OS errors.
+3. Read through one handle in bounded chunks. Reject an oversized initial file. Check for growth without allocating a second full buffer. Compare file identity, size, modification and change times, link count and bytes read. Walk again from the trusted parent without following links. Verify that the root, parents and final path still identify the same objects. Do not read replacement bytes. Return `file-changed` for detected disappearance, substitution or modification after a valid initial observation. A stopped request cannot deliver bytes. Never retry automatically or return partial data.
+4. The tests cover binary and empty files, the size boundary, hidden names, malformed paths, links, directories and a Unix named pipe. They pause the worker after one chunk to change files or directories, cancel a read, expire its deadline, close the opening or revoke access. They check the exact error instead of accepting partial bytes. Wrong-opening and list-only requests fail before worker dispatch.
+
+These checks detect observed changes, not every race. A file can change after the final check. Do not lock writer files or promise a snapshot. Review results before expanding the fixture to packaged disk reads or connecting a real project.
+
 ## Implementation and verification gates
 
 - **Catalog changes:** the [parser](../../src-tauri/src/plugin_manifest/parse.rs) currently caps each permission list at three. The [registry model](../../src-tauri/src/plugin_registry/model.rs) and [schema checks](../../src-tauri/src/plugin_registry/schema/mod.rs) also recognize only the initial pairs. Review list limits, compatibility and a forward migration together before adding pairs. Never reinterpret saved file grants as history grants.

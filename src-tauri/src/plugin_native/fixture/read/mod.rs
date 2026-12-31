@@ -1,4 +1,6 @@
-//! Test-only driver for the existing read operation. Never resolve a path on disk.
+//! Test-only read owner. The default source supplies fixed bytes without disk access.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod disk;
 mod tests;
 
 use super::{
@@ -20,7 +22,26 @@ use tokio::{sync::oneshot, task::JoinHandle};
 type Bytes = Result<Vec<u8>, Code>;
 type Response = Result<Vec<u8>, Vec<u8>>;
 
+#[derive(Clone, Default)]
+enum Source {
+    #[default]
+    Memory,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Disk(std::sync::Arc<disk::Project>),
+}
+
+impl Source {
+    fn read(self, work: Work, path: String, pause: Option<Pause>) -> Bytes {
+        match self {
+            Self::Memory => read_memory(work, path == "fixture.bin", pause),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Disk(project) => project.read(&work, &path, pause),
+        }
+    }
+}
+
 struct Job {
+    source: Source,
     work: Work,
     pause: Option<Pause>,
     worker: Option<JoinHandle<Bytes>>,
@@ -55,11 +76,12 @@ impl Job {
         match requests.start(&self.work, now) {
             Ok(None) => false,
             Ok(Some(Service::Read { path })) => {
-                let found = path == "fixture.bin";
+                let path = path.clone();
+                let source = self.source.clone();
                 let work = self.work.clone();
                 let pause = self.pause.take();
                 self.worker = Some(tokio::task::spawn_blocking(move || {
-                    read_memory(work, found, pause)
+                    source.read(work, path, pause)
                 }));
                 false
             }
@@ -74,6 +96,7 @@ impl Job {
 
 #[derive(Default)]
 struct Driver {
+    source: Source,
     requests: Requests,
     jobs: Vec<Job>,
 }
@@ -89,6 +112,7 @@ impl Driver {
         let (sender, receiver) = oneshot::channel();
         match self.admit(run, raw) {
             Ok(work) => self.jobs.push(Job {
+                source: self.source.clone(),
                 work,
                 pause,
                 worker: None,
@@ -111,6 +135,10 @@ impl Driver {
             }
         ) {
             return Err(Code::InvalidInput);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Source::Disk(project) = &self.source {
+            project.check_opening(run.opening.as_ref())?;
         }
         self.requests.admit(
             &mut run.activation,

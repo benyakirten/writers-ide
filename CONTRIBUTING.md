@@ -349,6 +349,8 @@ node prototypes/native-services/build.mjs
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
 
+On macOS and Linux the Rust suite also runs [generated filesystem tests](docs/plugins/native-permission-review.md#generated-saved-reads). These need `mkfifo` and a local temporary filesystem with symbolic links and hard links. They do not open writer projects. To run only those tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read::tests::filesystem`.
+
 These commands do not launch a WebView. Follow the [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) to check actual Tauri permissions and transport.
 
 ### Isolated application-integration fixture

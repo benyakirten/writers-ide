@@ -12,6 +12,11 @@ impl Opening {
     pub(in crate::plugin_native) fn new(project: ProjectId) -> Self {
         Self(Arc::new(project))
     }
+
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    pub(in crate::plugin_native) fn identity(&self) -> Weak<ProjectId> {
+        Arc::downgrade(&self.0)
+    }
 }
 
 pub(super) struct Grants {

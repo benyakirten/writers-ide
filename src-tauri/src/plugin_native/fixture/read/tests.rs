@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod filesystem;
+
 use super::*;
 use crate::plugin_native::fixture::{component, parse};
 use crate::plugin_registry::{NativePermission::ProjectFilesList, PermissionMode::Secure};
