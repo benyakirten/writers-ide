@@ -1,11 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import { attachNative, type NativePort } from '../../../../src/lib/plugins/native/adapter';
-import { attachment } from '../../../../src/lib/plugins/native/replies';
-import { bounded, step } from '../fixture';
+import { confirmOffer, denySnapshot } from './activation';
+import { step } from '../fixture';
 import { content } from './adapter';
 import { denyEditor, run } from './fixture';
 import { chapter, count, draft, scenarios, type Scenario } from './scenarios';
-import { check, Failure, fields, raw, wait } from './wire';
+import { check, Failure, fields } from './wire';
 
 type Snapshot = Awaited<ReturnType<ReturnType<typeof content>>>;
 
@@ -71,23 +70,8 @@ void run(async (session, context) => {
 	check(round === 1 || round === 2);
 	await denyEditor(session);
 	step(`Round ${round}: attaching and confirming`);
-	let credential: string | undefined;
-	const port: NativePort = {
-		async invoke(route, raw) {
-			check(route === 'plugin_activation');
-			const reply = await bounded(invoke(route, { raw }));
-			if (JSON.parse(raw).op === 'attach') {
-				credential = attachment(reply).credential;
-			}
-			return reply;
-		},
-		message: (code) => code,
-		reportListenerError() {},
-	};
-	const activation = await attachNative(port, offer);
-	await activation.confirm();
+	const { credential, activation } = await confirmOffer(offer);
 	try {
-		check(credential !== undefined);
 		const snapshot = content(
 			credential,
 			(route, raw) => invoke(route, { raw }),
@@ -97,17 +81,8 @@ void run(async (session, context) => {
 		);
 		if (round === 1) {
 			step('Checking file-only refusal');
-			try {
-				const message = raw(
-					{ op: 'snapshotContent', credential, requestId: '1', freshness: 'live' },
-					65536,
-				);
-				await wait(performance.now() + 10_000, () => invoke('plugin_request', { raw: message }));
-			} catch (error) {
-				check(error instanceof Failure && error.message === 'permission-denied');
-				return 'reload';
-			}
-			throw new Error('Unexpected content access');
+			await denySnapshot(credential);
+			return 'reload';
 		}
 		const first = await exercise(snapshot, scenarios[0]);
 		await exercise(snapshot);

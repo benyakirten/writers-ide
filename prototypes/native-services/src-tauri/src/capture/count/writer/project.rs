@@ -2,6 +2,111 @@
 use super::*;
 use crate::local_project::{Opening, Sample};
 use crate::plugin_native::capture::data::Baseline;
+use std::sync::{Arc, Mutex};
+
+pub(in crate::plugin_native::capture) struct ProjectWriter {
+    writer: Writer,
+    loaded_initial: bool,
+    storage: Arc<Mutex<Storage>>,
+}
+
+impl ProjectWriter {
+    pub(in crate::plugin_native::capture) fn new(session: String, sample: &Sample) -> Self {
+        Self {
+            writer: Writer::for_sample(session, sample),
+            loaded_initial: false,
+            storage: Arc::default(),
+        }
+    }
+
+    pub(in crate::plugin_native::capture) fn admit(
+        &mut self,
+        request: Request,
+        now: Instant,
+    ) -> Result<Request> {
+        self.writer.admit(request, now)
+    }
+
+    pub(in crate::plugin_native::capture) fn loaded_initial(&self) -> bool {
+        self.loaded_initial
+    }
+
+    pub(in crate::plugin_native::capture) fn is_busy(&self) -> bool {
+        self.writer.busy.is_some()
+    }
+
+    // Admission closes immediately, even if the previous worker still needs to settle.
+    pub(in crate::plugin_native::capture) fn is_closed(&self) -> bool {
+        self.writer.closing
+    }
+
+    pub(in crate::plugin_native::capture) fn expire(&mut self, now: Instant) {
+        self.writer.expire(now);
+    }
+
+    pub(in crate::plugin_native::capture) fn reads(&self) -> Result<usize> {
+        let storage = self.storage.try_lock().map_err(|_| Code::Unavailable)?;
+        storage
+            .opening
+            .as_ref()
+            .map(Opening::reads)
+            .ok_or(Code::Revoked)
+    }
+
+    pub(in crate::plugin_native::capture) fn baseline(
+        &mut self,
+        session: &str,
+        position: &str,
+    ) -> Result<Baseline> {
+        let storage = self.storage.try_lock().map_err(|_| Code::Unavailable)?;
+        self.writer.baseline(session, position, &storage)
+    }
+
+    // Dispatch Close only after settling the outstanding ticket. The storage mutex
+    // alone cannot order a worker that has been admitted but has not yet started.
+    pub(in crate::plugin_native::capture) fn worker(
+        &self,
+        sample: Arc<Sample>,
+        request: Request,
+    ) -> impl FnOnce() -> Completion + Send + 'static {
+        let storage = self.storage.clone();
+        let ready = if request.is_close() {
+            self.writer.check_close(&request)
+        } else if request.session() == self.writer.session
+            && self
+                .writer
+                .busy
+                .as_ref()
+                .is_some_and(|worker| worker.id == request.id)
+        {
+            Ok(())
+        } else {
+            Err(Code::Revoked)
+        };
+        move || {
+            let outcome = ready.and_then(|()| {
+                let mut storage = storage.lock().map_err(|_| Code::Unavailable)?;
+                storage.execute(&sample, &request)
+            });
+            Completion { request, outcome }
+        }
+    }
+
+    pub(in crate::plugin_native::capture) fn settle(
+        &mut self,
+        done: Completion,
+        now: Instant,
+    ) -> Result<Vec<u8>> {
+        if done.request.is_close() {
+            done.outcome?;
+            return self.writer.close_reply(&done.request);
+        }
+        let initial = done.request.chapter_id() == Some(self.writer.initial.as_str());
+        let reply = self.writer.settle(done.request, done.outcome, now)?;
+        self.loaded_initial |= initial;
+        Ok(reply)
+    }
+}
 
 impl Writer {
     fn for_sample(session: String, sample: &Sample) -> Self {
@@ -24,7 +129,11 @@ struct Storage {
 
 impl Storage {
     fn execute(&mut self, sample: &Sample, request: &Request) -> Result<Outcome> {
-        if matches!(request.operation, Operation::Open {}) {
+        if request.is_close() {
+            self.opening = None;
+            return Ok(Outcome::Closed);
+        }
+        if request.is_open() {
             let opening = sample.open().map_err(|_| Code::Unavailable)?;
             let summary = opening.summary().map_err(|_| Code::Unavailable)?;
             self.opening = Some(opening);
@@ -64,6 +173,7 @@ impl Storage {
         .map_err(|_| Code::Unavailable)
     }
 
+    #[cfg(test)]
     fn close(&mut self, writer: &Writer, request: &Request) -> Result<Vec<u8>> {
         let reply = writer.close_reply(request)?;
         self.opening = None;

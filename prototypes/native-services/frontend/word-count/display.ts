@@ -12,6 +12,7 @@ export function createDisplay(
 	opening: ReturnType<typeof createWriter>['opening'],
 	send: Control,
 	render: (totals: Totals) => void,
+	shown?: (mode: Mode, total: number) => void,
 ) {
 	const lane = controls(session, send);
 	const pending = new Set<Mode>();
@@ -150,6 +151,9 @@ export function createDisplay(
 			// The native lane merges a stale receipt into its pending refresh set.
 			const outcome = fresh ? 'shown' : 'stale';
 			await lane.confirm('received', { deliveryId, passId, outcome }, expires);
+			if (fresh) {
+				shown?.(mode, total);
+			}
 		} catch (error) {
 			stop(error);
 			throw error;

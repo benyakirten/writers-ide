@@ -1,8 +1,11 @@
-//! Stage 4C.1: controlled native transitions, not registered Tauri commands.
+//! One private refresh and delivery lane for the isolated word-count fixture.
 mod pass;
+mod runtime;
+pub(super) use runtime::{Delivery, Runtime};
+#[cfg(test)]
 mod tests;
 mod wire;
-mod writer;
+pub(super) mod writer;
 
 use super::{token, Code, Gate, Lease, Reader, Result};
 use pass::{Pass, Phase};

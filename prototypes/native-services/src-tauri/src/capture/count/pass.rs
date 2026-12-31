@@ -27,7 +27,7 @@ pub(super) struct Pass {
     pub phase: Phase,
     pub until: Instant,
     pub attempt: String,
-    request: String,
+    pub(super) request: String,
     sequence: Option<u64>,
     position: String,
     chapters: u64,

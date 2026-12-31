@@ -11,6 +11,9 @@
       "capabilities": [
         { "identifier": "workspace", "windows": ["workspace"], "permissions": ["fixture", "workspace"] },
         { "identifier": "probe", "windows": ["probe", "capture-probe"], "permissions": ["fixture"] },
+        { "identifier": "count-editor", "windows": ["count-editor"], "permissions": ["fixture", "count-editor"] },
+        { "identifier": "count-consumer", "windows": ["count-consumer"], "permissions": ["fixture", "count-consumer"] },
+        { "identifier": "count-probe", "windows": ["count-probe"], "permissions": ["fixture"] },
         { "identifier": "capture-editor", "windows": ["editor"], "permissions": ["fixture", "capture-editor"] },
         { "identifier": "capture-consumer", "windows": ["consumer"], "permissions": ["fixture", "capture-consumer"] }
       ]

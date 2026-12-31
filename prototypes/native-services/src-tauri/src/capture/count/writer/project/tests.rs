@@ -6,6 +6,54 @@ use crate::plugin_native::{
 use serde_json::{json, Value};
 use std::thread;
 
+#[test]
+fn close_revokes_immediately_but_releases_only_after_worker_settlement() {
+    let sample = Arc::new(Sample::create().unwrap());
+    let session = token().unwrap();
+    let mut owner = ProjectWriter::new(session.clone(), &sample);
+    let request = |id: &str, op: &str| {
+        let fields = json!({"v":1,"session":session,"operationId":id,"op":op});
+        decode(&fields.to_string()).unwrap()
+    };
+    let now = Instant::now();
+    let open = owner.admit(request("1", "open"), now).unwrap();
+    let work = owner.worker(sample.clone(), open);
+    let done = thread::spawn(work).join().unwrap();
+    let reply = fixture::parse(owner.settle(done, Instant::now()).unwrap());
+    let position = reply["result"]["positionId"].as_str().unwrap();
+    owner.baseline(&session, position).unwrap();
+    let storage = owner.storage.clone();
+    let locked = storage.lock().unwrap();
+    assert!(matches!(
+        owner.baseline(&session, position),
+        Err(Code::Unavailable)
+    ));
+    drop(locked);
+
+    let fields = json!({"v":1,"session":session,"operationId":"2","op":"chapter",
+        "positionId":position,"chapterId":sample.initial});
+    let chapter = decode(&fields.to_string()).unwrap();
+    assert_eq!(chapter.chapter_id(), Some(sample.initial.as_str()));
+    let chapter = owner.admit(chapter, Instant::now()).unwrap();
+    let work = owner.worker(sample.clone(), chapter);
+    let close = owner.admit(request("3", "close"), Instant::now()).unwrap();
+    assert!(owner.is_closed() && owner.is_busy());
+    assert!(owner.baseline(&session, position).is_err());
+    let done = thread::spawn(work).join().unwrap();
+    assert_eq!(owner.settle(done, Instant::now()), Err(Code::Revoked));
+    assert!(!owner.is_busy());
+    assert!(sample.open().is_err());
+    let done = thread::spawn(owner.worker(sample.clone(), close))
+        .join()
+        .unwrap();
+    assert_eq!(
+        fixture::parse(owner.settle(done, Instant::now()).unwrap())["result"],
+        Value::Null
+    );
+    drop(sample.open().unwrap());
+    Arc::into_inner(sample).unwrap().cleanup().unwrap();
+}
+
 struct Run<'a> {
     sample: &'a Sample,
     writer: Writer,

@@ -1,4 +1,3 @@
-#[cfg(test)]
 mod local_project;
 
 // Compile the actual registry types and evaluator, but never open a registry.

@@ -1,0 +1,67 @@
+import { invoke } from '@tauri-apps/api/core';
+import { confirmOffer, denySnapshot } from '../capture/activation';
+import { run } from '../capture/fixture';
+import { check, Failure, fields, id } from '../capture/wire';
+import { step } from '../fixture';
+import { createConsumer } from './consumer';
+import { controls } from './control';
+import { initialCounts } from './initial';
+import { denyWorkspace, transport } from './transport';
+
+async function denyBinding(session: string, credential: string) {
+	const send = transport('fixture_counter', (error) => lane.stop(error));
+	const lane = controls(session, send, credential);
+	try {
+		await lane.confirm('bind', {}, Infinity, async () => lane.stop());
+	} catch (error) {
+		check(error instanceof Failure && error.message === 'permission-denied');
+		return;
+	}
+	throw new Error('Unexpected counter access');
+}
+
+void run(async (session, context) => {
+	const { round, offer } = fields(context, 'session', 'round', 'offer');
+	id(session);
+	check(round === 1 || round === 2);
+	await denyWorkspace(session);
+	step(`Round ${round}: attaching and confirming`);
+	const { activation, credential } = await confirmOffer(offer);
+	if (round === 1) {
+		try {
+			step('Checking file-only snapshot and counter refusal');
+			await denySnapshot(credential);
+			await denyBinding(session, credential);
+		} finally {
+			await activation.end();
+		}
+		return 'reload';
+	}
+
+	step('Binding for initial live and recorded counts');
+	const initial = initialCounts();
+	let reads = 0;
+	const consumer = createConsumer(
+		session,
+		credential,
+		transport('fixture_counter', (error) => consumer.stop(error)),
+		(route, raw) => invoke(route, { raw }),
+		({ operation }) => {
+			if (operation === 'read') {
+				reads++;
+			}
+		},
+		undefined,
+		(mode, total) => {
+			check(reads === 100);
+			initial.acknowledge(mode, total);
+			step(`${mode}: ${total} words, ${reads} reads, completion confirmed`);
+			reads = 0;
+		},
+	);
+	window.addEventListener('pagehide', () => consumer.stop(), { once: true });
+	await consumer.bind();
+	await initial.wait(consumer.signal);
+	// Native Close owns revocation of the confirmed second activation.
+	return 'passed';
+});

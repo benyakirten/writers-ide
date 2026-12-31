@@ -2,16 +2,7 @@ use super::{encode, Code, BODY_LIMIT};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::{fmt, marker::PhantomData};
 
-#[cfg(test)]
 use crate::local_project::validation as format;
-
-// Packaged capture needs only the format checks, not the project owner.
-#[cfg(not(test))]
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-#[cfg(not(test))]
-#[allow(dead_code)]
-#[path = "../../../../../../src-tauri/src/local_project/storage/format.rs"]
-mod format;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -20,12 +11,10 @@ pub(in crate::plugin_native::capture) struct Chapter {
     pub title: String,
 }
 
-#[cfg(test)]
 pub(in crate::plugin_native::capture) fn valid(chapters: &[Chapter]) -> bool {
     format::outline(chapters).is_ok()
 }
 
-#[cfg(test)]
 pub(in crate::plugin_native::capture) fn hex(value: &str, len: usize) -> bool {
     format::hex(value, len)
 }

@@ -341,7 +341,7 @@ The core suite's real catalog handoff needs the [locked Rust producer dependenci
 
 ### Isolated native services fixture
 
-The [native services fixture](prototypes/native-services/README.md) connects the private TypeScript adapter to a Rust worker through Tauri. It reads fixed bytes from memory and tests bounded subscriptions with synthetic index changes. It is separate from the application-integration campaigns below. After [preparing dependencies](prototypes/native-services/README.md#check-without-launching), run these checks from the repository root:
+The [native services fixture](prototypes/native-services/README.md) connects the private TypeScript adapter to a Rust worker through Tauri. Its default mode reads fixed bytes from memory and tests bounded subscriptions with synthetic index changes. It is separate from the application-integration campaigns below. After [preparing dependencies](prototypes/native-services/README.md#check-without-launching), run these checks from the repository root:
 
 ```sh
 pnpm build:locales
@@ -354,13 +354,13 @@ cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- loca
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
 
-The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests and [temporary Git integration tests](docs/plugins/word-count-ipc-review.md#stage-4c2-evidence). Cargo builds vendored libgit2. The tests create their own projects and require no user files. The packaged capture checks passed locally on macOS. The [Stage 4A tests](docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. No executable runs the counter yet.
+The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests and [temporary Git integration tests](docs/plugins/word-count-ipc-review.md#stage-4c2-evidence). Cargo builds vendored libgit2. The tests create their own projects and require no user files. The packaged capture checks passed locally on macOS. The [Stage 4A tests](docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. The [initial word-count mode](prototypes/native-services/README.md#initial-project-word-count) connects the TypeScript counter and editor to a generated Git project. Its packaged run needs separate approval.
 
 The Rust suite includes a [test-only project content service and word counter](docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters, not real projects. To run only these tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::content`.
 
 On macOS and Linux the Rust suite also runs [generated filesystem tests](docs/plugins/native-permission-review.md#generated-saved-reads). These need `mkfifo` and a local temporary filesystem with symbolic links and hard links. They do not open writer projects. To run only those tests, use `cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::fixture::read::tests::filesystem`.
 
-The [isolated workspace test](docs/plugins/word-count-ipc-review.md#stage-4c3-evidence) runs the Svelte editor in Chromium and WebKit with controlled replies. It uses the generated locale files. The Vitest command also checks [incremental counting and result delivery](docs/plugins/word-count-ipc-review.md#stage-4c4-evidence) with a simulated host. These commands do not launch a desktop WebView. The [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) cover only the default read and index mode.
+The [isolated workspace test](docs/plugins/word-count-ipc-review.md#stage-4c3-evidence) runs the Svelte editor in Chromium and WebKit with controlled replies. It uses the generated locale files. The Vitest command also checks [incremental counting and result delivery](docs/plugins/word-count-ipc-review.md#stage-4c4-evidence) with a simulated host. These commands do not launch a desktop WebView. The [macOS bundle instructions](prototypes/native-services/README.md#run-the-macos-bundle) distinguish the default, capture and word-count modes.
 
 ### Isolated application-integration fixture
 

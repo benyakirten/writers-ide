@@ -1,4 +1,4 @@
-//! Test-only writer ordering. Workers own their tickets, never a borrow of the owner.
+//! Writer ordering. Workers own their tickets, never a borrow of the owner.
 use super::super::{data::authored, token, Code, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,16 +9,46 @@ use std::{
 mod codec;
 mod project;
 use authored::Chapter;
+pub(in crate::plugin_native::capture) use project::ProjectWriter;
+#[cfg(test)]
 mod tests;
 use codec::{check, Direction, Operation, CONTROL, LARGE};
 
-pub(super) struct Request {
+pub(in crate::plugin_native::capture) struct Request {
     session: String,
     id: u64,
     operation: Operation,
 }
 
-pub(super) fn decode(raw: &str) -> Result<Request> {
+impl Request {
+    pub(in crate::plugin_native::capture) fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub(in crate::plugin_native::capture) fn is_open(&self) -> bool {
+        matches!(self.operation, Operation::Open {})
+    }
+
+    pub(in crate::plugin_native::capture) fn is_close(&self) -> bool {
+        matches!(self.operation, Operation::Close {})
+    }
+
+    pub(in crate::plugin_native::capture) fn is_mutation(&self) -> bool {
+        matches!(
+            self.operation,
+            Operation::Record { .. } | Operation::Move { .. }
+        )
+    }
+
+    pub(in crate::plugin_native::capture) fn chapter_id(&self) -> Option<&str> {
+        match &self.operation {
+            Operation::Chapter { chapter_id, .. } => Some(chapter_id),
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::plugin_native::capture) fn decode(raw: &str) -> Result<Request> {
     codec::request(raw)
 }
 
@@ -91,7 +121,13 @@ struct Visit {
     caret: Option<Caret>,
 }
 
+pub(in crate::plugin_native::capture) struct Completion {
+    request: Request,
+    outcome: Result<Outcome>,
+}
+
 enum Outcome {
+    Closed,
     Open(Summary),
     Chapter(String),
     Record(Revision),
@@ -163,12 +199,12 @@ impl Writer {
     }
 
     fn admit(&mut self, request: Request, now: Instant) -> Result<Request> {
-        if self.closing || request.session != self.session {
+        if self.closing || request.session() != self.session {
             return Err(Code::Revoked);
         }
         check(request.id > self.last)?;
         // Close is a stop signal, not a second project worker. Acknowledge only after drain.
-        if matches!(request.operation, Operation::Close {}) {
+        if request.is_close() {
             self.closing = true;
             self.position = None;
         } else {
@@ -186,10 +222,7 @@ impl Writer {
                 id: request.id,
                 started: now,
                 expired: false,
-                mutation: matches!(
-                    request.operation,
-                    Operation::Record { .. } | Operation::Move { .. }
-                ),
+                mutation: request.is_mutation(),
             });
         }
         self.pin = None;
@@ -197,15 +230,20 @@ impl Writer {
         Ok(request)
     }
 
-    fn close_reply(&self, request: &Request) -> Result<Vec<u8>> {
+    fn check_close(&self, request: &Request) -> Result<()> {
         if !self.closing
             || self.busy.is_some()
             || self.last != request.id
             || self.session != request.session
-            || !matches!(request.operation, Operation::Close {})
+            || !request.is_close()
         {
             return Err(Code::Unavailable);
         }
+        Ok(())
+    }
+
+    fn close_reply(&self, request: &Request) -> Result<Vec<u8>> {
+        self.check_close(request)?;
         codec::reply((), CONTROL)
     }
 

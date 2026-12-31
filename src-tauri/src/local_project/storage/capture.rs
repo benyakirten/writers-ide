@@ -3,12 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::pinned::{pending_blob, Pin};
+use super::super::pinned::{pending_blob, Objects, Pin};
 use super::*;
 
 #[derive(Clone)]
 struct Position {
-    opening: Weak<Dir>,
+    opening: Weak<Objects>,
     commit: Oid,
     generation: u64,
 }
@@ -38,7 +38,7 @@ impl PendingPin {
 // The writer takes the project for the entire operation. Returning it does not
 // mean the workspace has received and applied the outcome yet.
 struct Opening {
-    objects: Arc<Dir>,
+    objects: Arc<Objects>,
     project: Option<Project>,
     generation: u64,
     confirmation: Confirmation,

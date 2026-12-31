@@ -2,7 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { bounded, step } from '../fixture';
 import { check, Failure, raw } from './wire';
 
-async function denied(command: string, message: object, channel?: Channel<unknown>) {
+export async function denied(command: string, message: object, channel?: Channel<unknown>) {
 	step(`Checking access denial for ${command}`);
 	const args = { raw: raw(message), channel };
 	try {

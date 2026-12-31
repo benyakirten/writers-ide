@@ -1,7 +1,13 @@
 //! Only the native fixture creates project paths. No command accepts a directory or object ID.
 #[allow(dead_code, unused_imports, unexpected_cfgs)]
+#[path = "."]
 mod storage {
     include!("../../../../src-tauri/src/local_project/storage.rs");
+
+    // Desktop storage includes this helper only in tests. Opt in here, not in the app.
+    #[cfg(not(test))]
+    #[path = "../../../../src-tauri/src/local_project/storage/pinned.rs"]
+    pub(super) mod pinned;
 
     // Keep the desktop format module private while sharing its validators with capture.
     pub(crate) mod validation {
@@ -22,7 +28,6 @@ mod storage {
 
 pub(crate) use storage::validation;
 
-use cap_std::fs::Dir;
 use git2::Oid;
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::{
@@ -50,7 +55,7 @@ impl Sample {
         let root = tempfile::tempdir()?;
         let parent = root.path().canonicalize()?;
         let mut project = Project::create(&parent, TITLE)?;
-        let base = project.summary();
+        let base = project.history_summary();
         let mut chapters = base.chapters;
         chapters.extend((2..=100).map(|number| Chapter {
             id: format!("{number:032x}"),
@@ -61,7 +66,9 @@ impl Sample {
             id: chapter.id.clone(),
             document: serde_json::json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":chapter.title}]}]}).to_string(),
         }).collect();
-        let receipt = project.save("seed".into(), base.commit, chapters, edits, &[])?;
+        project.record_history_with_caret(base.commit.clone(), chapters, edits, &[], None)?;
+        let current = project.history_summary().commit;
+        let receipt = project.save_history("seed".into(), base.commit, current)?;
         if !receipt.visible_files_current || !receipt.index_current {
             return Err("Incomplete seed publication".into());
         }
@@ -87,6 +94,7 @@ impl Sample {
         })
     }
 
+    #[cfg(test)]
     pub fn published_chapter(&self) -> Result<String> {
         let path = self
             .root
@@ -105,7 +113,7 @@ impl Sample {
 
 pub(crate) struct Opening {
     project: Project,
-    objects: Arc<Dir>,
+    objects: Arc<storage::pinned::Objects>,
     scope: [u8; 16],
     reads: Arc<AtomicUsize>,
     live: Arc<()>,
@@ -192,6 +200,7 @@ pub(crate) fn pending_identity(document: &[u8]) -> Result<Vec<u8>> {
 }
 
 // Compare every persisted byte, including refs, loose objects and the index, around analysis.
+#[cfg(test)]
 impl Sample {
     pub fn contents(&self) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
         let mut files = std::collections::BTreeMap::new();

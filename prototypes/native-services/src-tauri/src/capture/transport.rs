@@ -1,4 +1,7 @@
-//! Command set and fixed document roles for --capture only.
+//! Shared caller checks and capture commands for two isolated fixture modes.
+mod counting;
+#[cfg(test)]
+mod integration;
 use super::{
     owner::{Owner, Read, Setup},
     wire::{self, Editor, Operation},
@@ -23,24 +26,31 @@ enum Role {
 }
 const ROLES: [Role; 3] = [Role::Editor, Role::Consumer, Role::Probe];
 impl Role {
-    fn label(self) -> &'static str {
+    fn label(self, counting: bool) -> &'static str {
+        if counting {
+            return match self {
+                Self::Editor => "count-editor",
+                Self::Consumer => "count-consumer",
+                Self::Probe => "count-probe",
+            };
+        }
         match self {
             Self::Editor => "editor",
             Self::Consumer => "consumer",
             Self::Probe => "capture-probe",
         }
     }
-    fn entry(self) -> String {
-        format!("{}.html", self.label())
+    fn entry(self, counting: bool) -> String {
+        format!("{}.html", self.label(counting))
     }
-    fn accepts(self, url: &tauri::Url) -> bool {
+    fn accepts(self, url: &tauri::Url, counting: bool) -> bool {
         matches!(
             (url.scheme(), url.host_str()),
             ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
         ) && url.port().is_none()
             && url.username().is_empty()
             && url.password().is_none()
-            && url.path() == format!("/{}", self.entry())
+            && url.path() == format!("/{}", self.entry(counting))
             && url.query().is_none()
             && url.fragment().is_none()
     }
@@ -63,6 +73,7 @@ struct State {
     owner: Owner,
     denied: bool,
     completed: bool,
+    count: Option<count::Runtime>,
 }
 
 impl State {
@@ -75,12 +86,16 @@ impl State {
             owner: Owner::new()?,
             denied: false,
             completed: false,
+            count: None,
         })
     }
     fn reader(&mut self) -> Result<&mut Reader> {
         self.reader.as_mut().ok_or(Code::Revoked)
     }
     fn session(&mut self, role: Role) -> Result<Option<Value>> {
+        if self.count.as_ref().is_some_and(|c| c.failed || c.closing()) {
+            return Err(Code::Revoked);
+        }
         let peer = &mut self.peers[role as usize];
         if !peer.ready
             || peer.session.is_some()
@@ -90,14 +105,30 @@ impl State {
         }
         let session = token()?;
         let reply = match role {
+            Role::Editor if self.count.is_some() => {
+                let runtime = self.count.as_mut().unwrap();
+                runtime.writer = Some(count::writer::ProjectWriter::new(
+                    session.clone(),
+                    &runtime.sample,
+                ));
+                json!({"session":session})
+            }
             Role::Editor => json!({"session":session,"positionId":self.owner.position}),
             Role::Probe => json!({"session":session}),
             Role::Consumer => {
-                if self.editor.is_none() {
+                if self.editor.is_none()
+                    || self.count.as_ref().is_some_and(|runtime| !runtime.ready())
+                {
                     return Ok(None);
                 }
                 let granted = peer.rounds == 1;
-                if granted && !self.denied {
+                if granted
+                    && (!self.denied
+                        || self
+                            .count
+                            .as_ref()
+                            .is_some_and(|runtime| !runtime.ended || !runtime.denied))
+                {
                     return Err(Code::Revoked);
                 }
                 let (reader, offer) = Reader::new(&self.window, granted, Instant::now())?;
@@ -112,7 +143,12 @@ impl State {
     fn passed(&self) -> bool {
         self.denied
             && self.peers.iter().all(|peer| peer.passed)
-            && self.owner.claims == 4
+            && self
+                .count
+                .as_ref()
+                .map_or(self.owner.claims == 4, |runtime| {
+                    self.owner.claims == 2 && runtime.passed()
+                })
             && self.owner.idle()
     }
     fn verify(&self, role: Role, session: &str) -> Result<()> {
@@ -120,6 +156,34 @@ impl State {
             return Err(Code::Revoked);
         }
         Ok(())
+    }
+    fn activate(&mut self, request: Request, now: Instant) -> Result<Vec<u8>> {
+        let reader = self.reader()?;
+        let ended = matches!(request, Request::End { .. }) && !reader.content_granted;
+        let reply = reader.activation.handle(&reader.document, request, now);
+        if ended && reply.is_ok() {
+            if let Some(runtime) = &mut self.count {
+                runtime.ended = true;
+            }
+        }
+        self.owner.poll(now);
+        reply
+    }
+    fn finish_read(
+        &mut self,
+        read: Read,
+        snapshot_id: &str,
+        request_id: &str,
+        result: Result<Vec<u8>>,
+        now: Instant,
+    ) -> Result<Vec<u8>> {
+        let chapter = read.chapter.clone();
+        let reply = self.owner.deliver(read, result, now);
+        if let Some(runtime) = &mut self.count {
+            let outcome = reply.as_ref().map(|_| ()).map_err(|code| *code);
+            runtime.finished(snapshot_id, request_id, &chapter, outcome, now)?;
+        }
+        reply
     }
     fn dispatch(&mut self, msg: wire::Consumer, now: Instant) -> Result<Dispatch> {
         let lease = match self.reader()?.lease(&msg.credential, now) {
@@ -132,16 +196,45 @@ impl State {
         match msg.operation {
             Operation::Snapshot { live } => {
                 let channel = self.editor.clone().ok_or(Code::Unavailable)?;
-                let setup = self.owner.start(lease, msg.request_id, live, now)?;
+                let setup = self.owner.start(lease, msg.request_id.clone(), live, now)?;
+                if let Some(runtime) = &mut self.count {
+                    if let Err(code) = runtime.admitted(&msg.request_id, live, &setup.id, now) {
+                        self.owner.abort(&setup.id, now);
+                        return Err(code);
+                    }
+                }
                 Ok(Dispatch::Setup(channel, setup))
             }
             Operation::Read {
                 snapshot_id,
                 chapter_id,
-            } => self
-                .owner
-                .read(&lease, msg.request_id, snapshot_id, chapter_id, now)
-                .map(Dispatch::Read),
+            } => {
+                let request = msg.request_id;
+                if let Some(runtime) = &mut self.count {
+                    runtime.reading(&snapshot_id, &request, now)?;
+                }
+                match self.owner.read(
+                    &lease,
+                    request.clone(),
+                    snapshot_id.clone(),
+                    chapter_id.clone(),
+                    now,
+                ) {
+                    Ok(read) => Ok(Dispatch::Read(read, snapshot_id, request)),
+                    Err(code) => {
+                        if let Some(runtime) = &mut self.count {
+                            let _ = runtime.finished(
+                                &snapshot_id,
+                                &request,
+                                &chapter_id,
+                                Err(code),
+                                now,
+                            );
+                        }
+                        Err(code)
+                    }
+                }
+            }
             _ => Err(Code::InvalidInput),
         }
     }
@@ -149,7 +242,7 @@ impl State {
 
 enum Dispatch {
     Setup(Channel<Value>, Setup),
-    Read(Read),
+    Read(Read, String, String),
 }
 struct Host(Mutex<State>);
 type Managed<'a> = tauri::State<'a, Arc<Host>>;
@@ -158,7 +251,25 @@ impl Host {
         self.0.lock().expect("capture owner failed")
     }
     fn reset(&self, role: Role, ready: bool) {
+        self.reset_document(role, ready, false);
+    }
+    fn reset_document(&self, role: Role, ready: bool, destroyed: bool) {
         let mut state = self.lock();
+        let peer = &state.peers[role as usize];
+        let reload = role == Role::Consumer && peer.rounds == 1 && state.denied;
+        let unexpected = destroyed
+            || (peer.session.is_some()
+                && state
+                    .count
+                    .as_ref()
+                    .is_some_and(|c| !reload || !c.ended || !c.denied));
+        let mut retired = Vec::new();
+        if !state.completed && unexpected {
+            if let Some(runtime) = &mut state.count {
+                runtime.failed = true;
+                retired = state.retire();
+            }
+        }
         let peer = &mut state.peers[role as usize];
         peer.generation += 1;
         peer.ready = ready;
@@ -172,12 +283,12 @@ impl Host {
             Role::Editor => {
                 state.owner.close_editor(Instant::now());
                 state.reader = None;
-                let retired = state.editor.take();
-                drop(state);
-                drop(retired);
+                retired.extend(state.editor.take());
             }
             Role::Probe => {}
         }
+        drop(state);
+        drop(retired);
     }
 }
 
@@ -188,9 +299,10 @@ fn caller<'a>(
     host: &'a Host,
     required: Option<Role>,
 ) -> Reply<(Role, MutexGuard<'a, State>)> {
+    let counting = host.lock().count.is_some();
     let role = ROLES
         .into_iter()
-        .find(|r| r.label() == window.label())
+        .find(|r| r.label(counting) == window.label())
         .ok_or_else(|| failure(Code::Revoked))?;
     if required.is_some_and(|expected| role != expected) {
         return Err(failure(Code::Revoked));
@@ -199,7 +311,11 @@ fn caller<'a>(
     let url = window.url().map_err(|_| failure(Code::Revoked))?;
     let state = host.lock();
     let peer = &state.peers[role as usize];
-    if !role.accepts(&url)
+    if !role.accepts(&url, counting)
+        || state
+            .count
+            .as_ref()
+            .is_some_and(|c| c.failed || (required.is_some() && c.closing()))
         || !peer.ready
         || peer.generation != generation
         || (required.is_some() && peer.session.is_none())
@@ -241,10 +357,7 @@ fn plugin_activation(
 ) -> Reply<Value> {
     let request = message(Route::Activation, request.body()).map_err(failure)?;
     let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
-    let reader = state.reader().map_err(failure)?;
-    let now = Instant::now();
-    let reply = reader.activation.handle(&reader.document, request, now);
-    state.owner.poll(now);
+    let reply = state.activate(request, Instant::now());
     structured(reply.map_err(failure)?)
 }
 
@@ -279,11 +392,20 @@ fn plugin_control(
 ) -> Reply<Value> {
     let msg = consumer(request.body(), true).map_err(failure)?;
     let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
-    let State { owner, reader, .. } = &mut *state;
+    let State {
+        owner,
+        reader,
+        count,
+        ..
+    } = &mut *state;
     let reader = reader.as_mut().ok_or_else(|| failure(Code::Revoked))?;
-    owner
-        .control(reader, msg, Instant::now())
-        .map_err(failure)?;
+    let now = Instant::now();
+    if let Some(runtime) = count {
+        runtime.control(owner, reader, msg, now)
+    } else {
+        owner.control(reader, msg, now)
+    }
+    .map_err(failure)?;
     Ok(json!({"v":1,"result":null}))
 }
 
@@ -310,13 +432,14 @@ async fn plugin_request(
                 .map_err(failure)?;
             host.lock().owner.description(&id, Instant::now())
         }
-        Dispatch::Read(read) => {
+        Dispatch::Read(read, snapshot_id, request_id) => {
             let snapshot = read.snapshot.clone();
             let chapter = read.chapter.clone();
             let result = tauri::async_runtime::spawn_blocking(move || snapshot.read(&chapter))
                 .await
                 .unwrap_or(Err(Code::Unavailable));
-            host.lock().owner.deliver(read, result, Instant::now())
+            let mut state = host.lock();
+            state.finish_read(read, &snapshot_id, &request_id, result, Instant::now())
         }
     };
     bytes.map(Response::new).map_err(failure)
@@ -364,10 +487,13 @@ fn editor_step(
                     sequence,
                 } => {
                     state.verify(Role::Editor, &session).map_err(failure)?;
-                    state
-                        .owner
-                        .pin(&attempt_id, &position_id, sequence, now)
-                        .map_err(failure)?;
+                    let State { count, owner, .. } = &mut *state;
+                    if let Some(runtime) = count {
+                        runtime.pin(owner, &session, &attempt_id, &position_id, sequence, now)
+                    } else {
+                        owner.pin(&attempt_id, &position_id, sequence, now)
+                    }
+                    .map_err(failure)?;
                     return Ok(None);
                 }
                 Editor::Abort {
@@ -421,11 +547,15 @@ fn fixture_report(
 ) -> Reply<()> {
     let (role, mut state) = caller(&window, &host, None)?;
     state.verify(role, &session).map_err(failure)?;
+    let counting = state.count.is_some();
+    if counting && role == Role::Consumer && state.peers[role as usize].rounds != 2 {
+        return Err(failure(Code::Revoked));
+    }
     state.peers[role as usize].passed = passed;
     drop(state);
     println!(
         "{}: {}",
-        role.label(),
+        role.label(counting),
         if passed { "passed" } else { "failed" }
     );
     if !passed {
@@ -435,38 +565,51 @@ fn fixture_report(
 }
 
 fn create(app: &tauri::AppHandle, host: &Arc<Host>, role: Role) -> tauri::Result<()> {
+    let counting = host.lock().count.is_some();
     let navigation = host.clone();
     let loading = host.clone();
     let closing = host.clone();
-    let window = WebviewWindowBuilder::new(app, role.label(), WebviewUrl::App(role.entry().into()))
-        .title(format!("Capture fixture: {}", role.label()))
-        .on_navigation(move |url| {
-            navigation.reset(role, false);
-            role.accepts(url)
-        })
-        .on_page_load(move |_, payload| {
-            if payload.event() == PageLoadEvent::Started {
-                loading.reset(role, role.accepts(payload.url()));
-            }
-        })
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build()?;
+    let window = WebviewWindowBuilder::new(
+        app,
+        role.label(counting),
+        WebviewUrl::App(role.entry(counting).into()),
+    )
+    .title(format!("Capture fixture: {}", role.label(counting)))
+    .on_navigation(move |url| {
+        navigation.reset(role, false);
+        role.accepts(url, counting)
+    })
+    .on_page_load(move |_, payload| {
+        if payload.event() == PageLoadEvent::Started {
+            loading.reset(role, role.accepts(payload.url(), counting));
+        }
+    })
+    .on_new_window(|_, _| NewWindowResponse::Deny)
+    .build()?;
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
-            closing.reset(role, false);
+            closing.reset_document(role, false, true);
         }
     });
     Ok(())
 }
 
-pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>) {
-    let host = Arc::new(Host(Mutex::new(
-        State::new().expect("capture initialization"),
-    )));
+pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>, counting: bool) {
+    let mut state = State::new().expect("capture initialization");
+    if counting {
+        let Ok(sample) = crate::local_project::Sample::create() else {
+            eprintln!("Unable to seed temporary word-count project");
+            std::process::exit(1);
+        };
+        state.count = Some(count::Runtime::new(sample));
+    }
+    let host = Arc::new(Host(Mutex::new(state)));
     let owner = host.clone();
-    let app = tauri::Builder::default()
-        .manage(host.clone())
-        .invoke_handler(tauri::generate_handler![
+    let builder = tauri::Builder::default().manage(host.clone());
+    let builder = if counting {
+        counting::register(builder)
+    } else {
+        builder.invoke_handler(tauri::generate_handler![
             fixture_session,
             fixture_report,
             editor_capture,
@@ -474,6 +617,8 @@ pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>) {
             plugin_request,
             plugin_control
         ])
+    };
+    let app = builder
         .setup(move |app| {
             for role in ROLES {
                 create(app.handle(), &owner, role)?;
@@ -483,13 +628,20 @@ pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>) {
                 let deadline = Instant::now() + Duration::from_secs(75);
                 loop {
                     tokio::time::sleep(Duration::from_millis(20)).await;
-                    let done = {
+                    let (done, failed) = {
                         let mut state = owner.lock();
-                        state.owner.poll(Instant::now());
-                        state.completed = state.passed();
-                        state.completed
+                        let now = Instant::now();
+                        state.owner.poll(now);
+                        if let Some(runtime) = &mut state.count {
+                            runtime.poll(now);
+                        }
+                        state.completed = state.passed() && now < deadline;
+                        (
+                            state.completed,
+                            state.count.as_ref().is_some_and(|c| c.failed),
+                        )
                     };
-                    if done || Instant::now() >= deadline {
+                    if done || failed || Instant::now() >= deadline {
                         handle.exit(if done { 0 } else { 1 });
                         break;
                     }
@@ -500,6 +652,12 @@ pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>) {
         .build(context)
         .expect("build capture fixture");
     let code = app.run_return(|_, _| {});
+    if counting {
+        if !counting::finish(&host, code) {
+            std::process::exit(1);
+        }
+        return;
+    }
     let state = host.lock();
     if code != 0 || !state.completed {
         std::process::exit(1);
@@ -516,8 +674,8 @@ mod tests {
 
     #[test]
     fn only_the_exact_local_entry_belongs_to_a_role() {
-        for role in ROLES {
-            let entry = role.entry();
+        for (role, counting) in ROLES.into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            let entry = role.entry(counting);
             for origin in [
                 "tauri://localhost",
                 "http://tauri.localhost",
@@ -525,7 +683,8 @@ mod tests {
             ] {
                 let url = tauri::Url::parse(&format!("{origin}/{entry}")).unwrap();
                 for candidate in ROLES {
-                    assert_eq!(candidate.accepts(&url), candidate == role);
+                    assert_eq!(candidate.accepts(&url, counting), candidate == role);
+                    assert!(!candidate.accepts(&url, !counting));
                 }
             }
             for url in [
@@ -535,7 +694,7 @@ mod tests {
                 format!("http://tauri.localhost:3000/{entry}"),
                 format!("tauri://user@localhost/{entry}"),
             ] {
-                assert!(!role.accepts(&tauri::Url::parse(&url).unwrap()));
+                assert!(!role.accepts(&tauri::Url::parse(&url).unwrap(), counting));
             }
         }
     }

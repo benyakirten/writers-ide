@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { chromium, webkit } from '@playwright/test';
 import { workspaceBuild } from './workspace-build.mjs';
 
+const config = readFileSync(new URL('./src-tauri/tauri.conf.json', import.meta.url), 'utf8');
+const { csp } = JSON.parse(config).app.security;
 const assets = await workspaceBuild();
 
-async function start() {
-	const { mountWorkspace } = await import('/workspace.js');
+async function start(initial = false) {
+	const { mountWorkspace, initialWorkspace } = await import('/workspace.js');
 	const session = 'a'.repeat(32);
 	const seed = 'b'.repeat(40);
 	const chapters = Array.from({ length: 100 }, (_, index) => ({
@@ -86,15 +89,45 @@ async function start() {
 	document.body.append(output);
 	const changes = [];
 	let receive;
-	const workspace = mountWorkspace(document.body, session, writer, upload, {
-		async send(raw, channel) {
-			if (channel) {
-				receive = channel;
-			} else {
-				changes.push(JSON.parse(raw));
+	async function send(raw, channel) {
+		if (channel) {
+			receive = channel;
+		} else {
+			changes.push(JSON.parse(raw));
+			if (initial && changes.length === 2) {
+				await held.promise;
 			}
-			return { v: 1, result: null };
-		},
+		}
+		return { v: 1, result: null };
+	}
+	if (initial) {
+		let capture;
+		const target = document.createElement('main');
+		document.body.append(target);
+		const done = initialWorkspace(target, output, session, {
+			writer,
+			upload,
+			enroll: () => async (raw, channel) => {
+				const message = JSON.parse(raw);
+				if (message.op !== 'enroll' || message.session !== session) {
+					throw new Error('Missing capture enrollment');
+				}
+				capture = channel;
+				return { v: 1, result: null };
+			},
+			display: () => send,
+		});
+		async function result(freshness, index) {
+			const attemptId = String(index).padStart(32, '0');
+			await capture({ v: 1, attemptId, freshness });
+			const deliveryId = String(index).padStart(32, 'a');
+			const passId = String(index).padStart(32, 'b');
+			await receive({ v: 1, deliveryId, passId, attemptId, freshness, total: 200 });
+		}
+		return { done, bound: () => !!receive, result, calls, changes, release: held.resolve, mounted };
+	}
+	const workspace = mountWorkspace(document.body, session, writer, upload, {
+		send,
 		render({ live, recorded }) {
 			output.textContent = [live, recorded].join('/');
 		},
@@ -123,33 +156,76 @@ async function start() {
 	};
 }
 
+async function workspacePage(t, engine) {
+	const browser = await engine.launch();
+	t.after(() => browser.close());
+	const page = await browser.newPage();
+	page.setDefaultTimeout(8000);
+	const errors = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	await page.route('**/*', (route) => {
+		const path = new URL(route.request().url()).pathname;
+		if (path === '/') {
+			return route.fulfill({
+				contentType: 'text/html',
+				headers: { 'Content-Security-Policy': csp },
+				body: '<!doctype html><link rel="stylesheet" href="/workspace.css"><body></body>',
+			});
+		}
+		const asset = assets.find((item) => `/${item.fileName}` === path);
+		if (!asset) {
+			return route.abort();
+		}
+		return asset.type === 'chunk'
+			? route.fulfill({ contentType: 'text/javascript', body: asset.code })
+			: route.fulfill({ contentType: 'text/css', body: asset.source });
+	});
+	return { page, errors };
+}
+
 for (const engine of [chromium, webkit]) {
+	test(
+		`${engine.name()}: initial workspace waits for both shown receipts before Close`,
+		{ timeout: 45000 },
+		async (t) => {
+			const { page, errors } = await workspacePage(t, engine);
+			await page.goto('https://workspace.invalid/');
+			const app = await page.evaluateHandle(start, true);
+			await page.waitForFunction((app) => app.bound(), app);
+			await app.evaluate((app) => app.result('live', 1));
+			await app.evaluate((app) => {
+				app.pending = app.result('recorded', 2);
+			});
+			await page.waitForFunction((app) => app.changes.length === 2, app);
+			assert.equal(await page.locator('output').textContent(), 'Live: 200 · Recorded: 200');
+			assert.deepEqual(await app.evaluate((app) => app.changes.map((m) => m.outcome)), [
+				'shown',
+				'shown',
+			]);
+			assert.deepEqual(await app.evaluate((app) => app.calls.map((m) => m.op)), [
+				'open',
+				'chapter',
+			]);
+			await app.evaluate(async (app) => {
+				app.release();
+				await app.pending;
+				await app.done;
+			});
+			assert.deepEqual(await app.evaluate((app) => app.calls.map((m) => m.op)), [
+				'open',
+				'chapter',
+				'close',
+			]);
+			assert.equal(await app.evaluate((app) => app.mounted.size), 1);
+			assert.equal(await page.locator('output').textContent(), '');
+			assert.deepEqual(errors, []);
+		},
+	);
 	test(
 		`${engine.name()}: paged editor captures accepted text without loading neighbors`,
 		{ timeout: 45000 },
 		async (t) => {
-			const browser = await engine.launch();
-			t.after(() => browser.close());
-			const page = await browser.newPage();
-			page.setDefaultTimeout(8000);
-			const errors = [];
-			page.on('pageerror', (error) => errors.push(error.message));
-			await page.route('**/*', (route) => {
-				const path = new URL(route.request().url()).pathname;
-				if (path === '/') {
-					return route.fulfill({
-						contentType: 'text/html',
-						body: '<!doctype html><link rel="stylesheet" href="/workspace.css"><body></body>',
-					});
-				}
-				const asset = assets.find((item) => `/${item.fileName}` === path);
-				if (!asset) {
-					return route.abort();
-				}
-				return asset.type === 'chunk'
-					? route.fulfill({ contentType: 'text/javascript', body: asset.code })
-					: route.fulfill({ contentType: 'text/css', body: asset.source });
-			});
+			const { page, errors } = await workspacePage(t, engine);
 			const time = new Date('2026-01-01T00:00:00Z');
 			await page.clock.install({ time });
 			await page.goto('https://workspace.invalid/');

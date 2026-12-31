@@ -306,8 +306,16 @@ fn create(app: &tauri::AppHandle, host: &Arc<Host>, role: Role) -> tauri::Result
 
 pub(super) fn run() {
     let context = tauri::generate_context!();
-    if std::env::args_os().skip(1).any(|arg| arg == "--capture") {
-        return capture::run(context);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--word-count") {
+        if args.len() != 1 {
+            eprintln!("The word-count fixture takes no other arguments");
+            std::process::exit(1);
+        }
+        return capture::run(context, true);
+    }
+    if args.iter().any(|arg| arg == "--capture") {
+        return capture::run(context, false);
     }
     let host = Arc::new(Host::default());
     let owner = host.clone();

@@ -15,6 +15,7 @@ pub(super) struct Setup {
 }
 
 struct Slot {
+    attempt: String,
     id: String,
     request: String,
     lease: Lease,
@@ -325,6 +326,7 @@ impl Owner {
                 let retained: usize = self.slots.iter().map(|s| s.snapshot.bytes()).sum();
                 self.peak_retained = self.peak_retained.max(retained + snapshot.bytes());
                 let slot = Slot {
+                    attempt: p.id.clone(),
                     id,
                     request: p.request.clone(),
                     lease: p.lease.clone(),
@@ -361,6 +363,17 @@ impl Owner {
             return Err(Code::InvalidInput);
         };
         description.take().ok_or(Code::InvalidInput)
+    }
+
+    // Only a successful claim can supply these facts to the counter. Keep the
+    // original expiry instead of extending the snapshot's life at claim time.
+    pub fn claimed(&self, request: &str, id: &str) -> Result<(&str, Instant, u64)> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.request == request && s.id == id && s.stopped.is_none())
+            .ok_or(Code::Revoked)?;
+        Ok((&slot.attempt, slot.expires, slot.snapshot.chapter_count()))
     }
 
     pub fn control(&mut self, reader: &mut Reader, msg: Consumer, now: Instant) -> Result<()> {

@@ -14,6 +14,16 @@ description = "Use the activation-bound content fixture operations."
 commands.allow = ["plugin_activation", "plugin_request", "plugin_control"]
 
 [[permission]]
+identifier = "count-editor"
+description = "Edit the generated manuscript and receive its word counts."
+commands.allow = ["fixture_writer", "fixture_display", "editor_capture"]
+
+[[permission]]
+identifier = "count-consumer"
+description = "Count authorized snapshots from the generated manuscript."
+commands.allow = ["fixture_counter", "plugin_activation", "plugin_request", "plugin_control"]
+
+[[permission]]
 identifier = "workspace"
 description = "Enroll the workspace, recover or inspect its state, and use native plugin services."
 commands.allow = [

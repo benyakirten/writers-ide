@@ -1,6 +1,6 @@
 # Stage 3: content capture over Tauri
 
-**T1–T5 are approved and implemented in the [native services fixture](../../prototypes/native-services/README.md#generated-content-capture). The non-launch checks passed locally. The packaged capture checks passed locally on macOS. The approved [Stage 4 design](word-count-review.md) has [separate counting and Git identity tests](word-count-review.md#stage-4a-evidence). The end-to-end count is not connected.**
+**T1–T5 are approved and implemented in the [native services fixture](../../prototypes/native-services/README.md#generated-content-capture). The non-launch checks passed locally. The packaged capture checks passed locally on macOS. The approved [Stage 4 design](word-count-review.md) has [separate counting and Git identity tests](word-count-review.md#stage-4a-evidence). The [initial word-count fixture](word-count-ipc-review.md#stage-4c5-evidence) reuses this transport with temporary Git storage. Its packaged run is pending.**
 
 The `--capture` mode uses one [generated baseline](../../prototypes/native-services/src-tauri/src/capture/data/mod.rs) in memory. Rust supplies three recorded chapters. The editor supplies [generated drafts](../../prototypes/native-services/frontend/capture/scenarios.ts). This mode does not connect the [browser editor and Git storage tests](content-capture-review.md#verification-order) to each other. It changes no public SDK, manifest parser, registry or normal desktop command.
 
@@ -103,4 +103,4 @@ Use the [non-launch checks](../../prototypes/native-services/README.md#check-wit
 
 The [packaged macOS run](change-log.md#95--plugin-organization-and-native-services) verified role denials, raw transfers, a Unicode draft, recorded reads without uploads, a 100-chapter outline and a near-limit body. The fixture reports timings and byte counts. Peak staged and retained bytes are not peak process memory. Local cancellation timing does not measure native cleanup.
 
-Real edits during upload, recording latency, Close and navigation across Git revisions remain outside this fixture. Approval does not cover live subscriptions over Tauri, the Stage 4 end-to-end word count, production caller isolation, permission migration, public SDK changes or an executable backend.
+Real edits during upload, recording latency, Close and navigation across Git revisions remain outside the `--capture` scenario. Stage 3 approval does not cover live subscriptions over Tauri, the separately reviewed Stage 4 word count, production caller isolation, permission migration, public SDK changes or an executable backend.

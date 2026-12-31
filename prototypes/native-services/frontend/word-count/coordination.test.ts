@@ -6,6 +6,7 @@ import { createConsumer } from './consumer';
 import type { Control, Receive } from './control';
 import { createDisplay, type Totals } from './display';
 import { captureEditor } from './editor';
+import { initialCounts } from './initial';
 
 const token = (n: number) => n.toString(16).padStart(32, '0');
 const ack = { v: 1, result: null };
@@ -29,7 +30,7 @@ afterEach(() => {
 });
 
 // Simulate only the host's routing and frozen storage. Both adapters use their real codecs.
-async function setup(automatic = false) {
+async function setup(automatic = false, completed?: (mode: Mode, total: number) => void) {
 	const state = createCaptureState(outline, (run) => run());
 	let position = 1;
 	const opening = () => ({ state, positionId: token(position), signal: state.signal });
@@ -155,6 +156,7 @@ async function setup(automatic = false) {
 			};
 			await holds.get('complete');
 			await deliver(pending);
+			await holds.get('completionAck');
 			return ack;
 		}
 		return holds.get(message.op) ?? ack;
@@ -201,6 +203,7 @@ async function setup(automatic = false) {
 		invoke,
 		() => {},
 		async () => {},
+		completed,
 	);
 	await consumer.bind();
 	const schedule = (...modes: Mode[]) => hint({ v: 1, deliveryId: fresh(), modes });
@@ -225,6 +228,28 @@ async function setup(automatic = false) {
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
+
+it('waits for both complete replies without stopping the consumer', async () => {
+	const initial = initialCounts();
+	const held = Promise.withResolvers<void>();
+	const h = await setup(true, (mode, total) => {
+		initial.acknowledge(mode, total);
+		if (mode === 'live') {
+			h.holds.set('completionAck', held.promise);
+		}
+	});
+	let reported = false;
+	const report = initial.wait(h.consumer.signal).then(() => {
+		reported = true;
+	});
+	await settle();
+	expect(h.visible()).toEqual({ live: 200, recorded: 200 });
+	expect(reported).toBe(false);
+	held.resolve();
+	await report;
+	expect(reported).toBe(true);
+	expect(h.consumer.signal.aborted).toBe(false);
+});
 
 it('binds the setup ID, counts 100 chapters per mode and reuses confirmed live bodies', async () => {
 	const h = await setup(true);

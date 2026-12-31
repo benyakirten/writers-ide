@@ -22,6 +22,7 @@ export function createConsumer(
 	invoke: Invoke,
 	measure: Parameters<typeof content>[2],
 	pause?: () => Promise<void>,
+	completed?: (mode: Mode, total: number) => void,
 ) {
 	const lane = controls(session, send, credential);
 	const snapshot = content(credential, invoke, measure);
@@ -65,6 +66,7 @@ export function createConsumer(
 			active(expires, signal);
 			check(!!passId && Number.isSafeInteger(total) && total >= 0);
 			await lane.confirm('complete', { passId, total }, expires);
+			completed?.(mode, total);
 		} catch (error) {
 			stop(error);
 			if (passId) {

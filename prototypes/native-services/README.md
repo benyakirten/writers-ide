@@ -1,10 +1,10 @@
 # Native services fixture
 
-This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). It does not start WIDE, load a plugin, open a registry or read a project. Only this fixture registers the three plugin commands. In the default mode, Rust selects a synthetic activation with either `project.files.read` or `project.files.list` for each workspace document. There is no native link opener.
+This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). It does not start WIDE, load a plugin, open a registry or open a user project. Only this fixture registers the three plugin commands. In the default mode, Rust selects a synthetic activation with either `project.files.read` or `project.files.list` for each workspace document. There is no native link opener.
 
 ## Generated content capture
 
-The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. The packaged capture checks passed locally on macOS. The [Stage 4A tests](../../docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. No executable runs the counter yet.
+The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. The packaged capture checks passed locally on macOS. The [Stage 4A tests](../../docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. The separate [word-count mode](#initial-project-word-count) uses Git.
 
 The [Rust host](src-tauri/src/capture/transport.rs) creates three WebViews. It starts with [three generated chapters in memory](src-tauri/src/capture/data/mod.rs). It does not connect the desktop editor to Git.
 
@@ -13,6 +13,16 @@ The [Rust host](src-tauri/src/capture/transport.rs) creates three WebViews. It s
 - The [capture probe](frontend/capture/probe.ts) must be denied both editor and plugin commands. The editor and consumer also check that neither can use the other's routes.
 
 Rust requires all three reports, the file-only refusal, four claims and an idle capture owner within 75 seconds. The frontend reports timings and byte counts. Rust tracks peak staged and retained bytes. These counters do not measure total process memory or recording latency.
+
+## Initial project word count
+
+Use `--word-count` as the only argument. This mode is implemented but has not run in a desktop process. **Packaging and launching this case require separate approval.** Rust creates and publishes a generated 100-chapter project in a private temporary directory. The fixture accepts no path. It does not use a writer’s project or normal application settings.
+
+- The [editor](frontend/word-count/editor-entry.ts) opens chapter 42 directly in the paged workspace. It alone can call `fixture_writer`, `editor_capture` and `fixture_display`. It checks for one mounted chapter and one writer load.
+- The [consumer](frontend/word-count/consumer-entry.ts) alone can use the three plugin commands and `fixture_counter`. File access must grant neither snapshot access nor counter binding. After ending that activation and reloading once, the consumer receives a separate synthetic content grant. Its TypeScript counter reads all 100 chapters for each initial count. It disposes each snapshot before sending a total. Completion waits for the editor to acknowledge that it showed the result.
+- The [probe](frontend/word-count/probe-entry.ts) can only request a session and report its verdict. All three documents test the [role restrictions](../../docs/plugins/word-count-ipc-review.md#p1-separate-callers-and-dependencies).
+
+The editor closes after showing 200 live words and 200 recorded words. Native Close revokes content access without waiting for the consumer’s report. Rust requires all three reports and its own count and read checks within 75 seconds. After the event loop returns, it allows up to 30 seconds for workers to drain before removing the temporary directory. This scenario does not exercise edits, history moves, file-update failures or performance comparisons.
 
 ## Check without launching
 
@@ -36,27 +46,42 @@ The application Vitest configuration only searches `src/`. The explicit fixture 
 
 The [Stage 4C.1 protocol tests](../../docs/plugins/word-count-ipc-review.md#stage-4c1-evidence) exercise writer operations, refresh hints and result delivery with a controlled clock. Add `plugin_native::capture::count` after `--all-targets` in the fixture test command to select them. They do not register commands or open WebViews.
 
-The [Stage 4C.2 tests](../../docs/plugins/word-count-ipc-review.md#stage-4c2-evidence) use `tempfile` and the same vendored `git2` build as WIDE. Cargo builds libgit2 locally. Rust creates a temporary 100-chapter project, reads snapshots through desktop storage and removes the project after each test. No project path or system Git command is needed. The executable still uses only generated in-memory capture. To run just the Git integration tests:
+The [Stage 4C.2 tests](../../docs/plugins/word-count-ipc-review.md#stage-4c2-evidence) use `tempfile` and the same vendored `git2` build as WIDE. Cargo builds libgit2 locally. Rust creates a temporary 100-chapter project, reads snapshots through desktop storage and removes the project after each test. No project path or system Git command is needed. To run just the Git integration tests:
 
 ```sh
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count::writer::project
+```
+
+To check the [native role transitions and cleanup](src-tauri/src/capture/transport/integration.rs) without WebViews, run the first command below. The optional second command builds the binary with embedded assets. It does not package or launch the app.
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::transport
+cargo build --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --features custom-protocol --bin native-services-fixture
 ```
 
 The [Stage 4C.3 workspace test](workspace.test.mjs) needs the Chromium and WebKit binaries from the toolchain setup. Run `pnpm build:locales` first to generate the messages used by shared workspace modules. The test builds the Svelte editor in memory and serves its assets through Playwright request interception. It opens chapter 42, types, captures a draft, delays a recording reply, checks Undo and closes. The test supplies both transports. It does not open a Git project, start a desktop app or add a page to the packaged fixture. The [editor tests](frontend/word-count/editor.test.ts) also check interruption and upload deadlines.
 
 The [Stage 4C.4 coordination tests](frontend/word-count/coordination.test.ts) use a simulated host to connect the snapshot adapter, incremental counter and display. They run in the Vitest command above. The browser test separately checks the mounted workspace with supplied totals. It rejects a result when typing makes it stale. Neither test connects to the Rust storage process. See [what these checks establish](../../docs/plugins/word-count-ipc-review.md#stage-4c4-evidence).
 
-The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. The executable does not run the counter.
+The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. This Rust reference counter is test-only. The word-count executable mode uses the TypeScript counter.
 
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.
 
 ## Run the macOS bundle
 
-From `prototypes/native-services/`, build the unsigned debug app. Choose one mode to run from a desktop terminal.
+Run `pnpm build:locales` from the repository root before building the Svelte entries. Then from `prototypes/native-services/`, build the unsigned debug app. Choose one mode to run from a desktop terminal.
 
 ```sh
 ../../node_modules/.bin/tauri build --debug --bundles app --no-sign -- --offline --locked
 ```
+
+The bundle embeds eight HTML entries. For the [initial count](#initial-project-word-count) only, after approval, run:
+
+```sh
+'src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture' --word-count
+```
+
+Leave all three windows open without typing. Require exit code 0, `count-editor: passed`, `count-consumer: passed`, `count-probe: passed` and `Word-count fixture passed: 200 live, 200 recorded, 200 Git reads, one editor load; temporary project removed`. A timeout or missing cleanup confirmation is not a pass.
 
 For generated content capture, run:
 
@@ -72,7 +97,7 @@ For the default read and index checks, run:
 'src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture'
 ```
 
-The build embeds all five HTML entries. The default mode opens only the workspace and probe. No development server is needed. Leave both windows open. The app exits automatically. Require exit code 0, `probe: passed`, `workspace: passed` and `Native services fixture passed`. The first two lines may appear in either order. A watchdog requests failure after 30 seconds.
+The default mode opens only the workspace and probe. No development server is needed. Leave both windows open. The app exits automatically. Require exit code 0, `probe: passed`, `workspace: passed` and `Native services fixture passed`. The first two lines may appear in either order. A watchdog requests failure after 30 seconds.
 
 ## What the windows check
 
