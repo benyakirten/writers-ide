@@ -33,6 +33,12 @@ The application Vitest configuration only searches `src/`. The explicit fixture 
 
 The [Stage 4C.1 protocol tests](../../docs/plugins/word-count-ipc-review.md#stage-4c1-evidence) exercise writer operations, refresh hints and result delivery with a controlled clock. Add `plugin_native::capture::count` after `--all-targets` in the fixture test command to select them. They do not register commands or open WebViews.
 
+The [Stage 4C.2 tests](../../docs/plugins/word-count-ipc-review.md#stage-4c2-evidence) use `tempfile` and the same vendored `git2` build as WIDE. Cargo builds libgit2 locally. Rust creates a temporary 100-chapter project, reads snapshots through desktop storage and removes the project after each test. No project path or system Git command is needed. The executable still uses only generated in-memory capture. To run just the Git integration tests:
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count::writer::project
+```
+
 The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. The executable does not run the counter.
 
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.

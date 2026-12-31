@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::super::pinned::{pending_blob, Pin};
 use super::*;
 
 #[derive(Clone)]
@@ -34,23 +35,6 @@ impl PendingPin {
     }
 }
 
-struct Pin {
-    position: Position,
-    outline: Vec<Chapter>,
-    chapters: BTreeMap<String, Oid>,
-}
-
-impl Pin {
-    fn chapter(&self, id: &str) -> Result<String> {
-        let oid = self.chapters.get(id).ok_or("Unknown chapter")?;
-        let objects = self.position.opening.upgrade().ok_or("Closed opening")?;
-        let scratch = Scratch::new()?;
-        let bytes = scratch.read(&objects, *oid, ObjectType::Blob, DOCUMENT_LIMIT)?;
-        format::validate_document(&bytes)?;
-        Ok(String::from_utf8(bytes)?)
-    }
-}
-
 // The writer takes the project for the entire operation. Returning it does not
 // mean the workspace has received and applied the outcome yet.
 struct Opening {
@@ -69,7 +53,7 @@ enum Confirmation {
 impl Opening {
     fn new(project: Project) -> Self {
         Self {
-            objects: Arc::new(project.objects.try_clone().unwrap()),
+            objects: project.analysis_objects().unwrap(),
             project: Some(project),
             generation: 0,
             confirmation: Confirmation::Confirmed,
@@ -99,11 +83,7 @@ impl Opening {
         {
             return Err("Unavailable".into());
         }
-        Ok(Pin {
-            position: self.position(),
-            outline: active.manifest.chapters.clone(),
-            chapters: active.files.chapters.clone(),
-        })
+        project.pin(&self.objects, expected.commit)
     }
 
     fn begin(&mut self) -> Project {
@@ -215,12 +195,6 @@ fn lazy_reads_follow_the_pin_across_undo_redo_and_visit() {
     });
     assert_body(&pin, FIRST_BODY);
     assert_body(&opening.pin(&opening.position()).unwrap(), DOCUMENT);
-}
-
-// Use the native recording bytes, not the plugin block reply or the raw editor JSON.
-fn pending_blob(document: &[u8]) -> Result<Oid> {
-    let encoded = format::encode_document(document)?;
-    Ok(Oid::hash_object(ObjectType::Blob, &encoded)?)
 }
 
 fn body_version(scope: [u8; 16], mode: &str, chapter: &str, object: Oid) -> String {

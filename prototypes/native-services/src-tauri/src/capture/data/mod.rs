@@ -20,6 +20,10 @@ pub(super) struct Baseline {
     chapters: Vec<Chapter>,
     bodies: Bodies,
     scope: Option<[u8; 16]>,
+    #[cfg(test)]
+    git: Option<crate::local_project::Pin>,
+    #[cfg(test)]
+    edits: HashMap<String, Vec<u8>>,
 }
 
 impl Default for Baseline {
@@ -41,12 +45,27 @@ impl Default for Baseline {
             chapters,
             bodies,
             scope,
+            #[cfg(test)]
+            git: None,
+            #[cfg(test)]
+            edits: HashMap::new(),
         }
     }
 }
 
 #[cfg(test)]
 impl Baseline {
+    pub(super) fn pinned(pin: crate::local_project::Pin) -> Result<Self, Code> {
+        let chapters = pin.chapters().map_err(|_| Code::Unavailable)?;
+        Ok(Self {
+            chapters,
+            bodies: HashMap::new(),
+            scope: Some(pin.scope),
+            git: Some(pin),
+            edits: HashMap::new(),
+        })
+    }
+
     pub(super) fn advance(&mut self) {
         let body = authored::generated("Revised 3".into());
         self.bodies.insert(self.chapters[2].id.clone(), body.into());
@@ -121,6 +140,12 @@ impl Upload {
                 let index = self.targets[usize::from(stream) - 1];
                 let id = &self.pin.chapters[index].id;
                 let reply = authored::body(&input)?;
+                #[cfg(test)]
+                if self.pin.git.is_some() {
+                    let identity = crate::local_project::pending_identity(&input)
+                        .map_err(|_| Code::InvalidInput)?;
+                    self.pin.edits.insert(id.clone(), identity);
+                }
                 if self.pin.bodies.get(id).map(AsRef::as_ref) != Some(reply.as_slice()) {
                     self.pending += reply.len();
                     if self.pending > self.limit - self.outline_bytes {
@@ -149,9 +174,20 @@ impl Upload {
         let mut version = seed.clone().chain_update(TITLE);
         let mut chapters = Vec::with_capacity(self.pin.chapters.len());
         for chapter in &self.pin.chapters {
-            let body = self.pin.bodies.get(&chapter.id).ok_or(Code::InvalidInput)?;
-            // Canonical block replies ignore JSON spelling and mark order. Names
-            // and positions affect the capture, never the body identity.
+            let body = self.pin.bodies.get(&chapter.id).map(AsRef::as_ref);
+            // For Git captures, use the recording encoder's identity for edits and
+            // the pinned tree for everything else. Setup never reads a Git body.
+            #[cfg(test)]
+            let body = match &self.pin.git {
+                Some(pin) => self
+                    .pin
+                    .edits
+                    .get(&chapter.id)
+                    .map(Vec::as_slice)
+                    .or_else(|| pin.identity(&chapter.id)),
+                None => body,
+            };
+            let body = body.ok_or(Code::InvalidInput)?;
             let digest = seed
                 .clone()
                 .chain_update(&chapter.id)
@@ -175,6 +211,11 @@ impl Upload {
         };
         let bytes = encode(&description, PLAN_LIMIT.min(self.limit - self.pending))?;
         let snapshot = Snapshot {
+            #[cfg(test)]
+            git: self
+                .pin
+                .git
+                .map(|pin| (pin, self.pin.chapters.into_iter().map(|c| c.id).collect())),
             bodies: self.pin.bodies,
             charge: self.pending + bytes.len(),
         };
@@ -183,6 +224,8 @@ impl Upload {
 }
 
 pub(super) struct Snapshot {
+    #[cfg(test)]
+    git: Option<(crate::local_project::Pin, std::collections::HashSet<String>)>,
     bodies: Bodies,
     charge: usize,
 }
@@ -191,6 +234,20 @@ impl Snapshot {
         self.charge
     }
     pub(super) fn read(&self, id: &str) -> Result<Vec<u8>, Code> {
+        #[cfg(test)]
+        if let Some((pin, members)) = &self.git {
+            if !pin.valid() {
+                return Err(Code::Revoked);
+            }
+            if !members.contains(id) {
+                return Err(Code::NotFound);
+            }
+            if let Some(bytes) = self.bodies.get(id) {
+                return Ok(bytes.to_vec());
+            }
+            let document = pin.read(id).map_err(|_| Code::Unavailable)?;
+            return authored::body(document.as_bytes());
+        }
         self.bodies
             .get(id)
             .map(|bytes| bytes.to_vec())

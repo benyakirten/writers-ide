@@ -7,6 +7,7 @@ use std::{
 };
 
 mod codec;
+mod project;
 use authored::Chapter;
 mod tests;
 use codec::{check, Direction, Operation, CONTROL, LARGE};
@@ -65,7 +66,7 @@ impl Caret {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
     commit: String,
@@ -75,13 +76,13 @@ struct Summary {
     chapters: Vec<Chapter>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Revision {
     commit: String,
     parent: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Visit {
     current: Summary,
     changed: Vec<String>,
@@ -156,7 +157,7 @@ impl Writer {
             return Err(Code::Revoked);
         }
         self.pin = None;
-        // The simulated reader owns only a frozen revision, never the writer.
+        // A reader gets a frozen revision, never the writer.
         let position = self.position.as_ref().ok_or(Code::Revoked)?;
         Ok(position.commit.clone())
     }
@@ -273,7 +274,10 @@ impl Writer {
         match (operation, outcome) {
             (Operation::Open {}, Outcome::Open(outline)) => {
                 codec::outline(&outline.chapters)?;
-                check(outline.commit == self.seed && member(&outline.chapters, &self.initial))?;
+                check(
+                    outline.published_commit.as_deref() == Some(&self.seed)
+                        && member(&outline.chapters, &self.initial),
+                )?;
                 let id = token()?;
                 let bytes = codec::reply(
                     Open {

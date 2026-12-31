@@ -5,15 +5,15 @@ use super::{
 };
 use std::time::Duration;
 
-struct Harness {
-    owner: Owner,
+pub(super) struct Harness {
+    pub(super) owner: Owner,
     reader: Reader,
     credential: String,
-    now: Instant,
+    pub(super) now: Instant,
 }
 
 impl Harness {
-    fn new(granted: bool) -> Self {
+    pub(super) fn new(granted: bool) -> Self {
         let now = Instant::now();
         let (mut reader, offer) = Reader::new(&Window::default(), granted, now).unwrap();
         let attempt_id = offer["attemptId"].as_str().unwrap().to_owned();
@@ -48,7 +48,7 @@ impl Harness {
             now,
         }
     }
-    fn start(&mut self, request: &str, live: bool) -> Result<Setup> {
+    pub(super) fn start(&mut self, request: &str, live: bool) -> Result<Setup> {
         let lease = self.reader.lease(&self.credential, self.now)?;
         self.owner.start(lease, request.into(), live, self.now)
     }
@@ -56,7 +56,7 @@ impl Harness {
         let position = self.owner.position.clone();
         self.owner.pin(&setup.id, &position, sequence, self.now)
     }
-    fn upload(&mut self, setup: &Setup, stream: u16, body: &[u8]) -> Result<Value> {
+    pub(super) fn upload(&mut self, setup: &Setup, stream: u16, body: &[u8]) -> Result<Value> {
         let mut bytes = vec![1, if stream == 0 { 1 } else { 2 }];
         bytes.extend(u128::from_str_radix(&setup.id, 16).unwrap().to_be_bytes());
         bytes.extend(stream.to_be_bytes());
@@ -68,15 +68,21 @@ impl Harness {
         self.owner.complete(result, self.now)
     }
     fn finish(&mut self, setup: &mut Setup) -> String {
+        self.description(setup)["snapshotId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    pub(super) fn description(&mut self, setup: &mut Setup) -> Value {
         let outcome = self.owner.begin(&setup.id, self.now).unwrap().run(None);
         assert_eq!(self.owner.complete(outcome, self.now), Ok(Value::Null));
         assert_eq!(setup.ready.try_recv(), Ok(Ok(())));
         let bytes = self.owner.description(&setup.id, self.now).unwrap();
         let reply = fixture::parse(bytes);
         assert_eq!(reply["result"]["freshness"], setup.notice["freshness"]);
-        reply["result"]["snapshotId"].as_str().unwrap().to_owned()
+        reply["result"].clone()
     }
-    fn control(&mut self, request: &str, operation: Operation) -> Result<()> {
+    pub(super) fn control(&mut self, request: &str, operation: Operation) -> Result<()> {
         let msg = Consumer {
             credential: self.credential.clone(),
             request_id: request.into(),
@@ -84,7 +90,7 @@ impl Harness {
         };
         self.owner.control(&mut self.reader, msg, self.now)
     }
-    fn claim(&mut self, request: &str, id: &str) -> Result<()> {
+    pub(super) fn claim(&mut self, request: &str, id: &str) -> Result<()> {
         self.control(
             request,
             Operation::Claim {
@@ -92,7 +98,7 @@ impl Harness {
             },
         )
     }
-    fn dispose(&mut self, request: &str, id: &str) {
+    pub(super) fn dispose(&mut self, request: &str, id: &str) {
         self.control(
             request,
             Operation::Dispose {
@@ -102,14 +108,12 @@ impl Harness {
         .unwrap();
     }
     fn read(&mut self, request: &str, id: &str) -> Result<Read> {
+        self.read_chapter(request, id, &format!("{:032x}", 3))
+    }
+    pub(super) fn read_chapter(&mut self, request: &str, id: &str, chapter: &str) -> Result<Read> {
         let lease = self.reader.lease(&self.credential, self.now)?;
-        self.owner.read(
-            &lease,
-            request.into(),
-            id.into(),
-            format!("{:032x}", 3),
-            self.now,
-        )
+        self.owner
+            .read(&lease, request.into(), id.into(), chapter.into(), self.now)
     }
     fn recorded(&mut self, request: &str) -> String {
         let mut setup = self.start(request, false).unwrap();

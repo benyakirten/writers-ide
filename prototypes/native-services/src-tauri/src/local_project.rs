@@ -1,0 +1,214 @@
+//! Only the native fixture creates project paths. No command accepts a directory or object ID.
+#[allow(dead_code, unused_imports, unexpected_cfgs)]
+mod storage {
+    include!("../../../../src-tauri/src/local_project/storage.rs");
+
+    // Keep the desktop format module private while sharing its validators with capture.
+    pub(crate) mod validation {
+        use super::{format, Chapter, Result};
+
+        pub(crate) const MAX_CHAPTERS: usize = format::MAX_CHAPTERS;
+
+        pub(crate) fn hex(value: &str, len: usize) -> bool {
+            format::hex(value, len)
+        }
+
+        pub(crate) fn outline(chapters: impl serde::Serialize) -> Result<()> {
+            let chapters: Vec<Chapter> = crate::local_project::convert(chapters)?;
+            format::outline(&chapters)
+        }
+    }
+}
+
+pub(crate) use storage::validation;
+
+use cap_std::fs::Dir;
+use git2::Oid;
+use serde::{de::DeserializeOwned, Serialize};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Weak,
+};
+use storage::{Chapter, ChapterEdit, Project, Result};
+use tempfile::TempDir;
+
+const TITLE: &str = "Manuscript";
+
+// Use the desktop serde contracts without exposing storage types across the fixture boundary.
+fn convert<T: DeserializeOwned>(value: impl Serialize) -> Result<T> {
+    Ok(serde_json::from_value(serde_json::to_value(value)?)?)
+}
+
+pub(crate) struct Sample {
+    root: TempDir,
+    pub seed: String,
+    pub initial: String,
+}
+
+impl Sample {
+    pub fn create() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let parent = root.path().canonicalize()?;
+        let mut project = Project::create(&parent, TITLE)?;
+        let base = project.summary();
+        let mut chapters = base.chapters;
+        chapters.extend((2..=100).map(|number| Chapter {
+            id: format!("{number:032x}"),
+            title: format!("Chapter {number}"),
+        }));
+        let initial = chapters[41].id.clone();
+        let edits = chapters.iter().map(|chapter| ChapterEdit {
+            id: chapter.id.clone(),
+            document: serde_json::json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":chapter.title}]}]}).to_string(),
+        }).collect();
+        let receipt = project.save("seed".into(), base.commit, chapters, edits, &[])?;
+        if !receipt.visible_files_current || !receipt.index_current {
+            return Err("Incomplete seed publication".into());
+        }
+        Ok(Self {
+            root,
+            seed: receipt.commit,
+            initial,
+        })
+    }
+
+    pub fn open(&self) -> Result<Opening> {
+        let path = self.root.path().canonicalize()?.join(TITLE);
+        let project = Project::open_history(&path)?;
+        let objects = project.analysis_objects()?;
+        let mut scope = [0; 16];
+        getrandom::fill(&mut scope).map_err(|_| "No opening identity")?;
+        Ok(Opening {
+            project,
+            objects,
+            scope,
+            reads: Arc::default(),
+            live: Arc::new(()),
+        })
+    }
+
+    pub fn published_chapter(&self) -> Result<String> {
+        let path = self
+            .root
+            .path()
+            .join(TITLE)
+            .join("chapters")
+            .join(format!("{}.json", self.initial));
+        Ok(std::fs::read_to_string(path)?)
+    }
+
+    pub fn cleanup(self) -> Result<()> {
+        self.root.close()?;
+        Ok(())
+    }
+}
+
+pub(crate) struct Opening {
+    project: Project,
+    objects: Arc<Dir>,
+    scope: [u8; 16],
+    reads: Arc<AtomicUsize>,
+    live: Arc<()>,
+}
+
+impl Opening {
+    pub fn summary<T: DeserializeOwned>(&self) -> Result<T> {
+        convert(self.project.history_summary())
+    }
+    pub fn chapter(&self, id: &str) -> Result<String> {
+        self.project.chapter(id)
+    }
+    pub fn record<T: DeserializeOwned>(
+        &mut self,
+        base: String,
+        chapters: impl Serialize,
+        edits: impl Serialize,
+        retired: &[String],
+        caret: impl Serialize,
+    ) -> Result<T> {
+        let revision = self.project.record_history_with_caret(
+            base,
+            convert(chapters)?,
+            convert(edits)?,
+            retired,
+            convert(caret)?,
+        )?;
+        convert(revision)
+    }
+    pub fn navigate<T: DeserializeOwned>(
+        &mut self,
+        base: &str,
+        direction: impl Serialize,
+        loaded: Vec<String>,
+    ) -> Result<T> {
+        let visit = self
+            .project
+            .move_history(base, convert(direction)?, loaded)?;
+        convert(visit)
+    }
+    pub fn pin(&self, expected: &str) -> Result<Pin> {
+        let mapping = self.project.pin(&self.objects, Oid::from_str(expected)?)?;
+        Ok(Pin {
+            mapping: Arc::new(mapping),
+            scope: self.scope,
+            reads: self.reads.clone(),
+            live: Arc::downgrade(&self.live),
+        })
+    }
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Pin {
+    mapping: Arc<storage::pinned::Pin>,
+    pub scope: [u8; 16],
+    live: Weak<()>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Pin {
+    pub fn valid(&self) -> bool {
+        self.live.strong_count() != 0
+    }
+    pub fn chapters<T: DeserializeOwned>(&self) -> Result<T> {
+        convert(&self.mapping.outline)
+    }
+    pub fn identity(&self, id: &str) -> Option<&[u8]> {
+        self.mapping.chapters.get(id).map(Oid::as_bytes)
+    }
+    pub fn read(&self, id: &str) -> Result<String> {
+        if !self.valid() {
+            return Err("Closed opening".into());
+        }
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.mapping.chapter(id)
+    }
+}
+
+pub(crate) fn pending_identity(document: &[u8]) -> Result<Vec<u8>> {
+    Ok(storage::pinned::pending_blob(document)?.as_bytes().to_vec())
+}
+
+// Compare every persisted byte, including refs, loose objects and the index, around analysis.
+impl Sample {
+    pub fn contents(&self) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut directories = vec![self.root.path().join(TITLE)];
+        while let Some(path) = directories.pop() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    directories.push(entry.path());
+                } else if kind.is_file() {
+                    files.insert(entry.path(), std::fs::read(entry.path())?);
+                } else {
+                    return Err("Unexpected fixture entry".into());
+                }
+            }
+        }
+        Ok(files)
+    }
+}

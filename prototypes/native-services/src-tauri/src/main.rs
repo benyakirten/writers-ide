@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod local_project;
+
 // Compile the actual registry types and evaluator, but never open a registry.
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/plugin_integrity/mod.rs"]

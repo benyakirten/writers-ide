@@ -2,9 +2,13 @@ use super::{encode, Code, BODY_LIMIT};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::{fmt, marker::PhantomData};
 
-// Supply the two storage types used by the desktop format module, without
-// pulling the project owner or any of its filesystem operations into capture.
+#[cfg(test)]
+use crate::local_project::validation as format;
+
+// Packaged capture needs only the format checks, not the project owner.
+#[cfg(not(test))]
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[cfg(not(test))]
 #[allow(dead_code)]
 #[path = "../../../../../../src-tauri/src/local_project/storage/format.rs"]
 mod format;

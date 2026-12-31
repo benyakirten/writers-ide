@@ -9,19 +9,26 @@ use serde::{Deserialize, Serialize};
 
 #[path = "storage/disk.rs"]
 mod disk;
+#[path = "storage/file_updates.rs"]
 mod file_updates;
 #[path = "storage/format.rs"]
 mod format;
 #[path = "storage/git.rs"]
 mod git;
+#[path = "storage/history.rs"]
 mod history;
 pub(super) use history::{HistoryMove, HistoryPreview, HistoryRevision, HistoryVisit};
+#[path = "storage/history_caret.rs"]
 mod history_caret;
 pub(super) use history_caret::HistoryCaret;
+#[cfg(test)]
+#[path = "storage/pinned.rs"]
+pub(super) mod pinned;
 #[cfg(test)]
 #[path = "storage/tests.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "storage/write_profile.rs"]
 mod write_profile;
 
 #[cfg(test)]

@@ -229,6 +229,21 @@ impl Owner {
         sequence: Option<u64>,
         now: Instant,
     ) -> Result<()> {
+        self.pin_source(id, sequence, now, |current, baseline| {
+            if current != position {
+                return Err(Code::Unavailable);
+            }
+            Ok(baseline.clone())
+        })
+    }
+
+    pub(super) fn pin_source(
+        &mut self,
+        id: &str,
+        sequence: Option<u64>,
+        now: Instant,
+        source: impl FnOnce(&str, &Baseline) -> Result<Baseline>,
+    ) -> Result<()> {
         self.poll(now);
         if self.unanswered.as_deref() != Some(id) {
             return Err(Code::InvalidInput);
@@ -240,7 +255,6 @@ impl Owner {
             .filter(|p| p.id == id)
             .ok_or(Code::Unavailable)?;
         if p.live != sequence.is_some()
-            || position != self.position
             || sequence
                 .zip(self.last_sequence)
                 .is_some_and(|(current, last)| current < last)
@@ -248,11 +262,18 @@ impl Owner {
             self.stop(Code::Unavailable, now);
             return Err(Code::Unavailable);
         }
+        let baseline = match source(&self.position, &self.baseline) {
+            Ok(pin) => pin,
+            Err(code) => {
+                self.stop(code, now);
+                return Err(code);
+            }
+        };
         if sequence.is_some() {
             self.last_sequence = sequence;
         }
         let retained: usize = self.slots.iter().map(|s| s.snapshot.bytes()).sum();
-        let upload = Upload::new(self.baseline.clone(), p.live, RETAINED - retained);
+        let upload = Upload::new(baseline, p.live, RETAINED - retained);
         p.phase = Phase::Pinned(Box::new(upload));
         Ok(())
     }

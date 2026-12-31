@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Stage 4C.1 implements private Rust codecs and lifecycle tests only.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
+**P1–P5 are approved. Rust tests connect the private writer and capture protocol to temporary Git storage.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The `--word-count` mode is not available. No new Tauri commands or permissions are registered. Packaged execution needs separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -10,9 +10,20 @@ The [native test model](../../prototypes/native-services/src-tauri/src/capture/c
 
 - The [writer](../../prototypes/native-services/src-tauri/src/capture/count/writer.rs) validates operations against the active outline, position and seed revision. [Writer tests](../../prototypes/native-services/src-tauri/src/capture/count/writer/tests.rs) cover interrupted pins, no-op records, navigation, lost outcomes and worker cleanup. No Git worker runs in this model.
 - The [control decoder](../../prototypes/native-services/src-tauri/src/capture/count/wire.rs) checks Tauri argument shapes and strict JSON payloads. The [pass state](../../prototypes/native-services/src-tauri/src/capture/count/pass.rs) keeps identifiers and deadlines, not chapter bodies. The [controlled tests](../../prototypes/native-services/src-tauri/src/capture/count/tests.rs) feed it capture events. One uses the Stage 3 in-memory owner to claim, read and dispose a recorded snapshot before sending a test total. It checks the delivery handshake, not the arithmetic or a rendered result.
-- Rust can combine invalidations, stop a stalled delivery and reject late acknowledgements. The tests simulate `shown` and `stale` replies. Actual WebView roles, editor freshness checks, channel delivery, temporary Git ownership and shutdown across processes still need integration.
+- Rust can combine invalidations, stop a stalled delivery and reject late acknowledgements. The tests simulate `shown` and `stale` replies. Actual WebView roles, editor freshness checks, channel delivery and shutdown across processes still need integration.
 
 Run the [fixture checks](../../prototypes/native-services/README.md#check-without-launching) from the repository root. To select just these tests, use `cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count`.
+
+## Stage 4C.2 evidence
+
+The [Rust integration tests](../../prototypes/native-services/src-tauri/src/capture/count/writer/project/tests.rs) use [desktop storage](../../prototypes/native-services/src-tauri/src/local_project.rs) in a new temporary directory for each test. Rust publishes the seed once. The [writer adapter](../../prototypes/native-services/src-tauri/src/capture/count/writer/project.rs) then records and navigates without updating ordinary files. The [shared pin helper](../../src-tauri/src/local_project/storage/pinned.rs) freezes the active outline and Git object IDs. The consumer sees opaque versions, not those IDs.
+
+- The writer requests only chapter 42. Snapshot setup reads no Git bodies. Reading all 100 chapters through the capture owner takes 100 body reads. The two-word samples total 200 words. Every ordinary file and Git file matches its bytes before analysis.
+- A live upload supplies an edited body without reading Git. Its version survives recording in the same opening and mode. An old snapshot still reads its original revision after navigation. A changed live outline excludes retired chapters and can supply a new chapter.
+- A simulated timeout after a real recording blocks new pins. Reopening finds the edit even though the ordinary chapter file still contains the seed text. Unchanged chapters get fresh versions in the new opening.
+- A worker pauses after reading a Git body. Cancellation retains capacity until cleanup. Another recording and Close can finish. A separate storage open checks that the worker holds no writer lock. Close prevents delivery of the late result.
+
+These tests supply editor requests and pending bodies directly. They check the simple seed total, not the TypeScript incremental counter. They do not measure UI latency or exercise WebView delivery. See the [focused test command](../../prototypes/native-services/README.md#check-without-launching).
 
 ## P1. Separate callers and dependencies
 
@@ -114,4 +125,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Stage 4C.2 would connect the writer to a temporary Git project and serve lazy reads from pinned objects. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Stage 4C.3 would connect the Svelte workspace and capture accepted edits in the isolated fixture. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
