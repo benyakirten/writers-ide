@@ -38,7 +38,7 @@ void run(async (session, context) => {
 		return 'reload';
 	}
 
-	step('Binding for edit, recording, Undo and Redo checks');
+	step('Binding for overlapping edits, recording, Undo and Redo checks');
 	const counts = countCheckpoints();
 	let reads = 0;
 	const consumer = createConsumer(

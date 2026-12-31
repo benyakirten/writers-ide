@@ -20,11 +20,11 @@ export function mountWorkspace(
 		send: Control;
 		render: (totals: Totals) => void;
 		shown?: (mode: Mode, total: number) => void;
-		holdRecording?: (flush: () => void) => boolean;
 	},
+	holdRecording?: (flush: () => void) => boolean,
 ) {
 	const project = createWriter(session, send);
-	project.writer.holdRecording = results?.holdRecording;
+	project.writer.holdRecording = holdRecording;
 	const display = results
 		? createDisplay(session, project.opening, results.send, results.render, results.shown)
 		: undefined;
@@ -65,13 +65,62 @@ function click(target: HTMLElement, label: string) {
 	button.click();
 }
 
-function appendWord(editor: HTMLElement) {
-	const text = editor.querySelector('p')?.firstChild;
-	check(text instanceof Text && text.data === 'Chapter 42');
-	editor.focus();
-	document.getSelection()?.collapse(text, text.length);
-	// Use the contenteditable input path, not an edit injected into the snapshot.
-	check(document.execCommand('insertText', false, ' extra'));
+const texts = ['Chapter 42', 'Chapter 42 extra', 'Chapter 42 extra again'];
+
+// The same two writer actions run with and without analysis in the browser check.
+export function scriptedEdits(send: WriterTransport) {
+	const firstReply = Promise.withResolvers<void>();
+	const apply = Promise.withResolvers<void>();
+	let records = 0;
+	let holding = false;
+	let flush: (() => void) | undefined;
+	let accepted: (() => void) | undefined;
+
+	const writer: WriterTransport = async (message) => {
+		const reply = await send(message);
+		if (JSON.parse(message).op === 'record') {
+			records++;
+			if (records === 1) {
+				// Rust has settled the write. Only delivery to this test editor is delayed.
+				firstReply.resolve();
+				await apply.promise;
+			}
+		}
+		return reply;
+	};
+	function holdRecording(callback: () => void) {
+		if (holding) {
+			flush = callback;
+			accepted?.();
+		}
+		return holding;
+	}
+	async function append(editor: HTMLElement, index: 0 | 1) {
+		const text = editor.querySelector('p')?.firstChild;
+		check(text instanceof Text && text.data === texts[index]);
+		editor.focus();
+		document.getSelection()?.collapse(text, text.length);
+		const scheduled = Promise.withResolvers<void>();
+		accepted = scheduled.resolve;
+		holding = true;
+		// Use the contenteditable input path, not an edit injected into the snapshot.
+		check(document.execCommand('insertText', false, index === 0 ? ' extra' : ' again'));
+		await wait(performance.now() + 10_000, () => scheduled.promise);
+		accepted = undefined;
+		check(editor.textContent === texts[index + 1]);
+	}
+	function record() {
+		check(holding && !!flush);
+		holding = false;
+		const run = flush;
+		flush = undefined;
+		run();
+	}
+	async function startFirst(signal?: AbortSignal) {
+		record();
+		await wait(performance.now() + 30_000, () => firstReply.promise, signal);
+	}
+	return { writer, holdRecording, append, startFirst, applyFirst: apply.resolve, record };
 }
 
 function selection() {
@@ -103,8 +152,9 @@ export async function incrementalWorkspace(
 	function fail(error: unknown) {
 		workspace.display?.stop(error);
 	}
-	let release: (() => void) | undefined;
-	let holding = false;
+	const edits = scriptedEdits(port.writer);
+	const queued = Promise.withResolvers<void>();
+	let overlapping = false;
 	let pinned: ReturnType<typeof selection> | undefined;
 	const upload: Send = (input) => {
 		if (typeof input === 'string' && JSON.parse(input).op === 'pin') {
@@ -112,27 +162,28 @@ export async function incrementalWorkspace(
 		}
 		return port.upload(input);
 	};
-	const workspace = mountWorkspace(target, session, port.writer, upload, {
-		send: port.display(fail),
-		render({ live, recorded }) {
-			output.textContent =
-				live === undefined && recorded === undefined
-					? ''
-					: `Live: ${live ?? '–'} · Recorded: ${recorded ?? '–'}`;
+	const workspace = mountWorkspace(
+		target,
+		session,
+		edits.writer,
+		upload,
+		{
+			send: port.display(fail),
+			render({ live, recorded }) {
+				output.textContent =
+					live === undefined && recorded === undefined
+						? ''
+						: `Live: ${live ?? '–'} · Recorded: ${recorded ?? '–'}`;
+			},
+			shown(mode, total) {
+				const current = selection();
+				check(!!pinned && pinned.every((value, i) => current[i] === value));
+				pinned = undefined;
+				counts.acknowledge(mode, total);
+			},
 		},
-		holdRecording(flush) {
-			if (holding) {
-				release = flush;
-			}
-			return holding;
-		},
-		shown(mode, total) {
-			const current = selection();
-			check(!!pinned && pinned.every((value, i) => current[i] === value));
-			pinned = undefined;
-			counts.acknowledge(mode, total);
-		},
-	});
+		edits.holdRecording,
+	);
 	const { display } = workspace;
 	check(!!display);
 	try {
@@ -140,7 +191,11 @@ export async function incrementalWorkspace(
 		const enroll = port.enroll(fail);
 		const message = raw({ op: 'enroll', session });
 		const capture = async (notice: unknown) => {
-			await workspace.capture(notice);
+			const pending = workspace.capture(notice);
+			if (overlapping) {
+				queued.resolve();
+			}
+			await pending;
 		};
 		ack(await wait(performance.now() + 2000, () => enroll(message, capture)));
 		await display.bind();
@@ -156,26 +211,35 @@ export async function incrementalWorkspace(
 			check(output.textContent === `Live: ${live} · Recorded: ${recorded}`);
 			const chapters = target.querySelectorAll<HTMLElement>(selector);
 			check(mounted.size === mounts && chapters.length === 1 && workspace.loads() === 1);
-			check(chapters[0].textContent === (live === 200 ? 'Chapter 42' : 'Chapter 42 extra'));
+			check(chapters[0].textContent === texts[live - 200]);
 			return chapters[0];
 		}
 		const editor = await checkpoint('initial', 200, 200, 1);
-		holding = true;
-		appendWord(editor);
+		await edits.append(editor, 0);
 		await checkpoint('edited', 201, 200, 1);
-		check(!!release);
-		holding = false;
-		release();
-		await checkpoint('recorded', 201, 201, 1);
+		await edits.startFirst(signal);
+		check(output.textContent === 'Live: 201 · Recorded: –');
+		overlapping = true;
+		await edits.append(editor, 1);
+		// Enqueue the live request behind the unresolved writer turn. Waiting for
+		// its pin or its result here would deadlock the fixture.
+		await wait(performance.now() + 10_000, () => queued.promise, signal);
+		check(!output.textContent && !pinned);
+		overlapping = false;
+		edits.applyFirst();
+		await checkpoint('firstRecord', 202, 201, 1);
+		edits.record();
+		await checkpoint('recorded', 202, 202, 1);
 		// Each history move replaces the changed chapter's view, not its cached writer load.
 		click(target, 'Undo Revision');
-		await checkpoint('undone', 200, 200, 2);
+		await checkpoint('undone', 201, 201, 2);
 		click(target, 'Redo Revision');
-		await checkpoint('redone', 201, 201, 3);
+		await checkpoint('redone', 202, 202, 3);
 		click(target, 'Close Project');
 		await wait(performance.now() + 30_000, () => closed.promise);
 		check(display.signal.aborted && !output.textContent);
 	} finally {
+		edits.applyFirst();
 		observer.disconnect();
 		display.stop();
 		await workspace.destroy();

@@ -64,6 +64,13 @@ fn upload(state: &mut State, attempt: &str, stream: u16, bytes: &[u8]) {
         .unwrap();
 }
 
+struct RequestedPass {
+    request: usize,
+    pass: Value,
+    mode: &'static str,
+    setup: Setup,
+}
+
 struct Consumer {
     session: String,
     credential: String,
@@ -157,8 +164,18 @@ impl Consumer {
         pending: Option<&str>,
         expected: usize,
     ) {
-        let live = sequence.is_some();
-        let cold = state.owner.claims < 2;
+        let started = self.request_pass(state, sequence.is_some());
+        self.finish_pass(
+            state,
+            editor,
+            started,
+            position,
+            (sequence, pending),
+            expected,
+        );
+    }
+
+    fn request_pass(&self, state: &mut State, live: bool) -> RequestedPass {
         let request = 1 + state.owner.claims * 101;
         let mode = if live { "live" } else { "recorded" };
         let begin = self
@@ -167,11 +184,36 @@ impl Consumer {
                 json!({"op":"begin","freshness":mode,"requestId":request.to_string()}),
             )
             .unwrap();
-        let pass = &begin.reply["result"]["passId"];
+        let pass = begin.reply["result"]["passId"].clone();
         let msg = self.message(request, Operation::Snapshot { live });
-        let Dispatch::Setup(_, mut setup) = state.dispatch(msg, Instant::now()).unwrap() else {
+        let Dispatch::Setup(_, setup) = state.dispatch(msg, Instant::now()).unwrap() else {
             panic!()
         };
+        RequestedPass {
+            request,
+            pass,
+            mode,
+            setup,
+        }
+    }
+
+    fn finish_pass(
+        &self,
+        state: &mut State,
+        editor: &str,
+        started: RequestedPass,
+        position: &str,
+        draft: (Option<u64>, Option<&str>),
+        expected: usize,
+    ) {
+        let RequestedPass {
+            request,
+            pass,
+            mode,
+            mut setup,
+        } = started;
+        let (sequence, pending) = draft;
+        let cold = state.owner.claims < 2;
         state
             .count
             .as_mut()
@@ -185,7 +227,7 @@ impl Consumer {
                 Instant::now(),
             )
             .unwrap();
-        if live {
+        if sequence.is_some() {
             if let Some(document) = pending {
                 let id = &state.count.as_ref().unwrap().sample.initial;
                 let plan = json!({"edits":[id]}).to_string();
@@ -232,10 +274,10 @@ impl Consumer {
                 .unwrap();
             let blocks = fixture::parse(reply);
             let text = blocks["result"][0]["runs"][0]["text"].as_str().unwrap();
-            if expected == 201 && i == 41 {
-                assert_eq!(text, "Chapter 42 extra");
-            } else {
-                assert_eq!(text, format!("Chapter {}", i + 1));
+            match (i, expected) {
+                (41, 201) => assert_eq!(text, "Chapter 42 extra"),
+                (41, 202) => assert_eq!(text, "Chapter 42 extra again"),
+                _ => assert_eq!(text, format!("Chapter {}", i + 1)),
             }
             total += text.split_whitespace().count();
         }
@@ -267,7 +309,7 @@ impl Consumer {
 }
 
 #[test]
-fn generated_git_project_requires_denials_edit_record_undo_redo_and_cleanup() {
+fn generated_git_project_requires_denials_overlapping_edits_two_records_undo_redo_and_cleanup() {
     let mut state = State::new().unwrap();
     state.count = Some(count::Runtime::new(Sample::create().unwrap()));
     let host = Host(Mutex::new(state));
@@ -350,20 +392,61 @@ fn generated_git_project_requires_denials_edit_record_undo_redo_and_cleanup() {
             "edits":[{"id":sample.initial,"document":document}]
         }),
     );
-    let edited = &record["revision"]["commit"];
-    assert_ne!(edited, &sample.seed);
+    // Hold the settled reply at the editor boundary until capture requests the writer.
+    let before = sample.contents().unwrap();
+    let second = document.replace("Chapter 42 extra", "Chapter 42 extra again");
+    consumer.dirty(&mut state, &editor, json!(["live"]));
+    let waiting = consumer.request_pass(&mut state, true);
+    assert!(matches!(
+        state
+            .count
+            .as_mut()
+            .unwrap()
+            .writer()
+            .unwrap()
+            .baseline(&editor, position),
+        Err(Code::Unavailable)
+    ));
+    let a = &record["revision"]["commit"];
+    assert_ne!(a, &sample.seed);
     assert_eq!(record["revision"]["parent"], sample.seed);
-    let mut position = record["positionId"].as_str().unwrap().to_owned();
+    let after_a = record["positionId"].as_str().unwrap();
+    assert_ne!(after_a, position);
+    consumer.finish_pass(
+        &mut state,
+        &editor,
+        waiting,
+        after_a,
+        (Some(2), Some(&second)),
+        202,
+    );
+    consumer.dirty(&mut state, &editor, json!(["recorded"]));
+    consumer.pass(&mut state, &editor, after_a, None, None, 201);
+    assert!(before == sample.contents().unwrap());
+    assert!(sample.publication_unchanged());
+
+    let record_b = writer(
+        &mut state,
+        &editor,
+        json!({
+            "op":"record","operationId":"4","positionId":after_a,"baseCommit":a,
+            "chapters":open["outline"]["chapters"],"retiredChapterIds":[],
+            "edits":[{"id":sample.initial,"document":second}]
+        }),
+    );
+    let b = &record_b["revision"]["commit"];
+    assert_ne!(b, a);
+    assert_ne!(b, &sample.seed);
+    assert_eq!(&record_b["revision"]["parent"], a);
+    let mut position = record_b["positionId"].as_str().unwrap().to_owned();
+    assert_ne!(position, after_a);
     let before = sample.contents().unwrap();
     consumer.dirty(&mut state, &editor, json!(["recorded"]));
-    consumer.pass(&mut state, &editor, &position, None, None, 201);
+    consumer.pass(&mut state, &editor, &position, None, None, 202);
     assert!(before == sample.contents().unwrap());
+    assert!(sample.publication_unchanged());
 
-    let seed = json!(sample.seed);
-    for (kind, sequence, base, target, total) in [
-        ("undo", 2, edited, &seed, 200),
-        ("redo", 3, &seed, edited, 201),
-    ] {
+    for (kind, sequence, base, target, total) in [("undo", 3, b, a, 201), ("redo", 4, a, b, 202)] {
         let moved = writer(
             &mut state,
             &editor,
@@ -381,14 +464,14 @@ fn generated_git_project_requires_denials_edit_record_undo_redo_and_cleanup() {
         consumer.pass(&mut state, &editor, &position, None, None, total);
         assert!(before == sample.contents().unwrap());
     }
-    assert_eq!(state.owner.claims, 8);
+    assert_eq!(state.owner.claims, 10);
     assert!(sample.publication_unchanged());
     drop(sample);
     for peer in &mut state.peers {
         peer.passed = true;
     }
     assert!(!state.passed());
-    writer(&mut state, &editor, json!({"op":"close","operationId":"6"}));
+    writer(&mut state, &editor, json!({"op":"close","operationId":"7"}));
     assert!(state.reader.is_none());
     assert_eq!(state.session(Role::Probe), Err(Code::Revoked));
     assert!(state.verify(Role::Consumer, &consumer.session).is_ok());

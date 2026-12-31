@@ -54,6 +54,44 @@ fn close_revokes_immediately_but_releases_only_after_worker_settlement() {
     Arc::into_inner(sample).unwrap().cleanup().unwrap();
 }
 
+#[test]
+fn scripted_history_rejects_a_sibling_record_and_undo_to_seed() {
+    let sample = Sample::create().unwrap();
+    let mut run = Run::open(&sample);
+    run.record("Chapter 42 extra");
+    let mut recorded = vec![run.position().commit.clone()];
+    let request = run.admit(run.record_fields("Chapter 42 extra again"));
+    let outcome = run.storage.execute(&sample, &request);
+    let mut done = Completion { request, outcome };
+    let Ok(Outcome::Record(revision)) = &mut done.outcome else {
+        panic!()
+    };
+    let parent = revision.parent.replace(sample.seed.clone());
+    assert!(!done.verify_history(&sample, &mut recorded, 2));
+    let Ok(Outcome::Record(revision)) = &mut done.outcome else {
+        panic!()
+    };
+    revision.parent = parent;
+    assert!(done.verify_history(&sample, &mut recorded, 2));
+    run.writer
+        .settle(done.request, done.outcome, Instant::now())
+        .unwrap();
+
+    let request = run.admit(json!({"op":"move","baseCommit":run.position().commit,
+        "positionId":run.position().id,"direction":{"kind":"undo"},"loaded":[sample.initial]}));
+    let outcome = run.storage.execute(&sample, &request);
+    let mut done = Completion { request, outcome };
+    assert!(done.verify_history(&sample, &mut recorded, 3));
+    assert!(!done.verify_history(&sample, &mut recorded, 4));
+    let Ok(Outcome::Move(Some(visit))) = &mut done.outcome else {
+        panic!()
+    };
+    visit.current.commit = sample.seed.clone();
+    assert!(!done.verify_history(&sample, &mut recorded, 3));
+    drop(run);
+    sample.cleanup().unwrap();
+}
+
 struct Run<'a> {
     sample: &'a Sample,
     writer: Writer,

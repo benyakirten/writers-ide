@@ -134,41 +134,59 @@ impl Completion {
     pub(super) fn verify_history(
         &self,
         sample: &crate::local_project::Sample,
-        recorded: &mut Option<String>,
+        recorded: &mut Vec<String>,
         mutations: usize,
     ) -> bool {
         match (&self.request.operation, &self.outcome) {
             (Operation::Open {}, Ok(Outcome::Open(summary))) => summary.commit == sample.seed,
             (
                 Operation::Record {
-                    edits, chapters, ..
+                    edits,
+                    chapters,
+                    base_commit,
+                    ..
                 },
                 Ok(Outcome::Record(revision)),
             ) => {
-                let valid = mutations == 1
+                let parent = match (mutations, recorded.as_slice()) {
+                    (1, []) => &sample.seed,
+                    (2, [first]) => first,
+                    _ => return false,
+                };
+                let valid = base_commit == parent
                     && edits.len() == 1
                     && edits[0].id == sample.initial
                     && chapters
                         .iter()
                         .map(|chapter| &chapter.id)
                         .eq(&sample.chapter_ids)
-                    && revision.parent.as_ref() == Some(&sample.seed)
-                    && revision.commit != sample.seed;
-                *recorded = Some(revision.commit.clone());
+                    && revision.parent.as_ref() == Some(parent)
+                    && revision.commit != sample.seed
+                    && revision.commit != *parent;
+                if valid {
+                    recorded.push(revision.commit.clone());
+                }
                 valid
             }
             (
                 Operation::Move {
-                    direction, loaded, ..
+                    direction,
+                    loaded,
+                    base_commit,
+                    ..
                 },
                 Ok(Outcome::Move(Some(visit))),
             ) => {
-                let expected = match (mutations, direction) {
-                    (2, Direction::Undo {}) => Some(&sample.seed),
-                    (3, Direction::Redo {}) => recorded.as_ref(),
-                    _ => None,
+                let [first, second] = recorded.as_slice() else {
+                    return false;
                 };
-                expected == Some(&visit.current.commit)
+                let (base, target) = match (mutations, direction) {
+                    (3, Direction::Undo {}) => (second, first),
+                    (4, Direction::Redo {}) => (first, second),
+                    _ => return false,
+                };
+                base_commit == base
+                    && visit.current.commit == *target
                     && loaded == std::slice::from_ref(&sample.initial)
                     && visit.changed == *loaded
             }

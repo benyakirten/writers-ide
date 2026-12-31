@@ -64,9 +64,14 @@ impl Checkpoint {
     }
 
     fn text(&self, number: usize) -> String {
-        let edited = self.sequence == Some(1) || matches!(self.mutations, 1 | 3);
-        if number == 42 && edited {
-            return "Chapter 42 extra".into();
+        if number == 42 {
+            return match (self.sequence, self.mutations) {
+                (Some(0) | None, 0) => "Chapter 42",
+                (Some(1), 0) | (None, 1) | (_, 3) => "Chapter 42 extra",
+                (Some(2), 1) | (_, 2 | 4) => "Chapter 42 extra again",
+                _ => unreachable!("unexpected scripted checkpoint"),
+            }
+            .into();
         }
         format!("Chapter {number}")
     }
@@ -79,15 +84,17 @@ impl Checkpoint {
     }
 }
 
-const CHECKPOINTS: [Checkpoint; 8] = [
+const CHECKPOINTS: [Checkpoint; 10] = [
     Checkpoint::live(0, 0, 200, 100),
     Checkpoint::recorded(0, 200, 200),
     Checkpoint::live(1, 0, 201, 200),
+    Checkpoint::live(2, 1, 202, 200),
     Checkpoint::recorded(1, 201, 201),
-    Checkpoint::live(2, 2, 200, 202),
-    Checkpoint::recorded(2, 200, 203),
-    Checkpoint::live(3, 3, 201, 204),
-    Checkpoint::recorded(3, 201, 205),
+    Checkpoint::recorded(2, 202, 202),
+    Checkpoint::live(3, 3, 201, 203),
+    Checkpoint::recorded(3, 201, 204),
+    Checkpoint::live(4, 4, 202, 205),
+    Checkpoint::recorded(4, 202, 206),
 ];
 
 pub(in crate::plugin_native::capture) struct Delivery {
@@ -117,7 +124,7 @@ pub(in crate::plugin_native::capture) struct Runtime {
     display: Option<Channel<Value>>,
     hints: Option<Channel<Value>>,
     mutations: usize,
-    recorded: Option<String>,
+    recorded: Vec<String>,
     consumer_reads: usize,
     loads: usize,
     reads: HashSet<String>,
@@ -139,7 +146,7 @@ impl Runtime {
             display: None,
             hints: None,
             mutations: 0,
-            recorded: None,
+            recorded: Vec::new(),
             consumer_reads: 0,
             loads: 0,
             reads: HashSet::new(),
@@ -170,12 +177,13 @@ impl Runtime {
             && !self.failed
             && self.denied
             && self.ended
-            && self.mutations == 3
+            && self.mutations == 4
+            && self.recorded.len() == 2
             && self.loads == 1
             && claims == CHECKPOINTS.len()
             && self.shown == CHECKPOINTS.len()
-            && self.consumer_reads == 206
-            && self.git_reads == 205
+            && self.consumer_reads == 208
+            && self.git_reads == 206
     }
 
     pub fn poll(&mut self, now: Instant) {
@@ -426,12 +434,29 @@ mod tests {
     }
 
     #[test]
+    fn second_draft_requires_first_record_and_must_not_leak_into_recorded() {
+        let pending = &CHECKPOINTS[3];
+        let recorded = &CHECKPOINTS[4];
+        let a = authored::generated("Chapter 42 extra".into());
+        let b = authored::generated("Chapter 42 extra again".into());
+        assert!(!pending.matches_pin(Some(2), 0));
+        assert!(!pending.matches_pin(Some(2), 2));
+        assert!(!pending.matches_pin(Some(1), 1));
+        assert!(!pending.matches_read(42, &a));
+        assert!(!pending.matches_read(42, &authored::generated("Chapter 42 extra extra".into())));
+        assert!(!pending.matches_display(Mode::Live, Some(202), 1, 201));
+        assert!(!recorded.matches_read(42, &b));
+        assert!(!recorded.matches_display(Mode::Recorded, Some(201), 0, 200));
+        assert!(!CHECKPOINTS[5].matches_read(42, &a));
+    }
+
+    #[test]
     fn returning_to_identical_text_does_not_reuse_an_old_sequence() {
-        let undo = &CHECKPOINTS[4];
-        let redo = &CHECKPOINTS[6];
-        assert!(!undo.matches_pin(Some(0), 2));
-        assert!(!redo.matches_pin(Some(1), 3));
-        assert!(!undo.matches_read(42, &authored::generated("Chapter 42 extra".into())));
-        assert!(!redo.matches_read(42, &authored::generated("Chapter 42".into())));
+        let undo = &CHECKPOINTS[6];
+        let redo = &CHECKPOINTS[8];
+        assert!(!undo.matches_pin(Some(1), 3));
+        assert!(!redo.matches_pin(Some(2), 4));
+        assert!(!undo.matches_read(42, &authored::generated("Chapter 42".into())));
+        assert!(!redo.matches_read(42, &authored::generated("Chapter 42 extra".into())));
     }
 }

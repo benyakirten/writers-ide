@@ -57,6 +57,10 @@ The native fixture passed 685 tests with eight ignored. All 44 frontend tests an
 
 The unsigned debug bundle at `bab57e6f` passed the approved eight-pass `--word-count` case on macOS 27.0.1 (arm64) on the first attempt. All three WebViews reported success. Live/recorded totals were 200/200 at Open, 201/200 before recording, 201/201 after recording, 200/200 after Undo and 201/201 after Redo. Rust confirmed 206 consumer reads, 205 Git body reads, one editor load, one recording and unchanged ordinary chapter bytes. The process exited with code 0 after 10.27 seconds, within the 75-second watchdog and 120-second outer timeout. The supervisor observed the temporary project and verified its parent was empty after exit. Elapsed time includes startup and cleanup. It is not a latency benchmark. The broader WC5 campaign remains open. Further desktop runs require separate approval.
 
+The [Stage 4C.7 script](word-count-ipc-review.md#stage-4c7-evidence) delays delivery of a settled recording reply while the editor accepts a second word. The live capture waits behind the first recording. After confirmation, live includes both words (202) and recorded includes only the first (201). Two child revisions preserve the recording groups. Undo and Redo return to 201 and 202 respectively. Ten passes require 208 consumer reads and 206 Git body reads. No new IPC or permissions were needed.
+
+The native fixture passed 687 tests with eight ignored. All 45 frontend tests and four controlled browser checks passed. Chromium and WebKit produced identical recording requests with and without analysis. A controlled delayed result could not overwrite the later count. The ten-pass case has not run in desktop WebViews. The earlier packaged result covers only one edit.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

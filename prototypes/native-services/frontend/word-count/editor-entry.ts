@@ -22,6 +22,8 @@ void run(async (session, context) => {
 			display: (fail) => transport('fixture_display', fail),
 		},
 	);
-	step('Eight totals acknowledged. Only chapter 42 loaded. Project closed.');
+	step(
+		'Ten totals acknowledged across two overlapping edits. Only chapter 42 loaded. Project closed.',
+	);
 	return 'passed';
 });

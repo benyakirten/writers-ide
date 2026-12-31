@@ -204,6 +204,6 @@ pub(super) fn finish(host: &Host, code: i32) -> bool {
         eprintln!("Word-count fixture failed; cleanup confirmed: {cleaned}");
         return false;
     }
-    println!("Word-count fixture passed: 8 passes, live/recorded 200/200, edit 201/200, record 201/201, Undo 200/200, Redo 201/201; 206 consumer reads, 205 Git reads, one editor load, one record, ordinary file unchanged; temporary project removed");
+    println!("Word-count fixture passed: 10 passes, live/recorded 200/200, edit 201/200, second edit live 202, record 1 recorded 201, record 2 202/202, Undo 201/201, Redo 202/202; 208 consumer reads, 206 Git reads, one editor load, two records, ordinary file unchanged; temporary project removed");
     true
 }

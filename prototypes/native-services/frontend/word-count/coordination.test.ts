@@ -31,7 +31,8 @@ afterEach(() => {
 
 // Simulate only the host's routing and frozen storage. Both adapters use their real codecs.
 async function setup(automatic = false, completed?: (mode: Mode, total: number) => void) {
-	const state = createCaptureState(outline, (run) => run());
+	let recording: Promise<void> | undefined;
+	const state = createCaptureState(outline, (run) => (recording ? recording.then(run) : run()));
 	let position = 1;
 	const opening = () => ({ state, positionId: token(position), signal: state.signal });
 	let hint: Receive;
@@ -71,12 +72,22 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 	function edit(text: string) {
 		state.accept(chapters, bodies(text));
 	}
-	function confirm(text: string) {
-		state.submit(bodies(text), []);
+	function submit(text: string) {
+		const through = state.submit(bodies(text), []);
 		state.transition('recording');
-		position++;
-		recorded = text;
-		state.confirm(state.status().sequence, outline.commit, chapters);
+		const reply = Promise.withResolvers<void>();
+		recording = reply.promise;
+		return () => {
+			position++;
+			recorded = text;
+			state.confirm(through, outline.commit, chapters);
+			recording = undefined;
+			reply.resolve();
+		};
+	}
+	function confirm(text: string) {
+		const apply = submit(text);
+		apply();
 	}
 	function move(text = recorded) {
 		state.transition('moving');
@@ -219,6 +230,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		holds,
 		state,
 		edit,
+		submit,
 		confirm,
 		move,
 		schedule,
@@ -252,7 +264,7 @@ it('waits for both complete replies without stopping the consumer', async () => 
 	expect(h.consumer.signal.aborted).toBe(false);
 });
 
-it('checks all eight acknowledged passes and reads only the changed chapter after warmup', async () => {
+it('counts a second edit once after the first recording settles and follows both revisions', async () => {
 	const counts = countCheckpoints();
 	let previous = 0;
 	const h = await setup(true, (mode, total) => {
@@ -265,17 +277,49 @@ it('checks all eight acknowledged passes and reads only the changed chapter afte
 	h.edit('Chapter 42 extra');
 	await counts.through('edited', signal);
 	expect(h.visible()).toEqual({ live: 201, recorded: 200 });
-	h.confirm('Chapter 42 extra');
+	const first = h.submit('Chapter 42 extra');
+	expect(h.visible()).toEqual({ live: 201 });
+	h.edit('Chapter 42 extra again');
+	await settle();
+	expect(h.visible()).toEqual({});
+	expect(h.state.status()).toEqual({ sequence: 2, submitted: 1 });
+	expect(h.events.at(-1)).toBe('snapshotContent');
+	expect(h.reads).toHaveLength(201);
+	first();
+	await counts.through('firstRecord', signal);
+	expect(h.visible()).toEqual({ live: 202, recorded: 201 });
+	h.confirm('Chapter 42 extra again');
 	await counts.through('recorded', signal);
-	expect(h.visible()).toEqual({ live: 201, recorded: 201 });
-	h.move('Chapter 42');
-	await counts.through('undone', signal);
-	expect(h.visible()).toEqual({ live: 200, recorded: 200 });
+	expect(h.visible()).toEqual({ live: 202, recorded: 202 });
 	h.move('Chapter 42 extra');
-	await counts.through('redone', signal);
+	await counts.through('undone', signal);
 	expect(h.visible()).toEqual({ live: 201, recorded: 201 });
-	expect(h.reads.slice(200)).toEqual(Array(6).fill(token(42)));
-	expect(h.totals).toEqual([200, 200, 201, 201, 200, 200, 201, 201]);
+	h.move('Chapter 42 extra again');
+	await counts.through('redone', signal);
+	expect(h.visible()).toEqual({ live: 202, recorded: 202 });
+	expect(h.reads.slice(200)).toEqual(Array(8).fill(token(42)));
+	expect(h.totals).toEqual([200, 200, 201, 202, 201, 202, 201, 201, 202, 202]);
+});
+
+it('refuses a delayed live total across a second edit while the first reply is pending', async () => {
+	const h = await setup(true);
+	await settle();
+	const held = Promise.withResolvers<void>();
+	h.holds.set('complete', held.promise);
+	h.edit('Chapter 42 extra');
+	await settle();
+	const obsolete = h.delivery();
+	const first = h.submit('Chapter 42 extra');
+	h.edit('Chapter 42 extra again');
+	held.resolve();
+	await settle();
+	expect(h.events.filter((op) => op === 'stale')).toHaveLength(1);
+	expect(h.visible()).toEqual({});
+	first();
+	await settle();
+	expect(h.visible()).toEqual({ live: 202, recorded: 201 });
+	await expect(h.receive(obsolete)).rejects.toThrow();
+	expect(h.visible()).toEqual({ live: 202, recorded: 201 });
 });
 
 it('rejects out-of-order, incorrect and over-budget acknowledgements', () => {

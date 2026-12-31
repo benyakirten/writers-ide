@@ -9,7 +9,7 @@ const { csp } = JSON.parse(config).app.security;
 const assets = await workspaceBuild();
 
 async function start(scripted = false) {
-	const { mountWorkspace, incrementalWorkspace } = await import('/workspace.js');
+	const { mountWorkspace, incrementalWorkspace, scriptedEdits } = await import('/workspace.js');
 	const session = 'a'.repeat(32);
 	const seed = 'b'.repeat(40);
 	const chapters = Array.from({ length: 100 }, (_, index) => ({
@@ -51,17 +51,21 @@ async function start(scripted = false) {
 		}
 		if (op === 'record') {
 			await held.promise;
-			positionId = '2'.repeat(32);
-			return { v, result: { positionId, revision: { commit: 'c'.repeat(40), parent: seed } } };
+			const first = message.baseCommit === seed;
+			positionId = (first ? '2' : '3').repeat(32);
+			const revision = { commit: (first ? 'c' : 'd').repeat(40), parent: message.baseCommit };
+			return { v, result: { positionId, revision } };
 		}
 		if (op === 'move') {
 			const undo = message.direction.kind === 'undo';
-			const edit = calls.find((call) => call.op === 'record');
-			positionId = (undo ? '3' : '4').repeat(32);
+			const records = calls.filter((call) => call.op === 'record');
+			const index = records.length - (undo ? 2 : 1);
+			const commit = index < 0 ? seed : (index === 0 ? 'c' : 'd').repeat(40);
+			positionId = String(calls.length - 1).repeat(32);
 			const visit = {
-				current: undo ? outline : { ...outline, commit: 'c'.repeat(40) },
+				current: { ...outline, commit },
 				changed: [initialChapterId],
-				bodies: { [initialChapterId]: undo ? body : edit.edits[0].document },
+				bodies: { [initialChapterId]: records[index]?.edits[0].document ?? body },
 			};
 			return { v, result: { positionId, visit } };
 		}
@@ -101,6 +105,27 @@ async function start(scripted = false) {
 			}
 		}
 		return { v: 1, result: null };
+	}
+	if (scripted === 'off') {
+		held.resolve();
+		const edits = scriptedEdits(writer);
+		const workspace = mountWorkspace(
+			document.body,
+			session,
+			edits.writer,
+			upload,
+			undefined,
+			edits.holdRecording,
+		);
+		async function run() {
+			const editor = document.querySelector('[aria-label="Paged chapter"]');
+			await edits.append(editor, 0);
+			await edits.startFirst();
+			await edits.append(editor, 1);
+			edits.applyFirst();
+			edits.record();
+		}
+		return { run, workspace, calls, controls };
 	}
 	if (scripted) {
 		let capture;
@@ -197,7 +222,7 @@ async function workspacePage(t, engine) {
 
 for (const engine of [chromium, webkit]) {
 	test(
-		`${engine.name()}: workspace counts before recording and after confirmation, Undo and Redo`,
+		`${engine.name()}: overlapping edits preserve recording groups with and without analysis`,
 		{ timeout: 45000 },
 		async (t) => {
 			const { page, errors } = await workspacePage(t, engine);
@@ -242,26 +267,63 @@ for (const engine of [chromium, webkit]) {
 			assert.equal(await page.locator('output').textContent(), 'Live: – · Recorded: 200');
 			assert.equal(await app.evaluate((app) => app.calls.length), 2);
 			await refresh(1, ['live'], 201);
-			await refresh(2, ['recorded'], 201);
-			await refresh(3, ['live', 'recorded'], 200);
-			await refresh(4, ['live', 'recorded'], 201);
+			await page.waitForFunction(
+				(app) => app.changes.filter((m) => m.op === 'dirty').length === 2,
+				app,
+			);
+			assert.equal(await page.locator('output').textContent(), '');
+			assert.equal(
+				await page.getByLabel('Paged chapter', { exact: true }).textContent(),
+				'Chapter 42 extra again',
+			);
+			assert.equal(await app.evaluate((app) => app.calls.length), 3);
+			await refresh(2, ['live'], 202);
+			assert.equal(await page.locator('output').textContent(), 'Live: 202 · Recorded: –');
+			await refresh(3, ['recorded'], 201);
+			await refresh(4, ['recorded'], 202);
+			await refresh(5, ['live', 'recorded'], 201);
+			await refresh(6, ['live', 'recorded'], 202);
 			await app.evaluate((app) => app.done);
 			assert.deepEqual(
 				await app.evaluate((app) => app.calls.map((m) => m.direction?.kind ?? m.op)),
-				['open', 'chapter', 'record', 'undo', 'redo', 'close'],
+				['open', 'chapter', 'record', 'record', 'undo', 'redo', 'close'],
+			);
+			const pins = await app.evaluate((app) => app.controls.filter((m) => m.op === 'pin'));
+			assert.deepEqual(
+				pins.map((m) => m.positionId),
+				['1', '1', '1', '2', '2', '3', '4', '4', '5', '5'].map((n) => n.repeat(32)),
 			);
 			assert.deepEqual(
-				await app.evaluate((app) => app.controls.filter((m) => m.sequence).map((m) => m.sequence)),
-				['0', '1', '2', '3'],
+				pins.filter((m) => m.sequence).map((m) => m.sequence),
+				['0', '1', '2', '3', '4'],
 			);
-			const draft = await app.evaluate((app) => app.streams[2]);
-			assert.equal(draft.content[0].content[0].text, 'Chapter 42 extra');
+			const records = await app.evaluate((app) => app.calls.filter((m) => m.op === 'record'));
+			const drafts = await app.evaluate((app) =>
+				app.streams.filter((stream) => stream.type === 'doc'),
+			);
 			assert.deepEqual(
-				await app.evaluate((app) => JSON.parse(app.calls[2].edits[0].document)),
-				draft,
+				drafts.map((draft) => draft.content[0].content[0].text),
+				['Chapter 42 extra', 'Chapter 42 extra again'],
+			);
+			assert.deepEqual(
+				records.map((record) => JSON.parse(record.edits[0].document)),
+				drafts,
+			);
+			assert.deepEqual(
+				records.map((record) => record.baseCommit),
+				['b'.repeat(40), 'c'.repeat(40)],
 			);
 			assert.equal(await app.evaluate((app) => app.mounted.size), 3);
 			assert.equal(await page.locator('output').textContent(), '');
+
+			await page.reload();
+			const off = await page.evaluateHandle(start, 'off');
+			await page.getByLabel('Paged chapter', { exact: true }).waitFor();
+			await off.evaluate((app) => app.run());
+			await page.getByText('Project files are out of date.', { exact: true }).waitFor();
+			assert.deepEqual(await off.evaluate((app) => app.calls.slice(2)), records);
+			assert.deepEqual(await off.evaluate((app) => app.controls), []);
+			await off.evaluate((app) => app.workspace.destroy());
 			assert.deepEqual(errors, []);
 		},
 	);
