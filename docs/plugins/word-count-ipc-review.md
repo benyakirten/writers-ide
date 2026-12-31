@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [incremental counts through Undo and Redo](#stage-4c6-evidence). The initial packaged macOS run passed. Further runs need separate approval.
+**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [incremental counts through Undo and Redo](#stage-4c6-evidence). Both the initial and eight-pass packaged macOS runs passed. Further runs need separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -79,7 +79,7 @@ The unchanged mode keeps its previous total. The live edit comes from the editor
 - The [coordination tests](../../prototypes/native-services/frontend/word-count/coordination.test.ts) run the TypeScript counter against simulated snapshots. They check all eight acknowledgements and reject incorrect totals, order and read counts. Separate delayed replies exercise stale-result rejection.
 - The [Chromium and WebKit checks](../../prototypes/native-services/workspace.test.mjs) supply totals and writer replies. They verify the actual edit, draft upload and recording input. The script compares the DOM selection at pin and acknowledgement. The writer loads one chapter. Undo and Redo each replace its view with the restored content. Analysis does not mount a chapter.
 
-These checks passed separately. The [extended packaged scenario](../../prototypes/native-services/README.md#incremental-project-word-count) has not run. The earlier macOS result covers only the initial counts. This script does not measure typing or recording latency.
+The [extended packaged scenario](../../prototypes/native-services/README.md#incremental-project-word-count) passed on macOS. All three WebViews reported success. Rust verified the eight totals and read counts above, one editor load and one new revision. The ordinary chapter file still matched its initial bytes after Redo. The process exited successfully and the temporary project was removed. See the [run record](change-log.md#95--plugin-organization-and-native-services). This script does not measure typing or recording latency.
 
 ## P1. Separate callers and dependencies
 
@@ -181,4 +181,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Request approval to package and run the eight-pass case on macOS. The remaining WC5 cases need separate work. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Plan the remaining WC5 checks, including edits accepted while a previous recording is in flight. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
