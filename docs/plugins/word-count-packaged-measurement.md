@@ -10,7 +10,7 @@ The owner approved one unsigned debug build and a campaign of up to eleven launc
 - **Active failed.** The process exited with code 1 after 78.543 seconds. The supervisor recorded `exit`, not `timeout`. It had no validated native report for this process. Elapsed time alone cannot establish whether the fixture reached its own 75-second deadline or which operation failed.
 - Both temporary parents were empty after exit. The other nine slots, including cancellation, were `notRun`. No trial was retried. Neither summary has a complete pair. The idle observations alone cannot establish the cost of counting.
 
-The failure remains unresolved. The current report does not identify the last successful step on an abnormal exit. See the [separate failure diagnostics](#stage-4c15c-failure-diagnostics).
+The [packaged diagnostic](#stage-4c15d-packaged-diagnostic) passed without reproducing the failure. The campaign report does not identify the last successful step on an abnormal exit. See the [separate failure diagnostics](#stage-4c15c-failure-diagnostics).
 
 ## Stage 4C.15C: failure diagnostics
 
@@ -68,6 +68,14 @@ The [single-run macOS supervisor](../../prototypes/native-services/diagnose-pack
 Success requires exit code 0, no watchdog timeout, an empty parent, `failure:null`, `drained:true` and `cleaned:true`. The frozen snapshot must show an idle count and capture owner, no pending hint, a closed writer and two settled recordings. All three roles must have reported success. The supervisor also requires a valid active [M5 report](#m5-keep-native-evidence-and-supervisor-output-separate) that passes the [workload checks](../../prototypes/native-services/packaged-word-count-campaign.mjs). It does not save that report or require timing-pair overlap. It never retries.
 
 **Non-launch checks:** Use the [fixture commands](../../prototypes/native-services/README.md#check-without-launching). The [progress tests](../../prototypes/native-services/frontend/word-count/progress.test.ts) exercise marker timing and limits. The [diagnostic supervisor tests](../../prototypes/native-services/diagnose-packaged-word-count.test.mjs) use synthetic processes and temporary output files. Review the results before requesting separate approval for packaging or a diagnostic launch.
+
+## Stage 4C.15D: packaged diagnostic
+
+The owner authorized one unsigned debug build and one active diagnostic launch. The [supervisor](../../prototypes/native-services/diagnose-packaged-word-count.mjs) passed on macOS 27.0.1 at clean revision `c4d35063`. The process exited with code 0. The watchdog did not fire. The supervisor validated the six-pass active workload, including 204 consumer reads. It saved only the diagnostic evidence in `performance-results/word-count-diagnostic.json`. The original campaign report was unchanged.
+
+All three roles reported success. Both recordings settled and the writer closed. The count and capture owner were idle with no pending hint. Workers drained, the fixture removed its project and the supervisor found the temporary parent empty.
+
+No role recorded a progress marker. That does not establish an upper bound on wait times. The diagnostic did not reproduce the [first campaign failure](#first-packaged-campaign). It used a different revision and can change scheduling. It did not require overlap or supply a timing pair. The original cause remains unknown. Further packaging and launches require new approval.
 
 ## Question and comparison
 

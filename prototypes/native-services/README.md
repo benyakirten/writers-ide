@@ -38,7 +38,7 @@ The comparison uses five alternating idle and active pairs. Both variants edit c
 
 ### Active trial diagnostics
 
-[D1–D4](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are approved and implemented only in this fixture. The separate active diagnostic uses the same workload and deadlines. Rust freezes the first native failure before teardown. Each role can send bounded progress markers for slow or failed operations. Missing markers are inconclusive. The cause of the first campaign failure remains unknown.
+[D1–D4](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are approved and implemented only in this fixture. The separate active diagnostic uses the same workload and deadlines. Rust freezes the first native failure before teardown. Each role can send bounded progress markers for slow or failed operations. The [single packaged diagnostic](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15d-packaged-diagnostic) passed with no markers. Missing markers are inconclusive. The cause of the first campaign failure remains unknown.
 
 The [diagnostic supervisor](diagnose-packaged-word-count.mjs) checks the active workload but saves only [diagnostic and process evidence](../../docs/plugins/word-count-packaged-measurement.md#d4-keep-failure-evidence-separate-from-benchmark-results) in `performance-results/word-count-diagnostic.json`. It does not contribute a timing pair. **Do not run either supervisor, package the fixture or launch it. Preserve `performance-results/word-count-packaged.json`.**
 
