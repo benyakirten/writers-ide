@@ -77,7 +77,30 @@ impl State {
                 .paused
                 .as_ref()
                 .is_some_and(|wait| wait.request == msg.request_id);
+        let target = matches!(msg.operation, Operation::Cancel)
+            && runtime.cancellation_target(&msg.request_id);
+        let disposal = matches!(msg.operation, Operation::Dispose { .. })
+            && runtime
+                .measure
+                .as_ref()
+                .is_some_and(|m| m.cancellation_wait() && !m.cancellation_disposed());
         let result = runtime.control(&mut self.owner, reader, msg, now);
+        if let Some(trace) = &mut self.diagnostic {
+            if target && result.is_ok() {
+                trace.cancelling = true;
+            }
+            // Only verified removal of the interrupted snapshot can make a rejected
+            // disposal expected. A foreign or duplicate disposal must still fail.
+            if disposal
+                && result == Err(Code::InvalidInput)
+                && runtime
+                    .measure
+                    .as_ref()
+                    .is_some_and(|m| m.cancellation_disposed())
+            {
+                trace.interrupted_disposal = true;
+            }
+        }
         // Only an authenticated control call may cancel a waiting request.
         if cancel && result.is_ok() {
             let authenticated = runtime.measure.as_ref().map(|_| Instant::now());

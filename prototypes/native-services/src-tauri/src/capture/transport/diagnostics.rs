@@ -11,19 +11,65 @@ pub(super) enum Failure {
     RejectedReport,
     Transport,
     Retirement,
+    Finalization,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+struct Reported {
+    editor: bool,
+    consumer: bool,
+    probe: bool,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Snapshot {
+    #[serde(flatten)]
+    runtime: count::DiagnosticState,
+    reported: Reported,
+    owner_idle: bool,
+    settled: usize,
+    last_step: Option<&'static str>,
+    last_notice: Option<&'static str>,
 }
 
 #[derive(Default)]
 pub(super) struct Diagnostic {
+    timing: Option<measurement::Trial>,
     pub(super) consumer: Option<Lease>,
     markers: [Value; 3],
     last_step: Option<&'static str>,
     last_notice: Option<&'static str>,
-    frozen: Option<Value>,
+    frozen: Option<Snapshot>,
     failure: Option<Failure>,
+    pub(super) cancelling: bool,
+    pub(super) interrupted_disposal: bool,
 }
 
 impl Diagnostic {
+    pub(super) fn new(trial: measurement::Trial, frontend: bool) -> Self {
+        Self {
+            timing: (!frontend).then_some(trial),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn frontend(&self) -> bool {
+        self.timing.is_none()
+    }
+
+    pub(super) fn output(
+        &self,
+        passed: bool,
+        drained: bool,
+        cleaned: Option<bool>,
+    ) -> Result<Option<String>> {
+        if passed && !self.frontend() {
+            return Ok(None);
+        }
+        self.line(passed, drained, cleaned).map(Some)
+    }
+
     pub(super) fn line(
         &self,
         passed: bool,
@@ -31,43 +77,59 @@ impl Diagnostic {
         cleaned: Option<bool>,
     ) -> Result<String> {
         let native = self.frozen.as_ref().ok_or(Code::Unavailable)?;
-        let failure = self
-            .failure
-            .or_else(|| (!passed).then_some(Failure::Transport));
-        let [editor, consumer, probe] = &self.markers;
-        let report = json!({"v":1,"trial":"active","failure":failure,"native":native,
-            "roles":{"editor":editor,"consumer":consumer,"probe":probe},"drained":drained,"cleaned":cleaned});
+        let (prefix, report) = if let Some(trial) = self.timing {
+            let failure = self.failure.unwrap_or(Failure::Finalization);
+            (
+                "WIDE_MEASURE_FAILURE_V1",
+                json!({"v":1,"trial":trial,"failure":failure,
+                "native":native,"drained":drained,"cleaned":cleaned}),
+            )
+        } else {
+            let failure = self
+                .failure
+                .or_else(|| (!passed).then_some(Failure::Transport));
+            let [editor, consumer, probe] = &self.markers;
+            (
+                "WIDE_DIAGNOSTIC_V1",
+                json!({"v":1,"trial":"active","failure":failure,"native":native,
+                "roles":{"editor":editor,"consumer":consumer,"probe":probe},"drained":drained,"cleaned":cleaned}),
+            )
+        };
         let payload = report.to_string();
         if payload.len() > 4096 {
             return Err(Code::LimitExceeded);
         }
-        Ok(format!("WIDE_DIAGNOSTIC_V1 {payload}"))
+        Ok(format!("{prefix} {payload}"))
     }
 }
 
 impl State {
-    pub(super) fn snapshot(&self) -> Option<Value> {
+    pub(super) fn snapshot(&self) -> Option<Snapshot> {
         let trace = self.diagnostic.as_ref()?;
         if trace.frozen.is_some() {
             return None;
         }
         let runtime = self.count.as_ref()?;
-        let mut snapshot = runtime.diagnostic(self.paused.is_some());
         let [editor, consumer, probe] = &self.peers;
-        snapshot["reported"] =
-            json!({"editor":editor.passed,"consumer":consumer.passed,"probe":probe.passed});
-        snapshot["ownerIdle"] = json!(self.owner.idle());
-        snapshot["settled"] = json!(runtime.measure.as_ref().map_or(0, |m| m.settled_records()));
-        snapshot["lastStep"] = json!(trace.last_step);
-        snapshot["lastNotice"] = json!(trace.last_notice);
-        Some(snapshot)
+        Some(Snapshot {
+            runtime: runtime.diagnostic_state(self.paused.is_some()),
+            reported: Reported {
+                editor: editor.passed,
+                consumer: consumer.passed,
+                probe: probe.passed,
+            },
+            owner_idle: self.owner.idle(),
+            settled: runtime.measure.as_ref().map_or(0, |m| m.settled_records()),
+            last_step: trace.last_step,
+            last_notice: trace.last_notice,
+        })
     }
 
     pub(super) fn freeze(&mut self, failure: Option<Failure>) {
         self.freeze_snapshot(failure, self.snapshot());
     }
 
-    pub(super) fn freeze_snapshot(&mut self, failure: Option<Failure>, snapshot: Option<Value>) {
+    pub(super) fn freeze_snapshot(&mut self, failure: Option<Failure>, snapshot: Option<Snapshot>) {
         if let (Some(trace), Some(snapshot)) = (&mut self.diagnostic, snapshot) {
             if trace.frozen.is_none() {
                 trace.failure = failure;
@@ -88,7 +150,7 @@ impl State {
     }
 
     pub(super) fn notice_sent(&mut self, name: &'static str) {
-        if let Some(trace) = &mut self.diagnostic {
+        if let Some(trace) = self.diagnostic.as_mut().filter(|trace| trace.frontend()) {
             trace.last_notice = Some(name);
         }
     }
@@ -102,6 +164,19 @@ impl State {
         let Some(trace) = &mut self.diagnostic else {
             return;
         };
+        // The single read slot can owe one cancellation reply and one disposal reply.
+        if role == Role::Consumer && route == "plugin_request" && trace.cancelling {
+            trace.cancelling = false;
+            if error.is_some_and(|e| e["code"] == "cancelled") {
+                return;
+            }
+        }
+        if role == Role::Consumer && route == "plugin_control" && trace.interrupted_disposal {
+            trace.interrupted_disposal = false;
+            if error.is_some_and(|e| e["code"] == "invalid-input") {
+                return;
+            }
+        }
         let expected_denial = role == Role::Consumer
             && self.peers[role as usize].rounds == 1
             && matches!(route, "plugin_request" | "fixture_counter")
@@ -121,7 +196,7 @@ impl State {
 
     // None acknowledges a marker only. It must not dispatch a pending start or drain signal.
     pub(super) fn receive_report(&mut self, role: Role, raw: &str) -> Result<Option<bool>> {
-        if let Some(trace) = &mut self.diagnostic {
+        if let Some(trace) = self.diagnostic.as_mut().filter(|trace| trace.frontend()) {
             let peer = &self.peers[role as usize];
             let session = peer.session.as_deref().ok_or(Code::Revoked)?;
             let last = &mut trace.markers[role as usize];

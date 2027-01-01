@@ -196,6 +196,69 @@ function validate(report, trial) {
 
 export { choice, exact, flag, integer, mode, nullable, pass, routes };
 
+export const diagnosticFailures = [
+	'operationDeadline',
+	'scenarioDeadline',
+	'roleFailure',
+	'rejectedReport',
+	'transport',
+	'retirement',
+];
+
+const snapshot = exact({
+	phase: choice(
+		'idle',
+		'reserved',
+		'offered',
+		'pinned',
+		'claimed',
+		'paused',
+		'reading',
+		'disposed',
+		'receipt',
+		'failed',
+	),
+	pass: nullable(pass),
+	mode: nullable(mode),
+	ordinal: nullable(integer(100, 1)),
+	writer: choice('absent', 'idle', 'loading', 'recording', 'closing', 'closed'),
+	hintPending: flag,
+	settled: integer(2),
+	ownerIdle: flag,
+	reported: exact({ editor: flag, consumer: flag, probe: flag }),
+	lastStep: nullable(choice(...routes)),
+	lastNotice: nullable(choice('start', 'cancel', 'drained', 'hint', 'result', 'capture')),
+});
+
+export function validSnapshot(value) {
+	if (!snapshot(value)) {
+		return false;
+	}
+	const { phase, pass, mode, ordinal } = value;
+	return (
+		(pass === null) === (mode === null) &&
+		(phase === 'idle') === (pass === null) &&
+		(phase === 'paused' || phase === 'reading') === (ordinal !== null)
+	);
+}
+
+const failure = exact({
+	v: choice(1),
+	trial: choice('idle', 'active', 'cancel'),
+	failure: choice(...diagnosticFailures, 'finalization'),
+	native: validSnapshot,
+	drained: nullable(flag),
+	cleaned: nullable(flag),
+});
+
+export function failureReader(trial) {
+	return lineReader(
+		Buffer.from('WIDE_MEASURE_FAILURE_V1 '),
+		4096,
+		(value) => failure(value) && value.trial === trial && value.native.lastNotice === null,
+	);
+}
+
 function parse(payload, check) {
 	const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(payload);
 	let keys = 0;

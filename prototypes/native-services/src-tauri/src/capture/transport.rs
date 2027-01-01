@@ -157,7 +157,7 @@ impl State {
         };
         if let Some(measure) = self.count.as_ref().and_then(|r| r.measure.as_ref()) {
             reply["measurement"] = json!({"v":1,"trial":measure.trial});
-            if self.diagnostic.is_some() {
+            if self.diagnostic.as_ref().is_some_and(Diagnostic::frontend) {
                 reply["measurement"]["diagnostic"] = json!(true);
             }
         }
@@ -208,7 +208,8 @@ impl State {
         // Retain only a weak lease, never a credential, for second-document markers.
         let confirming = match &request {
             Request::Confirm { credential, .. }
-                if self.diagnostic.is_some() && reader.content_granted =>
+                if self.diagnostic.as_ref().is_some_and(Diagnostic::frontend)
+                    && reader.content_granted =>
             {
                 reader
                     .activation
@@ -243,7 +244,12 @@ impl State {
         self.check_deadlines(now);
         let chapter = read.chapter.clone();
         let reply = self.owner.deliver(read, result, now);
-        if let Err(code) = &reply {
+        let cancelled = reply == Err(Code::Cancelled)
+            && self
+                .diagnostic
+                .as_ref()
+                .is_some_and(|trace| trace.cancelling);
+        if let Some(code) = reply.as_ref().err().filter(|_| !cancelled) {
             self.freeze(Some(if *code == Code::DeadlineExceeded {
                 Failure::OperationDeadline
             } else {
@@ -738,9 +744,7 @@ pub(in crate::plugin_native) fn run(
     diagnostic: bool,
 ) {
     let mut state = State::new().expect("capture initialization");
-    if diagnostic {
-        state.diagnostic = Some(Diagnostic::default());
-    }
+    state.diagnostic = trial.map(|trial| Diagnostic::new(trial, diagnostic));
     if counting {
         let Ok(sample) = crate::local_project::Sample::create() else {
             eprintln!("Unable to seed temporary word-count project");

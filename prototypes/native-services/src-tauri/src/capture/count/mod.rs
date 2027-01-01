@@ -2,7 +2,7 @@
 mod benchmark;
 mod pass;
 mod runtime;
-pub(super) use runtime::{Delivery, Runtime};
+pub(super) use runtime::{Delivery, DiagnosticState, Runtime};
 #[cfg(test)]
 mod tests;
 mod wire;

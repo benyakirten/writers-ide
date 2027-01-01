@@ -236,10 +236,11 @@ pub(super) fn finish(host: &Host, code: i32) -> bool {
     };
     let (passed, drained, cleaned) = finish_project(host, code);
     if let Some(trace) = trace {
-        let Ok(line) = trace.line(passed, drained, cleaned) else {
-            return false;
-        };
-        println!("{line}");
+        match trace.output(passed, drained, cleaned) {
+            Ok(Some(line)) => println!("{line}"),
+            Ok(None) => {}
+            Err(_) => return false,
+        }
     }
     passed
 }

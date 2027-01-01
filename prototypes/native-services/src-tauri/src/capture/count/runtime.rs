@@ -507,6 +507,14 @@ impl Runtime {
         }
     }
 
+    pub fn cancellation_target(&self, request: &str) -> bool {
+        self.measure.as_ref().is_some_and(|m| m.cancellation_wait())
+            && self.lane.pass.as_ref().is_some_and(|pass| {
+                matches!(&pass.phase,
+                Phase::Claimed { reading: Some(reading), .. } if reading == request)
+            })
+    }
+
     pub fn expects_read(&self, id: &str, request: &str) -> bool {
         self.lane.pass.as_ref().is_some_and(|pass| matches!(&pass.phase,
             Phase::Claimed { snapshot, reading: Some(reading) } if snapshot == id && reading == request))
@@ -548,6 +556,17 @@ impl Runtime {
     }
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::plugin_native::capture) struct DiagnosticState {
+    phase: &'static str,
+    pass: Option<usize>,
+    mode: Option<Mode>,
+    ordinal: Option<usize>,
+    writer: &'static str,
+    hint_pending: bool,
+}
+
 // Inspect without polling: expiry and retirement can erase the active pass.
 impl Runtime {
     pub fn operation_expired(&self, now: Instant) -> bool {
@@ -562,7 +581,11 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|w| w.deadline_reached(now))
     }
-    pub(in crate::plugin_native::capture) fn diagnostic(&self, paused: bool) -> Value {
+
+    pub(in crate::plugin_native::capture) fn diagnostic_state(
+        &self,
+        paused: bool,
+    ) -> DiagnosticState {
         let pass = self.lane.pass.as_ref();
         let phase = match pass.map(|p| &p.phase) {
             None => "idle",
@@ -591,8 +614,19 @@ impl Runtime {
             .measure
             .as_ref()
             .and_then(|m| m.diagnostic_pass(pass.is_some()));
-        json!({"phase":phase, "pass":number, "mode":pass.map(|p| p.mode),
-            "ordinal":ordinal, "writer":writer, "hintPending":self.lane.outstanding.is_some()})
+        DiagnosticState {
+            phase,
+            pass: number,
+            mode: pass.map(|p| p.mode),
+            ordinal,
+            writer,
+            hint_pending: self.lane.outstanding.is_some(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::plugin_native::capture) fn diagnostic(&self, paused: bool) -> Value {
+        json!(self.diagnostic_state(paused))
     }
 }
 

@@ -95,7 +95,11 @@ export function fakeChild() {
 	child.finish = (code) => {
 		child.stdout.end();
 		child.emit('exit', code);
-		child.emit('close', code);
+		if (child.stdout.closed) {
+			child.emit('close', code);
+		} else {
+			child.stdout.once('close', () => child.emit('close', code));
+		}
 	};
 	return child;
 }

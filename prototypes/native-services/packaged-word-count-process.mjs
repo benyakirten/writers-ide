@@ -38,7 +38,7 @@ async function observe(child, reader, evidence, stop) {
 	try {
 		await new Promise((resolve) => child.once('close', resolve));
 		if (!broken && !evidence.timedOut) {
-			return reader.finish();
+			return reader.finish(child.stdout.readableEnded);
 		}
 	} finally {
 		clearTimeout(timeout);

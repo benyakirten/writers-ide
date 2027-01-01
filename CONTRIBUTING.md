@@ -357,7 +357,7 @@ cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- loca
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
 
-The [packaged comparison](prototypes/native-services/README.md#packaged-word-count-measurement) and [D1–D4 failure diagnostics](docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are implemented only in the isolated fixture. Use the two supervisor `.test.mjs` files above. They use simulated processes and leave `performance-results/word-count-packaged.json` untouched. **Do not run either supervisor. Packaging and launches are not authorized.**
+The [packaged comparison](prototypes/native-services/README.md#packaged-word-count-measurement), [timing failure evidence](docs/plugins/word-count-packaged-measurement.md#stage-4c15e-failure-evidence-for-timing-trials) and [D1–D4 failure diagnostics](docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are implemented only in the isolated fixture. Use the two supervisor `.test.mjs` files above. They use simulated processes and leave `performance-results/word-count-packaged.json` untouched. **Do not run either supervisor. Packaging and launches are not authorized.**
 
 The trial browser test opens WebKit with simulated replies. Vitest checks frontend coordination. The fixture Cargo suite exercises temporary Git storage without desktop WebViews.
 

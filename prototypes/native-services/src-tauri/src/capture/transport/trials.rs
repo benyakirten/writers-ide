@@ -74,7 +74,13 @@ impl State {
 
 impl Host {
     pub(super) fn send_signal(&self) -> Result<()> {
-        let signal = self.lock().take_signal();
+        let (signal, frontend) = {
+            let mut state = self.lock();
+            (
+                state.take_signal(),
+                state.diagnostic.as_ref().is_some_and(Diagnostic::frontend),
+            )
+        };
         if let Some((channel, value)) = signal {
             let name = match value["measure"].as_str() {
                 Some("start") => "start",
@@ -93,7 +99,9 @@ impl Host {
                 drop(retired);
                 return Err(Code::Unavailable);
             }
-            self.lock().notice_sent(name);
+            if frontend {
+                self.lock().notice_sent(name);
+            }
         }
         Ok(())
     }

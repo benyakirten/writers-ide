@@ -32,7 +32,9 @@ The editor then closes the project. Native Close revokes content access without 
 
 ## Packaged word-count measurement
 
-The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test. It replaces the local report.
+The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test.
+
+The [campaign supervisor](measure-packaged-word-count.mjs) creates a fresh `performance-results/word-count-campaign-` directory with a random suffix. It writes `campaign.json` there. A failed trial can also produce `failure.json` with [validated native evidence](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15e-failure-evidence-for-timing-trials). Timing trials do not enable frontend progress. Missing failure evidence does not imply success. The supervisor leaves earlier reports untouched.
 
 The comparison uses five alternating idle and active pairs. Both variants edit chapter 42 twice. Only the active consumer counts the generated project. Rust must show that a read paused during the first recording and resumed on the original snapshot. A separate cancellation trial targets the paused read. Neither trial delays the writer to force overlap. A missed window is inconclusive. A stale total shown as current is a failure. The ordinary twenty-pass scenario remains separate.
 

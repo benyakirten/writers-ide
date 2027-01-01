@@ -104,7 +104,7 @@ impl State {
         if self.measuring() {
             self.traffic.notice(role, route, value, false);
         }
-        self.diagnostic.is_some()
+        self.diagnostic.as_ref().is_some_and(Diagnostic::frontend)
     }
 }
 

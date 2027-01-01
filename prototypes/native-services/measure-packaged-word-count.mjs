@@ -1,9 +1,12 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { mkdtemp } from 'node:fs/promises';
 import { arch, cpus, platform, release, totalmem } from 'node:os';
+import { sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { root, supervise, resultsDirectory, saveResult } from './packaged-word-count-process.mjs';
 import { promisify } from 'node:util';
 import { campaign } from './packaged-word-count-campaign.mjs';
-import { reportReader } from './packaged-word-count-report.mjs';
+import { failureReader, reportReader } from './packaged-word-count-report.mjs';
 
 const execute = promisify(execFile);
 const now = () => performance.now();
@@ -89,21 +92,53 @@ export async function runTrial(trial, { launch, sample, clock = now }) {
 		elapsedUs: null,
 		emptyParent: null,
 		native: null,
+		failure: null,
 		memory: { native: null, webkit: null },
 		timedOut: false,
 	};
-	const native = await supervise(
-		`--measure-word-count-${trial}`,
-		launch,
-		reportReader(trial),
-		evidence,
-		{
-			clock,
-			monitor: (child) => monitor(child, evidence.memory, sample, clock),
+	const measurement = reportReader(trial);
+	const failure = failureReader(trial);
+	const reader = {
+		push(chunk) {
+			measurement.push(chunk);
+			failure.push(chunk);
 		},
-	);
+		finish(ended) {
+			if (ended && Number.isSafeInteger(evidence.exitCode) && evidence.exitCode !== 0) {
+				evidence.failure = failure.finish();
+			}
+			return measurement.finish();
+		},
+	};
+	const native = await supervise(`--measure-word-count-${trial}`, launch, reader, evidence, {
+		clock,
+		monitor: (child) => monitor(child, evidence.memory, sample, clock),
+	});
 	evidence.native = native ?? null;
 	return evidence;
+}
+
+export async function runCampaign(base, metadata, options) {
+	const path = await mkdtemp(new URL('word-count-campaign-', base));
+	const directory = pathToFileURL(path + sep);
+	let failure = null;
+	const result = await campaign(metadata, async (trial) => {
+		const row = await runTrial(trial, options);
+		failure = row.failure;
+		return row;
+	});
+	const failed = result.trials.find((slot) => slot.status === 'fail');
+	let file = 'campaign.json';
+	try {
+		await saveResult(directory, file, result);
+		if (failed && failure) {
+			file = 'failure.json';
+			await saveResult(directory, file, { v: 1, order: failed.order, evidence: failure });
+		}
+	} catch {
+		return { result, writeError: file };
+	}
+	return { result, writeError: null };
 }
 
 async function main() {
@@ -111,11 +146,14 @@ async function main() {
 		throw new Error('Expected macOS and no arguments');
 	}
 	const directory = await resultsDirectory();
-	const result = await campaign(environment(), (trial) =>
-		runTrial(trial, { launch: spawn, sample: rss }),
-	);
-	await saveResult(directory, 'word-count-packaged.json', result);
-	if (result.trials.some((slot) => slot.status === 'fail')) {
+	const { result, writeError } = await runCampaign(directory, environment(), {
+		launch: spawn,
+		sample: rss,
+	});
+	if (writeError) {
+		console.error(`Could not write ${writeError}.`);
+	}
+	if (writeError || result.trials.some((slot) => slot.status === 'fail')) {
 		process.exitCode = 1;
 	}
 }

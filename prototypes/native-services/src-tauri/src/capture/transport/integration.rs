@@ -90,7 +90,7 @@ impl Consumer {
         let offered = state.session(Role::Consumer).unwrap().unwrap();
         assert_eq!(offered["round"], round);
         check_trial(state, &offered);
-        if state.diagnostic.is_some() {
+        if state.diagnostic.as_ref().is_some_and(Diagnostic::frontend) {
             let marker = json!({"v":1,"session":offered["session"],"progress":{
                 "step":1,"phase":"bind","pass":null,"ordinal":null}});
             assert_eq!(
@@ -380,7 +380,7 @@ impl Consumer {
 
 fn check_trial(state: &State, session: &Value) {
     let measure = state.count.as_ref().unwrap().measure.as_ref();
-    if state.diagnostic.is_some() {
+    if state.diagnostic.as_ref().is_some_and(Diagnostic::frontend) {
         assert_eq!(
             session["measurement"],
             json!({"v":1,"trial":"active","diagnostic":true})
@@ -405,7 +405,7 @@ fn connected_trial(trial: Trial) -> (Host, Consumer, String, Value, Value) {
 
 fn connect(trial: Option<Trial>, diagnostic: bool) -> (Host, Consumer, String, Value, Value) {
     let mut state = State::new().unwrap();
-    state.diagnostic = diagnostic.then(Diagnostic::default);
+    state.diagnostic = trial.map(|trial| Diagnostic::new(trial, diagnostic));
     let sample = Sample::create().unwrap();
     state.count = Some(match trial {
         Some(trial) => count::Runtime::measured(sample, trial).unwrap(),

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { fixture, fakeChild } from './packaged-word-count-fixture.mjs';
-import { existsSync, mkdirSync, rmdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { runTrial } from './measure-packaged-word-count.mjs';
+import { runCampaign, runTrial } from './measure-packaged-word-count.mjs';
 import { campaign } from './packaged-word-count-campaign.mjs';
-import { reportReader } from './packaged-word-count-report.mjs';
+import { failureReader, reportReader } from './packaged-word-count-report.mjs';
 
 const prefix = 'WIDE_MEASURE_V1 ';
 function read(text, trial = 'active') {
@@ -387,4 +390,267 @@ test('watchdog waits for exit and does not recursively delete leftovers', async 
 	assert.equal(row.emptyParent, false);
 	assert.equal(existsSync(join(parent, 'leftover')), true);
 	assert.equal(row.memory.native, null);
+});
+
+const failurePrefix = 'WIDE_MEASURE_FAILURE_V1 ';
+const failureLine = (value) => failurePrefix + JSON.stringify(value) + '\n';
+const measurementLine = (trial) => prefix + JSON.stringify(fixture(trial)) + '\n';
+
+function snapshot(trial, failure = 'finalization') {
+	return {
+		v: 1,
+		trial,
+		failure,
+		native: {
+			phase: 'idle',
+			pass: null,
+			mode: null,
+			ordinal: null,
+			writer: 'closed',
+			hintPending: false,
+			settled: trial === 'cancel' ? 1 : 2,
+			ownerIdle: true,
+			reported: { editor: true, consumer: true, probe: true },
+			lastStep: 'fixture_report',
+			lastNotice: null,
+		},
+		drained: false,
+		cleaned: null,
+	};
+}
+
+function readFailure(text, trial = 'active') {
+	const reader = failureReader(trial);
+	const data = Buffer.from(text);
+	for (let i = 0; i < data.length; i += 7) {
+		reader.push(data.subarray(i, i + 7));
+	}
+	return reader.finish();
+}
+
+test('failure reader binds each trial, accepts seven categories and bounds only the JSON', () => {
+	for (const trial of ['idle', 'active', 'cancel']) {
+		for (const category of [
+			'operationDeadline',
+			'scenarioDeadline',
+			'roleFailure',
+			'rejectedReport',
+			'transport',
+			'retirement',
+			'finalization',
+		]) {
+			const value = snapshot(trial, category);
+			const line = failurePrefix + JSON.stringify(value).padEnd(4096);
+			assert.deepEqual(readFailure(`log ${line}\n${line}\r\nmore`, trial), value);
+			assert.equal(readFailure(line + ' ', trial), null);
+			assert.equal(readFailure(line, trial === 'idle' ? 'active' : 'idle'), null);
+		}
+	}
+});
+
+test('failure reader rejects ambiguous, private and inconsistent evidence', () => {
+	const value = snapshot('active');
+	const line = failureLine(value);
+	const reading = { phase: 'reading', pass: 8, mode: 'recorded', ordinal: 100 };
+	const withNative = (patch) => ({ ...value, native: { ...value.native, ...patch } });
+	assert.deepEqual(readFailure(failureLine(withNative(reading))), withNative(reading));
+	for (const invalid of [
+		{ ...value, failure: null },
+		{ ...value, failure: 'other' },
+		{ ...value, v: 2 },
+		{ ...value, roles: {} },
+		{ ...value, cleaned: 0 },
+		{ ...value, drained: undefined },
+		withNative({ session: 'secret' }),
+		withNative({ lastNotice: 'start' }),
+		withNative({ lastStep: 'unknown' }),
+		withNative({ phase: 'paused' }),
+		withNative({ ...reading, pass: 9 }),
+		withNative({ ...reading, ordinal: 101 }),
+		withNative({ ...reading, mode: null }),
+		withNative({ ...reading, ordinal: null }),
+		withNative({ ...reading, phase: 'claimed' }),
+		withNative({ ...reading, phase: 'idle' }),
+		withNative({ settled: 3 }),
+		withNative({ reported: { editor: true } }),
+	]) {
+		assert.equal(readFailure(failureLine(invalid)), null);
+	}
+	for (const text of [
+		'',
+		line + line,
+		line + failurePrefix + '{',
+		line.replace('"v":1', '"v":1,"v":1'),
+		line.replace('"v":1', '"v":1.0'),
+		line.replace('idle', '�'),
+	]) {
+		assert.equal(readFailure(text), null);
+	}
+});
+
+function simulated(output, code, interrupt = () => {}) {
+	function launch() {
+		const child = fakeChild();
+		queueMicrotask(() => {
+			child.stdout.write('private log\n');
+			child.stdout.write(output);
+			interrupt(child);
+			child.finish(code);
+		});
+		return child;
+	}
+	return { launch, sample: () => null, clock: () => 0 };
+}
+
+test('failure and M5 lines validate independently without changing the stop rule or summary', async () => {
+	const value = snapshot('active');
+	const line = failureLine(value);
+	const m5 = measurementLine('active');
+	for (const [output, failure, native] of [
+		[line + m5, value, fixture('active')],
+		[m5 + line, value, fixture('active')],
+		[line + prefix + '{', value, null],
+		[line, value, null],
+		[m5 + line + line, null, fixture('active')],
+		[m5 + failurePrefix + '{', null, fixture('active')],
+		[m5 + failureLine(snapshot('idle')), null, fixture('active')],
+	]) {
+		const row = await runTrial('active', simulated(output, 1));
+		assert.deepEqual(row.failure, failure);
+		assert.deepEqual(row.native, native);
+		const result = await campaign({}, (trial) => (trial === 'idle' ? evidence(trial) : row));
+		const baseline = await campaign({}, (trial) =>
+			trial === 'idle' ? evidence(trial) : { ...evidence(trial), native, exitCode: 1 },
+		);
+		assert.deepEqual(result, baseline);
+		assert.equal(result.trials[1].reason, 'exit');
+	}
+});
+
+test('failure evidence requires an uninterrupted stream and a nonzero numeric exit', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const output = measurementLine('idle') + failureLine(snapshot('idle'));
+	for (const code of [0, null, '1']) {
+		const row = await runTrial('idle', simulated(output, code));
+		assert.equal(row.failure, null);
+		assert.deepEqual(row.native, fixture('idle'));
+	}
+	for (const interrupt of [
+		(child) => child.stdout.destroy(),
+		(child) => child.stdout.emit('error', new Error('private')),
+		(child) => child.emit('error', new Error('private')),
+	]) {
+		const row = await runTrial('idle', simulated(output, 1, interrupt));
+		assert.equal(row.failure, null);
+	}
+	const row = await runTrial(
+		'idle',
+		simulated(output, 1, (child) => {
+			child.kill = () => true;
+			t.mock.timers.tick(105000);
+		}),
+	);
+	assert.equal(row.timedOut, true);
+	assert.equal(row.failure, null);
+});
+
+async function temporaryResults(t) {
+	const path = await mkdtemp(join(tmpdir(), 'wide results-'));
+	t.after(() => rm(path, { recursive: true, force: true }));
+	return pathToFileURL(path + sep);
+}
+
+test('each campaign preserves prior files and stores only the failing slot alongside M5', async (t) => {
+	const base = await temporaryResults(t);
+	const originals = ['word-count-packaged.json', 'word-count-diagnostic.json'];
+	for (const name of originals) {
+		await writeFile(new URL(name, base), 'original');
+	}
+	const metadata = { revision: 'a'.repeat(40) };
+	const previous = new Set(originals);
+	for (const stop of [2, 11, null]) {
+		let calls = 0;
+		function launch(_file, [flag]) {
+			calls++;
+			const trial = flag.slice('--measure-word-count-'.length);
+			const output = measurementLine(trial) + failureLine(snapshot(trial));
+			return simulated(output, calls === stop ? 1 : 0).launch();
+		}
+		const { result, writeError } = await runCampaign(base, metadata, {
+			launch,
+			sample: () => null,
+			clock: () => 0,
+		});
+		assert.equal(writeError, null);
+		assert.equal(calls, stop ?? 11);
+		const entries = await readdir(base);
+		const fresh = entries.filter((name) => !previous.has(name));
+		assert.equal(fresh.length, 1);
+		assert.match(fresh[0], /^word-count-campaign-/);
+		previous.add(fresh[0]);
+		const directory = new URL(fresh[0] + '/', base);
+		const info = await stat(directory);
+		assert.equal(info.mode & 0o077, 0);
+		const files = await readdir(directory);
+		assert.deepEqual(files.sort(), stop ? ['campaign.json', 'failure.json'] : ['campaign.json']);
+		const saved = await readFile(new URL('campaign.json', directory), 'utf8');
+		assert.deepEqual(JSON.parse(saved), result);
+		assert.doesNotMatch(saved, /private log|finalization|"failure"/);
+		assert.equal(result.summary.verified.active[0].acceptUs.n, stop === 2 ? 0 : 5);
+		if (stop) {
+			const failure = await readFile(new URL('failure.json', directory), 'utf8');
+			assert.deepEqual(JSON.parse(failure), {
+				v: 1,
+				order: stop,
+				evidence: snapshot(stop === 2 ? 'active' : 'cancel'),
+			});
+		}
+	}
+	for (const name of originals) {
+		assert.equal(await readFile(new URL(name, base), 'utf8'), 'original');
+	}
+});
+
+test('directory creation fails before launch and supervisor-only failures have no sidecar', async (t) => {
+	const base = await temporaryResults(t);
+	let calls = 0;
+	function launch() {
+		calls++;
+		throw new Error('private');
+	}
+	await assert.rejects(runCampaign(new URL('missing/', base), {}, { launch }));
+	assert.equal(calls, 0);
+	const { result, writeError } = await runCampaign(base, {}, { launch });
+	assert.equal(writeError, null);
+	assert.equal(calls, 1);
+	assert.equal(result.trials[0].reason, 'exit');
+	const [name] = await readdir(base);
+	assert.deepEqual(await readdir(new URL(name + '/', base)), ['campaign.json']);
+});
+
+test('write errors identify the file without retrying or losing an already saved campaign', async (t) => {
+	for (const file of ['campaign.json', 'failure.json']) {
+		const base = await temporaryResults(t);
+		let calls = 0;
+		let directory;
+		function launch() {
+			calls++;
+			const [name] = readdirSync(base);
+			directory = new URL(name + '/', base);
+			mkdirSync(new URL(file, directory));
+			return simulated(failureLine(snapshot('idle')), 1).launch();
+		}
+		const { result, writeError } = await runCampaign(base, {}, { launch, sample: () => null });
+		assert.equal(calls, 1);
+		assert.equal(writeError, file);
+		assert.equal(result.trials[0].reason, 'exit');
+		const entries = await readdir(directory);
+		if (file === 'campaign.json') {
+			assert.deepEqual(entries, ['campaign.json']);
+		} else {
+			assert.deepEqual(entries.sort(), ['campaign.json', 'failure.json']);
+			const saved = await readFile(new URL('campaign.json', directory), 'utf8');
+			assert.deepEqual(JSON.parse(saved), result);
+		}
+	}
 });

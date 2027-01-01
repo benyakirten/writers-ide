@@ -7,6 +7,7 @@ enum Scenario {
     Active,
     Cancel,
     LateCancel,
+    FailureAfterCancel,
     Extra,
     Early,
     ShowStale,
@@ -159,7 +160,55 @@ fn timing_session_rejects_diagnostic_progress() {
             .receive_report(Role::Editor, &marker.to_string()),
         Err(Code::InvalidInput)
     );
-    assert!(host.lock().diagnostic.is_none());
+    let mut state = host.lock();
+    state.freeze(Some(Failure::ScenarioDeadline));
+    let evidence = timing_failure(&state);
+    assert_eq!(evidence["failure"], "rejectedReport");
+    assert_eq!(evidence["native"]["reported"]["editor"], false);
+    drop(state);
+    assert!(!counting::finish(&host, 1));
+}
+
+fn timing_failure(state: &State) -> Value {
+    let trace = state.diagnostic.as_ref().unwrap();
+    assert!(!trace.frontend());
+    assert!(trace.consumer.is_none());
+    let line = trace.output(false, false, None).unwrap().unwrap();
+    let json = line.strip_prefix("WIDE_MEASURE_FAILURE_V1 ").unwrap();
+    assert!(json.len() <= 4096);
+    let value: Value = serde_json::from_str(json).unwrap();
+    assert!(value.get("roles").is_none());
+    assert!(value["native"]["lastNotice"].is_null());
+    assert!(value["cleaned"].is_null());
+    value
+}
+
+#[test]
+fn timing_expiry_preserves_the_offer_without_progress_or_notice_tracking() {
+    let (host, consumer, _, _, _) = connected_trial(Trial::Active);
+    let mut state = host.lock();
+    let pass = consumer.request_pass(&mut state, true);
+    assert!(!state.record_notice(Role::Editor, "editor_capture", &pass.setup.notice));
+    state.notice_sent("capture");
+    let expired = Instant::now() + Duration::from_secs(11);
+    state.poll_trial(expired, expired);
+    let evidence = timing_failure(&state);
+    assert_eq!(evidence["failure"], "operationDeadline");
+    assert_eq!(evidence["native"]["phase"], "offered");
+    assert_eq!(evidence["native"]["pass"], 1);
+    drop(state);
+    assert!(!counting::finish(&host, 1));
+}
+
+#[test]
+fn idle_timing_preserves_scenario_deadline_through_retirement() {
+    let (host, _, _, _, _) = connected_trial(Trial::Idle);
+    let now = Instant::now();
+    host.lock().poll_trial(now, now);
+    host.reset(Role::Probe, false);
+    let evidence = timing_failure(&host.lock());
+    assert_eq!(evidence["trial"], "idle");
+    assert_eq!(evidence["failure"], "scenarioDeadline");
     assert!(!counting::finish(&host, 1));
 }
 
@@ -208,7 +257,10 @@ fn editor_metrics(scenario: Scenario, passes: usize) -> Value {
             "focused":true,"visible":true,"caret":caret})
     };
     let mut gestures = vec![gesture(16)];
-    if !matches!(scenario, Scenario::Cancel | Scenario::LateCancel) {
+    if !matches!(
+        scenario,
+        Scenario::Cancel | Scenario::LateCancel | Scenario::FailureAfterCancel
+    ) {
         gestures.push(gesture(22));
     }
     let frames: Vec<_> = (1..=passes)
@@ -352,7 +404,10 @@ fn overlap(
     document: &str,
     scenario: Scenario,
 ) -> Value {
-    let cancel = matches!(scenario, Scenario::Cancel | Scenario::LateCancel);
+    let cancel = matches!(
+        scenario,
+        Scenario::Cancel | Scenario::LateCancel | Scenario::FailureAfterCancel
+    );
     let position = open["positionId"].as_str().unwrap();
     consumer.pass(state, editor, position, Some(0), None, 200);
     assert_eq!(git_reads(state), 100);
@@ -433,10 +488,22 @@ fn overlap(
             assert_eq!(wait.try_recv().unwrap().err(), Some(Code::Cancelled));
             settle_record(state, worker)
         };
+        state.observed_reply(
+            Role::Consumer,
+            "plugin_request",
+            Some(&failure(Code::Cancelled)),
+        );
+        assert!(state.snapshot().is_some());
         assert!(state.paused.is_none());
         suppressed_dirty(state, editor, "recorded");
         let result = state.control(consumer.message(request, dispose), Instant::now());
         assert!(matches!(result, Ok(()) | Err(Code::InvalidInput)));
+        state.observed_reply(
+            Role::Consumer,
+            "plugin_control",
+            result.err().map(failure).as_ref(),
+        );
+        assert!(state.snapshot().is_some());
         assert!(state.owner.idle());
         let abandon = json!({"op":"abandon","passId":pass.pass});
         assert!(consumer.counter(state, abandon).unwrap().notice.is_none());
@@ -553,7 +620,7 @@ fn check_evidence(state: &State, scenario: Scenario) {
             assert_eq!(passes[4]["uploads"], 2);
             assert_eq!(passes[4]["gitReads"], 0);
         }
-        Scenario::ShowStale => unreachable!(),
+        Scenario::ShowStale | Scenario::FailureAfterCancel => unreachable!(),
     }
 }
 
@@ -569,7 +636,7 @@ fn diagnostic_active_preserves_the_full_workload() {
 fn run_script(scenario: Scenario, diagnostics: bool) {
     let trial = match scenario {
         Scenario::Idle => Trial::Idle,
-        Scenario::Cancel | Scenario::LateCancel => Trial::Cancel,
+        Scenario::Cancel | Scenario::LateCancel | Scenario::FailureAfterCancel => Trial::Cancel,
         Scenario::Active | Scenario::Early | Scenario::ShowStale | Scenario::Extra => Trial::Active,
     };
     let (name, rows): (_, &[(&str, usize)]) = match trial {
@@ -610,11 +677,13 @@ fn run_script(scenario: Scenario, diagnostics: bool) {
         state.receive_report(Role::Probe, &probe_report),
         Ok(Some(true))
     );
-    let late = json!({"v":1,"session":probe["session"],"progress":{
+    if diagnostics {
+        let late = json!({"v":1,"session":probe["session"],"progress":{
         "step":1,"phase":"denials","pass":null,"ordinal":null}});
-    assert!(state
-        .receive_report(Role::Probe, &late.to_string())
-        .is_err());
+        assert!(state
+            .receive_report(Role::Probe, &late.to_string())
+            .is_err());
+    }
     assert!(state.submit(Role::Probe, &probe_report).is_err());
     assert_eq!(git_reads(&mut state), 0);
     let document = first["document"]
@@ -639,6 +708,19 @@ fn run_script(scenario: Scenario, diagnostics: bool) {
     } else {
         overlap(&mut state, &consumer, &editor, &open, &document, scenario)
     };
+    if scenario == Scenario::FailureAfterCancel {
+        state.observed_reply(
+            Role::Consumer,
+            "plugin_request",
+            Some(&failure(Code::Cancelled)),
+        );
+        state.freeze(Some(Failure::Retirement));
+        assert_eq!(timing_failure(&state)["failure"], "transport");
+        drop(state);
+        drop(sample);
+        assert!(!counting::finish(&host, 1));
+        return;
+    }
     if scenario == Scenario::ShowStale {
         drop(state.retire());
         assert!(state.owner.idle());
@@ -708,6 +790,11 @@ fn run_script(scenario: Scenario, diagnostics: bool) {
         state.poll_trial(now, now + Duration::from_secs(1)),
         (true, false)
     );
+    if !diagnostics {
+        let trace = state.diagnostic.as_ref().unwrap();
+        assert!(trace.output(true, true, Some(true)).unwrap().is_none());
+        assert_eq!(timing_failure(&state)["failure"], "finalization");
+    }
     drop(state);
     let reopened = sample.open().unwrap();
     let saved = reopened.chapter(&sample.initial).unwrap();
@@ -756,4 +843,9 @@ fn current_recorded_result_before_first_edit_is_a_clean_overlap_miss() {
 #[test]
 fn superseded_recorded_result_cannot_be_acknowledged_as_shown() {
     script(Scenario::ShowStale);
+}
+
+#[test]
+fn an_unrelated_rejection_after_authenticated_cancellation_still_fails() {
+    script(Scenario::FailureAfterCancel);
 }

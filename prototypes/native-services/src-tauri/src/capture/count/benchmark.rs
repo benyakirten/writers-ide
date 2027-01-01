@@ -286,6 +286,16 @@ impl Benchmark {
         Ok(())
     }
 
+    pub fn cancellation_wait(&self) -> bool {
+        self.trial == Trial::Cancel
+            && self.scans.len() == 2
+            && (self.waiting.is_some() || !self.waits.is_empty())
+    }
+
+    pub fn cancellation_disposed(&self) -> bool {
+        self.cancellation_wait() && self.scans[1].disposed.is_some()
+    }
+
     pub fn disposed(&mut self, now: Instant) -> Result<()> {
         let scan = self.current()?;
         require(scan.disposed.is_none())?;
