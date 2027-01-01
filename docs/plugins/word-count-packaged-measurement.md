@@ -178,9 +178,41 @@ In one local run the medians were:
 
 Within each block, switching from the frame callback to the 8 ms timer shortened the measured total by a median of 9 ms in both variants. Most of the change occurred before the first callback. The median paired acceptance difference was zero under each schedule. Starting later can shorten the measured interval without making the editor faster. The browser did not reproduce the packaged difference. It establishes sensitivity to start time, not the cause of the packaged result. In particular, the packaged report did not separate the two callback intervals.
 
+## Stage 4C.17: manuscript comparison
+
+**Approved scope:** compare idle and active counting on 100 generated chapters of 2,000 words each. Keep chapter 42 as the only editor load. Align both edits to animation frames and separate the first callback from the next frame gap. Retain the [existing correctness checks](#script-and-proof-of-overlap), recording and resource measurements, cancellation, size limits and deadlines. Keep the small fixture and its reports separate. Packaging and desktop launches are not authorized.
+
+### Native manuscript checks
+
+The [opt-in Rust test](../../prototypes/native-services/src-tauri/src/capture/data/tests/manuscript.rs) uses the [temporary project builder](../../prototypes/native-services/src-tauri/src/local_project.rs), native writer and snapshot reader. Run the [non-launch check](../../prototypes/native-services/README.md#check-the-generated-manuscript). The generator starts each chapter with its two-word title. It then produces 37 paragraphs of 54 words. Each chapter number seeds a separate sequence of names, places, objects and sentence variants. This makes the text repeatable without making all chapters identical. It does not model the vocabulary or compression ratio of a particular novel.
+
+The test sends one chapter load through the writer. It appends ` extra` and ` again` to the first paragraph. The two caret offsets remain 16 and 22. Rust compares each delivered body with the expected text and formatting. A test-only Rust recount uses whitespace boundaries and separate version caches for live and recorded snapshots. It is not the TypeScript counter.
+
+| Check                      | Live    | Recorded | New body reads | Git reads |
+| -------------------------- | ------- | -------- | -------------- | --------- |
+| Cold snapshots             | 200,000 | 200,000  | 200            | 200       |
+| First recording confirmed  | 200,001 | 200,001  | 2              | 2         |
+| Second edit pending        | 200,002 | 200,001  | 1              | 0         |
+| Second recording confirmed | 200,002 | 200,002  | 1              | 1         |
+
+The cold recorded snapshot was pinned before the first recording and read after settlement. It retained the original text. The test also captured recorded content during the pending edit and live content after confirmation. Neither check needed another body read. All 204 body reads matched, including 203 Git reads. The published reference, index and ordinary files were unchanged. Scratch cleanup and project removal passed.
+
+In the local check, the stored chapter 42 document occupied 16,389 bytes. Compact record requests were 20,857 and 20,863 bytes, below the existing 65,536-byte writer limit. These are test payloads, not measured Tauri traffic. The test does not establish editor mounting, concurrent writer priority, cancellation or timing at this scale.
+
+### Proposed manuscript contracts
+
+The existing [M1 session](#m1-select-one-fixed-trial-at-launch), [M4 gestures](#m4-accept-one-bounded-report-per-role) and [M5 reports](#m5-keep-native-evidence-and-supervisor-output-separate) have exact shapes. The following details need approval before implementation. Keep the existing small trial and diagnostic formats unchanged.
+
+1. **Selection.** Give the campaign supervisor one optional `--manuscript` argument. Rust accepts only one fixed `--measure-manuscript-idle`, `--measure-manuscript-active` or `--measure-manuscript-cancel` flag. Only those trials return `measurement:{v:2,trial,workload:"manuscript"}`. Check the same workload across the consumer reload. The WebViews cannot choose a project, size or timing policy. No authority changes.
+2. **Content checks.** Keep generation in Rust. Before timing, prepare bounded reference digests of the expected encoded chapter bodies and independent full totals for the three revisions. Compare every delivered body against its chapter and revision. This avoids generating prose during a timed read. The TypeScript consumer still runs the real counter. Check the chapter order, paragraph structure, first paragraph, edited versions, counts and read budgets without shipping a second generator or loading all bodies into a WebView. Preserve the small fixture’s exact checks.
+3. **Frame timing.** Only the manuscript script waits for the next frame after each prerequisite checkpoint, before dispatching input. Do not delay an admitted writer. Add `firstFrameUs` and `frameGapUs` to each editor gesture. Measure input to the first callback, first callback to second, and input to second on the same clock. Keep `secondFrameUs` and allow at most one microsecond of rounding difference from the sum. Use the existing report route and size limits. Require the extra fields only under the native manuscript session. Include both new intervals in paired differences and summaries.
+4. **Report separation.** Use `WIDE_MEASURE_V2 ` and `WIDE_MEASURE_FAILURE_V2 ` with `v:2` and `workload:"manuscript"` on the corresponding objects. Keep the existing trial labels, limits, failure categories and stop rule. Reject a different workload or version. Store `campaign.json` and optional `failure.json` in a new `performance-results/word-count-manuscript-` directory with a random suffix. Never pool these results with the small trials.
+
+Before requesting a desktop campaign, test both profiles with the controlled native scripts, the paged browser editor, the TypeScript counter and synthetic supervisors. Include wrong-profile reports, inconsistent intervals, cancellation, cleanup and unchanged small-fixture behavior.
+
 ## Remaining fixture work
 
-The next planned comparison uses a generated manuscript of about 200,000 words across 100 chapters. It should keep one chapter loaded and distinguish pending edits from recorded content. The exact workload and report format remain open. After that comparison, review which permission, snapshot, cancellation and resource controls are ready for production and which remain fixture-only. Neither stage authorizes packaging or a desktop launch.
+After the manuscript comparison, review which permission, snapshot, cancellation and resource controls are ready for production and which remain fixture-only. This review does not authorize packaging or a desktop launch.
 
 ## Question and comparison
 

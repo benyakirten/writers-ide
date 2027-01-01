@@ -98,6 +98,16 @@ The Rust test target also includes the [project content model and word counter](
 
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.
 
+## Check the generated manuscript
+
+From the repository root, run the [native manuscript checks](src-tauri/src/capture/data/tests/manuscript.rs) with the locked dependencies from [fixture setup](#check-without-launching):
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture capture::data::tests::manuscript -- --include-ignored --nocapture --test-threads=1
+```
+
+Expect two passing tests. The generator check runs in the ordinary suite. The 200,000-word test runs only when selected with ignored tests enabled. It creates a temporary Git project and prints document and request sizes, not manuscript text. It checks one writer load, two recordings and live and recorded snapshot reads. It does not start a WebView or run the TypeScript counter. See [results and remaining work](../../docs/plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison).
+
 ## Measure word count without launching the desktop app
 
 These two opt-in diagnostics run independently. Use the [toolchain](../../CONTRIBUTING.md#toolchain), Playwright Chromium and the locked Cargo dependencies above. From the repository root, run one command at a time. Avoid other builds and benchmarks while sampling.

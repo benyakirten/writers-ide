@@ -93,6 +93,8 @@ The unsigned debug bundle at `cb339ce1` passed the approved twenty-pass `--word-
 
 [Stage 4C.16](word-count-packaged-measurement.md#stage-4c16-second-edit-frame-alignment) varies only simulated replies in WebKit. All 36 timing samples preserved the expected edit and count sequence. All 12 fixture browser tests and 91 frontend tests passed. The packaged script and bridge are unchanged. See the [frame timing results](../browser-performance/change-log.md#95--controlled-word-count-measurements).
 
+[Stage 4C.17](word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) adds deterministic multi-paragraph prose and an opt-in temporary Git check. Both focused tests passed. A Rust recount verified all 204 bodies and 203 Git reads. The full native suite passed 736 tests with 13 ignored. Cargo check, Clippy and formatting passed. See [storage checks](../persistence/change-log.md#95--project-feature-ownership-and-revision-metadata) and [comparison limits](../browser-performance/change-log.md#95--controlled-word-count-measurements). The larger launch and report contracts remain proposed.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

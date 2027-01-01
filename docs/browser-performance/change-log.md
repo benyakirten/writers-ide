@@ -24,6 +24,8 @@ The [approved D1–D4 diagnostics](../plugins/word-count-packaged-measurement.md
 
 [Stage 4C.16](../plugins/word-count-packaged-measurement.md#stage-4c16-second-edit-frame-alignment) separated the wait for the first animation callback from the gap to the second. The WebKit test passed six blocks of three idle and active pairs. Shifting the simulated reply by 8 ms shortened the measured interval by a median of 9 ms in both modes. The paired active minus idle medians ranged from +0.5 to +1.5 ms across schedules. The test did not reproduce the packaged difference. No desktop application ran for this check.
 
+[Stage 4C.17](../plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) established native snapshot correctness for 100 chapters of 2,000 words. The two compact record requests fit the existing writer limit. All 12 existing browser tests, 91 frontend tests and 25 synthetic supervisor tests passed as regressions. They do not exercise the new manuscript profile. No desktop app ran. The separate timing report and launch choices need approval.
+
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 
 **In progress / unmerged.** The built app now has a separate opt-in Chromium benchmark for a generated 64-chapter project. It checks first-chapter reads, typing with a small and large loaded span, retained jumps, a drag across unread chapters, and the Save capture. It reports elapsed time, frame gaps, JavaScript and embedder heap, and DOM growth. See [run instructions and limits](context.md#manuscript-workspace-benchmark). The desktop bridge is mocked, no production instrumentation is added, and Storybook CI is unchanged.

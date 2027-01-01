@@ -32,6 +32,8 @@ The [diagnostic tests](../plugins/word-count-packaged-measurement.md#stage-4c15c
 
 The [second campaign](../plugins/word-count-packaged-measurement.md#stage-4c15f-packaged-comparison) verified publication and cleanup in all 11 launches. In each active trial one read waited for the writer for 43.542–50.136 ms. The separate cancellation trial stopped read 13 before admission. The wait was released 6 microseconds after authentication. The writer settled and no partial total was delivered. Packaging and launches are not authorized.
 
+The [manuscript test](../plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) seeded a temporary 200,000-word project through the existing storage adapter. It verified the original recorded snapshot after a new commit, the pending live body without a Git read and version reuse after confirmation. Both recordings preserved the published reference, index and ordinary files. Scratch and project cleanup passed. Desktop storage is unchanged.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

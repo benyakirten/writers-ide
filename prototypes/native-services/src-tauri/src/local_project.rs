@@ -63,6 +63,12 @@ pub(crate) struct Sample {
 
 impl Sample {
     pub fn create() -> Result<Self> {
+        Self::seeded(|_, title| {
+            serde_json::json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":title}]}]}).to_string()
+        })
+    }
+
+    pub(crate) fn seeded(document: impl Fn(usize, &str) -> String) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let parent = root.path().canonicalize()?;
         let mut project = Project::create(&parent, TITLE)?;
@@ -74,10 +80,14 @@ impl Sample {
         }));
         let initial = chapters[41].id.clone();
         let chapter_ids = chapters.iter().map(|chapter| chapter.id.clone()).collect();
-        let edits = chapters.iter().map(|chapter| ChapterEdit {
-            id: chapter.id.clone(),
-            document: serde_json::json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":chapter.title}]}]}).to_string(),
-        }).collect();
+        let edits = chapters
+            .iter()
+            .enumerate()
+            .map(|(index, chapter)| ChapterEdit {
+                id: chapter.id.clone(),
+                document: document(index + 1, &chapter.title),
+            })
+            .collect();
         project.record_history_with_caret(base.commit.clone(), chapters, edits, &[], None)?;
         let current = project.history_summary().commit;
         let receipt = project.save_history("seed".into(), base.commit, current)?;
