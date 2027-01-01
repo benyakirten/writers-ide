@@ -34,9 +34,13 @@ The editor then closes the project. Native Close revokes content access without 
 
 The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test. It replaces the local report.
 
-The [failure diagnostics](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are a proposal, not a launch mode. The non-launch checks below include simulated editor and consumer stalls, a temporary Git capture that expires before pinning and a simulated process exit without a report. They do not read or replace the packaged report.
-
 The comparison uses five alternating idle and active pairs. Both variants edit chapter 42 twice. Only the active consumer counts the generated project. Rust must show that a read paused during the first recording and resumed on the original snapshot. A separate cancellation trial targets the paused read. Neither trial delays the writer to force overlap. A missed window is inconclusive. A stale total shown as current is a failure. The ordinary twenty-pass scenario remains separate.
+
+### Active trial diagnostics
+
+[D1–D4](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are approved and implemented only in this fixture. The separate active diagnostic uses the same workload and deadlines. Rust freezes the first native failure before teardown. Each role can send bounded progress markers for slow or failed operations. Missing markers are inconclusive. The cause of the first campaign failure remains unknown.
+
+The [diagnostic supervisor](diagnose-packaged-word-count.mjs) checks the active workload but saves only [diagnostic and process evidence](../../docs/plugins/word-count-packaged-measurement.md#d4-keep-failure-evidence-separate-from-benchmark-results) in `performance-results/word-count-diagnostic.json`. It does not contribute a timing pair. **Do not run either supervisor, package the fixture or launch it. Preserve `performance-results/word-count-packaged.json`.**
 
 ## Check without launching
 
@@ -49,6 +53,7 @@ pnpm exec tsc -p prototypes/native-services/tsconfig.json
 pnpm exec svelte-check --tsconfig ./prototypes/native-services/tsconfig.json
 node --test prototypes/native-services/workspace.test.mjs
 node --test prototypes/native-services/measure-packaged-word-count.test.mjs
+node --test prototypes/native-services/diagnose-packaged-word-count.test.mjs
 node --test prototypes/native-services/frontend/word-count/trial-browser.mjs
 pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
 node prototypes/native-services/build.mjs
@@ -58,7 +63,9 @@ cargo clippy --offline --locked --manifest-path prototypes/native-services/src-t
 cargo fmt --manifest-path prototypes/native-services/src-tauri/Cargo.toml --check
 ```
 
-The [supervisor test](measure-packaged-word-count.test.mjs) uses synthetic process output and memory samples. Use the `.test.mjs` file, not the campaign executable. The [trial browser test](frontend/word-count/trial-browser.mjs) opens WebKit with simulated transport for idle, active and cancellation. Neither test starts Tauri. Vitest covers the [trial protocol](frontend/word-count/trial.test.ts) and [role reports and timeouts](frontend/word-count/run.test.ts). The fixture Cargo suite includes [native trial scenarios](src-tauri/src/capture/transport/integration/measurement.rs) with temporary Git storage.
+The [campaign tests](measure-packaged-word-count.test.mjs) use synthetic process output and memory samples. The [diagnostic tests](diagnose-packaged-word-count.test.mjs) use simulated processes and temporary files to check the parser, watchdog, cleanup and report separation. Use only the `.test.mjs` files for supervisor checks. Vitest includes [progress marker tests](frontend/word-count/progress.test.ts). The [native recorder](src-tauri/src/capture/transport/diagnostics.rs) observes state without granting access or completing a role.
+
+The [trial browser test](frontend/word-count/trial-browser.mjs) opens WebKit with simulated transport for idle, active and cancellation. These checks do not start Tauri. Vitest covers the [trial protocol](frontend/word-count/trial.test.ts) and [role reports and timeouts](frontend/word-count/run.test.ts). The fixture Cargo suite includes [native trial scenarios](src-tauri/src/capture/transport/integration/measurement.rs) with temporary Git storage.
 
 The application Vitest configuration only searches `src/`. The explicit fixture root selects the [capture frontend tests](frontend/capture/capture.test.ts). Build the frontend before compiling the Rust fixture. The fixture's [capture tests](src-tauri/src/capture/tests.rs) use a controlled clock. They cannot verify Tauri capability enforcement or raw WebView transfers.
 

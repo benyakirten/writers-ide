@@ -349,6 +349,7 @@ pnpm exec tsc -p prototypes/native-services/tsconfig.json
 pnpm exec svelte-check --tsconfig ./prototypes/native-services/tsconfig.json
 node --test prototypes/native-services/workspace.test.mjs
 node --test prototypes/native-services/measure-packaged-word-count.test.mjs
+node --test prototypes/native-services/diagnose-packaged-word-count.test.mjs
 node --test prototypes/native-services/frontend/word-count/trial-browser.mjs
 pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
 node prototypes/native-services/build.mjs
@@ -356,7 +357,9 @@ cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- loca
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets
 ```
 
-The [packaged word-count comparison](prototypes/native-services/README.md#packaged-word-count-measurement) is implemented in this fixture only. [M1–M5](docs/plugins/word-count-packaged-measurement.md#approved-contracts) apply only to the fixture. Use the supervisor **test** above for synthetic reports. Do not run the campaign supervisor. The trial browser test opens WebKit with simulated replies. Vitest checks frontend coordination. The fixture Cargo suite exercises temporary Git storage without desktop WebViews.
+The [packaged comparison](prototypes/native-services/README.md#packaged-word-count-measurement) and [D1–D4 failure diagnostics](docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are implemented only in the isolated fixture. Use the two supervisor `.test.mjs` files above. They use simulated processes and leave `performance-results/word-count-packaged.json` untouched. **Do not run either supervisor. Packaging and launches are not authorized.**
+
+The trial browser test opens WebKit with simulated replies. Vitest checks frontend coordination. The fixture Cargo suite exercises temporary Git storage without desktop WebViews.
 
 The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests and [temporary Git integration tests](docs/plugins/word-count-ipc-review.md#stage-4c2-evidence). Cargo builds vendored libgit2. The tests create their own projects and require no user files. The packaged capture checks passed locally on macOS. The [Stage 4A tests](docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. The [incremental word-count mode](prototypes/native-services/README.md#incremental-project-word-count) connects the TypeScript counter and editor to a generated Git project. The earlier ten-pass macOS run covered overlapping edits.
 

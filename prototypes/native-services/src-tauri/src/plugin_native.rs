@@ -308,7 +308,9 @@ pub(super) fn run() {
     let context = tauri::generate_context!();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match capture::measurement::select(&args) {
-        Ok(Some(trial)) => return capture::run(context, true, Some(trial)),
+        Ok(Some((trial, diagnostic))) => {
+            return capture::run(context, true, Some(trial), diagnostic)
+        }
         Ok(None) => {}
         Err(reason) => {
             eprintln!("{reason}");
@@ -320,10 +322,10 @@ pub(super) fn run() {
             eprintln!("The word-count fixture takes no other arguments");
             std::process::exit(1);
         }
-        return capture::run(context, true, None);
+        return capture::run(context, true, None, false);
     }
     if args.iter().any(|arg| arg == "--capture") {
-        return capture::run(context, false, None);
+        return capture::run(context, false, None, false);
     }
     let host = Arc::new(Host::default());
     let owner = host.clone();

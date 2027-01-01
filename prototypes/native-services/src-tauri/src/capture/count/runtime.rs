@@ -548,9 +548,20 @@ impl Runtime {
     }
 }
 
-// Test-only projection: sample before poll or retirement can erase the active pass.
-#[cfg(test)]
+// Inspect without polling: expiry and retirement can erase the active pass.
 impl Runtime {
+    pub fn operation_expired(&self, now: Instant) -> bool {
+        self.lane.pass.as_ref().is_some_and(|p| now >= p.until)
+            || self
+                .lane
+                .outstanding
+                .as_ref()
+                .is_some_and(|(_, until)| now >= *until)
+            || self
+                .writer
+                .as_ref()
+                .is_some_and(|w| w.deadline_reached(now))
+    }
     pub(in crate::plugin_native::capture) fn diagnostic(&self, paused: bool) -> Value {
         let pass = self.lane.pass.as_ref();
         let phase = match pass.map(|p| &p.phase) {
@@ -573,7 +584,9 @@ impl Runtime {
             Some(w) if w.is_busy() => "loading",
             Some(_) => "idle",
         };
-        let ordinal = matches!(phase, "paused" | "reading").then_some(self.reads.len() + 1);
+        let ordinal = matches!(phase, "paused" | "reading")
+            .then_some(self.reads.len() + 1)
+            .filter(|n| *n <= 100);
         let number = self
             .measure
             .as_ref()

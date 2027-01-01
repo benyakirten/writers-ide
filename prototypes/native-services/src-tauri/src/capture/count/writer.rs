@@ -290,14 +290,19 @@ impl Writer {
         codec::reply((), CONTROL)
     }
 
+    fn deadline_reached(&self, now: Instant) -> bool {
+        self.busy
+            .as_ref()
+            .is_some_and(|worker| now.duration_since(worker.started) >= Duration::from_secs(30))
+    }
+
     // A local timeout never releases the worker reservation or retries a mutation.
     fn expire(&mut self, now: Instant) {
-        if let Some(worker) = &mut self.busy {
-            if now.duration_since(worker.started) >= Duration::from_secs(30) {
-                worker.expired = true;
-                if worker.mutation {
-                    self.position = None;
-                }
+        if self.deadline_reached(now) {
+            let worker = self.busy.as_mut().unwrap();
+            worker.expired = true;
+            if worker.mutation {
+                self.position = None;
             }
         }
     }

@@ -1,5 +1,7 @@
 //! Shared caller checks and capture commands for two isolated fixture modes.
 mod counting;
+mod diagnostics;
+use diagnostics::{Diagnostic, Failure};
 #[cfg(test)]
 mod integration;
 mod priority;
@@ -30,6 +32,13 @@ enum Role {
 }
 const ROLES: [Role; 3] = [Role::Editor, Role::Consumer, Role::Probe];
 impl Role {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Editor => "editor",
+            Self::Consumer => "consumer",
+            Self::Probe => "probe",
+        }
+    }
     fn label(self, counting: bool) -> &'static str {
         if counting {
             return match self {
@@ -80,6 +89,7 @@ struct State {
     completed: bool,
     count: Option<count::Runtime>,
     traffic: traffic::Traffic,
+    diagnostic: Option<Diagnostic>,
 }
 
 impl State {
@@ -95,6 +105,7 @@ impl State {
             completed: false,
             count: None,
             traffic: Default::default(),
+            diagnostic: None,
         })
     }
     fn reader(&mut self) -> Result<&mut Reader> {
@@ -146,10 +157,32 @@ impl State {
         };
         if let Some(measure) = self.count.as_ref().and_then(|r| r.measure.as_ref()) {
             reply["measurement"] = json!({"v":1,"trial":measure.trial});
+            if self.diagnostic.is_some() {
+                reply["measurement"]["diagnostic"] = json!(true);
+            }
         }
         peer.rounds += 1;
         peer.session = Some(session);
         Ok(Some(reply))
+    }
+    fn poll_trial(&mut self, now: Instant, deadline: Instant) -> (bool, bool) {
+        self.check_deadlines(now);
+        if now >= deadline {
+            self.freeze(Some(Failure::ScenarioDeadline));
+        }
+        self.owner.poll(now);
+        if let Some(runtime) = &mut self.count {
+            runtime.poll(now);
+        }
+        self.progress(now);
+        self.completed = self.passed() && now < deadline;
+        let failed = self.traffic.failed() || self.count.as_ref().is_some_and(|c| c.failed);
+        if failed {
+            self.freeze(Some(Failure::Transport));
+        } else if self.completed {
+            self.freeze(None);
+        }
+        (self.completed, failed || now >= deadline)
     }
     fn passed(&self) -> bool {
         self.traffic.complete()
@@ -170,9 +203,26 @@ impl State {
         Ok(())
     }
     fn activate(&mut self, request: Request, now: Instant) -> Result<Vec<u8>> {
-        let reader = self.reader()?;
+        let reader = self.reader.as_mut().ok_or(Code::Revoked)?;
         let ended = matches!(request, Request::End { .. }) && !reader.content_granted;
+        // Retain only a weak lease, never a credential, for second-document markers.
+        let confirming = match &request {
+            Request::Confirm { credential, .. }
+                if self.diagnostic.is_some() && reader.content_granted =>
+            {
+                reader
+                    .activation
+                    .control(&reader.document, credential, now)
+                    .ok()
+            }
+            _ => None,
+        };
         let reply = reader.activation.handle(&reader.document, request, now);
+        if reply.is_ok() {
+            if let (Some(trace), Some(lease)) = (&mut self.diagnostic, confirming) {
+                trace.consumer = Some(lease);
+            }
+        }
         if ended && reply.is_ok() {
             if let Some(runtime) = &mut self.count {
                 runtime.ended = true;
@@ -190,8 +240,16 @@ impl State {
         result: Result<Vec<u8>>,
         now: Instant,
     ) -> Result<Vec<u8>> {
+        self.check_deadlines(now);
         let chapter = read.chapter.clone();
         let reply = self.owner.deliver(read, result, now);
+        if let Err(code) = &reply {
+            self.freeze(Some(if *code == Code::DeadlineExceeded {
+                Failure::OperationDeadline
+            } else {
+                Failure::Transport
+            }));
+        }
         if let Some(runtime) = &mut self.count {
             if reply.is_err() {
                 self.owner.release_storage(snapshot_id);
@@ -259,6 +317,7 @@ impl Host {
                     .is_some_and(|c| !reload || !c.ended || !c.denied));
         let mut retired = Vec::new();
         if !state.completed && unexpected {
+            state.freeze(Some(Failure::Retirement));
             if let Some(runtime) = &mut state.count {
                 runtime.failed = true;
                 retired = state.retire();
@@ -303,7 +362,8 @@ fn caller<'a>(
     }
     let generation = host.lock().peers[role as usize].generation;
     let url = window.url().map_err(|_| failure(Code::Revoked))?;
-    let state = host.lock();
+    let mut state = host.lock();
+    state.check_deadlines(Instant::now());
     let peer = &state.peers[role as usize];
     if !role.accepts(&url, counting)
         || state
@@ -428,11 +488,17 @@ async fn request_bytes(window: &WebviewWindow, host: &Host, body: &InvokeBody) -
     };
     let bytes = match dispatch {
         Dispatch::Setup(channel, Setup { id, notice, ready }) => {
-            host.lock()
+            let diagnostic = host
+                .lock()
                 .record_notice(Role::Editor, "editor_capture", &notice);
             if channel.send(notice).is_err() {
-                host.lock().owner.abort(&id, Instant::now());
+                let mut state = host.lock();
+                state.freeze(Some(Failure::Transport));
+                state.owner.abort(&id, Instant::now());
                 return Err(failure(Code::Unavailable));
+            }
+            if diagnostic {
+                host.lock().notice_sent("capture");
             }
             ready
                 .await
@@ -588,11 +654,13 @@ fn fixture_report(window: WebviewWindow, host: Managed<'_>, request: IpcRequest<
 fn report(window: &WebviewWindow, host: &Host, body: &InvokeBody) -> Reply<()> {
     let (role, mut state) = caller(window, host, None)?;
     if state.count.as_ref().is_some_and(|r| r.measure.is_some()) {
-        let (raw, channel) = json_body(body).map_err(failure)?;
-        if channel.is_some() {
+        let Ok((raw, None)) = json_body(body) else {
+            state.freeze(Some(Failure::RejectedReport));
             return Err(failure(Code::InvalidInput));
-        }
-        let passed = state.submit(role, raw).map_err(failure)?;
+        };
+        let Some(passed) = state.receive_report(role, raw).map_err(failure)? else {
+            return Ok(());
+        };
         drop(state);
         if !passed {
             window.app_handle().exit(1);
@@ -667,8 +735,12 @@ pub(in crate::plugin_native) fn run(
     context: tauri::Context<tauri::Wry>,
     counting: bool,
     trial: Option<measurement::Trial>,
+    diagnostic: bool,
 ) {
     let mut state = State::new().expect("capture initialization");
+    if diagnostic {
+        state.diagnostic = Some(Diagnostic::default());
+    }
     if counting {
         let Ok(sample) = crate::local_project::Sample::create() else {
             eprintln!("Unable to seed temporary word-count project");
@@ -712,22 +784,8 @@ pub(in crate::plugin_native) fn run(
                 let deadline = Instant::now() + Duration::from_secs(75);
                 loop {
                     tokio::time::sleep(Duration::from_millis(20)).await;
-                    let (done, failed) = {
-                        let mut state = owner.lock();
-                        let now = Instant::now();
-                        state.owner.poll(now);
-                        if let Some(runtime) = &mut state.count {
-                            runtime.poll(now);
-                        }
-                        state.progress(now);
-                        state.completed = state.passed() && now < deadline;
-                        (
-                            state.completed,
-                            state.traffic.failed()
-                                || state.count.as_ref().is_some_and(|c| c.failed),
-                        )
-                    };
-                    if done || failed || Instant::now() >= deadline {
+                    let (done, failed) = owner.lock().poll_trial(Instant::now(), deadline);
+                    if done || failed {
                         handle.exit(if done { 0 } else { 1 });
                         break;
                     }

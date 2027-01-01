@@ -1,22 +1,12 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { arch, cpus, platform, release, totalmem } from 'node:os';
+import { root, supervise, resultsDirectory, saveResult } from './packaged-word-count-process.mjs';
 import { promisify } from 'node:util';
 import { campaign } from './packaged-word-count-campaign.mjs';
 import { reportReader } from './packaged-word-count-report.mjs';
 
-const root = new URL('../../', import.meta.url);
-const executable = fileURLToPath(
-	new URL(
-		'./src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture',
-		import.meta.url,
-	),
-);
 const execute = promisify(execFile);
 const now = () => performance.now();
-const watchdogMs = 75_000 + 30_000;
 
 function environment() {
 	function git(...args) {
@@ -90,57 +80,6 @@ function monitor(child, memory, sample, clock) {
 	};
 }
 
-async function observe(child, trial, evidence, start, sample, clock) {
-	const reader = reportReader(trial);
-	const stop = monitor(child, evidence.memory, sample, clock);
-	let broken = false;
-	let exited = false;
-	child.stdout.on('data', reader.push);
-	child.stdout.on('error', () => {
-		broken = true;
-	});
-	child.on('error', () => {
-		broken = true;
-	});
-	child.once('exit', (code) => {
-		exited = true;
-		stop();
-		evidence.exitCode = code;
-		evidence.elapsedUs = Math.round((clock() - start) * 1000);
-	});
-	const timeout = setTimeout(() => {
-		evidence.timedOut = true;
-		if (!exited) {
-			child.kill('SIGKILL');
-		}
-		// A descendant might still hold the pipe after the native process exits.
-		child.stdout.destroy();
-	}, watchdogMs);
-	try {
-		await new Promise((resolve) => child.once('close', resolve));
-		if (!broken && !evidence.timedOut) {
-			evidence.native = reader.finish();
-		}
-	} finally {
-		clearTimeout(timeout);
-		stop();
-	}
-}
-
-async function cleanup(parent, original) {
-	const current = await lstat(parent);
-	if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino) {
-		return null;
-	}
-	const entries = await readdir(parent);
-	if (entries.length !== 0) {
-		return false;
-	}
-	// Never recursively remove leftovers, even after a watchdog failure.
-	await rmdir(parent);
-	return true;
-}
-
 export async function runTrial(trial, { launch, sample, clock = now }) {
 	if (!['idle', 'active', 'cancel'].includes(trial)) {
 		throw new Error('Unknown trial');
@@ -153,26 +92,17 @@ export async function runTrial(trial, { launch, sample, clock = now }) {
 		memory: { native: null, webkit: null },
 		timedOut: false,
 	};
-	let parent;
-	let original;
-	try {
-		parent = await mkdtemp(join(tmpdir(), 'wide-count-'));
-		original = await lstat(parent);
-		const start = clock();
-		const child = launch(executable, [`--measure-word-count-${trial}`], {
-			cwd: root,
-			stdio: ['ignore', 'pipe', 'ignore'],
-			env: { ...process.env, TMPDIR: parent, TMP: parent, TEMP: parent },
-		});
-		await observe(child, trial, evidence, start, sample, clock);
-	} catch {
-		// Keep unavailable evidence null. Never forward process or filesystem errors.
-		evidence.exitCode = null;
-	} finally {
-		if (original) {
-			evidence.emptyParent = await cleanup(parent, original).catch(() => null);
-		}
-	}
+	const native = await supervise(
+		`--measure-word-count-${trial}`,
+		launch,
+		reportReader(trial),
+		evidence,
+		{
+			clock,
+			monitor: (child) => monitor(child, evidence.memory, sample, clock),
+		},
+	);
+	evidence.native = native ?? null;
 	return evidence;
 }
 
@@ -180,24 +110,11 @@ async function main() {
 	if (platform() !== 'darwin' || process.argv.length !== 2) {
 		throw new Error('Expected macOS and no arguments');
 	}
-	const directory = new URL('performance-results/', root);
-	await mkdir(directory, { recursive: true });
-	const info = await lstat(directory);
-	if (!info.isDirectory()) {
-		throw new Error('Invalid results directory');
-	}
+	const directory = await resultsDirectory();
 	const result = await campaign(environment(), (trial) =>
 		runTrial(trial, { launch: spawn, sample: rss }),
 	);
-	const output = new URL('word-count-packaged.json', directory);
-	const temporary = new URL(`.word-count-${process.pid}.tmp`, directory);
-	await writeFile(temporary, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-	try {
-		await rename(temporary, output);
-	} catch (error) {
-		await unlink(temporary);
-		throw error;
-	}
+	await saveResult(directory, 'word-count-packaged.json', result);
 	if (result.trials.some((slot) => slot.status === 'fail')) {
 		process.exitCode = 1;
 	}

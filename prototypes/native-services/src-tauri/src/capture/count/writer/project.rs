@@ -47,6 +47,10 @@ impl ProjectWriter {
         self.writer.closing
     }
 
+    pub(in crate::plugin_native::capture::count) fn deadline_reached(&self, now: Instant) -> bool {
+        self.writer.deadline_reached(now)
+    }
+
     pub(in crate::plugin_native::capture) fn expire(&mut self, now: Instant) {
         self.writer.expire(now);
     }

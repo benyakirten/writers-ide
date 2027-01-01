@@ -1,4 +1,4 @@
-//! Fixture-only launch selection and terminal report syntax. The caller owns
+//! Fixture-only launch selection, diagnostic progress and terminal report syntax. The caller owns
 //! document lifetime, phase and comparison with native evidence.
 use super::data::authored::{hex, Object};
 use super::{Code, Result};
@@ -16,18 +16,20 @@ pub(in crate::plugin_native) enum Trial {
 
 pub(in crate::plugin_native) fn select(
     args: &[OsString],
-) -> std::result::Result<Option<Trial>, &'static str> {
-    let measurement = args
-        .iter()
-        .any(|arg| arg.as_encoded_bytes().starts_with(b"--measure-word-count"));
+) -> std::result::Result<Option<(Trial, bool)>, &'static str> {
+    let measurement = args.iter().any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        bytes.starts_with(b"--measure-word-count") || bytes.starts_with(b"--diagnose-word-count")
+    });
     if !measurement {
         return Ok(None);
     }
     match args {
-        [arg] if arg == "--measure-word-count-idle" => Ok(Some(Trial::Idle)),
-        [arg] if arg == "--measure-word-count-active" => Ok(Some(Trial::Active)),
-        [arg] if arg == "--measure-word-count-cancel" => Ok(Some(Trial::Cancel)),
-        _ => Err("Expected --measure-word-count-{idle,active,cancel} as the sole argument"),
+        [arg] if arg == "--measure-word-count-idle" => Ok(Some((Trial::Idle, false))),
+        [arg] if arg == "--measure-word-count-active" => Ok(Some((Trial::Active, false))),
+        [arg] if arg == "--measure-word-count-cancel" => Ok(Some((Trial::Cancel, false))),
+        [arg] if arg == "--diagnose-word-count-active" => Ok(Some((Trial::Active, true))),
+        _ => Err("Expected --measure-word-count-{idle,active,cancel} or --diagnose-word-count-active as the sole argument"),
     }
 }
 
@@ -216,8 +218,78 @@ fn decode<T: serde::de::DeserializeOwned + Serialize>(
         .map_err(|_| Code::InvalidInput)
 }
 
+const REPORT_BYTES: usize = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProgressEnvelope {
+    v: u8,
+    session: String,
+    progress: Object<Progress>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    step: u64,
+    phase: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pass: Option<u64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    ordinal: Option<u64>,
+}
+
+pub(super) fn progress(
+    raw: &str,
+    session: &str,
+    role: &str,
+    previous: u64,
+) -> Result<Option<Value>> {
+    if raw.len() > REPORT_BYTES {
+        return Err(Code::LimitExceeded);
+    }
+    // Inspect keys only for routing. Decode from raw again to catch duplicate fields.
+    let envelope: serde_json::Map<String, Value> =
+        serde_json::from_str(raw).map_err(|_| Code::InvalidInput)?;
+    if !envelope.contains_key("progress") {
+        check(envelope.contains_key("passed"))?;
+        return Ok(None);
+    }
+    if raw.len() > 256 {
+        return Err(Code::LimitExceeded);
+    }
+    let Object(message): Object<ProgressEnvelope> =
+        serde_json::from_str(raw).map_err(|_| Code::InvalidInput)?;
+    check(message.v == 1 && hex(&message.session, 32))?;
+    if message.session != session {
+        return Err(Code::Revoked);
+    }
+    let marker = message.progress.0;
+    if previous >= 64 || marker.step > 64 {
+        return Err(Code::LimitExceeded);
+    }
+    check(marker.step == previous + 1)?;
+    match (role, marker.phase.as_str(), marker.pass, marker.ordinal) {
+        ("consumer", "read", Some(1..=8), Some(1..=100))
+        | ("consumer", "setup" | "dispose" | "receipt", Some(1..=8), None)
+        | ("editor", "checkpoint", Some(1..=8), None)
+        | (
+            "editor",
+            "bind" | "start" | "frame" | "accept" | "apply" | "drained" | "close" | "report",
+            None,
+            None,
+        )
+        | ("consumer", "bind" | "hint" | "report", None, None)
+        | ("probe", "denials" | "report", None, None) => {}
+        _ => return Err(Code::InvalidInput),
+    }
+    serde_json::to_value(marker)
+        .map(Some)
+        .map_err(|_| Code::InvalidInput)
+}
+
 pub(super) fn report(raw: &str, session: &str, role: &str, trial: Trial) -> Result<Option<Value>> {
-    if raw.len() > 4096 {
+    if raw.len() > REPORT_BYTES {
         return Err(Code::LimitExceeded);
     }
     check(raw.trim_start().starts_with('{'))?;
@@ -245,7 +317,10 @@ mod tests {
         }
         for (name, trial) in [("idle", Idle), ("active", Active), ("cancel", Cancel)] {
             let flag = OsString::from(format!("--measure-word-count-{name}"));
-            assert_eq!(select(std::slice::from_ref(&flag)), Ok(Some(trial)));
+            assert_eq!(
+                select(std::slice::from_ref(&flag)),
+                Ok(Some((trial, false)))
+            );
             assert_eq!(serde_json::to_value(trial).unwrap(), name);
             assert!(select(&[flag.clone(), flag.clone()]).is_err());
             assert!(select(&["--capture".into(), flag.clone()]).is_err());
@@ -256,12 +331,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn diagnostics_require_the_sole_active_flag() {
+        let flag = OsString::from("--diagnose-word-count-active");
+        assert_eq!(
+            select(std::slice::from_ref(&flag)),
+            Ok(Some((Active, true)))
+        );
+        for other in [
+            "--capture",
+            "--word-count",
+            "--measure-word-count-active",
+            "--diagnose-word-count-active",
+            "extra",
+        ] {
+            assert!(select(&[other.into(), flag.clone()]).is_err());
+            assert!(select(&[flag.clone(), other.into()]).is_err());
+        }
+        for suffix in ["", "-idle", "-cancel", "-Active", "-active=1"] {
+            assert!(select(&[format!("--diagnose-word-count{suffix}").into()]).is_err());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_suffix_cannot_fall_back_to_ordinary_mode() {
         use std::os::unix::ffi::OsStringExt;
-        let flag = OsString::from_vec(b"--measure-word-count-active\xff".to_vec());
-        assert!(select(&[flag]).is_err());
+        for prefix in [
+            "--measure-word-count-active",
+            "--diagnose-word-count-active",
+        ] {
+            let mut bytes = prefix.as_bytes().to_vec();
+            bytes.push(0xff);
+            assert!(select(&[OsString::from_vec(bytes)]).is_err());
+        }
     }
 
     fn success(metrics: &Value) -> String {
@@ -270,6 +373,123 @@ mod tests {
 
     fn parse(metrics: &Value, role: &str, trial: Trial) -> Result<Option<Value>> {
         report(&success(metrics), SESSION, role, trial)
+    }
+
+    fn marker(fields: &Value) -> String {
+        json!({"v":1,"session":SESSION,"progress":fields}).to_string()
+    }
+
+    #[test]
+    fn progress_returns_only_role_specific_fields() {
+        for (role, phases, pass, ordinal) in [
+            (
+                "editor",
+                "bind start frame accept apply drained close report",
+                None,
+                None,
+            ),
+            ("editor", "checkpoint", Some(1), None),
+            ("consumer", "bind hint report", None, None),
+            ("consumer", "setup dispose receipt", Some(8), None),
+            ("consumer", "read", Some(1), Some(1)),
+            ("consumer", "read", Some(8), Some(100)),
+            ("probe", "denials report", None, None),
+        ] {
+            for phase in phases.split_whitespace() {
+                let fields = json!({"step":1,"phase":phase,"pass":pass,"ordinal":ordinal});
+                let raw = marker(&fields);
+                assert_eq!(progress(&raw, SESSION, role, 0), Ok(Some(fields.clone())));
+                assert_eq!(report(&raw, SESSION, role, Active), Err(Code::InvalidInput));
+                for key in ["pass", "ordinal"] {
+                    let mut wrong = fields.clone();
+                    wrong[key] = if fields[key].is_null() {
+                        json!(1)
+                    } else {
+                        Value::Null
+                    };
+                    assert_eq!(
+                        progress(&marker(&wrong), SESSION, role, 0),
+                        Err(Code::InvalidInput)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_checks_session_sequence_and_capacity_without_blocking_reports() {
+        let fields = json!({"step":64,"phase":"denials","pass":null,"ordinal":null});
+        let raw = marker(&fields);
+        let probe = |raw: &str, previous| progress(raw, SESSION, "probe", previous);
+        let padded = format!("{raw:256}");
+        assert_eq!(probe(&padded, 63), Ok(Some(fields)));
+        assert_eq!(probe(&format!("{padded} "), 63), Err(Code::LimitExceeded));
+        assert_eq!(probe(&raw, 62), Err(Code::InvalidInput));
+        assert_eq!(probe(&raw.replace("64", "1"), 1), Err(Code::InvalidInput));
+        assert_eq!(probe(&raw.replace("64", "0"), 0), Err(Code::InvalidInput));
+        assert_eq!(
+            probe(&raw.replace("64", "65"), 64),
+            Err(Code::LimitExceeded)
+        );
+        assert_eq!(probe(&raw, u64::MAX), Err(Code::LimitExceeded));
+        assert_eq!(
+            probe(&raw.replace(SESSION, &"a".repeat(32)), 63),
+            Err(Code::Revoked)
+        );
+        let terminal = success(&json!({}));
+        assert_eq!(probe(&format!("{terminal:4096}"), 64), Ok(None));
+        assert_eq!(
+            probe(&format!("{terminal:4097}"), 64),
+            Err(Code::LimitExceeded)
+        );
+        let failure = json!({"v":1,"session":SESSION,"passed":false,"reason":"timeout"});
+        assert_eq!(probe(&failure.to_string(), 64), Ok(None));
+    }
+
+    #[test]
+    fn rejects_malformed_or_foreign_progress_instead_of_falling_through() {
+        let fields = json!({"step":1,"phase":"read","pass":1,"ordinal":1});
+        let raw = marker(&fields);
+        for role in ["editor", "probe", "unknown"] {
+            assert_eq!(progress(&raw, SESSION, role, 0), Err(Code::InvalidInput));
+        }
+        let consumer = |raw: &str| progress(raw, SESSION, "consumer", 0);
+        for invalid in [
+            raw.replace(SESSION, &SESSION.to_uppercase()),
+            raw.replace("\"v\":1", "\"v\":2"),
+            raw.replace("\"v\":1", "\"v\":1,\"v\":1"),
+            raw.replace("\"step\":1", "\"step\":1,\"step\":1"),
+            raw.replace("\"step\":1", "\"step\":18446744073709551616"),
+            raw.replace("\"step\":1", "\"step\":1,\"extra\":0"),
+            raw.replace("\"v\":1", "\"v\":1,\"passed\":true"),
+            raw.replace("\"progress\":", "\"progress\":null,\"progress\":"),
+            marker(&json!([1, "read", 1, 1])),
+            marker(&Value::Null),
+            json!([1, SESSION, fields]).to_string(),
+            format!("{raw}{{}}"),
+        ] {
+            assert_eq!(consumer(&invalid), Err(Code::InvalidInput));
+        }
+        for key in ["step", "phase", "pass", "ordinal"] {
+            let mut missing = fields.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(consumer(&marker(&missing)), Err(Code::InvalidInput));
+        }
+        for (key, value) in [
+            ("step", json!(1.5)),
+            ("phase", json!("unknown")),
+            ("phase", json!("checkpoint")),
+            ("pass", json!(0)),
+            ("pass", json!(9)),
+            ("pass", json!("1")),
+            ("ordinal", json!(0)),
+            ("ordinal", json!(101)),
+            ("ordinal", json!(1.5)),
+        ] {
+            let mut invalid = fields.clone();
+            invalid[key] = value;
+            assert_eq!(consumer(&marker(&invalid)), Err(Code::InvalidInput));
+        }
     }
 
     #[test]

@@ -115,6 +115,8 @@ fn route(
         .map_err(|_| failure(Code::InvalidInput))?;
     let channel = channel.map(|id| id.channel_on(window.as_ref().clone()));
     let (_, mut state) = caller(window, host, Some(role))?;
+    // A rejected total or receipt can stop the lane and remove its pass.
+    let before = state.snapshot();
     let State {
         count,
         reader,
@@ -138,6 +140,19 @@ fn route(
         Role::Editor => runtime.display(session, body, channel.as_ref(), now),
         Role::Probe => Err(Code::Revoked),
     };
+    if let Err(code) = &effect {
+        let denial = *code == Code::PermissionDenied
+            && role == Role::Consumer
+            && peers[role as usize].rounds == 1;
+        if !denial {
+            let reason = if *code == Code::DeadlineExceeded {
+                Failure::OperationDeadline
+            } else {
+                Failure::Transport
+            };
+            state.freeze_snapshot(Some(reason), before);
+        }
+    }
     state.progress(now);
     effect.map_err(failure)
 }
@@ -150,15 +165,24 @@ async fn deliver(host: &Host, delivery: count::Delivery) -> Reply<Value> {
         } else {
             (Role::Consumer, "fixture_counter")
         };
-        host.lock().record_notice(role, route, &message);
+        let diagnostic = host.lock().record_notice(role, route, &message);
         if channel.send(message).is_err() {
             let retired = {
                 let mut state = host.lock();
+                state.freeze(Some(Failure::Transport));
                 state.runtime().map_err(failure)?.failed = true;
                 state.retire()
             };
             drop(retired);
             return Err(failure(Code::Unavailable));
+        }
+        if diagnostic {
+            let name = if delivery.receipt.is_some() {
+                "result"
+            } else {
+                "hint"
+            };
+            host.lock().notice_sent(name);
         }
     }
     if let Some(receipt) = delivery.receipt {
@@ -204,6 +228,23 @@ async fn dispatch_delivery(
 }
 
 pub(super) fn finish(host: &Host, code: i32) -> bool {
+    let trace = {
+        let mut state = host.lock();
+        let unexpected = code != 0 || !state.completed;
+        state.freeze(unexpected.then_some(Failure::Retirement));
+        state.diagnostic.take()
+    };
+    let (passed, drained, cleaned) = finish_project(host, code);
+    if let Some(trace) = trace {
+        let Ok(line) = trace.line(passed, drained, cleaned) else {
+            return false;
+        };
+        println!("{line}");
+    }
+    passed
+}
+
+fn finish_project(host: &Host, code: i32) -> (bool, bool, Option<bool>) {
     let retired = host.lock().retire();
     drop(retired);
     let until = Instant::now() + Duration::from_secs(30);
@@ -224,7 +265,7 @@ pub(super) fn finish(host: &Host, code: i32) -> bool {
         }
         if Instant::now() >= until {
             eprintln!("Word-count workers did not drain");
-            return false;
+            return (false, false, None);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -244,19 +285,24 @@ pub(super) fn finish(host: &Host, code: i32) -> bool {
         || runtime.sample.publication_unchanged(),
         |measure| measure.verify_project(&runtime.sample),
     );
-    let cleaned = Arc::try_unwrap(runtime.sample).is_ok_and(|sample| sample.cleanup().is_ok());
-    if code != 0 || !completed || !unchanged || !cleaned {
-        eprintln!("Word-count fixture failed; cleanup confirmed: {cleaned}");
-        return false;
+    let cleaned = Arc::try_unwrap(runtime.sample)
+        .ok()
+        .map(|sample| sample.cleanup().is_ok());
+    if code != 0 || !completed || !unchanged || cleaned != Some(true) {
+        eprintln!(
+            "Word-count fixture failed; cleanup confirmed: {}",
+            cleaned == Some(true)
+        );
+        return (false, true, cleaned);
     }
     if let Some(measure) = runtime.measure {
         let Ok(line) = measure.output(traffic.unwrap(), staged, retained) else {
             eprintln!("Incomplete word-count evidence");
-            return false;
+            return (false, true, cleaned);
         };
         println!("{line}");
-        return measure.expected_workload();
+        return (measure.expected_workload(), true, cleaned);
     }
     println!("Word-count fixture passed: 20 passes, live/recorded 200/200, edit 201/200, second edit live 202, record 1 recorded 201, record 2 202/202, Undo 201/201, Redo 202/202, rename/reorder/Add/Undo Add/Redo Add 202/202; 212 consumer reads, 210 Git reads, one editor load, five records, ordinary file unchanged; temporary project removed");
-    true
+    (true, true, cleaned)
 }

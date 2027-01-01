@@ -29,6 +29,7 @@ export function createConsumer(
 	measurement?: ReturnType<typeof consumerTrial>,
 ) {
 	const lane = controls(session, send, credential);
+	const progress = measurement?.progress;
 	const snapshot = content(credential, invoke, measure, measurement?.observer);
 	let count: ReturnType<typeof createCounter> | undefined = createCounter(pause);
 	const pending = new Set<Mode>();
@@ -39,6 +40,7 @@ export function createConsumer(
 	let running = false;
 
 	function stop(reason?: unknown) {
+		progress?.fail();
 		lane.stop(reason);
 		pending.clear();
 		count = undefined;
@@ -63,6 +65,7 @@ export function createConsumer(
 			check(!!counter);
 			const handle = await snapshot(mode, signal, begin);
 			if (handle.chapters.length > 101 || (sample && handle.chapters.length !== 100)) {
+				progress?.fail();
 				await handle.dispose();
 				throw new Error('Unexpected fixture outline size');
 			}
@@ -140,6 +143,7 @@ export function createConsumer(
 	async function bind() {
 		check(!started);
 		started = true;
+		progress?.begin('bind');
 		try {
 			await lane.confirm('bind', {}, Infinity, schedule);
 			bound = true;

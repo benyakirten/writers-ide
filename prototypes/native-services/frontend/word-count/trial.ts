@@ -34,7 +34,13 @@ export function sessionTrial(context: unknown, role: Role) {
 	if (!measured) {
 		return;
 	}
-	const { v, trial } = fields(data.measurement, 'v', 'trial');
+	const diagnostic = data.measurement != null && Object.hasOwn(data.measurement, 'diagnostic');
+	const {
+		v,
+		trial,
+		diagnostic: enabled,
+	} = fields(data.measurement, 'v', 'trial', ...(diagnostic ? ['diagnostic'] : []));
+	check(!diagnostic || (trial === 'active' && enabled === true));
 	check(v === 1 && (trial === 'idle' || trial === 'active' || trial === 'cancel'));
 	return trial;
 }

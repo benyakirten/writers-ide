@@ -3,6 +3,7 @@ import { ack } from '../../../../src/lib/plugins/native/replies';
 import { check, Failure, raw, wait } from '../capture/wire';
 import { elapsed, scenario, type Trial } from './trial';
 import { editorTrial } from './trial-display';
+import type { Progress } from './progress';
 import { click, mountWorkspace, texts, type WorkspacePort } from './workspace';
 
 const selector = '[aria-label="Paged chapter"]';
@@ -20,7 +21,7 @@ function caret(view: HTMLElement, index: number) {
 	return text.length;
 }
 
-function gesture(view: HTMLElement, index: number) {
+function gesture(view: HTMLElement, index: number, progress?: Progress) {
 	const accepted = Promise.withResolvers<void>();
 	const applied = Promise.withResolvers<void>();
 	let input:
@@ -88,6 +89,7 @@ function gesture(view: HTMLElement, index: number) {
 				sendUs <= applyUs,
 		);
 		const { focused, visible, painted } = input;
+		progress?.begin('frame');
 		const secondFrameUs = await painted;
 		check(acceptUs <= secondFrameUs);
 		return {
@@ -109,6 +111,7 @@ export async function measuredWorkspace(
 	session: string,
 	port: WorkspacePort,
 	trial: Trial,
+	progress?: Progress,
 ) {
 	const deadline = performance.now() + 75_000;
 	const ready = Promise.withResolvers<HTMLElement>();
@@ -188,19 +191,29 @@ export async function measuredWorkspace(
 			),
 		);
 		await display!.bind();
+		progress?.begin('start');
 		await measurement.start;
+		progress?.begin('frame');
 		await frame();
 		const gestures = [];
 		for (let index = 0; index < (trial === 'cancel' ? 1 : 2); index++) {
-			current = gesture(view, index);
+			progress?.begin('accept');
+			current = gesture(view, index, progress);
 			await current.append();
 			if (index === 1) {
+				progress?.begin('checkpoint', 5);
 				await measurement.through(5);
 				check(trial === 'idle' || output.textContent === '202/201');
+			}
+			progress?.begin('apply');
+			if (index === 1) {
 				current.record();
 			}
-			gestures.push(await current.result());
-			await measurement.through(index === 0 ? 4 : 6);
+			const result = await current.result();
+			gestures.push(result);
+			const pass = index === 0 ? 4 : 6;
+			progress?.begin('checkpoint', pass);
+			await measurement.through(pass);
 			await tick();
 			const total = 201 + index;
 			check(trial !== 'active' || output.textContent === `${total}/${total}`);
@@ -208,12 +221,14 @@ export async function measuredWorkspace(
 				workspace.loads() === 1 && mounted.size === 1 && target.querySelector(selector) === view,
 			);
 		}
+		progress?.begin('drained');
 		await measurement.drained;
 		check(focusChanges <= 65535 && visibilityChanges <= 65535);
 		return { gestures, ...measurement.metrics(), focusChanges, visibilityChanges };
 	}
 	try {
 		const metrics = await scenario(deadline, script, display.signal);
+		progress?.begin('close');
 		click(target, 'Close Project');
 		try {
 			await wait(Math.min(deadline, performance.now() + 30_000), () => closed.promise);
@@ -222,6 +237,9 @@ export async function measuredWorkspace(
 			throw new Failure('cleanup');
 		}
 		return metrics;
+	} catch (error) {
+		progress?.fail();
+		throw error;
 	} finally {
 		events.abort();
 		observer.disconnect();

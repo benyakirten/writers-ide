@@ -6,7 +6,9 @@ import { step } from '../fixture';
 import { denyCounter, transport } from './transport';
 import { incrementalWorkspace, type WorkspacePort } from './workspace';
 
-void runRole('editor', async ({ session }, trial) => {
+void runRole('editor', async ({ session }, trial, startProgress) => {
+	const progress = startProgress();
+	progress?.begin('bind');
 	await denyPlugin();
 	await denyCounter(session);
 	step('Opening chapter 42 for live and recorded counts through Undo and Redo');
@@ -19,7 +21,7 @@ void runRole('editor', async ({ session }, trial) => {
 		display: (fail) => transport('fixture_display', fail),
 	};
 	if (trial) {
-		return measuredWorkspace(target, output, session, port, trial);
+		return measuredWorkspace(target, output, session, port, trial, progress);
 	}
 	await incrementalWorkspace(target, output, session, port);
 	step(

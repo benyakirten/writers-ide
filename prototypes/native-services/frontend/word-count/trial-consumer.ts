@@ -1,12 +1,13 @@
 import type { content } from '../capture/adapter';
 import { check, Failure, type Mode } from '../capture/wire';
 import { cancellation, Interrupted } from './cancellation';
+import type { Progress } from './progress';
 import { elapsed, passSequence, type Trial } from './trial';
 
 type Snapshot = Awaited<ReturnType<ReturnType<typeof content>>>;
 type Row = { pass: number; mode: Mode; reads: number; disposeUs: number; receiptUs: number | null };
 
-export function consumerTrial(trial: Trial) {
+export function consumerTrial(trial: Trial, progress?: Progress) {
 	const interrupt = trial === 'cancel' ? cancellation() : undefined;
 	const passes: Row[] = [];
 	const done = Promise.withResolvers<void>();
@@ -33,6 +34,7 @@ export function consumerTrial(trial: Trial) {
 		reading = true;
 		started++;
 		const pass = started;
+		progress?.begin('setup', pass);
 		const expected = sequence.next(mode);
 		let reads = 0;
 		let interrupted = false;
@@ -40,29 +42,32 @@ export function consumerTrial(trial: Trial) {
 			return {
 				...handle,
 				async readChapter(id: string, signal?: AbortSignal) {
-					const index = pass <= 2 ? reads : 41;
-					check(handle.chapters[index]?.id === id);
-					let body;
+					progress?.begin('read', pass, reads + 1);
 					try {
-						body = await handle.readChapter(id, signal);
+						const index = pass <= 2 ? reads : 41;
+						check(handle.chapters[index]?.id === id);
+						const body = await handle.readChapter(id, signal);
+						const text =
+							index === 41 && expected !== 200
+								? expected === 201
+									? 'Chapter 42 extra'
+									: 'Chapter 42 extra again'
+								: `Chapter ${index + 1}`;
+						const block = body[0];
+						check(body.length === 1 && block.kind === 'paragraph' && block.runs.length === 1);
+						const run = block.runs[0];
+						check(run.text === text && !run.bold && !run.italic);
+						reads++;
+						progress?.end();
+						return body;
 					} catch (error) {
+						progress?.fail();
 						interrupted = error instanceof Interrupted;
 						throw error;
 					}
-					const text =
-						index === 41 && expected !== 200
-							? expected === 201
-								? 'Chapter 42 extra'
-								: 'Chapter 42 extra again'
-							: `Chapter ${index + 1}`;
-					const block = body[0];
-					check(body.length === 1 && block.kind === 'paragraph' && block.runs.length === 1);
-					const run = block.runs[0];
-					check(run.text === text && !run.bold && !run.italic);
-					reads++;
-					return body;
 				},
 				async dispose() {
+					progress?.begin('dispose', pass);
 					try {
 						await handle.dispose();
 					} catch (error) {
@@ -81,6 +86,7 @@ export function consumerTrial(trial: Trial) {
 		}
 		function validate(total: number) {
 			sequence.accept(mode, total, reads);
+			progress?.begin('receipt', pass);
 		}
 		function finish(abandoned = false) {
 			const row = passes[pass - 1];
@@ -89,6 +95,7 @@ export function consumerTrial(trial: Trial) {
 				row.receiptUs = elapsed(start);
 				check(row.receiptUs >= row.disposeUs);
 			}
+			progress?.end();
 			reading = false;
 		}
 		return { observe, validate, finish };
@@ -97,6 +104,8 @@ export function consumerTrial(trial: Trial) {
 		if (trial === 'active' ? sequence.complete() : started === limit) {
 			finished = true;
 			done.resolve();
+		} else {
+			progress?.begin('hint');
 		}
 	}
 	async function result() {
@@ -106,5 +115,5 @@ export function consumerTrial(trial: Trial) {
 		const timings = interrupt?.timings() ?? { abortUs: null, rejectUs: null };
 		return { passes, ...timings };
 	}
-	return { trial, observer: interrupt?.observer, hint, cancel, begin, drained, result };
+	return { trial, progress, observer: interrupt?.observer, hint, cancel, begin, drained, result };
 }

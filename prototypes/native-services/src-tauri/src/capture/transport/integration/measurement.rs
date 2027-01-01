@@ -22,13 +22,17 @@ fn diagnostic(state: &State) -> Value {
 
 #[test]
 fn diagnostic_preserves_the_unpinned_pass_before_expiry_erases_it() {
-    let (host, consumer, _, _, _) = connected_trial(Trial::Active);
+    let (host, consumer, _, _, _) = connect(Some(Trial::Active), true);
     let mut state = host.lock();
     let mut pass = consumer.request_pass(&mut state, true);
     let before = diagnostic(&state);
     let expired = Instant::now() + Duration::from_secs(11);
-    state.owner.poll(expired);
-    state.count.as_mut().unwrap().poll(expired);
+    state.notice_sent("capture");
+    state.poll_trial(expired, expired + Duration::from_secs(1));
+    state.poll_trial(
+        expired + Duration::from_secs(2),
+        expired + Duration::from_secs(1),
+    );
     assert_eq!(diagnostic(&state)["phase"], "idle");
     assert_eq!(
         before,
@@ -39,13 +43,124 @@ fn diagnostic_preserves_the_unpinned_pass_before_expiry_erases_it() {
     assert!(!state.passed());
     // Expiring the setup does not answer the editor notice. Retirement does.
     assert!(!state.owner.idle());
-    let retired = state.retire();
-    assert!(state.owner.idle());
-    let sample = state.count.as_ref().unwrap().sample.clone();
+    let trace = state.diagnostic.as_ref().unwrap();
+    let line = trace.line(false, false, None).unwrap();
+    let value: Value =
+        serde_json::from_str(line.strip_prefix("WIDE_DIAGNOSTIC_V1 ").unwrap()).unwrap();
+    assert_eq!(value["failure"], "operationDeadline");
+    assert_eq!(value["native"]["phase"], "offered");
+    assert_eq!(value["native"]["lastStep"], "fixture_counter");
+    assert_eq!(value["native"]["lastNotice"], "capture");
+    assert_eq!(value["roles"]["consumer"]["phase"], "bind");
+    assert!(value["roles"]["editor"].is_null());
+    assert!(value["cleaned"].is_null());
+    for private in [&consumer.session, &consumer.credential, &pass.setup.id] {
+        assert!(!line.contains(private));
+    }
     drop(state);
-    drop(retired);
-    drop(host);
-    Arc::into_inner(sample).unwrap().cleanup().unwrap();
+    assert!(!counting::finish(&host, 1));
+    assert!(host.lock().owner.idle());
+}
+
+#[test]
+fn diagnostic_rejected_terminal_report_precedes_later_deadline_and_retirement() {
+    let (host, consumer, editor, _, _) = connect(Some(Trial::Active), true);
+    let mut state = host.lock();
+    let marker = json!({"v":1,"session":editor,"progress":{
+        "step":1,"phase":"start","pass":null,"ordinal":null}});
+    assert_eq!(
+        state.receive_report(Role::Editor, &marker.to_string()),
+        Ok(None)
+    );
+    let early = report(
+        &consumer.session,
+        json!({"passes":[],"abortUs":null,"rejectUs":null}),
+    );
+    assert_eq!(
+        state.receive_report(Role::Consumer, &early),
+        Err(Code::InvalidInput)
+    );
+    let now = Instant::now();
+    assert_eq!(state.poll_trial(now, now), (false, true));
+    drop(state);
+    host.reset(Role::Consumer, false);
+    let state = host.lock();
+    let trace = state.diagnostic.as_ref().unwrap();
+    let line = trace.line(false, true, Some(false)).unwrap();
+    let value: Value =
+        serde_json::from_str(line.strip_prefix("WIDE_DIAGNOSTIC_V1 ").unwrap()).unwrap();
+    assert_eq!(value["failure"], "rejectedReport");
+    assert_eq!(value["roles"]["editor"]["phase"], "start");
+    assert_eq!(value["cleaned"], false);
+    assert_eq!(value["native"]["reported"]["consumer"], false);
+    drop(state);
+    assert!(!counting::finish(&host, 1));
+}
+
+#[test]
+fn diagnostic_distinguishes_role_failure_from_an_unanswered_scenario() {
+    for expected in ["roleFailure", "scenarioDeadline", "retirement", "transport"] {
+        let mut state = State::new().unwrap();
+        state.diagnostic = Some(Diagnostic::default());
+        state.count =
+            Some(count::Runtime::measured(Sample::create().unwrap(), Trial::Active).unwrap());
+        let host = Host(Mutex::new(state));
+        host.reset(Role::Probe, true);
+        let probe = host.lock().session(Role::Probe).unwrap().unwrap();
+        match expected {
+            "roleFailure" => {
+                let raw =
+                    json!({"v":1,"session":probe["session"],"passed":false,"reason":"timeout"});
+                assert_eq!(
+                    host.lock().receive_report(Role::Probe, &raw.to_string()),
+                    Ok(Some(false))
+                );
+            }
+            "scenarioDeadline" => {
+                let now = Instant::now();
+                assert_eq!(host.lock().poll_trial(now, now), (false, true));
+            }
+            "retirement" => host.reset(Role::Probe, false),
+            "transport" => host.lock().observed_reply(
+                Role::Editor,
+                "fixture_display",
+                Some(&failure(Code::Unavailable)),
+            ),
+            _ => unreachable!(),
+        }
+        let mut state = host.lock();
+        state.freeze(Some(Failure::Retirement));
+        let line = state
+            .diagnostic
+            .as_ref()
+            .unwrap()
+            .line(false, true, Some(true))
+            .unwrap();
+        let value: Value =
+            serde_json::from_str(line.strip_prefix("WIDE_DIAGNOSTIC_V1 ").unwrap()).unwrap();
+        assert_eq!(value["failure"], expected);
+        assert_eq!(
+            value["roles"],
+            json!({"editor":null,"consumer":null,"probe":null})
+        );
+        assert!(!state.passed());
+        drop(state);
+        assert!(!counting::finish(&host, 1));
+    }
+}
+
+#[test]
+fn timing_session_rejects_diagnostic_progress() {
+    let (host, _, editor, _, _) = connected_trial(Trial::Active);
+    let marker = json!({"v":1,"session":editor,"progress":{
+        "step":1,"phase":"start","pass":null,"ordinal":null}});
+    assert_eq!(
+        host.lock()
+            .receive_report(Role::Editor, &marker.to_string()),
+        Err(Code::InvalidInput)
+    );
+    assert!(host.lock().diagnostic.is_none());
+    assert!(!counting::finish(&host, 1));
 }
 
 fn signal(state: &mut State, expected: Value) {
@@ -443,6 +558,15 @@ fn check_evidence(state: &State, scenario: Scenario) {
 }
 
 fn script(scenario: Scenario) {
+    run_script(scenario, false);
+}
+
+#[test]
+fn diagnostic_active_preserves_the_full_workload() {
+    run_script(Scenario::Active, true);
+}
+
+fn run_script(scenario: Scenario, diagnostics: bool) {
     let trial = match scenario {
         Scenario::Idle => Trial::Idle,
         Scenario::Cancel | Scenario::LateCancel => Trial::Cancel,
@@ -471,17 +595,26 @@ fn script(scenario: Scenario) {
     let idle = matches!(trial, Trial::Idle);
     let cancel = matches!(trial, Trial::Cancel);
     let metrics = editor_metrics(scenario, rows.len());
-    let (host, consumer, editor, open, first) = connected_trial(trial);
+    let (host, consumer, editor, open, first) = connect(Some(trial), diagnostics);
     let mut state = host.lock();
     let sample = state.count.as_ref().unwrap().sample.clone();
     let probe = state.session(Role::Probe).unwrap().unwrap();
-    assert_eq!(probe["measurement"], json!({"v":1,"trial":name}));
+    check_trial(&state, &probe);
+    assert_eq!(probe["measurement"]["trial"], name);
     let probe_report = report(probe["session"].as_str().unwrap(), json!({}));
     assert_eq!(
         state.submit(Role::Probe, &report(&editor, json!({}))),
         Err(Code::Revoked)
     );
-    state.submit(Role::Probe, &probe_report).unwrap();
+    assert_eq!(
+        state.receive_report(Role::Probe, &probe_report),
+        Ok(Some(true))
+    );
+    let late = json!({"v":1,"session":probe["session"],"progress":{
+        "step":1,"phase":"denials","pass":null,"ordinal":null}});
+    assert!(state
+        .receive_report(Role::Probe, &late.to_string())
+        .is_err());
     assert!(state.submit(Role::Probe, &probe_report).is_err());
     assert_eq!(git_reads(&mut state), 0);
     let document = first["document"]
@@ -570,7 +703,11 @@ fn script(scenario: Scenario) {
         .unwrap();
     assert!(state.take_signal().is_none());
     assert!(state.passed());
-    state.completed = true;
+    let now = Instant::now();
+    assert_eq!(
+        state.poll_trial(now, now + Duration::from_secs(1)),
+        (true, false)
+    );
     drop(state);
     let reopened = sample.open().unwrap();
     let saved = reopened.chapter(&sample.initial).unwrap();

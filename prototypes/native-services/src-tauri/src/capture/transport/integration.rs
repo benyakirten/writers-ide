@@ -90,6 +90,14 @@ impl Consumer {
         let offered = state.session(Role::Consumer).unwrap().unwrap();
         assert_eq!(offered["round"], round);
         check_trial(state, &offered);
+        if state.diagnostic.is_some() {
+            let marker = json!({"v":1,"session":offered["session"],"progress":{
+                "step":1,"phase":"bind","pass":null,"ordinal":null}});
+            assert_eq!(
+                state.receive_report(Role::Consumer, &marker.to_string()),
+                Err(Code::Revoked)
+            );
+        }
         let offer = &offered["offer"];
         let attempt_id = offer["attemptId"].as_str().unwrap().to_owned();
         let attach = Request::Attach {
@@ -372,7 +380,12 @@ impl Consumer {
 
 fn check_trial(state: &State, session: &Value) {
     let measure = state.count.as_ref().unwrap().measure.as_ref();
-    if let Some(benchmark) = measure {
+    if state.diagnostic.is_some() {
+        assert_eq!(
+            session["measurement"],
+            json!({"v":1,"trial":"active","diagnostic":true})
+        );
+    } else if let Some(benchmark) = measure {
         assert_eq!(
             session["measurement"],
             json!({"v":1,"trial":benchmark.trial})
@@ -383,15 +396,16 @@ fn check_trial(state: &State, session: &Value) {
 }
 
 fn connected() -> (Host, Consumer, String, Value, Value) {
-    connect(None)
+    connect(None, false)
 }
 
 fn connected_trial(trial: Trial) -> (Host, Consumer, String, Value, Value) {
-    connect(Some(trial))
+    connect(Some(trial), false)
 }
 
-fn connect(trial: Option<Trial>) -> (Host, Consumer, String, Value, Value) {
+fn connect(trial: Option<Trial>, diagnostic: bool) -> (Host, Consumer, String, Value, Value) {
     let mut state = State::new().unwrap();
+    state.diagnostic = diagnostic.then(Diagnostic::default);
     let sample = Sample::create().unwrap();
     state.count = Some(match trial {
         Some(trial) => count::Runtime::measured(sample, trial).unwrap(),
@@ -417,6 +431,7 @@ fn connect(trial: Option<Trial>) -> (Host, Consumer, String, Value, Value) {
     assert_eq!(state.session(Role::Consumer), Ok(None));
     display(&mut state, &editor, json!({"op":"bind"}));
     let denied = Consumer::attach(&mut state, 1);
+    let first_session = denied.session.clone();
     let msg = denied.message(1, Operation::Snapshot { live: true });
     assert_eq!(
         state.dispatch(msg, Instant::now()).err(),
@@ -427,6 +442,13 @@ fn connect(trial: Option<Trial>) -> (Host, Consumer, String, Value, Value) {
         Some(Code::PermissionDenied)
     );
     assert!(state.owner.idle());
+    for route in ["plugin_request", "fixture_counter"] {
+        state.observed_reply(
+            Role::Consumer,
+            route,
+            Some(&failure(Code::PermissionDenied)),
+        );
+    }
     state
         .activate(
             Request::End {
@@ -440,6 +462,24 @@ fn connect(trial: Option<Trial>) -> (Host, Consumer, String, Value, Value) {
     host.reset(Role::Consumer, true);
     let mut state = host.lock();
     let consumer = Consumer::attach(&mut state, 2);
+    if diagnostic {
+        let mut marker = json!({"v":1,"session":first_session,"progress":{
+            "step":1,"phase":"bind","pass":null,"ordinal":null}});
+        assert_eq!(
+            state.receive_report(Role::Consumer, &marker.to_string()),
+            Err(Code::Revoked)
+        );
+        marker["session"] = json!(consumer.session);
+        assert_eq!(
+            state.receive_report(Role::Consumer, &marker.to_string()),
+            Ok(None)
+        );
+        assert_eq!(
+            state.receive_report(Role::Consumer, &marker.to_string()),
+            Err(Code::InvalidInput)
+        );
+        assert!(!state.peers[Role::Consumer as usize].passed);
+    }
     let binding = consumer.counter(&mut state, json!({"op":"bind"})).unwrap();
     if trial == Some(Trial::Idle) {
         assert!(binding.notice.is_none());

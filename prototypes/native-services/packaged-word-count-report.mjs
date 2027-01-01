@@ -194,7 +194,9 @@ function validate(report, trial) {
 	}
 }
 
-function parse(payload, trial) {
+export { choice, exact, flag, integer, mode, nullable, pass, routes };
+
+function parse(payload, check) {
 	const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(payload);
 	let keys = 0;
 	const report = JSON.parse(text, (key, value, context) => {
@@ -205,7 +207,7 @@ function parse(payload, trial) {
 		}
 		return value;
 	});
-	validate(report, trial);
+	requireValid(check(report));
 	// No allowed key or string value contains a colon. Each extra separator means
 	// JSON.parse collapsed a duplicate key, including an escaped spelling.
 	const separators = text.split(':').length - 1;
@@ -213,8 +215,15 @@ function parse(payload, trial) {
 	return report;
 }
 
-// Discard unrelated lines without accumulating child logs or decoding partial UTF-8.
 export function reportReader(trial) {
+	return lineReader(prefix, limit, (report) => {
+		validate(report, trial);
+		return true;
+	});
+}
+
+// Discard unrelated lines without accumulating child logs or decoding partial UTF-8.
+export function lineReader(prefix, limit, check) {
 	const payload = Buffer.alloc(limit + 1);
 	let matched = 0;
 	let size = 0;
@@ -253,7 +262,7 @@ export function reportReader(trial) {
 			return null;
 		}
 		try {
-			return parse(payload.subarray(0, size), trial);
+			return parse(payload.subarray(0, size), check);
 		} catch {
 			return null;
 		}

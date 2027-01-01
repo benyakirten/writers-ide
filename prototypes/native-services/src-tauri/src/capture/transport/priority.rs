@@ -115,6 +115,7 @@ impl State {
             return self.stop_wait(Code::Revoked, now);
         };
         if now >= wait.until {
+            self.freeze(Some(Failure::OperationDeadline));
             return self.stop_wait(Code::DeadlineExceeded, now);
         }
         if runtime.closing() || runtime.failed || wait.lease.gate(now) != Ok(Gate::Confirmed) {
@@ -174,8 +175,10 @@ impl State {
         done: count::writer::Completion,
         now: Instant,
     ) -> Result<Vec<u8>> {
+        self.check_deadlines(now);
         let result = self.count.as_mut().ok_or(Code::Revoked)?.settle(done, now);
         if result.is_err() {
+            self.freeze(Some(Failure::Transport));
             self.stop_wait(Code::Unavailable, now);
         } else {
             self.progress(now);

@@ -1,6 +1,6 @@
 const metrics = ['acceptUs', 'secondFrameUs', 'sendUs', 'applyUs', 'workerUs', 'settleUs'];
 
-function validWorkload(native) {
+export function validWorkload(native) {
 	const {
 		trial,
 		passes,

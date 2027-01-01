@@ -3,6 +3,7 @@ import { encoder, type Mode } from '../capture/wire';
 import { createConsumer } from './consumer';
 import type { Receive } from './control';
 import { consumerTrial } from './trial-consumer';
+import { trackProgress, type Progress } from './progress';
 import { editorTrial } from './trial-display';
 import { elapsed, notice, passSequence, report, scenario, sessionTrial, type Trial } from './trial';
 
@@ -26,7 +27,15 @@ it('separates ordinary and measured session shapes, notices and bounded reports'
 	expect(sessionTrial({ session }, 'probe')).toBeUndefined();
 	expect(sessionTrial({ session, measurement }, 'editor')).toBe('active');
 	expect(sessionTrial({ session, round: 2, offer: {}, measurement }, 'consumer')).toBe('active');
+	expect(
+		sessionTrial({ session, measurement: { ...measurement, diagnostic: true } }, 'editor'),
+	).toBe('active');
 	for (const invalid of [
+		{ session, measurement: { ...measurement, diagnostic: false } },
+		{ session, measurement: { ...measurement, diagnostic: 1 } },
+		{ session, measurement: { ...measurement, diagnostic: true, extra: 1 } },
+		{ session, measurement: { v: 1, trial: 'idle', diagnostic: true } },
+		{ session, measurement: { v: 1, trial: 'cancel', diagnostic: true } },
 		{ session: 'bad' },
 		{ session, trial: 'idle' },
 		{ session, measurement: { ...measurement, extra: 1 } },
@@ -119,8 +128,14 @@ it.each(['early', 'beforeApply', 'afterApply', 'invalid'])(
 	},
 );
 
-async function setup(trial: Trial, held = 2, invalidDisposal = false, stall?: 'read' | 'receipt') {
-	const metrics = consumerTrial(trial);
+async function setup(
+	trial: Trial,
+	held = 2,
+	invalidDisposal = false,
+	stall?: 'read' | 'receipt',
+	tracker?: Progress,
+) {
+	const metrics = consumerTrial(trial, tracker);
 	const events: string[] = [];
 	const pending = Promise.withResolvers<unknown>();
 	const confirmation = Promise.withResolvers<unknown>();
@@ -239,18 +254,29 @@ async function setup(trial: Trial, held = 2, invalidDisposal = false, stall?: 'r
 }
 
 it.each(['read', 'receipt'] as const)('preserves the stalled %s before cleanup', async (stall) => {
-	const host = await setup('active', 42, false, stall);
+	const send = vi.fn(async (_raw: string) => null);
+	const tracker = trackProgress(session, 'consumer', send);
+	const host = await setup('active', 42, false, stall, tracker);
 	const result = scenario(75000, host.metrics.result, host.consumer.signal);
 	const rejected = expect(result).rejects.toThrow('deadline-exceeded');
 	await host.waiting.promise;
 	const budget = stall === 'read' ? 30000 : 2000;
-	await vi.advanceTimersByTimeAsync(budget - 1);
+	await vi.advanceTimersByTimeAsync(999);
+	expect(send).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(budget - 1000);
 	expect(host.consumer.signal.aborted).toBe(false);
 	const before = host.progress();
 	await vi.advanceTimersByTimeAsync(1);
 	await rejected;
 	expect(host.events.at(-1)).toBe('abandon');
 	expect(host.progress().operation).toBe('cleanup');
+	expect(send).toHaveBeenCalledOnce();
+	expect(JSON.parse(send.mock.calls[0][0]).progress).toEqual({
+		step: 1,
+		phase: stall,
+		pass: 2,
+		ordinal: stall === 'read' ? 42 : null,
+	});
 	expect(before).toEqual({
 		pass: 2,
 		mode: 'recorded',
@@ -260,13 +286,34 @@ it.each(['read', 'receipt'] as const)('preserves the stalled %s before cleanup',
 	expect(host.events.filter((op) => op === 'complete')).toHaveLength(stall === 'read' ? 1 : 2);
 });
 
+it('marks a quick read rejection before failing disposal and abandonment', async () => {
+	const send = vi.fn(async (_raw: string) => null);
+	const tracker = trackProgress(session, 'consumer', send);
+	const host = await setup('active', 7, true, 'read', tracker);
+	await host.waiting.promise;
+	host.pending.reject({ v: 1, code: 'unavailable' });
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(host.events.slice(-2)).toEqual(['disposeContent', 'abandon']);
+	expect(send).toHaveBeenCalledOnce();
+	expect(JSON.parse(send.mock.calls[0][0]).progress).toEqual({
+		step: 1,
+		phase: 'read',
+		pass: 2,
+		ordinal: 7,
+	});
+});
+
 function paragraph(text: string) {
 	return binary([{ kind: 'paragraph', runs: [{ text, bold: false, italic: false }] }]);
 }
 
 it('counts both modes independently, including a recorded-first refresh and 204 reads', async () => {
-	const host = await setup('active');
+	const send = vi.fn(async () => null);
+	const tracker = trackProgress(session, 'consumer', send);
+	const host = await setup('active', 2, false, undefined, tracker);
 	const result = await host.metrics.result();
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(send).not.toHaveBeenCalled();
 	expect(result.passes.map(({ mode, reads }) => [mode, reads])).toEqual([
 		['live', 100],
 		['recorded', 100],

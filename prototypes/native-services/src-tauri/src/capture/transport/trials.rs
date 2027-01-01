@@ -28,11 +28,7 @@ impl State {
         {
             return Err(Code::Revoked);
         }
-        let key = match role {
-            Role::Editor => "editor",
-            Role::Consumer => "consumer",
-            Role::Probe => "probe",
-        };
+        let key = role.key();
         let trial = runtime.measure.as_ref().ok_or(Code::Revoked)?.trial;
         let Some(metrics) = measurement::report(raw, session, key, trial)? else {
             runtime.failed = true;
@@ -80,8 +76,15 @@ impl Host {
     pub(super) fn send_signal(&self) -> Result<()> {
         let signal = self.lock().take_signal();
         if let Some((channel, value)) = signal {
+            let name = match value["measure"].as_str() {
+                Some("start") => "start",
+                Some("cancel") => "cancel",
+                Some("drained") => "drained",
+                _ => return Err(Code::InvalidInput),
+            };
             if value.to_string().len() > 128 || channel.send(value).is_err() {
                 let mut state = self.lock();
+                state.freeze(Some(Failure::Transport));
                 if let Some(runtime) = &mut state.count {
                     runtime.failed = true;
                 }
@@ -90,6 +93,7 @@ impl Host {
                 drop(retired);
                 return Err(Code::Unavailable);
             }
+            self.lock().notice_sent(name);
         }
         Ok(())
     }

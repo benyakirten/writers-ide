@@ -86,11 +86,7 @@ impl Traffic {
         self.groups
             .iter()
             .map(|(group, totals)| {
-                let role = match group.role {
-                    Role::Editor => "editor",
-                    Role::Consumer => "consumer",
-                    Role::Probe => "probe",
-                };
+                let role = group.role.key();
                 json!({"role":role,"route":group.route,"kind":group.kind,
                 "measurement":group.measurement,"count":totals.count,"bytes":totals.bytes})
             })
@@ -103,10 +99,12 @@ impl State {
         self.count.as_ref().is_some_and(|r| r.measure.is_some())
     }
 
-    pub(super) fn record_notice(&mut self, role: Role, route: &'static str, value: &Value) {
+    // Only diagnostics need a second lock after the channel send succeeds.
+    pub(super) fn record_notice(&mut self, role: Role, route: &'static str, value: &Value) -> bool {
         if self.measuring() {
             self.traffic.notice(role, route, value, false);
         }
+        self.diagnostic.is_some()
     }
 }
 
@@ -173,6 +171,7 @@ impl Call {
                 }
             };
             let mut state = host.lock();
+            state.observed_reply(group.role, group.route, reply.as_ref().err());
             state.traffic.record(group, length);
             state.traffic.pending -= 1;
         }
