@@ -6,6 +6,10 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 ## In progress
 
+### [#95](https://github.com/benyakirten/writers-ide/pull/95) — Controlled word-count measurements
+
+**In progress / unmerged.** The [opt-in Chromium comparison](context.md#controlled-word-count-benchmark) uses separate editor and consumer pages. It shares the isolated workspace build and request interception with the existing browser tests. It records input and recording-request timings, heap samples, count durations and serialized payload sizes. All 24 trials passed the recording, selection, count and read checks. The largest generated manuscript had 198,002 words. Median live counting took 499 ms cold and 4.65 ms with one small pending edit. All eight existing workspace browser tests passed. Browser storage is simulated. The [separate native measurements](../plugins/word-count-ipc-review.md#stage-4c11-evidence) found slower recording during a Git scan. Neither run measures packaged desktop performance. Storybook and CI are unchanged.
+
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 
 **In progress / unmerged.** The built app now has a separate opt-in Chromium benchmark for a generated 64-chapter project. It checks first-chapter reads, typing with a small and large loaded span, retained jumps, a drag across unread chapters, and the Save capture. It reports elapsed time, frame gaps, JavaScript and embedder heap, and DOM growth. See [run instructions and limits](context.md#manuscript-workspace-benchmark). The desktop bridge is mocked, no production instrumentation is added, and Storybook CI is unchanged.

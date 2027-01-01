@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { chromium, webkit } from '@playwright/test';
-import { workspaceBuild } from './workspace-build.mjs';
+import { browserPage, workspaceBuild } from './workspace-build.mjs';
 
-const config = readFileSync(new URL('./src-tauri/tauri.conf.json', import.meta.url), 'utf8');
-const { csp } = JSON.parse(config).app.security;
 const assets = await workspaceBuild();
 
 async function start(scripted = false) {
@@ -231,28 +228,7 @@ async function start(scripted = false) {
 async function workspacePage(t, engine) {
 	const browser = await engine.launch();
 	t.after(() => browser.close());
-	const page = await browser.newPage();
-	page.setDefaultTimeout(8000);
-	const errors = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	await page.route('**/*', (route) => {
-		const path = new URL(route.request().url()).pathname;
-		if (path === '/') {
-			return route.fulfill({
-				contentType: 'text/html',
-				headers: { 'Content-Security-Policy': csp },
-				body: '<!doctype html><link rel="stylesheet" href="/workspace.css"><body></body>',
-			});
-		}
-		const asset = assets.find((item) => `/${item.fileName}` === path);
-		if (!asset) {
-			return route.abort();
-		}
-		return asset.type === 'chunk'
-			? route.fulfill({ contentType: 'text/javascript', body: asset.code })
-			: route.fulfill({ contentType: 'text/css', body: asset.source });
-	});
-	return { page, errors };
+	return browserPage(browser, assets);
 }
 
 for (const engine of [chromium, webkit]) {

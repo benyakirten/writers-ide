@@ -6,6 +6,8 @@ use crate::plugin_native::{
 use serde_json::{json, Value};
 use std::thread;
 
+mod measurements;
+
 #[test]
 fn close_revokes_immediately_but_releases_only_after_worker_settlement() {
     let sample = Arc::new(Sample::create().unwrap());

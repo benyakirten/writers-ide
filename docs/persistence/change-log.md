@@ -16,6 +16,8 @@ The [Stage 4C.9 controlled tests](../plugins/word-count-ipc-review.md#stage-4c9-
 
 [Stage 4C.10](../plugins/word-count-ipc-review.md#stage-4c10-evidence) checks visits between two children of the same revision. Both modes follow the selected child. Earlier snapshots retain their original bodies. A real external chapter change causes the file update to fail without changing the active or published revision. The application browser tests separately verify capture after a refused update and a lost reply after publication. No new file or history access was added.
 
+The [Stage 4C.11 native benchmark](../plugins/word-count-ipc-review.md#native-recording-and-cancellation) compares four alternating pairs of recordings in temporary Git projects. Median debug recording time rose from 54.17 ms to 115.97 ms during a concurrent pinned scan. All four pairs preserved the active edit, original pin, ordinary files, published reference and index. Cancelling a held result took 63 microseconds through cleanup in one sample. This does not measure an interrupted disk read. The ignored test passed separately from the standard suite. No scheduling or storage behavior changed.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

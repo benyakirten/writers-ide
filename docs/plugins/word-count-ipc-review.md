@@ -136,6 +136,36 @@ Each visit assigns a new position, even on a return to A. An older position cann
 
 **Browser coverage and limits.** The [application browser tests](../../e2e/local-project-git-undo.test.ts) use the Revision History controls with simulated storage. They check the selected revision and capture generation in both modes across sibling visits. They also simulate a refused file update and a lost reply after publication. Neither outcome blocks capture or causes another write. The browser checks the pending draft and recorded position, not the full word count. The native tests exercise sibling visits at the storage and result-application boundary. The packaged writer still accepts Visit only to the seed. Neither the packaged writer nor the consumer gains a file-update operation.
 
+## Stage 4C.11 evidence
+
+The [non-launch measurements](../../prototypes/native-services/README.md#measure-word-count-without-launching-the-desktop-app) separate browser costs from native Git work. These times cannot be added to predict desktop latency. Both measurements ran locally on an Apple M2 Max with 64 GiB RAM and macOS 27.0.1. The timing comparisons are not pass/fail thresholds.
+
+### Browser workload and payloads
+
+The [Chromium benchmark](../browser-performance/context.md#controlled-word-count-benchmark) measures typing, recording dispatch, heap changes and six passes per enabled trial. It uses the real counter and simulated storage. For the 198,002-word case, the initial live pass needed 100 reads. Refreshing after a pending edit needed one. Both passes still transferred a 14,888-byte outline reply.
+
+| Live pass                             | Content requests | Request bytes | Reply bytes | Editor upload frames | Upload bytes |
+| ------------------------------------- | ---------------- | ------------- | ----------- | -------------------- | ------------ |
+| Cold, 50 chapters and 100 words       | 53               | 9,685         | 12,470      | 1                    | 44           |
+| Cold, 100 chapters and 200 words      | 103              | 18,987        | 24,722      | 1                    | 44           |
+| Cold, 100 chapters and 198,002 words  | 103              | 18,987        | 1,013,732   | 1                    | 44           |
+| Pending edit, either 100-chapter case | 4                | 586           | 15,040      | 2                    | 217          |
+
+Requests include setup, claim, reads and disposal. The runner counts UTF-8 request bytes, binary replies and serialized acknowledgements. Editor upload bytes include the frame headers. The largest pending upload frame was 139 bytes. The report excludes writer traffic, refresh and delivery controls, outer IPC wrappers and transport copies. Individual payload sizes are not simultaneous memory use.
+
+### Native recording and cancellation
+
+The [ignored Rust test](../../prototypes/native-services/src-tauri/src/capture/count/writer/project/tests/measurements.rs) creates a fresh 100-chapter project per trial. It records one edit to chapter 42. The timer starts before decoding the request and ends after applying the writer reply. It includes worker creation, Git storage and settlement. It excludes setup, pinning, scan completion and cleanup. In the enabled case, a reader finishes one chapter before timing and reads chapter 42 from the original pin after settlement. The writer does not wait for the scan inside the timed interval. The test checks the revision parent, active revision, unchanged ordinary files, published reference and index, exact read counts and cleanup.
+
+| Pair | First variant | Recording off / on (ms) | Reads completed during recording with analysis |
+| ---- | ------------- | ----------------------- | ---------------------------------------------- |
+| 1    | Off           | 52.397 / 113.798        | 4                                              |
+| 2    | On            | 55.118 / 118.135        | 4                                              |
+| 3    | Off           | 55.173 / 106.652        | 4                                              |
+| 4    | On            | 53.213 / 122.585        | 4                                              |
+
+Median recording time was 54.17 ms with analysis off and 115.97 ms with analysis on. All four paired recordings took longer during the scan. This debug-profile comparison does not isolate the cause. It uses a reader thread, not the TypeScript counter or a packaged WebView. A separate sample took 63 microseconds from cancellation to idle. It includes disposal, release and join of a worker holding an already completed read, and rejection of its result. It does not time interrupting filesystem I/O.
+
 ## P1. Separate callers and dependencies
 
 Use three new fixed labels. Each loads only its matching local `<label>.html` entry. Give each its own [Tauri capability](../../prototypes/native-services/src-tauri/tauri.conf.json). Register the command set only in this mode. Keep the default and `--capture` handlers and permissions unchanged.
@@ -236,4 +266,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Plan the remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount), including performance comparisons with analysis disabled and enabled. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Investigate the recording delay before proposing a change to scheduling or storage. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

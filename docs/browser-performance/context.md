@@ -43,6 +43,30 @@ The production text splitter probes the first ten offsets linearly, narrows the 
 
 The Storybook suite measures paragraph split search, not a full pagination transaction, typing latency, scrolling, scheduler responsiveness, memory use or startup. Existing [pagination geometry tests](../../e2e/pagination.test.ts) remain separate and necessary. Search correctness does not replace editor integration coverage.
 
+## Controlled word-count benchmark
+
+Run the [two opt-in measurements](../../prototypes/native-services/README.md#measure-word-count-without-launching-the-desktop-app) separately. They are not Storybook tests. Neither launches the desktop app. Both alternate the order of four analysis-off/on pairs. Timings are diagnostic. Only correctness and existing fixture deadlines gate the runs.
+
+The [browser runner](../../prototypes/native-services/measure-word-count.mjs) creates fresh Chromium pages for the editor and consumer in each trial. The [browser-only entry](../../prototypes/native-services/frontend/word-count/measurements.ts) mounts the paged editor and runs the TypeScript counter through the snapshot adapter. Playwright relays pins and results. The test supplies writer replies, chapter data and refresh hints. It does not measure native Git or Tauri. Both variants load the same code. Only the enabled variant binds the display and consumer.
+
+The editor opens chapter 42 with two words. The other chapters have either two or 2,000 words each. After the initial live count, the first edit occurs during the first recorded scan. The harness starts recording on the next microtask. The recorded result must be stale. Both modes then refresh. The second edit stays pending through a live count before the harness records it. The runner checks both recording requests against the disabled variant, the final selection, one editor load, the original editor element, expected totals and read counts.
+
+`performance-results/word-count.json` contains raw trials, first-edit medians and environment details. Each invocation replaces this report. The runner requests an animation frame before each Playwright text insertion. `acceptedMs` runs from `beforeinput` to the recording scheduler callback. `secondFrameMs` runs from the same event to the second animation frame. Neither measures physical input-to-display latency. `flushToRequestMs` ends at the mock writer entry, not at a Git confirmation. Refresh timing includes the simulated transport and cooperative yields. The runner measures content requests and replies plus editor upload frames, not all control traffic. See [payload boundaries and native timings](../plugins/word-count-ipc-review.md#stage-4c11-evidence).
+
+The runner requests garbage collection before the first count and after the last refresh, before teardown. It samples each page’s used JavaScript heap and backing storage separately. Deltas include the test harness and browser activity. They are not cache sizes, peak allocations or process memory. Sampling does not establish behavior on an 8 GB machine.
+
+### Local Chromium results
+
+Four pairs per size on an Apple M2 Max with 64 GiB RAM, macOS 27.0.1, Chromium 158.0.8127.18 and Node 26.8.1 gave these medians in milliseconds. Paired columns show analysis off / on. The last two columns are live counts with analysis on.
+
+| Chapters | Initial words | First edit accepted | Second frame  | Flush to request | Cold count | Pending edit count |
+| -------- | ------------- | ------------------- | ------------- | ---------------- | ---------- | ------------------ |
+| 50       | 100           | 2.75 / 4.15         | 32.85 / 21.15 | 0.20 / 0.30      | 206.55     | 4.80               |
+| 100      | 200           | 2.45 / 4.85         | 32.45 / 32.85 | 0.25 / 0.35      | 444.35     | 4.55               |
+| 100      | 198,002       | 2.55 / 4.45         | 32.50 / 30.05 | 0.25 / 0.35      | 499.00     | 4.65               |
+
+For 198,002 words, median used heap grew by 283,392 bytes in the editor with analysis off and 1,110,704 bytes with it on. The consumer page grew by 0 and 742,108 bytes respectively. The cold count reads all chapters. The pending edit count reads one small chapter. This does not predict the cost of editing a large chapter. Frame scheduling and the small sample make the differences unsuitable for a speedup claim.
+
 ## Manuscript workspace benchmark
 
 Run from the repository root with the same Node and pnpm versions as the Storybook suite. Use Playwright's Chromium. Leave port 4185 free. Do not run another task that builds the application at the same time.

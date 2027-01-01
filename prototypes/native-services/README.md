@@ -75,6 +75,18 @@ The Rust test target also includes the [project content model and word counter](
 
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.
 
+## Measure word count without launching the desktop app
+
+These two opt-in diagnostics run independently. Use the [toolchain](../../CONTRIBUTING.md#toolchain), Playwright Chromium and the locked Cargo dependencies above. From the repository root, run one command at a time. Avoid other builds and benchmarks while sampling.
+
+```sh
+pnpm build:locales
+node prototypes/native-services/measure-word-count.mjs
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture plugin_native::capture::count::writer::project::tests::measurements::paired_record_and_cancel -- --exact --ignored --nocapture --test-threads=1
+```
+
+The [browser comparison](../../docs/browser-performance/context.md#controlled-word-count-benchmark) builds in memory. It prints medians and replaces `performance-results/word-count.json` with the raw samples and summary. The Rust command selects one ignored test. It creates its own temporary Git projects and prints recording and cleanup times in microseconds. Check that Cargo ran one test, not zero. Neither command measures desktop IPC or enforces a performance target. See [measurement limits and results](../../docs/plugins/word-count-ipc-review.md#stage-4c11-evidence). Packaged benchmarking still needs separate approval.
+
 ## Run the macOS bundle
 
 Run `pnpm build:locales` from the repository root before building the Svelte entries. Then from `prototypes/native-services/`, build the unsigned debug app. Choose one mode to run from a desktop terminal.
