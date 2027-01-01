@@ -24,6 +24,8 @@ The [Stage 4C.13 test pass](../plugins/word-count-ipc-review.md#stage-4c13-evide
 
 The [integrated reader](../plugins/word-count-ipc-review.md#stage-4c14-evidence) creates private storage only on the first Git read of a claimed snapshot. Cleanup runs outside the host lock. Ten controlled trials confirmed the active edit after reopening and unchanged publication. All eight desktop storage capture tests passed. The desktop app does not enable the fixture reader.
 
+The [packaged regression](../plugins/word-count-ipc-review.md#stage-4c15a-evidence) passed with the integrated reader. Rust confirmed five records, one editor load and an unchanged ordinary chapter file. Independent supervision confirmed cleanup. This was a generated project, not the desktop application.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

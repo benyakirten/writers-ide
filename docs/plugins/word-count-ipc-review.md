@@ -237,7 +237,17 @@ The [opt-in comparison](../../prototypes/native-services/README.md#measure-the-i
 | 5          |                            52.514 |                     51.029 |        117.103 |
 | **Median** |                        **53.596** |                 **53.472** |    **122.011** |
 
-Recording covers native request decoding through writer settlement. Scan time includes reading, reply checks, waiting and disposal. It excludes asynchronous directory removal. The test checked removal separately. These samples show similar medians, not a speedup from analysis or an upper bound on interference. They do not measure WebView traffic, TypeScript counting, sustained typing, large chapter bodies or memory pressure. The earlier packaged macOS run predates this integration.
+Recording covers native request decoding through writer settlement. Scan time includes reading, reply checks, waiting and disposal. It excludes asynchronous directory removal. The test checked removal separately. These samples show similar medians, not a speedup from analysis or an upper bound on interference. They do not measure WebView traffic, TypeScript counting, sustained typing, large chapter bodies or memory pressure. The [packaged regression](#stage-4c15a-evidence) checks correctness separately.
+
+## Stage 4C.15A evidence
+
+The integrated reader passed the [twenty-pass scenario](#stage-4c8-evidence) at `d7572e60`. The [unsigned debug bundle](../../prototypes/native-services/README.md#run-the-macos-bundle) ran once with `--word-count` on macOS 27.0.1 (arm64, Apple M2 Max, 64 GiB RAM). The editor, consumer and probe all reported success. The process exited with code 0 after 5.36 seconds. This includes startup and cleanup.
+
+The initial live and recorded totals were 200. The first pending edit raised the live total to 201. During the second edit the live total reached 202 while the first recorded revision had 201. Both reached 202 after the second recording. Undo returned both to 201 and Redo restored 202. Rename, reorder, Add, Undo Add and Redo Add kept both totals at 202.
+
+Rust verified 212 consumer reads, 210 Git body reads, one editor load, five records and unchanged ordinary chapter bytes. It confirmed removal of the temporary project. The supervisor independently observed one generated manuscript and an empty temporary parent after exit.
+
+This run did not establish that a chapter request paused during a recording. The [Stage 4C.15B proposal](word-count-packaged-measurement.md) describes how to verify overlap and compare latency. No packaged benchmark was implemented or run. Further desktop launches need separate approval.
 
 ## P1. Separate callers and dependencies
 
@@ -339,4 +349,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Review a separate packaged fixture check of the integrated reader. The existing 20-pass script checks correctness. It does not guarantee a read overlaps a recording. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Review the [packaged measurement proposal](word-count-packaged-measurement.md) before implementing instrumentation. The existing 20-pass script checks correctness. It does not guarantee a read overlaps a recording. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

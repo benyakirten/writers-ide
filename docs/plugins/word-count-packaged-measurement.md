@@ -1,0 +1,48 @@
+# Stage 4C.15B: packaged word-count measurement proposal
+
+**For review only.** No benchmark mode, instrumentation or launch is approved by this document. The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
+
+## Question and comparison
+
+Does a project-wide count through Tauri change how quickly the editor accepts input or Git records it? The [Chromium comparison](../browser-performance/context.md#controlled-word-count-benchmark) uses simulated storage. The [native comparison](word-count-ipc-review.md#integrated-native-comparison) omits WebViews. This proposal connects the two workloads in the isolated macOS fixture, not the desktop app.
+
+Use a separate opt-in scenario. Keep the existing `--word-count` checks unchanged. Use the same unsigned debug build, three WebViews, generated 100-chapter Git project, editor settings and window layout in both variants. Start each process with a fresh temporary parent. Open only chapter 42. Each chapter starts with two words. Keep the editor in front for input. Report focus and visibility changes.
+
+- **Idle:** Load the same consumer code and check role restrictions. Leave counting inactive. Require no captures, chapter reads or count results.
+- **Active:** Run the TypeScript counter over the real snapshot bridge. Use the normal authorization, deadlines, disposal, writer priority and stale-result checks. Do not substitute a native count.
+
+Start with five pairs. Alternate which variant runs first. Run serially with no retries. Count the first pair and identify it in the report. These are fresh processes, not guaranteed cold filesystem caches. Keep a separate cancellation trial outside the pairs. This would require **11 launches** if later approved. Defer larger chapters and an 8 GB machine to separate campaigns.
+
+## Script and proof of overlap
+
+1. In the active variant, finish a cold live count of 200. Start the cold recorded count. After its first successful chapter delivery, Rust sends one editor-only start notice. In the idle variant send the same notice after setup. Do not use a fixed sleep to guess when the scan is active.
+2. On the next animation frame, use the [workspace input path](../../prototypes/native-services/frontend/word-count/workspace.ts) to append ` extra`. Trigger the first recording on the next microtask after acceptance. Do not delay a writer or hold its reply to manufacture overlap. The old recorded scan must still read the original text. After the new position is applied, the editor must reject the old total as stale. Refresh both modes to 201.
+3. Start the second gesture after that checkpoint, or after the first applied reply when idle. Append ` again`. Use the fixture's controlled recording callback to leave the second edit pending. Check 202 live and 201 recorded when active. Then trigger recording in both variants. Confirm 202 in both modes. This deliberate hold tests pending data. Exclude it from recording latency. Never make an admitted write wait for analysis.
+4. Check the same two edit groups, selection, one editor load, one mounted chapter, revision ancestry and active content in both variants. Compare logical edits, not random IDs or commit timestamps. Check the published reference, index and ordinary files outside timed intervals. Require unchanged publication, successful Close, drained workers, three role reports, exit code 0 and independent temporary-directory cleanup.
+
+Use native event order to establish overlap. Require a recorded pass still in progress at first writer admission, a chapter request paused before settlement and its admission after settlement. Check that the paused request did not start a worker or renew its deadline. Also record the order of editor application and stale receipt. If the run misses an intended overlap, label it **inconclusive for overlap** and retain it. Report all pairs and identify those with verified overlap. Never count a stale total shown as current as a timing miss. That is a correctness failure.
+
+Check totals independently from the generated text and edit script. Expect 100 reads for each cold mode and one changed body for each subsequent refresh. The pending edit must come from the editor, not Git. Record any extra passes and their causes. Do not silently discard them or weaken the existing twenty-pass checks.
+
+## Instrumentation boundaries
+
+Use monotonic durations within each process or WebView. Match events by fixed trial step and local sequence number. Never subtract a JavaScript timestamp from a Rust timestamp.
+
+| Measurement     | Start and end                                                                                                                                                                                                                                                                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Editor input    | From `beforeinput` to the workspace accepting the edit, then to the second animation frame. Report the longest frame gap during each scan. Scripted input and frames are not physical keystroke or display timings.                                                                                                                                        |
+| Recording       | In the editor, from invoking the recording callback to sending the request and applying the reply. In Rust, from request decoding through settlement. Separate worker time. Do not add overlapping intervals.                                                                                                                                              |
+| Count           | In the consumer, from starting each refresh through disposal and separately through the editor receipt. Group cold, stale and incremental passes by freshness. Count editor uploads, consumer reads, Git reads and editor loads separately.                                                                                                                |
+| Writer priority | In Rust, from pausing a chapter request until admission or cancellation. Record the number of pauses and the longest pause. Distinguish a draining read from a new admission.                                                                                                                                                                              |
+| IPC             | Count calls, replies and channel notices by route, role and direction. Measure UTF-8 JSON payload bytes and raw binary lengths once at the sender. Include control traffic and failures. Separate benchmark traffic. Label these application payloads, not WebKit framing or physical transport bytes.                                                     |
+| Memory          | Sample native process resident memory externally every 100 ms during the scenario. Report baseline, sampled maximum, sample count and largest gap. Attribute WebKit processes only if their ownership can be verified. Otherwise report them as unavailable. Report internal retained and temporary byte counters separately. Neither is a whole-app peak. |
+
+In the separate cancellation trial, start a read during recording and cancel it while it is waiting. Measure consumer cancellation to rejection locally. In Rust measure authenticated cancellation to release of the wait, then disposal to scratch cleanup. Verify no chapter worker started for that request, no partial total was delivered, the writer settled and Close drained. A missed cancellation window is inconclusive. Do not add an artificial writer delay to the timing campaign. Keep deterministic race tests in [native integration tests](../../prototypes/native-services/src-tauri/src/capture/transport/integration/priority.rs).
+
+## Authority, reporting and approval
+
+I recommend fixed fixture-only launch choices for idle, active and cancellation. Rust would select the script. WebViews could not choose a workload, supply a path or change a budget. Use the existing role-specific channels for bounded start and cancellation signals. Permit only a fixed-size, strictly validated summary from each role through the fixture reporting path. Keep measurements out of the normal command contracts. No extra filesystem, shell, Git or plugin permission, CSP change or new dependency is proposed.
+
+Have the supervisor collect sanitized numeric samples, scenario verdicts, build revision, OS, hardware and timing boundaries. Store the report in the existing ignored `performance-results/` directory. Never log text, credentials, identifiers from requests, file paths or raw messages. Record all timeouts, missing metrics and cleanup failures. Preserve the [current deadlines](word-count-ipc-review.md#p5-deadlines-teardown-and-evidence) and process watchdog. Report raw pairs, medians, ranges and paired differences. Do not set a release threshold from five pairs.
+
+**Decision requested:** approve the workload and instrumentation scope for implementation and controlled tests only. Review exact fixture message schemas and limits before changing them. Separately authorize packaging and the number of launches after non-launch validation. No packaging or launch follows from design approval alone.
