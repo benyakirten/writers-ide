@@ -194,7 +194,7 @@ For the current reader, the median per-trial average was 5.83 ms for the tempora
 
 ## Stage 4C.13 evidence
 
-The [native test prototype](../../prototypes/native-services/src-tauri/src/capture/count/writer/project/tests/priority.rs) gives recording priority at chapter boundaries. The test marks a write pending before decoding its request. A previously admitted read can finish. The scan reserves no new request until the last pending write settles. The writer never waits for the scan. The test driver retries on settlement and checks the claim again on lifecycle events. This is not a scheduler in the desktop app or packaged fixture.
+The [native test prototype](../../prototypes/native-services/src-tauri/src/capture/count/writer/project/tests/priority.rs) gives recording priority at chapter boundaries. The test marks a write pending before decoding its request. A previously admitted read can finish. The scan reserves no new request until the last pending write settles. The writer never waits for the scan. The test driver retries on settlement and checks the claim again on lifecycle events. The [fixture integration](#stage-4c14-evidence) has its own admission and cleanup path.
 
 The [private read pass](../../src-tauri/src/local_project/storage/pinned.rs) creates a scratch Git repository on the first Git read. It uses the existing disposable-copy reader. Only the temporary object copy skips its flush. Each read still needs the opening, the pinned object ID and the guarded source directory. It checks the object type, size, hash and chapter format. It removes the temporary object after the read. The pass does not cache chapter bodies. Pending editor bodies still take precedence. No writer flush or isolation check changed.
 
@@ -203,7 +203,7 @@ The [five-way comparison](../../prototypes/native-services/README.md#compare-wri
 | Variant                             | Median recording (ms) | Median scan (ms) | Reads completed during recording |
 | ----------------------------------- | --------------------: | ---------------: | -------------------------------: |
 | Analysis off                        |                55.018 |                — |                                0 |
-| Current reader                      |               113.559 |        2,298.995 |                              4–5 |
+| Fresh repository per chapter        |               113.559 |        2,298.995 |                              4–5 |
 | Writer priority only                |                72.621 |        2,325.129 |                                1 |
 | Private reuse and disposable copies |                62.646 |          116.163 |                            29–38 |
 | Both changes                        |                54.008 |          126.134 |                                1 |
@@ -213,6 +213,31 @@ These are five samples per variant on the Apple M2 Max in the debug profile. Rec
 [Lifecycle tests](../../prototypes/native-services/src-tauri/src/capture/count/writer/project/tests/priority.rs) verified progress between four recordings, recovery after rejected admission and resumption after queued writes. They checked cancellation with an outstanding result and disposal, expiry, revocation and Close while paused. The [storage test](../../src-tauri/src/local_project/storage/capture.rs) removed a source object after reading it. The next read failed. Restoring the object allowed a new read. Closing the opening stopped access even with the pass retained. The tests checked removal of the temporary object and private directory.
 
 **Limits.** A constant stream of pending writes could defer analysis until the claim expires. The tests do not establish fairness under sustained load. They use one serial reader and small generated chapters. They measure native reads and reply checks, not TypeScript counting, WebView traffic, memory on an 8 GB machine or desktop latency.
+
+## Stage 4C.14 evidence
+
+The `--word-count` fixture now applies writer priority across separate chapter requests. The [native host](../../prototypes/native-services/src-tauri/src/capture/transport/priority.rs) checks the active writer under the same lock as chapter admission. An admitted read can finish. During a recording or history move, the single count lane can hold one waiting request. It holds no chapter reservation, snapshot reference or worker for that wait. A second read is refused. The writer does not wait for analysis.
+
+Settlement checks the pass, activation, snapshot and deadline before reserving the chapter. The host checks again before dispatching blocking work and before delivery. Waiting counts toward the original 30-second read deadline and the snapshot's 60-second lifetime. A cancellation, lost grant, disposal, expiry or Close can end the wait without a writer reply. Expiration discards the pass rather than forcing the writer to yield. An incomplete count cannot publish. The [scripted consumer](../../prototypes/native-services/frontend/word-count/consumer.ts) stops on a failed read. It does not automatically retry an expired refresh.
+
+The [claimed snapshot](../../prototypes/native-services/src-tauri/src/capture/data/mod.rs) owns one private reader. Its first Git read creates a repository. Pending editor bodies and zero-read passes need none. The reader uses [disposable copies](../../src-tauri/src/local_project/storage/pinned.rs) and never shares storage with a writer or another snapshot. Source guards, object checks, document validation and project write durability are unchanged. Cleanup runs outside the host lock. The fixture waits for cleanup workers before removing the generated project. The desktop app and the separate `--capture` fixture do not use this scheduling path.
+
+The [20-pass native test](../../prototypes/native-services/src-tauri/src/capture/transport/integration.rs) verified reuse across requests, lazy creation and the same 212 consumer reads and 210 Git reads. The [priority tests](../../prototypes/native-services/src-tauri/src/capture/transport/integration/priority.rs) held back a writer reply. They checked cancellation before and after wake-up, rejection of a wrong credential, expiry, disposal, revocation, Close and directory removal. A read that resumed after 29 seconds could not deliver at 30 seconds. A cancelled or incomplete pass could not submit a total.
+
+### Integrated native comparison
+
+The [opt-in comparison](../../prototypes/native-services/README.md#measure-the-integrated-native-reader) ran five alternating pairs in the debug profile on the Apple M2 Max. Every trial used a fresh 100-chapter Git project and a claimed live snapshot. The idle case did not read any chapters. The active case finished one read and admitted a second before recording. Each subsequent request went through native admission and a blocking worker. Each scan paused once. Chapter 42 still returned the original text. Reopening showed the recorded edit. The published reference, index and ordinary files stayed unchanged.
+
+| Pair       | Recording with idle snapshot (ms) | Recording during scan (ms) | Full scan (ms) |
+| ---------- | --------------------------------: | -------------------------: | -------------: |
+| 1          |                            52.376 |                     59.283 |        132.825 |
+| 2          |                            58.423 |                     60.667 |        127.132 |
+| 3          |                            55.660 |                     53.188 |        115.010 |
+| 4          |                            53.596 |                     53.472 |        122.011 |
+| 5          |                            52.514 |                     51.029 |        117.103 |
+| **Median** |                        **53.596** |                 **53.472** |    **122.011** |
+
+Recording covers native request decoding through writer settlement. Scan time includes reading, reply checks, waiting and disposal. It excludes asynchronous directory removal. The test checked removal separately. These samples show similar medians, not a speedup from analysis or an upper bound on interference. They do not measure WebView traffic, TypeScript counting, sustained typing, large chapter bodies or memory pressure. The earlier packaged macOS run predates this integration.
 
 ## P1. Separate callers and dependencies
 
@@ -314,4 +339,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Review how the native fixture would own a private read pass across separate chapter requests. Decide how to wake paused requests on settlement or teardown and how to handle sustained writes. The combined prototype is test-only. Runtime integration needs approval. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Review a separate packaged fixture check of the integrated reader. The existing 20-pass script checks correctness. It does not guarantee a read overlaps a recording. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

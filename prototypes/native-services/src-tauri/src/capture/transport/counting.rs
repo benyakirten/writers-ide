@@ -21,6 +21,7 @@ impl State {
     }
 
     pub(super) fn retire(&mut self) -> Vec<Channel<Value>> {
+        self.stop_wait(Code::Revoked, Instant::now());
         self.reader = None;
         self.owner.close_editor(Instant::now());
         let mut retired: Vec<_> = self.editor.take().into_iter().collect();
@@ -78,9 +79,8 @@ async fn fixture_writer(
         .map_err(|_| failure(Code::Unavailable))?;
     let bytes = {
         let mut state = host.lock();
-        let runtime = state.runtime().map_err(failure)?;
-        let bytes = runtime.settle(done, Instant::now()).map_err(failure)?;
-        if runtime.failed {
+        let bytes = state.settle_writer(done, Instant::now()).map_err(failure)?;
+        if state.runtime().map_err(failure)?.failed {
             return Err(failure(Code::Revoked));
         }
         bytes
@@ -116,15 +116,16 @@ fn route(
         .filter(|c| !c.closing())
         .ok_or_else(|| failure(Code::Revoked))?;
     let now = Instant::now();
-    match role {
+    let effect = match role {
         Role::Consumer => {
             let reader = reader.as_mut().ok_or_else(|| failure(Code::Revoked))?;
             runtime.counter(reader, session, body, channel.as_ref(), now)
         }
         Role::Editor => runtime.display(session, body, channel.as_ref(), now),
         Role::Probe => Err(Code::Revoked),
-    }
-    .map_err(failure)
+    };
+    state.progress(now);
+    effect.map_err(failure)
 }
 
 async fn deliver(host: &Host, delivery: count::Delivery) -> Reply<Value> {

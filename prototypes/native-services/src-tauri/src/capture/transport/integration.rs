@@ -3,6 +3,8 @@ use super::*;
 use crate::local_project::Sample;
 use std::{cell::RefCell, collections::HashMap};
 
+mod priority;
+
 type Counts = HashMap<String, (String, usize)>;
 
 fn envelope(session: &str, mut fields: Value) -> InvokeBody {
@@ -31,9 +33,8 @@ fn writer(state: &mut State, session: &str, fields: Value) -> Value {
         drop(state.retire());
     }
     let done = std::thread::spawn(work).join().unwrap();
-    let runtime = state.count.as_mut().unwrap();
-    let bytes = runtime.settle(done, Instant::now()).unwrap();
-    assert!(!runtime.failed);
+    let bytes = state.settle_writer(done, Instant::now()).unwrap();
+    assert!(!state.count.as_ref().unwrap().failed);
     fixture::parse(bytes)["result"].clone()
 }
 
@@ -135,15 +136,7 @@ impl Consumer {
 
     fn control(&self, state: &mut State, request: usize, operation: Operation) {
         state
-            .count
-            .as_mut()
-            .unwrap()
-            .control(
-                &mut state.owner,
-                state.reader.as_mut().unwrap(),
-                self.message(request, operation),
-                Instant::now(),
-            )
+            .control(self.message(request, operation), Instant::now())
             .unwrap();
     }
 
@@ -204,23 +197,16 @@ impl Consumer {
         }
     }
 
-    fn finish_pass(
+    fn claim(
         &self,
         state: &mut State,
         editor: &str,
-        started: RequestedPass,
+        started: &mut RequestedPass,
         position: &str,
         draft: (Option<u64>, Option<&str>),
-        expected: usize,
-    ) {
-        let RequestedPass {
-            request,
-            pass,
-            mode,
-            mut setup,
-        } = started;
+    ) -> Value {
         let (sequence, pending) = draft;
-        let checkpoint = state.owner.claims;
+        let setup = &mut started.setup;
         state
             .count
             .as_mut()
@@ -253,18 +239,42 @@ impl Consumer {
         let snapshot_id = data["snapshotId"].as_str().unwrap().to_owned();
         self.control(
             state,
-            request,
+            started.request,
             Operation::Claim {
                 snapshot_id: snapshot_id.clone(),
             },
         );
         assert!(!state.count.as_ref().unwrap().failed);
+        data.clone()
+    }
+
+    fn finish_pass(
+        &self,
+        state: &mut State,
+        editor: &str,
+        started: RequestedPass,
+        position: &str,
+        draft: (Option<u64>, Option<&str>),
+        expected: usize,
+    ) {
+        let mut started = started;
+        let checkpoint = state.owner.claims;
+        let data = self.claim(state, editor, &mut started, position, draft);
+        let RequestedPass {
+            request,
+            pass,
+            mode,
+            setup,
+        } = started;
+        let snapshot_id = data["snapshotId"].as_str().unwrap().to_owned();
+        let sequence = draft.0;
         let cache = if sequence.is_some() {
             &self.live
         } else {
             &self.recorded
         };
         let mut next = Counts::new();
+        let mut scratch = None;
         let chapters = data["chapters"].as_array().unwrap();
         let added = matches!(checkpoint, 14 | 15 | 18 | 19);
         assert_eq!(chapters.len(), if added { 101 } else { 100 });
@@ -285,7 +295,18 @@ impl Consumer {
             else {
                 panic!()
             };
+            assert_eq!(read.snapshot.scratch_path(), scratch);
             let body = read.snapshot.read(&read.chapter);
+            let path = read.snapshot.scratch_path();
+            if draft.1.is_some() {
+                assert!(path.is_none());
+            } else {
+                assert!(path.as_ref().unwrap().is_dir());
+                if scratch.is_some() {
+                    assert_eq!(path, scratch);
+                }
+                scratch = path;
+            }
             let reply = state
                 .finish_read(read, &key, &request_id, body, Instant::now())
                 .unwrap();
@@ -313,6 +334,12 @@ impl Consumer {
             self.counter(state, complete.clone()).err(),
             Some(Code::InvalidInput)
         );
+        let claimed = state
+            .owner
+            .claimed(&request.to_string(), &snapshot_id)
+            .unwrap()
+            .2;
+        assert_eq!(claimed.scratch_path(), scratch);
         self.control(state, request, Operation::Dispose { snapshot_id });
         assert!(state.owner.idle());
         let delivery = self.counter(state, complete).unwrap();
@@ -339,8 +366,7 @@ impl Consumer {
     }
 }
 
-#[test]
-fn generated_git_project_requires_denials_overlapping_edits_structure_history_and_cleanup() {
+fn connected() -> (Host, Consumer, String, Value, Value) {
     let mut state = State::new().unwrap();
     state.count = Some(count::Runtime::new(Sample::create().unwrap()));
     let host = Host(Mutex::new(state));
@@ -402,6 +428,15 @@ fn generated_git_project_requires_denials_overlapping_edits_structure_history_an
     let unbound = consumer.message(1, Operation::Snapshot { live: true });
     assert!(state.dispatch(unbound, Instant::now()).is_err());
     assert!(state.owner.idle());
+    drop(state);
+    (host, consumer, editor, open, first)
+}
+
+#[test]
+fn generated_git_project_requires_denials_overlapping_edits_structure_history_and_cleanup() {
+    let (host, consumer, editor, open, first) = connected();
+    let position = open["positionId"].as_str().unwrap();
+    let mut state = host.lock();
     let sample = state.count.as_ref().unwrap().sample.clone();
     let before = sample.contents().unwrap();
     consumer.pass(&mut state, &editor, position, Some(0), None, 200);

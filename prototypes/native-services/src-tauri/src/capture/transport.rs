@@ -2,6 +2,7 @@
 mod counting;
 #[cfg(test)]
 mod integration;
+mod priority;
 use super::{
     owner::{Owner, Read, Setup},
     wire::{self, Editor, Operation},
@@ -71,6 +72,7 @@ struct State {
     reader: Option<Reader>,
     editor: Option<Channel<Value>>,
     owner: Owner,
+    paused: Option<priority::Paused>,
     denied: bool,
     completed: bool,
     count: Option<count::Runtime>,
@@ -84,6 +86,7 @@ impl State {
             reader: None,
             editor: None,
             owner: Owner::new()?,
+            paused: None,
             denied: false,
             completed: false,
             count: None,
@@ -167,6 +170,7 @@ impl State {
             }
         }
         self.owner.poll(now);
+        self.progress(now);
         reply
     }
     fn finish_read(
@@ -180,8 +184,14 @@ impl State {
         let chapter = read.chapter.clone();
         let reply = self.owner.deliver(read, result, now);
         if let Some(runtime) = &mut self.count {
+            if reply.is_err() {
+                self.owner.release_storage(snapshot_id);
+            }
             let outcome = reply.as_deref().map_err(|code| *code);
-            runtime.finished(snapshot_id, request_id, &chapter, outcome, now)?;
+            let finished = runtime.finished(snapshot_id, request_id, &chapter, outcome, now);
+            if reply.is_ok() {
+                finished?;
+            }
         }
         reply
     }
@@ -208,33 +218,7 @@ impl State {
             Operation::Read {
                 snapshot_id,
                 chapter_id,
-            } => {
-                let request = msg.request_id;
-                if let Some(runtime) = &mut self.count {
-                    runtime.reading(&snapshot_id, &request, now)?;
-                }
-                match self.owner.read(
-                    &lease,
-                    request.clone(),
-                    snapshot_id.clone(),
-                    chapter_id.clone(),
-                    now,
-                ) {
-                    Ok(read) => Ok(Dispatch::Read(read, snapshot_id, request)),
-                    Err(code) => {
-                        if let Some(runtime) = &mut self.count {
-                            let _ = runtime.finished(
-                                &snapshot_id,
-                                &request,
-                                &chapter_id,
-                                Err(code),
-                                now,
-                            );
-                        }
-                        Err(code)
-                    }
-                }
-            }
+            } => self.chapter(lease, snapshot_id, msg.request_id, chapter_id, now),
             _ => Err(Code::InvalidInput),
         }
     }
@@ -243,6 +227,7 @@ impl State {
 enum Dispatch {
     Setup(Channel<Value>, Setup),
     Read(Read, String, String),
+    Paused(tokio::sync::oneshot::Receiver<Result<Read>>, String, String),
 }
 struct Host(Mutex<State>);
 type Managed<'a> = tauri::State<'a, Arc<Host>>;
@@ -392,20 +377,7 @@ fn plugin_control(
 ) -> Reply<Value> {
     let msg = consumer(request.body(), true).map_err(failure)?;
     let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
-    let State {
-        owner,
-        reader,
-        count,
-        ..
-    } = &mut *state;
-    let reader = reader.as_mut().ok_or_else(|| failure(Code::Revoked))?;
-    let now = Instant::now();
-    if let Some(runtime) = count {
-        runtime.control(owner, reader, msg, now)
-    } else {
-        owner.control(reader, msg, now)
-    }
-    .map_err(failure)?;
+    state.control(msg, Instant::now()).map_err(failure)?;
     Ok(json!({"v":1,"result":null}))
 }
 
@@ -433,16 +405,35 @@ async fn plugin_request(
             host.lock().owner.description(&id, Instant::now())
         }
         Dispatch::Read(read, snapshot_id, request_id) => {
-            let snapshot = read.snapshot.clone();
-            let chapter = read.chapter.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || snapshot.read(&chapter))
-                .await
-                .unwrap_or(Err(Code::Unavailable));
-            let mut state = host.lock();
-            state.finish_read(read, &snapshot_id, &request_id, result, Instant::now())
+            run_read(&host, read, snapshot_id, request_id).await
+        }
+        Dispatch::Paused(wait, snapshot_id, request_id) => {
+            let read = wait.await.unwrap_or(Err(Code::Revoked)).map_err(failure)?;
+            run_read(&host, read, snapshot_id, request_id).await
         }
     };
     bytes.map(Response::new).map_err(failure)
+}
+
+async fn run_read(
+    host: &Host,
+    read: Read,
+    snapshot_id: String,
+    request_id: String,
+) -> Result<Vec<u8>> {
+    let ready = host.lock().owner.check_read(&read, Instant::now());
+    let result = match ready {
+        Ok(()) => {
+            let snapshot = read.snapshot.clone();
+            let chapter = read.chapter.clone();
+            tauri::async_runtime::spawn_blocking(move || snapshot.read(&chapter))
+                .await
+                .unwrap_or(Err(Code::Unavailable))
+        }
+        Err(code) => Err(code),
+    };
+    host.lock()
+        .finish_read(read, &snapshot_id, &request_id, result, Instant::now())
 }
 
 fn editor_step(
@@ -635,6 +626,7 @@ pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>, countin
                         if let Some(runtime) = &mut state.count {
                             runtime.poll(now);
                         }
+                        state.progress(now);
                         state.completed = state.passed() && now < deadline;
                         (
                             state.completed,

@@ -22,6 +22,8 @@ Use `--word-count` as the only argument. The [twenty-pass scenario](../../docs/p
 - The [consumer](frontend/word-count/consumer-entry.ts) alone can use the three plugin commands and `fixture_counter`. File access must grant neither snapshot access nor counter binding. After ending that activation and reloading once, the consumer receives a separate synthetic content grant. Its TypeScript counter reads all 100 chapters for each initial count. It disposes each snapshot before sending a total. Completion waits for the editor to acknowledge that it showed the result.
 - The [probe](frontend/word-count/probe-entry.ts) can only request a session and report its verdict. All three documents test the [role restrictions](../../docs/plugins/word-count-ipc-review.md#p1-separate-callers-and-dependencies).
 
+The [integrated native reader](../../docs/plugins/word-count-ipc-review.md#stage-4c14-evidence) gives recording and history moves priority over new chapter reads. Each claimed snapshot creates a private repository only if it reads Git. The earlier packaged run predates this change. Use the [controlled native comparison](#measure-the-integrated-native-reader) to check overlap without launching the app.
+
 The editor starts with 200 words in each mode. The script adds a word and checks 201 live words against 200 recorded words. It starts recording and holds the successful reply while the editor accepts a second word. Both totals are hidden until the editor applies the reply and the queued count can run. The live total reaches 202 while the recorded total reaches 201. After the second recording both show 202. Undo restores 201 and Redo restores 202. Up to this point, only chapter 42 is read again. Rust checks that its ordinary file still matches the initial publication.
 
 The extended scenario runs five scripted actions in the isolated workspace. In Project Outline, **Rename Chapter** changes `Chapter 42` to `Revised chapter`. **Move Down** places it after `Chapter 43`. **Add Chapter** inserts a blank `Chapter 101` after the moved chapter. Undo and Redo target the addition. After each action, require 202 live words followed by 202 recorded words. Each mode reads 0, 0, 1, 0 and 1 bodies respectively. Only the blank chapter needs a read. Separate removal and merge cases use controlled tests only.
@@ -105,7 +107,17 @@ Run this ignored native test from the repository root with no other benchmark ru
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture plugin_native::capture::count::writer::project::tests::measurements::compare_passes -- --exact --ignored --nocapture --test-threads=1
 ```
 
-Expect 25 sample lines and one passing test. Group samples by `mode`. Compare median `record_us` from request decoding through settlement and `scan_us` from the first request through disposal. `Off` has no scan. `Current` uses a new private repository per chapter. `Scheduling` pauses new reads for recording. `StorageOnly` reuses one private repository and skips flushing disposable read copies. `Combined` does both. Each active scan checks 100 Git bodies. `reads_during` counts completions inside the recording interval, not admissions. See [results and limits](../../docs/plugins/word-count-ipc-review.md#stage-4c13-evidence).
+Expect 25 sample lines and one passing test. Group samples by `mode`. Compare median `record_us` from request decoding through settlement and `scan_us` from the first request through disposal. `Off` has no scan. `Current` is the original comparison baseline. It uses a new private repository per chapter. `Scheduling` pauses new reads for recording. `StorageOnly` reuses one private repository and skips flushing disposable read copies. `Combined` does both. Each active scan checks 100 Git bodies. `reads_during` counts completions inside the recording interval, not admissions. See [results and limits](../../docs/plugins/word-count-ipc-review.md#stage-4c13-evidence).
+
+### Measure the integrated native reader
+
+Run from the repository root without other benchmarks. This ignored test uses the native word-count request handlers and workers. It does not start a WebView.
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture plugin_native::capture::transport::integration::priority::compare_integrated_scans -- --exact --ignored --nocapture --test-threads=1
+```
+
+Expect five pairs and one passing test. Both cases claim a live snapshot. Compare `record_us` with an idle handle (`scan=false`) and with 100 reads (`scan=true`). `paused` counts requests held for a writer. `scan_us` includes disposal but not asynchronous directory removal. The test checks the original chapter texts, the recorded edit after reopening, unchanged publication and cleanup. See [results and limits](../../docs/plugins/word-count-ipc-review.md#integrated-native-comparison).
 
 ## Run the macOS bundle
 

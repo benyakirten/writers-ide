@@ -22,6 +22,8 @@ The [Stage 4C.12 diagnostic](../plugins/word-count-ipc-review.md#stage-4c12-evid
 
 The [Stage 4C.13 test pass](../plugins/word-count-ipc-review.md#stage-4c13-evidence) reuses private Git storage and skips flushes only for disposable copies. The source must still exist on every read. Closing the opening stops access. All eight storage capture tests passed. No project write or desktop storage behavior changed.
 
+The [integrated reader](../plugins/word-count-ipc-review.md#stage-4c14-evidence) creates private storage only on the first Git read of a claimed snapshot. Cleanup runs outside the host lock. Ten controlled trials confirmed the active edit after reopening and unchanged publication. All eight desktop storage capture tests passed. The desktop app does not enable the fixture reader.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

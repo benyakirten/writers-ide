@@ -12,6 +12,8 @@ After confirmed merge, move the completed entry into `Merged PRs` in chronologic
 
 All 25 [native comparison trials](../plugins/word-count-ipc-review.md#stage-4c13-evidence) passed. Writer priority and private read passes reduced median recording from 113.559 to 54.008 ms in the test. The 100-chapter scan took 126.134 ms with both changes. This measures native reads, not browser counting.
 
+The [integrated native comparison](../plugins/word-count-ipc-review.md#integrated-native-comparison) passed five pairs. Median recording took 53.596 ms with an idle snapshot and 53.472 ms during a 100-chapter scan. Each scan paused once. Median scan time was 122.011 ms. The test excludes WebView traffic and asynchronous directory removal. It verifies cleanup separately.
+
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 
 **In progress / unmerged.** The built app now has a separate opt-in Chromium benchmark for a generated 64-chapter project. It checks first-chapter reads, typing with a small and large loaded span, retained jumps, a drag across unread chapters, and the Save capture. It reports elapsed time, frame gaps, JavaScript and embedder heap, and DOM growth. See [run instructions and limits](context.md#manuscript-workspace-benchmark). The desktop bridge is mocked, no production instrumentation is added, and Storybook CI is unchanged.

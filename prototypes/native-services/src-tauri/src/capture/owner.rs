@@ -25,6 +25,10 @@ struct Slot {
 }
 
 impl Slot {
+    fn deadline(&self, now: Instant) -> Instant {
+        self.expires.min(now + Duration::from_secs(30))
+    }
+
     fn matches(&self, lease: &Lease, id: &str) -> bool {
         self.id == id && self.lease.same_activation(lease)
     }
@@ -84,6 +88,7 @@ pub(super) struct Read {
     id: String,
     pub snapshot: Arc<Snapshot>,
     pub chapter: String,
+    pub until: Instant,
 }
 
 pub(super) struct Owner {
@@ -430,14 +435,7 @@ impl Owner {
         Ok(())
     }
 
-    pub fn read(
-        &mut self,
-        lease: &Lease,
-        request: String,
-        id: String,
-        chapter: String,
-        now: Instant,
-    ) -> Result<Read> {
+    fn readable(&mut self, lease: &Lease, request: &str, id: &str, now: Instant) -> Result<&Slot> {
         self.poll(now);
         if self
             .slots
@@ -449,17 +447,68 @@ impl Owner {
         let slot = self
             .slots
             .iter()
-            .find(|s| s.matches(lease, &id) && s.stopped.is_none())
+            .find(|s| s.matches(lease, id) && s.stopped.is_none())
             .ok_or(Code::Revoked)?;
+        Ok(slot)
+    }
+
+    pub fn read_deadline(
+        &mut self,
+        lease: &Lease,
+        request: &str,
+        id: &str,
+        now: Instant,
+    ) -> Result<Instant> {
+        let slot = self.readable(lease, request, id, now)?;
+        Ok(slot.deadline(now))
+    }
+
+    pub fn release_storage(&self, id: &str) {
+        if let Some(slot) = self.slots.iter().find(|slot| slot.id == id) {
+            slot.snapshot.release_storage();
+        }
+    }
+
+    pub fn read(
+        &mut self,
+        lease: &Lease,
+        request: String,
+        id: String,
+        chapter: String,
+        now: Instant,
+    ) -> Result<Read> {
+        let slot = self.readable(lease, &request, &id, now)?;
+        let until = slot.deadline(now);
+        let snapshot = slot.snapshot.clone();
         let work = self
             .requests
             .reserve_fixture(lease, request, Reservation::Chapter, now)?;
         Ok(Read {
+            until,
             work,
             id,
             chapter,
-            snapshot: slot.snapshot.clone(),
+            snapshot,
         })
+    }
+
+    // The writer may have settled before the waiting invoke is polled again.
+    // Recheck authority and the original budget before starting filesystem work.
+    pub fn check_read(&mut self, read: &Read, now: Instant) -> Result<()> {
+        self.poll(now);
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| Arc::ptr_eq(&read.snapshot, &slot.snapshot))
+            .ok_or(Code::Revoked)?;
+        if let Some(code) = slot.stopped {
+            return Err(code);
+        }
+        self.requests.checkpoint(&read.work, now)?;
+        if now >= read.until {
+            return Err(Code::DeadlineExceeded);
+        }
+        Ok(())
     }
 
     pub fn deliver(
@@ -474,6 +523,7 @@ impl Owner {
             .iter()
             .find(|s| s.id == read.id && Arc::ptr_eq(&read.snapshot, &s.snapshot));
         let stopped = slot.map_or(Some(Code::Revoked), |s| s.stopped);
+        let expired = now >= read.until;
         let delivery = self.requests.finish(&read.work, now);
         drop(read);
         self.poll(now);
@@ -481,6 +531,9 @@ impl Owner {
             return Err(code);
         }
         delivery?;
+        if expired {
+            return Err(Code::DeadlineExceeded);
+        }
         result
     }
 }

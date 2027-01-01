@@ -216,8 +216,11 @@ impl Runtime {
         if let Some(writer) = &mut self.writer {
             writer.expire(now);
         }
-        if !self.closing() && self.lane.poll(now).is_err() {
-            self.failed = true;
+        if !self.closing() {
+            // Expiry before delivery discards the pass, not the writer. A lost
+            // acknowledgement still stops the lane and fails the scenario.
+            let _ = self.lane.poll(now);
+            self.failed |= self.lane.stopped.is_some();
         }
     }
 
@@ -239,10 +242,13 @@ impl Runtime {
         }
         if request.is_mutation() {
             self.mutations += 1;
-            self.failed |= self.lane.pass.is_some()
-                || CHECKPOINTS
+            // A pass may still be reading its old pin. Check the accumulated
+            // mutations at the next pin instead of rejecting this writer.
+            if self.lane.pass.is_none() {
+                self.failed |= CHECKPOINTS
                     .get(self.shown)
                     .is_none_or(|next| next.mutations != self.mutations);
+            }
         }
         if request.is_close() {
             self.git_reads = self.writer()?.reads().unwrap_or_default();
@@ -418,10 +424,16 @@ impl Runtime {
                         .history
                         .matches_outline(&self.sample, expected.mutations, outline)
             });
-            pass.claimed(attempt, &snapshot, outline.len() as u64, expires)
+            pass.claimed(attempt, &snapshot, outline.len() as u64, expires)?;
+            claimed.enable_pass(self.sample.clone())
         } else {
             pass.disposed(&snapshot, now, Ok(()))
         }
+    }
+
+    pub fn expects_read(&self, id: &str, request: &str) -> bool {
+        self.lane.pass.as_ref().is_some_and(|pass| matches!(&pass.phase,
+            Phase::Claimed { snapshot, reading: Some(reading) } if snapshot == id && reading == request))
     }
 
     pub fn reading(&mut self, snapshot: &str, request: &str, now: Instant) -> Result<()> {

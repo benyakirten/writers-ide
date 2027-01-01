@@ -68,12 +68,11 @@ impl Pin {
 }
 
 // The pass owns only disposable storage. Each read still needs a live opening.
-#[cfg(test)]
 #[derive(Default)]
 pub(in crate::local_project) struct ReadPass(Option<Scratch>);
 
-#[cfg(test)]
 impl ReadPass {
+    #[cfg(test)]
     pub(in crate::local_project) fn path(&self) -> Option<&std::path::Path> {
         self.0.as_ref().map(Scratch::test_path)
     }

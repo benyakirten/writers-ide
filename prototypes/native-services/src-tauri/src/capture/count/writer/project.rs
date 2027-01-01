@@ -31,6 +31,13 @@ impl ProjectWriter {
         self.loaded_initial
     }
 
+    pub(in crate::plugin_native::capture) fn mutating(&self) -> bool {
+        self.writer
+            .busy
+            .as_ref()
+            .is_some_and(|worker| worker.mutation)
+    }
+
     pub(in crate::plugin_native::capture) fn is_busy(&self) -> bool {
         self.writer.busy.is_some()
     }

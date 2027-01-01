@@ -211,6 +211,7 @@ impl Upload {
             git: self.pin.git.map(|pin| GitSnapshot {
                 pin,
                 members: self.pin.chapters.iter().map(|c| c.id.clone()).collect(),
+                reader: Default::default(),
                 supplied_outline: self.supplied_outline,
                 outline: self.pin.chapters,
             }),
@@ -221,7 +222,39 @@ impl Upload {
     }
 }
 
+// Created only for a claimed word-count snapshot. Holding the sample through
+// asynchronous destruction also makes the fixture drain wait for cleanup.
+struct PrivateReader {
+    sample: Arc<crate::local_project::Sample>,
+    storage: std::sync::Mutex<Option<crate::local_project::ReadPass>>,
+}
+
+impl PrivateReader {
+    fn release(&self) {
+        // A worker still reading owns the copy until it returns. Never wait for
+        // it under the host lock. The last snapshot reference also runs Drop.
+        let Ok(mut slot) = self.storage.try_lock() else {
+            return;
+        };
+        if let Some(storage) = slot.take() {
+            let sample = self.sample.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                drop(storage);
+                drop(sample);
+            });
+        }
+    }
+}
+
+impl Drop for PrivateReader {
+    fn drop(&mut self) {
+        self.storage.clear_poison();
+        self.release();
+    }
+}
+
 struct GitSnapshot {
+    reader: std::sync::OnceLock<PrivateReader>,
     pin: crate::local_project::Pin,
     members: std::collections::HashSet<String>,
     supplied_outline: bool,
@@ -234,6 +267,32 @@ pub(super) struct Snapshot {
     charge: usize,
 }
 impl Snapshot {
+    pub(super) fn enable_pass(
+        &self,
+        sample: Arc<crate::local_project::Sample>,
+    ) -> Result<(), Code> {
+        let git = self.git.as_ref().ok_or(Code::Unavailable)?;
+        git.reader
+            .set(PrivateReader {
+                sample,
+                storage: Default::default(),
+            })
+            .map_err(|_| Code::InvalidInput)
+    }
+
+    pub(super) fn release_storage(&self) {
+        if let Some(reader) = self.git.as_ref().and_then(|git| git.reader.get()) {
+            reader.release();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn scratch_path(&self) -> Option<std::path::PathBuf> {
+        let reader = self.git.as_ref()?.reader.get()?;
+        let slot = reader.storage.lock().unwrap();
+        Some(slot.as_ref()?.path()?.to_owned())
+    }
+
     pub(super) fn git_outline(&self) -> Option<&[Chapter]> {
         Some(&self.git.as_ref()?.outline)
     }
@@ -247,7 +306,16 @@ impl Snapshot {
         self.charge
     }
     pub(super) fn read(&self, id: &str) -> Result<Vec<u8>, Code> {
-        self.read_with(id, crate::local_project::Pin::read)
+        let Some(reader) = self.git.as_ref().and_then(|git| git.reader.get()) else {
+            return self.read_with(id, crate::local_project::Pin::read);
+        };
+        self.read_with(id, |pin, chapter| {
+            let mut storage = reader.storage.try_lock().map_err(|_| Code::Unavailable)?;
+            storage
+                .get_or_insert_default()
+                .read(pin, chapter)
+                .map_err(|_| Code::Unavailable)
+        })
     }
 
     pub(super) fn read_with<E>(

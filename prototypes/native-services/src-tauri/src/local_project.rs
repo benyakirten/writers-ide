@@ -210,12 +210,11 @@ impl Pin {
     }
 }
 
-#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct ReadPass(storage::pinned::ReadPass);
 
-#[cfg(test)]
 impl ReadPass {
+    #[cfg(test)]
     pub fn path(&self) -> Option<&std::path::Path> {
         self.0.path()
     }
