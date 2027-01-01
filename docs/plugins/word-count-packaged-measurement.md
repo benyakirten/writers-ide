@@ -1,6 +1,16 @@
 # Stage 4C.15B: packaged word-count measurement
 
-**Approved and implemented:** the workload, instrumentation and [M1–M5 contracts](#approved-contracts) for the isolated native services fixture. **Packaging and launches are not authorized.** Start with the [non-launch checks](#approval-and-non-launch-checks). The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
+**Approved and implemented:** the workload, instrumentation and [M1–M5 contracts](#approved-contracts) for the isolated native services fixture. The [first packaged campaign](#first-packaged-campaign) stopped during the first pair. **Further packaging and launches require separate approval.** Start with the [non-launch checks](#approval-and-non-launch-checks). The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
+
+## First packaged campaign
+
+The owner approved one unsigned debug build and a campaign of up to eleven launches. The fixture ran from clean revision `c2715b4d` on macOS 27.0.1 (Apple M2 Max, 64 GiB). The [supervisor](../../prototypes/native-services/measure-packaged-word-count.mjs) stopped on the first failure. It saved `performance-results/word-count-packaged.json` locally. Git ignores that file.
+
+- **Idle passed.** The process exited with code 0 after 4.992 seconds. Both gestures had focus and visibility. The editor accepted them in 4 and 1 ms. The two recording callbacks took 71 and 78 ms through reply application. Rust measured 53.484 and 53.202 ms through settlement. These intervals overlap. There were no count passes or paused reads.
+- **Active failed.** The process exited with code 1 after 78.543 seconds. The supervisor recorded `exit`, not `timeout`. It had no validated native report for this process. Elapsed time alone cannot establish whether the fixture reached its own 75-second deadline or which operation failed.
+- Both temporary parents were empty after exit. The other nine slots, including cancellation, were `notRun`. No trial was retried. Neither summary has a complete pair. The idle observations alone cannot establish the cost of counting.
+
+The failure remains unresolved. The current report does not identify the last successful step on an abnormal exit. Review how to collect bounded failure evidence before requesting another launch.
 
 ## Question and comparison
 
@@ -11,7 +21,7 @@ Use a separate opt-in scenario. Keep the existing `--word-count` checks unchange
 - **Idle:** Load the same consumer code and check role restrictions. Leave counting inactive. Require no captures, chapter reads or count results.
 - **Active:** Run the TypeScript counter over the real snapshot bridge. Use the normal authorization, deadlines, disposal, writer priority and stale-result checks. Do not substitute a native count.
 
-Start with five pairs. Alternate which variant runs first. Run serially with no retries. Count the first pair and identify it in the report. These are fresh processes, not guaranteed cold filesystem caches. Keep a separate cancellation trial outside the pairs. This would require **11 launches** if later approved. Defer larger chapters and an 8 GB machine to separate campaigns.
+Start with five pairs. Alternate which variant runs first. Run serially with no retries. Count the first pair and identify it in the report. These are fresh processes, not guaranteed cold filesystem caches. Keep a separate cancellation trial outside the pairs. A complete campaign uses **11 launches**. Defer larger chapters and an 8 GB machine to separate campaigns.
 
 ## Script and proof of overlap
 
@@ -133,4 +143,4 @@ Odd pairs run idle first. `pairs` contains five `{pair,verified,deltaUs}` rows. 
 
 Use the [fixture check commands](../../prototypes/native-services/README.md#check-without-launching) from the repository root. The [WebKit workspace test](../../prototypes/native-services/frontend/word-count/trial-browser.mjs) supplies simulated replies. The [native scenarios](../../prototypes/native-services/src-tauri/src/capture/transport/integration/measurement.rs) use temporary Git projects. The [supervisor tests](../../prototypes/native-services/measure-packaged-word-count.test.mjs) use synthetic evidence instead of a bundle. The tests cover invalid flags, wrong roles and sessions, duplicate reports, limits, cancellation on both sides of wake-up, an early correct result, a stale result shown as current, missed overlap, missing process samples and cleanup failure. Keep the ordinary twenty-pass scenario and frontend tests in the regression checks. These checks cannot establish packaged performance. The owner must review the results and separately authorize packaging and any of the eleven launches. Do not run the [campaign supervisor](../../prototypes/native-services/measure-packaged-word-count.mjs) as a check.
 
-**Controlled results:** All seven native trial scenarios passed. The expected active script used 204 consumer reads and 203 Git reads. Idle issued no analysis reads. A cancellation during the pause stopped the read before admission. Cancellation after admission and a result shown before recording were overlap misses. A redundant refresh appeared as a seventh pass and failed the workload. A stale result marked as current stopped the scenario before reporting. The [supervisor parser](../../prototypes/native-services/packaged-word-count-report.mjs) accepted all six reports produced by these tests. No packaged trial ran.
+**Controlled results:** All seven native trial scenarios passed. The expected active script used 204 consumer reads and 203 Git reads. Idle issued no analysis reads. A cancellation during the pause stopped the read before admission. Cancellation after admission and a result shown before recording were overlap misses. A redundant refresh appeared as a seventh pass and failed the workload. A stale result marked as current stopped the scenario before reporting. The [supervisor parser](../../prototypes/native-services/packaged-word-count-report.mjs) accepted all six reports produced by these tests. These checks do not use a packaged app.
