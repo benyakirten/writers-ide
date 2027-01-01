@@ -18,6 +18,8 @@ The [Stage 4C.9 controlled tests](../plugins/word-count-ipc-review.md#stage-4c9-
 
 The [Stage 4C.11 native benchmark](../plugins/word-count-ipc-review.md#native-recording-and-cancellation) compares four alternating pairs of recordings in temporary Git projects. Median debug recording time rose from 54.17 ms to 115.97 ms during a concurrent pinned scan. All four pairs preserved the active edit, original pin, ordinary files, published reference and index. Cancelling a held result took 63 microseconds through cleanup in one sample. This does not measure an interrupted disk read. The ignored test passed separately from the standard suite. No scheduling or storage behavior changed.
 
+The [Stage 4C.12 diagnostic](../plugins/word-count-ipc-review.md#stage-4c12-evidence) compares nine reader workloads. The reader and writer share a generated project, not a Git scratch repository. All 36 trials verified the original pin, active edit, publication, index and cleanup. Reusing a private repository while flushing each copy still slowed the writer. Reuse with the existing disposable-copy reader reduced the median to 59.49 ms against 51.56 ms with the reader parked. These are controlled storage timings, not a decision to change scratch lifetime or durability.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

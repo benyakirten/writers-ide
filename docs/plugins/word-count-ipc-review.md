@@ -166,6 +166,32 @@ The [ignored Rust test](../../prototypes/native-services/src-tauri/src/capture/c
 
 Median recording time was 54.17 ms with analysis off and 115.97 ms with analysis on. All four paired recordings took longer during the scan. This debug-profile comparison does not isolate the cause. It uses a reader thread, not the TypeScript counter or a packaged WebView. A separate sample took 63 microseconds from cancellation to idle. It includes disposal, release and join of a worker holding an already completed read, and rejection of its result. It does not time interrupting filesystem I/O.
 
+## Stage 4C.12 evidence
+
+The [controlled storage comparison](../../prototypes/native-services/src-tauri/src/record_contention.rs) investigates why recording slowed during the [concurrent scan](#native-recording-and-cancellation). The original scan benchmark reproduced the result on a second run. Median time was 54.32 ms without analysis and 112.89 ms with analysis. Four reads finished during each recording.
+
+The [new diagnostic](../../prototypes/native-services/README.md#investigate-recording-contention) measures only the synchronous storage call. It excludes request decoding, thread creation and reply handling. Each trial opens a fresh 100-chapter project and pins the starting revision. The reader checks the first chapter before the writer starts. It checks chapter 42 from the same pin after recording changes that chapter. The writer does not wait for the reader during the timed call. Every trial checks the revision parent, active content, unchanged publication, index and ordinary files, and project cleanup.
+
+The reader works until the writer finishes. It checks for the stop signal between operations. A final operation may finish after the recording timer stops. The experiment varies reader pressure, not a fixed number of completed reads. It runs four rounds in different orders. The following times are medians in milliseconds on the same Apple M2 Max in the debug profile. The third column isolates the writer phase that stores blobs and builds the commit. It is part of the total.
+
+| Reader workload                                     | Record | Store blobs and commit | Reader operations per trial |
+| --------------------------------------------------- | -----: | ---------------------: | --------------------------: |
+| Parked with the original pin                        |  51.56 |                  29.62 |                           0 |
+| Validate chapter JSON in memory                     |  50.11 |                  27.65 |                 7,489–8,437 |
+| Read compressed source files only                   |  49.94 |                  27.91 |                   879–1,022 |
+| Create and remove private repositories only         | 116.60 |                  66.18 |                           7 |
+| Current pinned reader                               | 104.39 |                  59.23 |                         4–5 |
+| Fresh repository, disposable copy without flush     |  94.62 |                  56.08 |                         5–6 |
+| Reuse one repository, flush each copy               | 115.08 |                  67.22 |                       14–15 |
+| Reuse one repository, disposable copy without flush |  59.49 |                  34.09 |                       34–37 |
+| One current read, then pause until settlement       |  66.28 |                  35.33 |                           1 |
+
+**What the comparison isolates.** The [pinned reader](../../src-tauri/src/local_project/storage/pinned.rs) creates a private Git repository for each chapter. This keeps libgit2 away from project configuration and paths. [Setup](../../src-tauri/src/local_project/storage/git.rs) writes and flushes `config` and `HEAD`. The reader also flushes a temporary copy of each compressed Git object. The disposable-copy variants use the [existing prior-snapshot reader](../browser-performance/context.md#compare-save-with-and-without-flushing-private-git-copies). They still verify the object and validate the chapter. All variants keep the normal writer flushes.
+
+For the current reader, the median per-trial average was 5.83 ms for the temporary object flush, 0.14 ms for opening the repository and object database, 0.040 ms for reading the header and 0.045 ms for reading the object. These are reader timings, not extra milliseconds to add to writer time. Object reading includes libgit2 work and does not isolate decompression alone.
+
+**Interpretation.** Repeated private repository setup reproduced the slowdown without reading any chapter. Repeated object flushes also slowed recording with setup outside the timed interval. Neither JSON validation nor reading compressed source files alone reproduced it. These results implicate competing filesystem work rather than the mere presence of another thread. They do not separate directory operations from the two setup flushes, trace OS scheduling or establish desktop latency. The one-read case models pausing at a chapter boundary, not interrupting a running read. No production optimization is enabled.
+
 ## P1. Separate callers and dependencies
 
 Use three new fixed labels. Each loads only its matching local `<label>.html` entry. Give each its own [Tauri capability](../../prototypes/native-services/src-tauri/tauri.conf.json). Register the command set only in this mode. Keep the default and `--capture` handlers and permissions unchanged.
@@ -266,4 +292,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Investigate the recording delay before proposing a change to scheduling or storage. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Review whether to prototype writer priority at chapter boundaries or reduce private repository work. Keep project writes, validation and isolation unchanged. Neither option is approved for production. The remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount) include packaged latency, full IPC traffic and peak memory on representative hardware. A packaged benchmark needs separate approval. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

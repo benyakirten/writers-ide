@@ -4,6 +4,10 @@
 mod storage {
     include!("../../../../src-tauri/src/local_project/storage.rs");
 
+    #[cfg(test)]
+    #[path = "record_contention.rs"]
+    mod record_contention;
+
     // Desktop storage includes this helper only in tests. Opt in here, not in the app.
     #[cfg(not(test))]
     #[path = "../../../../src-tauri/src/local_project/storage/pinned.rs"]
@@ -229,6 +233,29 @@ impl Sample {
             .join("chapters")
             .join(format!("{}.json", self.initial));
         Ok(std::fs::write(path, document)?)
+    }
+
+    // The writer adds loose objects and changes private history refs, not the publication.
+    pub fn publication(&self) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = self.contents().unwrap();
+        files.retain(|path, _| {
+            path.ends_with(".git/index")
+                || path.ends_with(".git/refs/heads/main")
+                || !path.iter().any(|part| part == ".git")
+        });
+        assert!(files.keys().any(|path| path.ends_with(".git/index")));
+        assert!(files
+            .keys()
+            .any(|path| path.ends_with(".git/refs/heads/main")));
+        assert!(files.keys().any(|path| path.ends_with("project.json")));
+        assert_eq!(
+            files
+                .keys()
+                .filter(|path| path.parent().unwrap().ends_with("chapters"))
+                .count(),
+            100
+        );
+        files
     }
 
     // Compare every persisted byte, including refs, loose objects and the index, around analysis.

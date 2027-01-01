@@ -87,6 +87,16 @@ cargo test --offline --locked --manifest-path prototypes/native-services/src-tau
 
 The [browser comparison](../../docs/browser-performance/context.md#controlled-word-count-benchmark) builds in memory. It prints medians and replaces `performance-results/word-count.json` with the raw samples and summary. The Rust command selects one ignored test. It creates its own temporary Git projects and prints recording and cleanup times in microseconds. Check that Cargo ran one test, not zero. Neither command measures desktop IPC or enforces a performance target. See [measurement limits and results](../../docs/plugins/word-count-ipc-review.md#stage-4c11-evidence). Packaged benchmarking still needs separate approval.
 
+### Investigate recording contention
+
+Run this separate diagnostic from the repository root with no other benchmark running:
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture local_project::storage::record_contention::compare_reader_loads -- --exact --ignored --nocapture --test-threads=1
+```
+
+This ignored test compares nine reader workloads over four rounds. It uses a new generated Git project for each trial. It does not launch a WebView. Expect 36 sample lines and one passing test. Group lines by `load` and compare the median `record_us` across rounds. The first four phase fields measure parts of that same recording. `steps` counts reader operations, including an operation that finishes after the write. `reader_us` includes any time parked. The remaining fields are accumulated reader phase times, not writer delays. A zero can mean the phase was not instrumented for that workload. See [workloads, results and limitations](../../docs/plugins/word-count-ipc-review.md#stage-4c12-evidence).
+
 ## Run the macOS bundle
 
 Run `pnpm build:locales` from the repository root before building the Svelte entries. Then from `prototypes/native-services/`, build the unsigned debug app. Choose one mode to run from a desktop terminal.

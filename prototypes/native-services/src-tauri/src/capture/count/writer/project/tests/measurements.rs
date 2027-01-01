@@ -1,6 +1,6 @@
 //! Controlled native diagnostics, not a desktop latency or throughput test.
 use super::*;
-use std::{path::PathBuf, sync::mpsc};
+use std::sync::mpsc;
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -21,29 +21,6 @@ fn paired_record_and_cancel() {
     println!("cancel_to_idle_us={} git_body_reads=1", elapsed.as_micros());
 }
 
-// The writer adds loose objects and changes private history refs, not the publication.
-fn publication(sample: &Sample) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut files = sample.contents().unwrap();
-    files.retain(|path, _| {
-        path.ends_with(".git/index")
-            || path.ends_with(".git/refs/heads/main")
-            || !path.iter().any(|part| part == ".git")
-    });
-    assert!(files.keys().any(|path| path.ends_with(".git/index")));
-    assert!(files
-        .keys()
-        .any(|path| path.ends_with(".git/refs/heads/main")));
-    assert!(files.keys().any(|path| path.ends_with("project.json")));
-    assert_eq!(
-        files
-            .keys()
-            .filter(|path| path.parent().unwrap().ends_with("chapters"))
-            .count(),
-        100
-    );
-    files
-}
-
 fn trial(analysis: bool) -> (Duration, usize, usize) {
     let sample = Sample::create().unwrap();
     let mut run = Run::open(&sample);
@@ -51,7 +28,7 @@ fn trial(analysis: bool) -> (Duration, usize, usize) {
         .invoke(json!({"op":"chapter","positionId":run.position().id,"chapterId":sample.initial}));
     let body = loaded["document"].as_str().unwrap();
     assert!(authored::body(body.as_bytes()).unwrap() == authored::generated("Chapter 42".into()));
-    let before = publication(&sample);
+    let before = sample.publication();
     let position = run.position().id.clone();
     let snapshot = analysis.then(|| run.capture("1", None, &[], None));
     assert_eq!(run.reads(), 0);
@@ -135,7 +112,7 @@ fn trial(analysis: bool) -> (Duration, usize, usize) {
     let reads = run.reads();
     assert_eq!(reads, if analysis { 100 } else { 0 });
     assert!(run.consumer.owner.idle() && run.writer.busy.is_none());
-    assert!(before == publication(&sample));
+    assert!(before == sample.publication());
     run.close();
     sample.cleanup().unwrap();
     (elapsed, during, reads)
