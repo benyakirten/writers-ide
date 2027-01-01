@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { confirmOffer, denySnapshot } from '../capture/activation';
-import { run } from '../capture/fixture';
-import { check, Failure, fields, id } from '../capture/wire';
+import { runRole } from './run';
+import { consumerTrial } from './trial-consumer';
+import { check, Failure } from '../capture/wire';
+import { scenario } from './trial';
 import { step } from '../fixture';
 import { createConsumer } from './consumer';
 import { controls } from './control';
@@ -20,10 +22,7 @@ async function denyBinding(session: string, credential: string) {
 	throw new Error('Unexpected counter access');
 }
 
-void run(async (session, context) => {
-	const { round, offer } = fields(context, 'session', 'round', 'offer');
-	id(session);
-	check(round === 1 || round === 2);
+void runRole('consumer', async ({ session, round, offer }, trial) => {
 	await denyWorkspace(session);
 	step(`Round ${round}: attaching and confirming`);
 	const { activation, credential } = await confirmOffer(offer);
@@ -38,6 +37,22 @@ void run(async (session, context) => {
 		return 'reload';
 	}
 
+	if (trial) {
+		const measurement = consumerTrial(trial);
+		const consumer = createConsumer(
+			session,
+			credential,
+			transport('fixture_counter', (error) => consumer.stop(error)),
+			(route, raw) => invoke(route, { raw }),
+			() => {},
+			undefined,
+			undefined,
+			measurement,
+		);
+		window.addEventListener('pagehide', () => consumer.stop(), { once: true });
+		await consumer.bind();
+		return scenario(performance.now() + 75_000, measurement.result, consumer.signal);
+	}
 	step('Binding for overlapping edits, outline changes and history checks');
 	const counts = countCheckpoints();
 	let reads = 0;
@@ -62,5 +77,5 @@ void run(async (session, context) => {
 	await consumer.bind();
 	await counts.through('redoAdd', consumer.signal);
 	// Native Close owns revocation of the confirmed second activation.
-	return 'passed';
+	return {};
 });

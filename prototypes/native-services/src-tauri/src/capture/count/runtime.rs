@@ -141,6 +141,7 @@ impl Delivery {
 
 pub(in crate::plugin_native::capture) struct Runtime {
     pub sample: Arc<Sample>,
+    pub measure: Option<Benchmark>,
     pub writer: Option<writer::ProjectWriter>,
     pub ended: bool,
     pub denied: bool,
@@ -163,6 +164,7 @@ impl Runtime {
     pub fn new(sample: Sample) -> Self {
         Self {
             sample: Arc::new(sample),
+            measure: None,
             writer: None,
             ended: false,
             denied: false,
@@ -182,6 +184,36 @@ impl Runtime {
         }
     }
 
+    pub fn measured(sample: Sample, trial: Trial) -> Result<Self> {
+        let measure = Benchmark::new(&sample, trial)?;
+        let mut runtime = Self::new(sample);
+        runtime.measure = Some(measure);
+        Ok(runtime)
+    }
+
+    pub fn terminal(&self) -> bool {
+        self.ready()
+            && self.lane.lease.is_some()
+            && self.lane.stopped.is_none()
+            && self.lane.pass.is_none()
+            && self.lane.outstanding.is_none()
+            && self.lane.pending.is_empty()
+    }
+
+    pub fn signal(&mut self) -> Option<(Channel<Value>, Value)> {
+        let notice = self.measure.as_mut()?.signal.take()?;
+        let channel = match notice["measure"].as_str() {
+            Some("cancel") => &self.hints,
+            Some("start" | "drained") => &self.display,
+            _ => {
+                self.failed = true;
+                return None;
+            }
+        };
+        self.failed |= channel.is_none();
+        Some((channel.clone()?, notice))
+    }
+
     pub fn ready(&self) -> bool {
         self.display.is_some()
             && self
@@ -199,13 +231,15 @@ impl Runtime {
     }
 
     pub fn passed(&self, claims: usize) -> bool {
-        self.closed
-            && !self.failed
-            && self.denied
-            && self.ended
-            && self.mutations == 9
+        if !self.closed || self.failed || !self.denied || !self.ended || self.loads != 1 {
+            return false;
+        }
+        if let Some(measure) = &self.measure {
+            return self.mutations == measure.records()
+                && measure.counts(claims, self.consumer_reads, self.git_reads);
+        }
+        self.mutations == 9
             && self.history.complete()
-            && self.loads == 1
             && claims == CHECKPOINTS.len()
             && self.shown == CHECKPOINTS.len()
             && self.consumer_reads == 212
@@ -235,6 +269,9 @@ impl Runtime {
 
     pub fn admit(&mut self, body: &InvokeBody, now: Instant) -> Result<writer::Request> {
         let request = wire::writer(body)?;
+        if let Some(measure) = &self.measure {
+            measure.validate_writer(&request, &self.sample.initial, self.loads)?;
+        }
         let request = self.writer()?.admit(request, now)?;
         if let Some(id) = request.chapter_id() {
             self.loads += 1;
@@ -244,7 +281,9 @@ impl Runtime {
             self.mutations += 1;
             // A pass may still be reading its old pin. Check the accumulated
             // mutations at the next pin instead of rejecting this writer.
-            if self.lane.pass.is_none() {
+            if let Some(measure) = &mut self.measure {
+                measure.record(now);
+            } else if self.lane.pass.is_none() {
                 self.failed |= CHECKPOINTS
                     .get(self.shown)
                     .is_none_or(|next| next.mutations != self.mutations);
@@ -263,6 +302,9 @@ impl Runtime {
         let close = done.is_close();
         self.failed |= !done.verify_history(&self.sample, &mut self.history, self.mutations);
         let reply = self.writer()?.settle(done, now)?;
+        if let Some(measure) = &mut self.measure {
+            measure.settled(now)?;
+        }
         self.closed = close;
         Ok(reply)
     }
@@ -287,10 +329,11 @@ impl Runtime {
             Display::Received {
                 outcome: Outcome::Shown,
                 ..
-            } => Some(self.lane.current(now)?.mode),
+            } if self.measure.is_none() => Some(self.lane.current(now)?.mode),
             _ => None,
         };
-        self.lane.display(op, now)?;
+        self.lane
+            .handle_display(op, now, self.measure.as_mut(), self.mutations)?;
         if let Some(channel) = channel {
             self.display = Some(channel.clone());
         }
@@ -319,7 +362,10 @@ impl Runtime {
             Counter::Complete { total, .. } => Some(total),
             _ => None,
         };
-        let effect = match self.lane.counter(reader, &credential, op, now) {
+        let result = self
+            .lane
+            .handle_counter(reader, &credential, op, now, self.measure.as_mut());
+        let effect = match result {
             Err(Code::PermissionDenied) if bind && !reader.content_granted => {
                 self.denied = true;
                 return Err(Code::PermissionDenied);
@@ -339,7 +385,9 @@ impl Runtime {
                 })
             }
             Effect::Deliver(message, receipt) => {
-                self.total = total;
+                if self.measure.is_none() {
+                    self.total = total;
+                }
                 let display = self.display.clone().ok_or(Code::Revoked)?;
                 Ok(Delivery {
                     notice: Some((display, message)),
@@ -376,6 +424,10 @@ impl Runtime {
                 .pinned(attempt, position, sequence)?;
             self.writer()?.baseline(session, position)
         });
+        if let Some(measure) = &mut self.measure {
+            result?;
+            return measure.pin(sequence, self.mutations);
+        }
         if result.is_ok() {
             self.failed |= CHECKPOINTS
                 .get(self.shown)
@@ -399,6 +451,18 @@ impl Runtime {
         };
         let claim = matches!(msg.operation, Operation::Claim { .. });
         let request = msg.request_id.clone();
+        // A failed pass loses its snapshot ID. Verify the pair before disposal
+        // removes the owner's slot, then check removal before recording it.
+        let interrupted =
+            !claim
+                && self
+                    .measure
+                    .as_ref()
+                    .is_some_and(|m| m.trial == Trial::Cancel)
+                && self.lane.pass.as_ref().is_some_and(|pass| {
+                    pass.request == request && matches!(pass.phase, Phase::Failed)
+                })
+                && owner.claimed(&request, &snapshot).is_ok();
         owner.control(reader, msg, now)?;
         if !claim
             && self
@@ -416,6 +480,12 @@ impl Runtime {
         if claim {
             let (attempt, expires, claimed) = owner.claimed(&request, &snapshot)?;
             let outline = claimed.git_outline().ok_or(Code::Unavailable)?;
+            if let Some(measure) = &mut self.measure {
+                self.failed |= !self.history.matches_outline(&self.sample, 0, outline);
+                pass.claimed(attempt, &snapshot, outline.len() as u64, expires)?;
+                claimed.enable_pass(self.sample.clone())?;
+                return measure.claim(claimed, &self.sample.initial);
+            }
             self.failed |= CHECKPOINTS.get(self.shown).is_none_or(|expected| {
                 let pending = matches!(expected.sequence, Some(1 | 2))
                     .then_some(self.sample.initial.as_str());
@@ -427,7 +497,13 @@ impl Runtime {
             pass.claimed(attempt, &snapshot, outline.len() as u64, expires)?;
             claimed.enable_pass(self.sample.clone())
         } else {
-            pass.disposed(&snapshot, now, Ok(()))
+            let result = pass.disposed(&snapshot, now, Ok(()));
+            if let Some(measure) = &mut self.measure {
+                if owner.idle() && (result.is_ok() || interrupted) {
+                    measure.disposed(now)?;
+                }
+            }
+            result
         }
     }
 
@@ -460,8 +536,12 @@ impl Runtime {
             .map(String::as_str)
             .chain(self.history.added())
             .position(|id| id == chapter);
-        let expected = CHECKPOINTS.get(self.shown).zip(index);
         let body = outcome?;
+        if let Some(measure) = &mut self.measure {
+            let index = index.filter(|_| fresh).ok_or(Code::InvalidInput)?;
+            return measure.read(index + 1, body);
+        }
+        let expected = CHECKPOINTS.get(self.shown).zip(index);
         self.failed |= !fresh
             || expected.is_none_or(|(checkpoint, index)| !checkpoint.matches_read(index + 1, body));
         Ok(())

@@ -36,10 +36,12 @@ export function diagnostic(error: unknown) {
 
 export async function run(
 	test: (session: string, context: unknown) => Promise<'reload' | 'passed'>,
+	report?: (session: string, passed: boolean, error: unknown) => Promise<unknown>,
 ) {
 	const status = document.querySelector('p')!;
 	let session: string | undefined;
 	let passed = false;
+	let failure: unknown;
 	try {
 		step('Requesting document session');
 		const context = await bounded(invoke<{ session: unknown }>('fixture_session'));
@@ -55,12 +57,15 @@ export async function run(
 		status.dataset.state = 'passed';
 		status.textContent = 'All checks passed';
 	} catch (error) {
+		failure = error;
 		status.dataset.state = 'failed';
 		status.textContent = `Failed: ${status.textContent} (${diagnostic(error)})`;
 	}
 	if (session !== undefined) {
 		try {
-			const result = await bounded(invoke('fixture_report', { session, passed }));
+			const result = report
+				? await report(session, passed, failure)
+				: await bounded(invoke('fixture_report', { session, passed }));
 			check(result === null);
 		} catch {
 			status.dataset.state = 'failed';

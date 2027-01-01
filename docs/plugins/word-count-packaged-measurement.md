@@ -1,10 +1,10 @@
-# Stage 4C.15B: packaged word-count measurement proposal
+# Stage 4C.15B: packaged word-count measurement
 
-**Approved scope:** the workload and instrumentation below. **For review:** the [exact contracts](#proposed-contracts). Implementation, packaging and launches still need approval. The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
+**Approved and implemented:** the workload, instrumentation and [M1–M5 contracts](#approved-contracts) for the isolated native services fixture. **Packaging and launches are not authorized.** Start with the [non-launch checks](#approval-and-non-launch-checks). The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
 
 ## Question and comparison
 
-Does a project-wide count through Tauri change how quickly the editor accepts input or Git records it? The [Chromium comparison](../browser-performance/context.md#controlled-word-count-benchmark) uses simulated storage. The [native comparison](word-count-ipc-review.md#integrated-native-comparison) omits WebViews. This proposal connects the two workloads in the isolated macOS fixture, not the desktop app.
+Does a project-wide count through Tauri change how quickly the editor accepts input or Git records it? The [Chromium comparison](../browser-performance/context.md#controlled-word-count-benchmark) uses simulated storage. The [native comparison](word-count-ipc-review.md#integrated-native-comparison) omits WebViews. The comparison combines both workloads in the isolated macOS fixture, not the desktop app.
 
 Use a separate opt-in scenario. Keep the existing `--word-count` checks unchanged. Use the same unsigned debug build, three WebViews, generated 100-chapter Git project, editor settings and window layout in both variants. Start each process with a fresh temporary parent. Open only chapter 42. Each chapter starts with two words. Keep the editor in front for input. Report focus and visibility changes.
 
@@ -41,17 +41,17 @@ In the separate cancellation trial, start a read during recording and cancel it 
 
 ## Authority and reporting
 
-Use fixed fixture-only launch choices for idle, active and cancellation. Rust would select the script. WebViews could not choose a workload, supply a path or change a budget. Use the existing role-specific channels for bounded start and cancellation signals. Permit only a fixed-size, strictly validated summary from each role through the fixture reporting path. Keep measurements out of the normal command contracts. No extra filesystem, shell, Git or plugin permission, CSP change or new dependency is proposed.
+Use fixed fixture-only launch choices for idle, active and cancellation. Rust selects the script. WebViews cannot choose a workload, supply a path or change a budget. Use the existing role-specific channels for bounded start and cancellation signals. Permit only a fixed-size, strictly validated summary from each role through the fixture reporting path. Keep measurements out of the normal command contracts. The contracts grant no new filesystem, shell, Git or plugin access. They require no change to the content security policy or dependencies.
 
 Have the supervisor collect sanitized numeric samples, scenario verdicts, build revision, OS, hardware and timing boundaries. Store the report in the existing ignored `performance-results/` directory. Never log text, credentials, identifiers from requests, file paths or raw messages. Record all timeouts, missing metrics and cleanup failures. Preserve the [current deadlines](word-count-ipc-review.md#p5-deadlines-teardown-and-evidence) and process watchdog. Report raw pairs, medians, ranges and paired differences. Do not set a release threshold from five pairs.
 
-## Proposed contracts
+## Approved contracts
 
-These are proposed changes to the [isolated fixture](../../prototypes/native-services/README.md#incremental-project-word-count), not commands available today. The following five decisions are for owner review.
+M1–M5 apply only to the [measurement trials](../../prototypes/native-services/README.md#packaged-word-count-measurement). They do not change the ordinary `--word-count` scenario or the desktop plugin API. The flags below specify the protocol. They are not launch instructions.
 
 ### M1. Select one fixed trial at launch
 
-The [Rust entry point](../../prototypes/native-services/src-tauri/src/plugin_native.rs) would accept exactly one of `--measure-word-count-idle`, `--measure-word-count-active` or `--measure-word-count-cancel` as the sole argument. Use the corresponding `trial` value `idle`, `active` or `cancel`. Reject unknown measurement suffixes, mixed flags and extra arguments before creating a project or WebView. Leave the current modes unchanged. No path, iteration count, delay or script comes from a WebView.
+The [Rust trial selector](../../prototypes/native-services/src-tauri/src/capture/measurement.rs) accepts exactly one of `--measure-word-count-idle`, `--measure-word-count-active` or `--measure-word-count-cancel` as the sole argument. Use the corresponding `trial` value `idle`, `active` or `cancel`. Reject unknown measurement suffixes, mixed flags and extra arguments before creating a project or WebView. Leave the current modes unchanged. No path, iteration count, delay or script comes from a WebView.
 
 Only in these modes, add `measurement: {v:1,trial}` to the existing `fixture_session` reply for each role. The editor and probe still get `session`. The consumer still gets `session`, `round` and `offer`. Both consumer documents must see the same trial. Keep the [role checks](word-count-ipc-review.md#p1-separate-callers-and-dependencies), file-only denial, activation end, single reload and second confirmation. A trial label grants nothing. Reject measurement fields in ordinary modes.
 
@@ -131,4 +131,6 @@ Odd pairs run idle first. `pairs` contains five `{pair,verified,deltaUs}` rows. 
 
 ## Approval and non-launch checks
 
-Approve M1–M5 before changing fixture code. First use controlled clocks, simulated channels and temporary Git projects. Cover invalid flags, wrong roles and sessions, duplicate reports, limits, cancellation on both sides of wake-up, an early correct result, a stale result shown as current, missed overlap, missing process samples and cleanup failure. Test the supervisor with synthetic reports. Re-run the unchanged native twenty-pass scenario and frontend tests without WebViews. Review those results before authorizing a bundle or any of the eleven launches.
+Use the [fixture check commands](../../prototypes/native-services/README.md#check-without-launching) from the repository root. The [WebKit workspace test](../../prototypes/native-services/frontend/word-count/trial-browser.mjs) supplies simulated replies. The [native scenarios](../../prototypes/native-services/src-tauri/src/capture/transport/integration/measurement.rs) use temporary Git projects. The [supervisor tests](../../prototypes/native-services/measure-packaged-word-count.test.mjs) use synthetic evidence instead of a bundle. The tests cover invalid flags, wrong roles and sessions, duplicate reports, limits, cancellation on both sides of wake-up, an early correct result, a stale result shown as current, missed overlap, missing process samples and cleanup failure. Keep the ordinary twenty-pass scenario and frontend tests in the regression checks. These checks cannot establish packaged performance. The owner must review the results and separately authorize packaging and any of the eleven launches. Do not run the [campaign supervisor](../../prototypes/native-services/measure-packaged-word-count.mjs) as a check.
+
+**Controlled results:** All seven native trial scenarios passed. The expected active script used 204 consumer reads and 203 Git reads. Idle issued no analysis reads. A cancellation during the pause stopped the read before admission. Cancellation after admission and a result shown before recording were overlap misses. A redundant refresh appeared as a seventh pass and failed the workload. A stale result marked as current stopped the scenario before reporting. The [supervisor parser](../../prototypes/native-services/packaged-word-count-report.mjs) accepted all six reports produced by these tests. No packaged trial ran.

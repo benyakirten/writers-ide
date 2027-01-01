@@ -2,6 +2,8 @@ import type { CaptureChange } from '../../../../src/lib/editor/local-project/cap
 import { active, chapterLimit, check, fields, id, type Mode } from '../capture/wire';
 import { controls, type Control } from './control';
 import type { createWriter } from './writer';
+import { notice } from './trial';
+import type { editorTrial } from './trial-display';
 
 type Pin = { attemptId: string; mode: Mode; version: number | string; expires: number };
 export type Totals = Partial<Record<Mode, number>>;
@@ -13,6 +15,7 @@ export function createDisplay(
 	send: Control,
 	render: (totals: Totals) => void,
 	shown?: (mode: Mode, total: number) => void,
+	measurement?: ReturnType<typeof editorTrial>,
 ) {
 	const lane = controls(session, send);
 	const pending = new Set<Mode>();
@@ -36,6 +39,7 @@ export function createDisplay(
 	}
 	function pin(attemptId: string, mode: Mode, version: string | number) {
 		check(bound && !lane.signal.aborted);
+		measurement?.pin(mode, version);
 		clearTimeout(timer);
 		current = { attemptId, mode, version, expires: performance.now() + 60_000 };
 		timer = setTimeout(() => discard(attemptId), 60_000);
@@ -46,6 +50,7 @@ export function createDisplay(
 		}
 		lane.stop(reason);
 		disconnect?.();
+		measurement?.stop();
 		clearTimeout(timer);
 		current = undefined;
 		pending.clear();
@@ -90,7 +95,9 @@ export function createDisplay(
 	}
 	function invalidate(mode: Mode) {
 		delete totals[mode];
-		pending.add(mode);
+		if (!measurement || measurement.trial === 'active') {
+			pending.add(mode);
+		}
 	}
 	function changed(change: CaptureChange) {
 		if (change === 'closing') {
@@ -114,6 +121,9 @@ export function createDisplay(
 			}
 		}
 		try {
+			if (change === 'confirmed') {
+				measurement?.applied();
+			}
 			show();
 		} catch (error) {
 			stop(error);
@@ -126,6 +136,15 @@ export function createDisplay(
 	}
 
 	async function receive(value: unknown) {
+		if (measurement) {
+			active(Infinity, lane.signal);
+			const command = notice(value, 'editor', measurement.trial);
+			if (command !== undefined) {
+				check(typeof command === 'string');
+				measurement.command(command);
+				return;
+			}
+		}
 		const message = fields(value, 'v', 'deliveryId', 'passId', 'attemptId', 'freshness', 'total');
 		const deliveryId = id(message.deliveryId);
 		const passId = id(message.passId);
@@ -148,6 +167,7 @@ export function createDisplay(
 			(mode === 'live'
 				? state.status().sequence === version
 				: !recording && positionId === version);
+		const pass = measurement?.receipt(total, fresh);
 		discard(attemptId);
 		lastDelivery = deliveryId;
 		lastPass = passId;
@@ -159,6 +179,9 @@ export function createDisplay(
 			// The native lane merges a stale receipt into its pending refresh set.
 			const outcome = fresh ? 'shown' : 'stale';
 			await lane.confirm('received', { deliveryId, passId, outcome }, expires);
+			if (pass !== undefined) {
+				measurement?.confirmed(pass);
+			}
 			if (fresh) {
 				shown?.(mode, total);
 			}

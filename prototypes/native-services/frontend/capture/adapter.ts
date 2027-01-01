@@ -8,7 +8,21 @@ export interface Invoke {
 
 type Measurement = { operation: string; elapsed: number; bytes: number };
 
-export function content(credential: string, invoke: Invoke, measure: (stats: Measurement) => void) {
+export interface ReadObserver {
+	read(
+		until: number,
+		stop: AbortSignal,
+		start: () => Promise<unknown>,
+		cancel: () => Promise<unknown>,
+	): Promise<unknown>;
+}
+
+export function content(
+	credential: string,
+	invoke: Invoke,
+	measure: (stats: Measurement) => void,
+	observer?: ReadObserver,
+) {
 	let counter = 0n;
 	function next() {
 		counter++;
@@ -73,7 +87,10 @@ export function content(credential: string, invoke: Invoke, measure: (stats: Mea
 				const requestId = next();
 				try {
 					const read = () => request(requestId, 'readContent', { snapshotId, chapterId });
-					const reply = await wait(until, read, stop);
+					const reply =
+						observer && freshness === 'recorded'
+							? await observer.read(until, stop, read, () => control(requestId, 'cancel'))
+							: await wait(until, read, stop);
 					const result = blocks(reply);
 					active(until, stop);
 					measure({
@@ -83,7 +100,9 @@ export function content(credential: string, invoke: Invoke, measure: (stats: Mea
 					});
 					return result;
 				} catch (error) {
-					cleanup(() => control(requestId, 'cancel'));
+					if (!observer || freshness !== 'recorded') {
+						cleanup(() => control(requestId, 'cancel'));
+					}
 					throw error;
 				}
 			}

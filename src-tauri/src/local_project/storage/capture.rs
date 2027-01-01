@@ -275,7 +275,7 @@ fn disposable_pass_rechecks_source_and_never_owns_the_opening() {
     assert!(pass.chapter(&pin, SECOND).is_ok());
     drop(opening);
     assert!(pass.chapter(&pin, SECOND).is_err());
-    drop(pass);
+    pass.close().unwrap().unwrap();
     assert!(!path.try_exists().unwrap());
 }
 

@@ -1,4 +1,5 @@
 //! One private refresh and delivery lane for the isolated word-count fixture.
+mod benchmark;
 mod pass;
 mod runtime;
 pub(super) use runtime::{Delivery, Runtime};
@@ -7,7 +8,8 @@ mod tests;
 mod wire;
 pub(super) mod writer;
 
-use super::{token, Code, Gate, Lease, Reader, Result};
+use super::{data, measurement::Trial, token, Code, Gate, Lease, Reader, Result};
+use benchmark::Benchmark;
 use pass::{Pass, Phase};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -109,13 +111,35 @@ impl Lane {
         Ok(Some(message))
     }
 
+    #[cfg(test)]
     fn display(&mut self, op: Display, now: Instant) -> Result<()> {
+        self.handle_display(op, now, None, 0)
+    }
+
+    fn handle_display(
+        &mut self,
+        op: Display,
+        now: Instant,
+        mut measure: Option<&mut Benchmark>,
+        mutations: usize,
+    ) -> Result<()> {
         self.poll(now)?;
+        let refresh = measure.as_ref().is_none_or(|m| m.trial == Trial::Active);
         match op {
             Display::Bind {} if !self.display => self.display = true,
             Display::Dirty { modes } if self.display => {
-                for mode in modes {
-                    self.dirty(mode);
+                if refresh {
+                    for mode in modes {
+                        if let Some(benchmark) = measure.as_deref_mut() {
+                            let cause = if mode == Mode::Live {
+                                "edit"
+                            } else {
+                                "confirmation"
+                            };
+                            benchmark.refresh(mode, cause);
+                        }
+                        self.dirty(mode);
+                    }
                 }
             }
             Display::Received {
@@ -129,11 +153,18 @@ impl Lane {
                 {
                     return Err(Code::InvalidInput);
                 }
+                let stale = matches!(outcome, Outcome::Stale);
+                if let Some(measure) = measure {
+                    if let Err(code) = measure.receipt(stale, mutations) {
+                        self.stop(code);
+                        return Err(code);
+                    }
+                }
                 let pass = self.pass.take().unwrap();
                 let Phase::Sent { reply, .. } = pass.phase else {
                     unreachable!()
                 };
-                if matches!(outcome, Outcome::Stale) {
+                if stale && refresh {
                     self.dirty(pass.mode);
                 }
                 let _ = reply.send(Ok(()));
@@ -143,12 +174,24 @@ impl Lane {
         Ok(())
     }
 
+    #[cfg(test)]
     fn counter(
         &mut self,
         reader: &mut Reader,
         credential: &str,
         op: Counter,
         now: Instant,
+    ) -> Result<Effect> {
+        self.handle_counter(reader, credential, op, now, None)
+    }
+
+    fn handle_counter(
+        &mut self,
+        reader: &mut Reader,
+        credential: &str,
+        op: Counter,
+        now: Instant,
+        measure: Option<&mut Benchmark>,
     ) -> Result<Effect> {
         self.poll(now)?;
         let lease = reader.lease(credential, now)?;
@@ -157,7 +200,11 @@ impl Lane {
                 return Err(Code::InvalidInput);
             }
             self.lease = Some(lease);
-            self.pending = vec![Mode::Live, Mode::Recorded];
+            if let Some(idle) = measure.filter(|m| m.trial == Trial::Idle) {
+                idle.start();
+            } else {
+                self.pending = vec![Mode::Live, Mode::Recorded];
+            }
             return Ok(Effect::Ack);
         }
         if !self
@@ -187,12 +234,22 @@ impl Lane {
                     return Err(Code::LimitExceeded);
                 }
                 let pass = Pass::reserve(request_id, freshness, now)?;
+                if let Some(benchmark) = measure {
+                    benchmark.begin(freshness)?;
+                }
                 let reply = json!({"v":1,"result":{"passId":pass.id}});
                 self.pass = Some(pass);
                 return Ok(Effect::Begun(reply));
             }
             Counter::Complete { pass_id, total } => {
-                return self.current(now)?.send(&pass_id, total, now)
+                let effect = self.current(now)?.send(&pass_id, total, now)?;
+                if let Some(measure) = measure {
+                    if let Err(code) = measure.total(total) {
+                        self.stop(code);
+                        return Err(code);
+                    }
+                }
+                return Ok(effect);
             }
             Counter::Abandon { pass_id } => {
                 if let Some(pass) = &self.pass {
@@ -200,6 +257,9 @@ impl Lane {
                         if matches!(pass.phase, Phase::Sent { .. }) {
                             self.stop(Code::Cancelled);
                         } else {
+                            if let Some(measure) = measure {
+                                measure.abandon()?;
+                            }
                             self.pass = None;
                         }
                     }

@@ -42,6 +42,41 @@ impl Request {
         )
     }
 
+    pub(super) fn matches_edit(&self, initial: &str, index: usize) -> bool {
+        let Operation::Record {
+            edits,
+            retired_chapter_ids,
+            caret:
+                Some(Caret {
+                    before: Some(before),
+                    after: Some(after),
+                }),
+            ..
+        } = &self.operation
+        else {
+            return false;
+        };
+        let [edit] = edits.as_slice() else {
+            return false;
+        };
+        let (offset, text) = match index {
+            0 => (10, "Chapter 42 extra"),
+            1 => (16, "Chapter 42 extra again"),
+            _ => return false,
+        };
+        let endpoint = |point: &Endpoint, expected| {
+            point.chapter == initial
+                && point.block == 0
+                && point.offset == expected
+                && point.affinity == "before"
+        };
+        retired_chapter_ids.is_empty()
+            && edit.id == initial
+            && endpoint(before, offset)
+            && endpoint(after, offset + 6)
+            && authored::body(edit.document.as_bytes()) == Ok(authored::generated(text.into()))
+    }
+
     pub(in crate::plugin_native::capture) fn chapter_id(&self) -> Option<&str> {
         match &self.operation {
             Operation::Chapter { chapter_id, .. } => Some(chapter_id),

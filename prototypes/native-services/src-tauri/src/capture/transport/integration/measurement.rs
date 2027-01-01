@@ -1,0 +1,569 @@
+//! Controlled measurement scripts against the temporary Git project, without WebViews.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Idle,
+    Active,
+    Cancel,
+    LateCancel,
+    Extra,
+    Early,
+    ShowStale,
+}
+
+fn signal(state: &mut State, expected: Value) {
+    let (_, notice) = state.take_signal().unwrap();
+    assert_eq!(notice, expected);
+    assert!(state.take_signal().is_none());
+}
+
+fn git_reads(state: &mut State) -> usize {
+    let runtime = state.count.as_mut().unwrap();
+    assert!(!runtime.failed);
+    runtime.writer().unwrap().reads().unwrap()
+}
+
+fn report(session: &str, metrics: Value) -> String {
+    json!({"v":1,"session":session,"passed":true,"metrics":metrics}).to_string()
+}
+
+fn consumer_report(state: &mut State, consumer: &Consumer, rows: &[(&str, usize)], cancel: bool) {
+    assert!(state.owner.idle());
+    assert!(state.paused.is_none());
+    assert_eq!(state.owner.claims, rows.len());
+    let passes: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (mode, reads))| {
+            let interrupted = cancel && i == 1;
+            json!({"pass":i+1,"mode":mode,"reads":reads,"disposeUs":10,
+                "receiptUs":(!interrupted).then_some(12)})
+        })
+        .collect();
+    let metrics =
+        json!({"passes":passes,"abortUs":cancel.then_some(1),"rejectUs":cancel.then_some(2)});
+    assert!(state.take_signal().is_none());
+    state
+        .submit(Role::Consumer, &report(&consumer.session, metrics))
+        .unwrap();
+    signal(state, json!({"v":1,"measure":"drained"}));
+    assert!(!state.passed());
+}
+
+fn editor_metrics(scenario: Scenario, passes: usize) -> Value {
+    let gesture = |caret: usize| {
+        json!({"acceptUs":1,"secondFrameUs":4,"sendUs":2,"applyUs":3,
+            "focused":true,"visible":true,"caret":caret})
+    };
+    let mut gestures = vec![gesture(16)];
+    if !matches!(scenario, Scenario::Cancel | Scenario::LateCancel) {
+        gestures.push(gesture(22));
+    }
+    let frames: Vec<_> = (1..=passes)
+        .map(|pass| json!({"pass":pass,"maxGapUs":null}))
+        .collect();
+    let order = if matches!(scenario, Scenario::Active | Scenario::Extra) {
+        "afterApply"
+    } else {
+        "none"
+    };
+    json!({"gestures":gestures,"frames":frames,"focusChanges":0,"visibilityChanges":0,"staleOrder":order})
+}
+
+fn admit_record(
+    state: &mut State,
+    editor: &str,
+    open: &Value,
+    previous: &Value,
+    document: &str,
+    operation: usize,
+) -> impl FnOnce() -> count::writer::Completion + Send + 'static {
+    let runtime = state.count.as_mut().unwrap();
+    let sample = runtime.sample.clone();
+    let caret = |offset: usize| json!({"chapter":sample.initial,"block":0,"offset":offset,"affinity":"before"});
+    let (base, offset) = match operation {
+        3 => (json!(sample.seed), 10),
+        4 => (previous["revision"]["commit"].clone(), 16),
+        _ => unreachable!(),
+    };
+    let fields = json!({
+        "op":"record","operationId":operation.to_string(),"positionId":previous["positionId"],
+        "baseCommit":base,"chapters":open["outline"]["chapters"],"retiredChapterIds":[],
+        "edits":[{"id":sample.initial,"document":document}],
+        "caret":{"before":caret(offset),"after":caret(offset+6)}
+    });
+    let ticket = runtime
+        .admit(&envelope(editor, fields), Instant::now())
+        .unwrap();
+    runtime.writer().unwrap().worker(sample, ticket)
+}
+
+fn settle_record(
+    state: &mut State,
+    worker: impl FnOnce() -> count::writer::Completion + Send + 'static,
+) -> Value {
+    let (done, elapsed) = std::thread::spawn(move || {
+        let start = Instant::now();
+        let done = worker();
+        (done, start.elapsed())
+    })
+    .join()
+    .unwrap();
+    state.worker_time(elapsed);
+    let bytes = state.settle_writer(done, Instant::now()).unwrap();
+    assert!(!state.count.as_ref().unwrap().failed);
+    fixture::parse(bytes)["result"].clone()
+}
+
+fn suppressed_dirty(state: &mut State, editor: &str, mode: &str) {
+    let body = envelope(editor, json!({"op":"dirty","modes":[mode]}));
+    let runtime = state.count.as_mut().unwrap();
+    let delivery = runtime
+        .display(editor, &body, None, Instant::now())
+        .unwrap();
+    assert!(delivery.notice.is_none());
+}
+
+fn read_original(state: &mut State, dispatch: Dispatch, chapter: &Value, number: usize) -> usize {
+    let Dispatch::Read(read, key, request) = dispatch else {
+        panic!("expected an admitted chapter read")
+    };
+    assert_eq!(read.chapter, chapter["id"].as_str().unwrap());
+    let body = read.snapshot.read(&read.chapter);
+    assert!(read.snapshot.scratch_path().unwrap().is_dir());
+    let bytes = state
+        .finish_read(read, &key, &request, body, Instant::now())
+        .unwrap();
+    let reply = fixture::parse(bytes);
+    let text = reply["result"][0]["runs"][0]["text"].as_str().unwrap();
+    assert_eq!(text, format!("Chapter {number}"));
+    text.split_whitespace().count()
+}
+
+fn stale_receipt(
+    state: &mut State,
+    consumer: &Consumer,
+    editor: &str,
+    pass: RequestedPass,
+    total: usize,
+    show_stale: bool,
+) {
+    assert_eq!(total, 200);
+    assert!(state.owner.idle());
+    let complete = json!({"op":"complete","passId":pass.pass,"total":total});
+    let delivery = consumer.counter(state, complete).unwrap();
+    let (_, notice) = delivery.notice.unwrap();
+    assert_eq!(notice["attemptId"], pass.setup.id);
+    assert_eq!(notice["passId"], pass.pass);
+    assert_eq!(notice["freshness"], "recorded");
+    assert_eq!(notice["total"], 200);
+    let mut receipt = delivery.receipt.unwrap();
+    assert_eq!(
+        receipt.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    let outcome = if show_stale { "shown" } else { "stale" };
+    let ack = envelope(
+        editor,
+        json!({"op":"received","passId":pass.pass,
+        "deliveryId":notice["deliveryId"],"outcome":outcome}),
+    );
+    let runtime = state.count.as_mut().unwrap();
+    let result = runtime.display(editor, &ack, None, Instant::now());
+    if show_stale {
+        assert_eq!(result.err(), Some(Code::InvalidInput));
+        assert!(!state.passed());
+        return;
+    }
+    let refresh = result.unwrap();
+    assert_eq!(receipt.try_recv(), Ok(Ok(())));
+    let (_, hint) = refresh.notice.unwrap();
+    assert_eq!(hint["modes"], json!(["recorded"]));
+    consumer
+        .counter(
+            state,
+            json!({"op":"scheduled","deliveryId":hint["deliveryId"]}),
+        )
+        .unwrap();
+}
+
+fn overlap(
+    state: &mut State,
+    consumer: &Consumer,
+    editor: &str,
+    open: &Value,
+    document: &str,
+    scenario: Scenario,
+) -> Value {
+    let cancel = matches!(scenario, Scenario::Cancel | Scenario::LateCancel);
+    let position = open["positionId"].as_str().unwrap();
+    consumer.pass(state, editor, position, Some(0), None, 200);
+    assert_eq!(git_reads(state), 100);
+    if scenario == Scenario::Early {
+        // The consumer finishes before the editor handles the queued start notice.
+        consumer.pass(state, editor, position, None, None, 200);
+        assert_eq!(git_reads(state), 200);
+        signal(state, json!({"v":1,"measure":"start"}));
+        consumer.dirty(state, editor, json!(["live"]));
+        let worker = admit_record(state, editor, open, open, document, 3);
+        let record = settle_record(state, worker);
+        consumer.dirty(state, editor, json!(["recorded"]));
+        return record;
+    }
+    let mut pass = consumer.request_pass(state, false);
+    let data = consumer.claim(state, editor, &mut pass, position, (None, None));
+    let snapshot = data["snapshotId"].as_str().unwrap();
+    let chapters = data["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 100);
+    assert!(state.take_signal().is_none());
+    let request = pass.request;
+    let read = |i: usize| {
+        consumer.message(
+            request + i + 1,
+            Operation::Read {
+                snapshot_id: snapshot.into(),
+                chapter_id: chapters[i]["id"].as_str().unwrap().into(),
+            },
+        )
+    };
+    let first = state.dispatch(read(0), Instant::now()).unwrap();
+    let words = read_original(state, first, &chapters[0], 1);
+    assert_eq!(git_reads(state), 101);
+    signal(state, json!({"v":1,"measure":"start"}));
+    if cancel {
+        suppressed_dirty(state, editor, "live");
+    } else {
+        consumer.dirty(state, editor, json!(["live"]));
+    }
+    let worker = admit_record(state, editor, open, open, document, 3);
+    let now = Instant::now();
+    let Dispatch::Paused(mut wait, key, id) = state.dispatch(read(1), now).unwrap() else {
+        panic!("recording must pause the second recorded read")
+    };
+    assert_eq!(key, snapshot);
+    assert_eq!(id, (request + 2).to_string());
+    assert!(matches!(
+        wait.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    let dispose = Operation::Dispose {
+        snapshot_id: snapshot.into(),
+    };
+    if cancel {
+        signal(state, json!({"v":1,"measure":"cancel","ordinal":2}));
+        let mut foreign = consumer.message(request + 2, Operation::Cancel);
+        foreign.credential = token().unwrap();
+        assert!(state.control(foreign, Instant::now()).is_err());
+        assert!(state.paused.is_some());
+        let record = if scenario == Scenario::LateCancel {
+            let record = settle_record(state, worker);
+            let resumed = wait.try_recv().unwrap().unwrap();
+            let bytes = resumed.snapshot.read(&resumed.chapter);
+            consumer.control(state, request + 2, Operation::Cancel);
+            assert_eq!(
+                state.finish_read(resumed, &key, &id, bytes, Instant::now()),
+                Err(Code::Cancelled)
+            );
+            record
+        } else {
+            consumer.control(state, request + 2, Operation::Cancel);
+            assert_eq!(wait.try_recv().unwrap().err(), Some(Code::Cancelled));
+            settle_record(state, worker)
+        };
+        assert!(state.paused.is_none());
+        suppressed_dirty(state, editor, "recorded");
+        let result = state.control(consumer.message(request, dispose), Instant::now());
+        assert!(matches!(result, Ok(()) | Err(Code::InvalidInput)));
+        assert!(state.owner.idle());
+        let abandon = json!({"op":"abandon","passId":pass.pass});
+        assert!(consumer.counter(state, abandon).unwrap().notice.is_none());
+        assert_eq!(
+            git_reads(state),
+            101 + usize::from(scenario == Scenario::LateCancel)
+        );
+        return record;
+    }
+
+    assert!(state.take_signal().is_none());
+    let record = settle_record(state, worker);
+    let resumed = wait.try_recv().unwrap().unwrap();
+    assert_eq!(resumed.until, now + Duration::from_secs(30));
+    assert_eq!(git_reads(state), 101);
+    consumer.dirty(state, editor, json!(["recorded"]));
+    let mut counts = Counts::new();
+    let mut second = Some(Dispatch::Read(resumed, key, id));
+    for (i, chapter) in chapters.iter().enumerate() {
+        let count = if i == 0 {
+            words
+        } else {
+            let dispatch = second
+                .take()
+                .unwrap_or_else(|| state.dispatch(read(i), Instant::now()).unwrap());
+            read_original(state, dispatch, chapter, i + 1)
+        };
+        let id = chapter["id"].as_str().unwrap();
+        let version = chapter["contentVersion"].as_str().unwrap();
+        counts.insert(id.into(), (version.into(), count));
+    }
+    assert_eq!(counts.len(), 100);
+    assert_eq!(git_reads(state), 200);
+    let total = counts.values().map(|(_, words)| words).sum();
+    consumer.recorded.replace(counts);
+    consumer.control(state, request, dispose);
+    stale_receipt(
+        state,
+        consumer,
+        editor,
+        pass,
+        total,
+        scenario == Scenario::ShowStale,
+    );
+    record
+}
+
+fn drain_scratch(sample: &Arc<Sample>) {
+    // Each asynchronous scratch cleanup holds a sample reference until removal finishes.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Arc::strong_count(sample) > 1 {
+        assert!(Instant::now() < deadline, "scratch cleanup did not drain");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn check_evidence(state: &State, scenario: Scenario) {
+    let runtime = state.count.as_ref().unwrap();
+    drain_scratch(&runtime.sample);
+    let benchmark = runtime.measure.as_ref().unwrap();
+    let line = benchmark.output(vec![], 0, 0).unwrap();
+    let evidence: Value =
+        serde_json::from_str(line.strip_prefix("WIDE_MEASURE_V1 ").unwrap()).unwrap();
+    let waits = evidence["waits"].as_array().unwrap();
+    let overlap = matches!(
+        scenario,
+        Scenario::Active | Scenario::Cancel | Scenario::Extra
+    );
+    assert_eq!(evidence["checks"]["overlap"], overlap);
+    assert_eq!(evidence["checks"]["counts"], scenario != Scenario::Extra);
+    assert_eq!(
+        waits.len(),
+        usize::from(overlap || scenario == Scenario::LateCancel)
+    );
+    if overlap {
+        assert_eq!(waits[0]["write"], 1);
+        assert_eq!(waits[0]["pass"], 2);
+        assert_eq!(waits[0]["ordinal"], 2);
+    }
+    let passes = evidence["passes"].as_array().unwrap();
+    match scenario {
+        Scenario::Idle => assert!(passes.is_empty()),
+        Scenario::Cancel => {
+            assert_eq!(waits[0]["end"], "cancelled");
+            assert_eq!(passes[1]["outcome"], "abandoned");
+            assert_eq!(passes[1]["gitReads"], 1);
+            assert!(evidence["cancel"]["releaseUs"].is_number());
+            assert!(evidence["cancel"]["cleanupUs"].is_number());
+        }
+        Scenario::LateCancel => {
+            assert_eq!(waits[0]["end"], "admitted");
+            assert!(evidence["cancel"]["releaseUs"].is_null());
+            assert_eq!(passes[1]["gitReads"], 2);
+            assert_eq!(passes[1]["outcome"], "abandoned");
+        }
+        Scenario::Extra => {
+            assert_eq!(passes.len(), 7);
+            assert_eq!(passes[3]["gitReads"], 0);
+            assert_eq!(passes[3]["trigger"], "coalesced");
+        }
+        Scenario::Active | Scenario::Early => {
+            if overlap {
+                assert_eq!(waits[0]["end"], "admitted");
+                assert_eq!(passes[1]["outcome"], "stale");
+            } else {
+                assert_eq!(passes[1]["outcome"], "shown");
+            }
+            assert_eq!(passes[4]["uploads"], 2);
+            assert_eq!(passes[4]["gitReads"], 0);
+        }
+        Scenario::ShowStale => unreachable!(),
+    }
+}
+
+fn script(scenario: Scenario) {
+    let trial = match scenario {
+        Scenario::Idle => Trial::Idle,
+        Scenario::Cancel | Scenario::LateCancel => Trial::Cancel,
+        Scenario::Active | Scenario::Early | Scenario::ShowStale | Scenario::Extra => Trial::Active,
+    };
+    let (name, rows): (_, &[(&str, usize)]) = match trial {
+        Trial::Idle => ("idle", &[]),
+        Trial::Active => (
+            "active",
+            &[
+                ("live", 100),
+                ("recorded", 100),
+                ("live", 1),
+                ("recorded", 1),
+                ("live", 1),
+                ("recorded", 1),
+            ],
+        ),
+        Trial::Cancel => ("cancel", &[("live", 100), ("recorded", 1)]),
+    };
+    let mut rows = rows.to_vec();
+    if scenario == Scenario::Extra {
+        rows.insert(3, ("live", 0));
+    }
+    let rows = rows.as_slice();
+    let idle = matches!(trial, Trial::Idle);
+    let cancel = matches!(trial, Trial::Cancel);
+    let metrics = editor_metrics(scenario, rows.len());
+    let (host, consumer, editor, open, first) = connected_trial(trial);
+    let mut state = host.lock();
+    let sample = state.count.as_ref().unwrap().sample.clone();
+    let probe = state.session(Role::Probe).unwrap().unwrap();
+    assert_eq!(probe["measurement"], json!({"v":1,"trial":name}));
+    let probe_report = report(probe["session"].as_str().unwrap(), json!({}));
+    assert_eq!(
+        state.submit(Role::Probe, &report(&editor, json!({}))),
+        Err(Code::Revoked)
+    );
+    state.submit(Role::Probe, &probe_report).unwrap();
+    assert!(state.submit(Role::Probe, &probe_report).is_err());
+    assert_eq!(git_reads(&mut state), 0);
+    let document = first["document"]
+        .as_str()
+        .unwrap()
+        .replace("Chapter 42", "Chapter 42 extra");
+    let a = if idle {
+        signal(&mut state, json!({"v":1,"measure":"start"}));
+        let begin = json!({"op":"begin","freshness":"live","requestId":"1"});
+        assert_eq!(
+            consumer.counter(&mut state, begin).err(),
+            Some(Code::InvalidInput)
+        );
+        let msg = consumer.message(1, Operation::Snapshot { live: true });
+        assert!(state.dispatch(msg, Instant::now()).is_err());
+        consumer_report(&mut state, &consumer, rows, false);
+        suppressed_dirty(&mut state, &editor, "live");
+        let worker = admit_record(&mut state, &editor, &open, &open, &document, 3);
+        let record = settle_record(&mut state, worker);
+        suppressed_dirty(&mut state, &editor, "recorded");
+        record
+    } else {
+        overlap(&mut state, &consumer, &editor, &open, &document, scenario)
+    };
+    if scenario == Scenario::ShowStale {
+        drop(state.retire());
+        assert!(state.owner.idle());
+        drop(state);
+        drop(host);
+        drain_scratch(&sample);
+        Arc::into_inner(sample).unwrap().cleanup().unwrap();
+        return;
+    }
+    assert_eq!(a["revision"]["parent"], sample.seed);
+    assert_ne!(a["revision"]["commit"], sample.seed);
+    assert_ne!(a["positionId"], open["positionId"]);
+    assert!(sample.publication_unchanged());
+    if !cancel {
+        let position = a["positionId"].as_str().unwrap();
+        let second = document.replace("Chapter 42 extra", "Chapter 42 extra again");
+        if idle {
+            suppressed_dirty(&mut state, &editor, "live");
+        } else {
+            consumer.pass(&mut state, &editor, position, Some(1), None, 201);
+            assert_eq!(git_reads(&mut state), 201);
+            if scenario == Scenario::Extra {
+                consumer.dirty(&mut state, &editor, json!(["live"]));
+                consumer.dirty(&mut state, &editor, json!(["live"]));
+                consumer.pass(&mut state, &editor, position, Some(1), None, 201);
+            }
+            consumer.pass(&mut state, &editor, position, None, None, 201);
+            assert_eq!(git_reads(&mut state), 202);
+            consumer.dirty(&mut state, &editor, json!(["live"]));
+            consumer.pass(&mut state, &editor, position, Some(2), Some(&second), 202);
+            assert_eq!(git_reads(&mut state), 202);
+        }
+        let worker = admit_record(&mut state, &editor, &open, &a, &second, 4);
+        let b = settle_record(&mut state, worker);
+        assert_eq!(b["revision"]["parent"], a["revision"]["commit"]);
+        assert_ne!(b["revision"]["commit"], a["revision"]["commit"]);
+        assert_ne!(b["positionId"], a["positionId"]);
+        if idle {
+            suppressed_dirty(&mut state, &editor, "recorded");
+            assert_eq!(git_reads(&mut state), 0);
+        } else {
+            consumer.dirty(&mut state, &editor, json!(["recorded"]));
+            let position = b["positionId"].as_str().unwrap();
+            consumer.pass(&mut state, &editor, position, None, None, 202);
+            assert_eq!(git_reads(&mut state), 203);
+        }
+    }
+    if !idle {
+        consumer_report(&mut state, &consumer, rows, cancel);
+    }
+    assert!(sample.publication_unchanged());
+    let close = if cancel { "4" } else { "5" };
+    writer(
+        &mut state,
+        &editor,
+        json!({"op":"close","operationId":close}),
+    );
+    assert!(state.reader.is_none());
+    assert!(!state.passed());
+    state
+        .submit(Role::Editor, &report(&editor, metrics))
+        .unwrap();
+    assert!(state.take_signal().is_none());
+    assert!(state.passed());
+    state.completed = true;
+    drop(state);
+    let reopened = sample.open().unwrap();
+    let saved = reopened.chapter(&sample.initial).unwrap();
+    let expected = if cancel {
+        document
+    } else {
+        document.replace("Chapter 42 extra", "Chapter 42 extra again")
+    };
+    assert_eq!(saved, expected);
+    drop(reopened);
+    drop(sample);
+    check_evidence(&host.lock(), scenario);
+    assert_eq!(counting::finish(&host, 0), scenario != Scenario::Extra);
+}
+
+#[test]
+fn late_cancel_after_worker_read_is_a_miss() {
+    script(Scenario::LateCancel);
+}
+
+#[test]
+fn redundant_refresh_is_retained_but_fails_the_workload() {
+    script(Scenario::Extra);
+}
+
+#[test]
+fn idle_drains_before_both_records_without_starting_analysis() {
+    script(Scenario::Idle);
+}
+
+#[test]
+fn active_resumes_the_original_revision_and_refreshes_after_stale_delivery() {
+    script(Scenario::Active);
+}
+
+#[test]
+fn cancel_releases_the_wait_without_reading_or_publishing_a_partial_count() {
+    script(Scenario::Cancel);
+}
+
+#[test]
+fn current_recorded_result_before_first_edit_is_a_clean_overlap_miss() {
+    script(Scenario::Early);
+}
+
+#[test]
+fn superseded_recorded_result_cannot_be_acknowledged_as_shown() {
+    script(Scenario::ShowStale);
+}

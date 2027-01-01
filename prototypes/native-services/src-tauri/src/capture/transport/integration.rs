@@ -1,8 +1,10 @@
 //! The actual native role state machine and Git store, without constructing a WebView.
 use super::*;
 use crate::local_project::Sample;
+use crate::plugin_native::capture::measurement::Trial;
 use std::{cell::RefCell, collections::HashMap};
 
+mod measurement;
 mod priority;
 
 type Counts = HashMap<String, (String, usize)>;
@@ -62,6 +64,7 @@ fn upload(state: &mut State, attempt: &str, stream: u16, bytes: &[u8]) {
     frame.extend((bytes.len() as u32).to_be_bytes());
     frame.extend(bytes);
     let job = state.owner.begin(attempt, Instant::now()).unwrap();
+    state.frame();
     state
         .owner
         .complete(job.run(Some(frame)), Instant::now())
@@ -86,6 +89,7 @@ impl Consumer {
     fn attach(state: &mut State, round: usize) -> Self {
         let offered = state.session(Role::Consumer).unwrap().unwrap();
         assert_eq!(offered["round"], round);
+        check_trial(state, &offered);
         let offer = &offered["offer"];
         let attempt_id = offer["attemptId"].as_str().unwrap().to_owned();
         let attach = Request::Attach {
@@ -366,18 +370,41 @@ impl Consumer {
     }
 }
 
+fn check_trial(state: &State, session: &Value) {
+    let measure = state.count.as_ref().unwrap().measure.as_ref();
+    if let Some(benchmark) = measure {
+        assert_eq!(
+            session["measurement"],
+            json!({"v":1,"trial":benchmark.trial})
+        );
+    } else {
+        assert!(session.get("measurement").is_none());
+    }
+}
+
 fn connected() -> (Host, Consumer, String, Value, Value) {
+    connect(None)
+}
+
+fn connected_trial(trial: Trial) -> (Host, Consumer, String, Value, Value) {
+    connect(Some(trial))
+}
+
+fn connect(trial: Option<Trial>) -> (Host, Consumer, String, Value, Value) {
     let mut state = State::new().unwrap();
-    state.count = Some(count::Runtime::new(Sample::create().unwrap()));
+    let sample = Sample::create().unwrap();
+    state.count = Some(match trial {
+        Some(trial) => count::Runtime::measured(sample, trial).unwrap(),
+        None => count::Runtime::new(sample),
+    });
     let host = Host(Mutex::new(state));
     for role in ROLES {
         host.reset(role, true);
     }
     let mut state = host.lock();
-    let editor = state.session(Role::Editor).unwrap().unwrap()["session"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let session = state.session(Role::Editor).unwrap().unwrap();
+    check_trial(&state, &session);
+    let editor = session["session"].as_str().unwrap().to_owned();
     let open = writer(&mut state, &editor, json!({"op":"open","operationId":"1"}));
     let position = open["positionId"].as_str().unwrap();
     let first = writer(
@@ -413,18 +440,19 @@ fn connected() -> (Host, Consumer, String, Value, Value) {
     host.reset(Role::Consumer, true);
     let mut state = host.lock();
     let consumer = Consumer::attach(&mut state, 2);
-    let (_, hint) = consumer
-        .counter(&mut state, json!({"op":"bind"}))
-        .unwrap()
-        .notice
-        .unwrap();
-    assert_eq!(hint["modes"], json!(["live", "recorded"]));
-    consumer
-        .counter(
-            &mut state,
-            json!({"op":"scheduled","deliveryId":hint["deliveryId"]}),
-        )
-        .unwrap();
+    let binding = consumer.counter(&mut state, json!({"op":"bind"})).unwrap();
+    if trial == Some(Trial::Idle) {
+        assert!(binding.notice.is_none());
+    } else {
+        let (_, hint) = binding.notice.unwrap();
+        assert_eq!(hint["modes"], json!(["live", "recorded"]));
+        consumer
+            .counter(
+                &mut state,
+                json!({"op":"scheduled","deliveryId":hint["deliveryId"]}),
+            )
+            .unwrap();
+    }
     let unbound = consumer.message(1, Operation::Snapshot { live: true });
     assert!(state.dispatch(unbound, Instant::now()).is_err());
     assert!(state.owner.idle());

@@ -38,11 +38,17 @@ async fn fixture_writer(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Value> {
+    let call = Call::start(&host, &window, "fixture_writer", request.body());
+    let reply = write(&window, &host, request.body()).await;
+    call.json(&host, reply)
+}
+
+async fn write(window: &WebviewWindow, host: &Host, body: &InvokeBody) -> Reply<Value> {
     let (ticket, retired) = {
-        let (_, mut state) = caller(&window, &host, Some(Role::Editor))?;
+        let (_, mut state) = caller(window, host, Some(Role::Editor))?;
         let ticket = state
             .runtime()
-            .and_then(|r| r.admit(request.body(), Instant::now()))
+            .and_then(|r| r.admit(body, Instant::now()))
             .map_err(failure)?;
         let retired = if ticket.is_close() {
             state.retire()
@@ -68,17 +74,25 @@ async fn fixture_writer(
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
+    let recording = ticket.is_mutation();
     let worker = {
         let mut state = host.lock();
         let runtime = state.runtime().map_err(failure)?;
         let sample = runtime.sample.clone();
         runtime.writer().map_err(failure)?.worker(sample, ticket)
     };
-    let done = tauri::async_runtime::spawn_blocking(worker)
-        .await
-        .map_err(|_| failure(Code::Unavailable))?;
+    let (done, elapsed) = tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let done = worker();
+        (done, start.elapsed())
+    })
+    .await
+    .map_err(|_| failure(Code::Unavailable))?;
     let bytes = {
         let mut state = host.lock();
+        if recording {
+            state.worker_time(elapsed);
+        }
         let bytes = state.settle_writer(done, Instant::now()).map_err(failure)?;
         if state.runtime().map_err(failure)?.failed {
             return Err(failure(Code::Revoked));
@@ -130,6 +144,13 @@ fn route(
 
 async fn deliver(host: &Host, delivery: count::Delivery) -> Reply<Value> {
     if let Some((channel, message)) = delivery.notice {
+        // Results require editor receipts. Hints use the consumer binding.
+        let (role, route) = if delivery.receipt.is_some() {
+            (Role::Editor, "fixture_display")
+        } else {
+            (Role::Consumer, "fixture_counter")
+        };
+        host.lock().record_notice(role, route, &message);
         if channel.send(message).is_err() {
             let retired = {
                 let mut state = host.lock();
@@ -155,8 +176,9 @@ async fn fixture_display(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Value> {
-    let delivery = route(&window, &host, Role::Editor, request.body())?;
-    deliver(&host, delivery).await
+    let call = Call::start(&host, &window, "fixture_display", request.body());
+    let reply = dispatch_delivery(&window, &host, Role::Editor, request.body()).await;
+    call.json(&host, reply)
 }
 
 #[tauri::command]
@@ -165,8 +187,20 @@ async fn fixture_counter(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Value> {
-    let delivery = route(&window, &host, Role::Consumer, request.body())?;
-    deliver(&host, delivery).await
+    let call = Call::start(&host, &window, "fixture_counter", request.body());
+    let reply = dispatch_delivery(&window, &host, Role::Consumer, request.body()).await;
+    call.json(&host, reply)
+}
+
+async fn dispatch_delivery(
+    window: &WebviewWindow,
+    host: &Host,
+    role: Role,
+    body: &InvokeBody,
+) -> Reply<Value> {
+    let delivery = route(window, host, role, body)?;
+    host.send_signal().map_err(failure)?;
+    deliver(host, delivery).await
 }
 
 pub(super) fn finish(host: &Host, code: i32) -> bool {
@@ -194,16 +228,34 @@ pub(super) fn finish(host: &Host, code: i32) -> bool {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (runtime, completed) = {
+    let (runtime, completed, traffic, staged, retained) = {
         let mut state = host.lock();
-        (state.count.take().unwrap(), state.completed)
+        let completed = state.completed && state.traffic.complete();
+        (
+            state.count.take().unwrap(),
+            completed,
+            completed.then(|| state.traffic.rows()),
+            state.owner.peak_staged,
+            state.owner.peak_retained,
+        )
     };
     drop(runtime.writer);
-    let unchanged = runtime.sample.publication_unchanged();
+    let unchanged = runtime.measure.as_ref().map_or_else(
+        || runtime.sample.publication_unchanged(),
+        |measure| measure.verify_project(&runtime.sample),
+    );
     let cleaned = Arc::try_unwrap(runtime.sample).is_ok_and(|sample| sample.cleanup().is_ok());
     if code != 0 || !completed || !unchanged || !cleaned {
         eprintln!("Word-count fixture failed; cleanup confirmed: {cleaned}");
         return false;
+    }
+    if let Some(measure) = runtime.measure {
+        let Ok(line) = measure.output(traffic.unwrap(), staged, retained) else {
+            eprintln!("Incomplete word-count evidence");
+            return false;
+        };
+        println!("{line}");
+        return measure.expected_workload();
     }
     println!("Word-count fixture passed: 20 passes, live/recorded 200/200, edit 201/200, second edit live 202, record 1 recorded 201, record 2 202/202, Undo 201/201, Redo 202/202, rename/reorder/Add/Undo Add/Redo Add 202/202; 212 consumer reads, 210 Git reads, one editor load, five records, ordinary file unchanged; temporary project removed");
     true

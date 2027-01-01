@@ -26,6 +26,8 @@ The [integrated reader](../plugins/word-count-ipc-review.md#stage-4c14-evidence)
 
 The [packaged regression](../plugins/word-count-ipc-review.md#stage-4c15a-evidence) passed with the integrated reader. Rust confirmed five records, one editor load and an unchanged ordinary chapter file. Independent supervision confirmed cleanup. This was a generated project, not the desktop application.
 
+The [approved M1–M5 work](../plugins/word-count-packaged-measurement.md#approved-contracts) is implemented in the isolated fixture. The shared [pinned reader](../../src-tauri/src/local_project/storage/pinned.rs) and [Git helper](../../src-tauri/src/local_project/storage/git.rs) let the fixture observe compressed copy sizes and check temporary repository removal explicitly. The fixture distinguishes release from completed cleanup, which can precede disposal. It checks the published reference, index and ordinary files outside the timed work. A paused read must resume against its original revision or stop on cancellation. Desktop write durability is unchanged. See the [comparison](../browser-performance/change-log.md#95--controlled-word-count-measurements). All eight desktop capture tests passed. The temporary Git scenarios verified 204 consumer reads and 203 Git reads for the expected active script. They also verified that cancellation during a pause starts no chapter worker. A cancellation after admission was retained as a miss. Packaging and launches are not authorized.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

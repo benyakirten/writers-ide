@@ -1,6 +1,7 @@
 //! Opt-in generated manuscript exchange. One opening, editor and consumer per process.
 mod count;
 mod data;
+pub(super) mod measurement;
 mod owner;
 #[cfg(test)]
 mod tests;

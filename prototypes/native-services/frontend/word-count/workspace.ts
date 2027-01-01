@@ -12,6 +12,7 @@ import type { Send } from '../capture/upload';
 import { ack } from '../../../../src/lib/plugins/native/replies';
 import { check, raw, wait, type Mode } from '../capture/wire';
 import { countCheckpoints } from './checkpoints';
+import type { editorTrial } from './trial-display';
 
 export function mountWorkspace(
 	target: HTMLElement,
@@ -20,6 +21,7 @@ export function mountWorkspace(
 	upload: Send,
 	results?: {
 		send: Control;
+		measurement?: ReturnType<typeof editorTrial>;
 		render: (totals: Totals) => void;
 		shown?: (mode: Mode, total: number) => void;
 	},
@@ -28,7 +30,14 @@ export function mountWorkspace(
 	const project = createWriter(session, send);
 	project.writer.holdRecording = holdRecording;
 	const display = results
-		? createDisplay(session, project.opening, results.send, results.render, results.shown)
+		? createDisplay(
+				session,
+				project.opening,
+				results.send,
+				results.render,
+				results.shown,
+				results.measurement,
+			)
 		: undefined;
 	const outlineSlot = new ProjectOutlineSlot();
 	const component = mount(LocalProjectWorkspace, {
@@ -55,21 +64,21 @@ interface BindTransport {
 	(fail: (error: unknown) => void): Control;
 }
 
-type WorkspacePort = {
+export type WorkspacePort = {
 	writer: WriterTransport;
 	upload: Send;
 	enroll: BindTransport;
 	display: BindTransport;
 };
 
-function click(target: HTMLElement, label: string) {
+export function click(target: HTMLElement, label: string) {
 	const buttons = Array.from(target.querySelectorAll('button'));
 	const button = buttons.find((candidate) => candidate.textContent === label);
 	check(!!button && !button.disabled);
 	button.click();
 }
 
-const texts = ['Chapter 42', 'Chapter 42 extra', 'Chapter 42 extra again'];
+export const texts = ['Chapter 42', 'Chapter 42 extra', 'Chapter 42 extra again'];
 
 // The same two writer actions run with and without analysis in the browser check.
 export function scriptedEdits(send: WriterTransport) {

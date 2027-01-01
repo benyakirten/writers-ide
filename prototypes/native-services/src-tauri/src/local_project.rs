@@ -34,9 +34,14 @@ pub(crate) use storage::validation;
 
 use git2::Oid;
 use serde::{de::DeserializeOwned, Serialize};
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, Weak,
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock, Weak,
+    },
+    time::Instant,
 };
 use storage::{Chapter, ChapterEdit, Project, Result};
 use tempfile::TempDir;
@@ -210,13 +215,70 @@ impl Pin {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct ReadMetrics(Arc<ReadEvidence>);
+
 #[derive(Default)]
-pub(crate) struct ReadPass(storage::pinned::ReadPass);
+struct ReadEvidence {
+    reads: AtomicUsize,
+    peak: AtomicUsize,
+    cleanup: OnceLock<(Instant, Instant)>,
+    failed: AtomicBool,
+}
+
+impl ReadMetrics {
+    pub fn reads(&self) -> usize {
+        self.0.reads.load(Ordering::Relaxed)
+    }
+
+    pub fn peak(&self) -> usize {
+        self.0.peak.load(Ordering::Relaxed)
+    }
+
+    pub fn cleanup(&self) -> Option<(Instant, Instant)> {
+        self.0.cleanup.get().copied()
+    }
+
+    pub fn failed(&self) -> bool {
+        self.0.failed.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ReadPass {
+    storage: storage::pinned::ReadPass,
+    metrics: Option<ReadMetrics>,
+}
 
 impl ReadPass {
+    pub fn new(metrics: Option<ReadMetrics>) -> Self {
+        Self {
+            storage: Default::default(),
+            metrics,
+        }
+    }
+
+    // Capture release before queueing. Only the blocking worker can certify removal.
+    pub fn release(self) -> impl FnOnce() {
+        let measurement = self.metrics.map(|metrics| (metrics, Instant::now()));
+        move || {
+            let Some((metrics, released)) = measurement else {
+                return drop(self.storage);
+            };
+            match self.storage.close() {
+                Some(Ok(())) => {
+                    if metrics.0.cleanup.set((released, Instant::now())).is_err() {
+                        metrics.0.failed.store(true, Ordering::Relaxed);
+                    }
+                }
+                Some(Err(_)) => metrics.0.failed.store(true, Ordering::Relaxed),
+                None => {}
+            }
+        }
+    }
     #[cfg(test)]
     pub fn path(&self) -> Option<&std::path::Path> {
-        self.0.path()
+        self.storage.path()
     }
 
     pub fn read(&mut self, pin: &Pin, id: &str) -> Result<String> {
@@ -224,7 +286,13 @@ impl ReadPass {
             return Err("Closed opening".into());
         }
         pin.reads.fetch_add(1, Ordering::Relaxed);
-        self.0.chapter(&pin.mapping, id)
+        let Some(metrics) = &self.metrics else {
+            return self.storage.chapter(&pin.mapping, id);
+        };
+        metrics.0.reads.fetch_add(1, Ordering::Relaxed);
+        self.storage.chapter_observed(&pin.mapping, id, |bytes| {
+            metrics.0.peak.fetch_max(bytes, Ordering::Relaxed);
+        })
     }
 }
 
@@ -255,30 +323,42 @@ impl Sample {
 
     // The writer adds loose objects and changes private history refs, not the publication.
     pub fn publication(&self) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
-        let mut files = self.contents().unwrap();
-        files.retain(|path, _| {
-            path.ends_with(".git/index")
-                || path.ends_with(".git/refs/heads/main")
-                || !path.iter().any(|part| part == ".git")
-        });
-        assert!(files.keys().any(|path| path.ends_with(".git/index")));
-        assert!(files
-            .keys()
-            .any(|path| path.ends_with(".git/refs/heads/main")));
-        assert!(files.keys().any(|path| path.ends_with("project.json")));
-        assert_eq!(
-            files
-                .keys()
-                .filter(|path| path.parent().unwrap().ends_with("chapters"))
-                .count(),
-            100
-        );
-        files
+        self.measured_publication().unwrap()
     }
 
     // Compare every persisted byte, including refs, loose objects and the index, around analysis.
     pub fn contents(&self) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
-        let mut files = std::collections::BTreeMap::new();
+        self.collect_files(|_| true)
+    }
+}
+
+impl Sample {
+    pub fn measured_publication(&self) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+        let root = self.root.path().join(TITLE);
+        let git = root.join(".git");
+        let index = git.join("index");
+        let main = git.join("refs/heads/main");
+        let files =
+            self.collect_files(|path| !path.starts_with(&git) || path == index || path == main)?;
+        if !files.contains_key(&index)
+            || !files.contains_key(&main)
+            || !files.contains_key(&root.join("project.json"))
+        {
+            return Err("Incomplete fixture publication".into());
+        }
+        let chapters = root.join("chapters");
+        let count = files
+            .keys()
+            .filter(|path| path.parent() == Some(&chapters))
+            .count();
+        if count != 100 {
+            return Err("Unexpected published chapter count".into());
+        }
+        Ok(files)
+    }
+
+    fn collect_files(&self, include: impl Fn(&Path) -> bool) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+        let mut files = BTreeMap::new();
         let mut directories = vec![self.root.path().join(TITLE)];
         while let Some(path) = directories.pop() {
             for entry in std::fs::read_dir(path)? {
@@ -287,12 +367,71 @@ impl Sample {
                 if kind.is_dir() {
                     directories.push(entry.path());
                 } else if kind.is_file() {
-                    files.insert(entry.path(), std::fs::read(entry.path())?);
+                    let path = entry.path();
+                    if include(&path) {
+                        let bytes = std::fs::read(&path)?;
+                        files.insert(path, bytes);
+                    }
                 } else {
                     return Err("Unexpected fixture entry".into());
                 }
             }
         }
         Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+
+    #[test]
+    fn peak_tracks_largest_loose_copy_and_cleanup_waits_for_removal() -> Result<()> {
+        let sample = Sample::create()?;
+        let before = sample.measured_publication()?;
+        let opening = sample.open()?;
+        let pin = opening.pin(&sample.seed)?;
+        let metrics = ReadMetrics::default();
+        let mut pass = ReadPass::new(Some(metrics.clone()));
+        assert_eq!(metrics.peak(), 0);
+        assert!(pass.path().is_none());
+        let objects = sample.root.path().join(TITLE).join(".git/objects");
+        let mut peak = 0;
+        for id in [
+            &sample.chapter_ids[99],
+            &sample.initial,
+            &sample.chapter_ids[0],
+        ] {
+            let oid = pin.mapping.chapters[id].to_string();
+            let source = objects.join(&oid[..2]).join(&oid[2..]);
+            peak = peak.max(std::fs::metadata(source)?.len() as usize);
+            pass.read(&pin, id)?;
+            assert_eq!(metrics.peak(), peak);
+        }
+        let path = pass.path().unwrap().to_owned();
+        let start = Instant::now();
+        let cleanup = pass.release();
+        let queued = Instant::now();
+        assert!(path.is_dir());
+        assert_eq!(metrics.cleanup(), None);
+        std::thread::spawn(cleanup).join().unwrap();
+        let (released, removed) = metrics.cleanup().unwrap();
+        assert!(start <= released && released <= queued && queued <= removed);
+        assert!(!path.try_exists()?);
+        assert!(!metrics.failed());
+        assert_eq!(before, sample.measured_publication()?);
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_publication_is_an_error() -> Result<()> {
+        let sample = Sample::create()?;
+        let root = sample.root.path().join(TITLE);
+        let chapter = root
+            .join("chapters")
+            .join(format!("{}.json", sample.initial));
+        std::fs::remove_file(chapter)?;
+        assert!(sample.measured_publication().is_err());
+        Ok(())
     }
 }

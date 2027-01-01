@@ -3,6 +3,8 @@ mod counting;
 #[cfg(test)]
 mod integration;
 mod priority;
+mod traffic;
+mod trials;
 use super::{
     owner::{Owner, Read, Setup},
     wire::{self, Editor, Operation},
@@ -18,6 +20,7 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
     Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
+use traffic::Call;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -76,6 +79,7 @@ struct State {
     denied: bool,
     completed: bool,
     count: Option<count::Runtime>,
+    traffic: traffic::Traffic,
 }
 
 impl State {
@@ -90,6 +94,7 @@ impl State {
             denied: false,
             completed: false,
             count: None,
+            traffic: Default::default(),
         })
     }
     fn reader(&mut self) -> Result<&mut Reader> {
@@ -107,7 +112,7 @@ impl State {
             return Err(Code::Revoked);
         }
         let session = token()?;
-        let reply = match role {
+        let mut reply = match role {
             Role::Editor if self.count.is_some() => {
                 let runtime = self.count.as_mut().unwrap();
                 runtime.writer = Some(count::writer::ProjectWriter::new(
@@ -139,12 +144,16 @@ impl State {
                 json!({"session":session,"round":peer.rounds+1,"offer":offer})
             }
         };
+        if let Some(measure) = self.count.as_ref().and_then(|r| r.measure.as_ref()) {
+            reply["measurement"] = json!({"v":1,"trial":measure.trial});
+        }
         peer.rounds += 1;
         peer.session = Some(session);
         Ok(Some(reply))
     }
     fn passed(&self) -> bool {
-        self.denied
+        self.traffic.complete()
+            && self.denied
             && self.peers.iter().all(|peer| peer.passed)
             && self
                 .count
@@ -311,9 +320,19 @@ fn caller<'a>(
 }
 
 #[tauri::command]
-async fn fixture_session(window: WebviewWindow, host: Managed<'_>) -> Reply<Value> {
+async fn fixture_session(
+    window: WebviewWindow,
+    host: Managed<'_>,
+    request: IpcRequest<'_>,
+) -> Reply<Value> {
+    let call = Call::start(&host, &window, "fixture_session", request.body());
+    let reply = open_session(&window, &host).await;
+    call.json(&host, reply)
+}
+
+async fn open_session(window: &WebviewWindow, host: &Host) -> Reply<Value> {
     let (role, generation) = {
-        let (role, state) = caller(&window, &host, None)?;
+        let (role, state) = caller(window, host, None)?;
         (role, state.peers[role as usize].generation)
     };
     let until = Instant::now() + Duration::from_secs(10);
@@ -340,10 +359,14 @@ fn plugin_activation(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Value> {
-    let request = message(Route::Activation, request.body()).map_err(failure)?;
-    let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
-    let reply = state.activate(request, Instant::now());
-    structured(reply.map_err(failure)?)
+    let call = Call::start(&host, &window, "plugin_activation", request.body());
+    let reply = (|| {
+        let request = message(Route::Activation, request.body()).map_err(failure)?;
+        let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
+        let reply = state.activate(request, Instant::now());
+        structured(reply.map_err(failure)?)
+    })();
+    call.json(&host, reply)
 }
 
 pub(super) fn json_body(body: &InvokeBody) -> Result<(&str, Option<&str>)> {
@@ -375,10 +398,14 @@ fn plugin_control(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Value> {
-    let msg = consumer(request.body(), true).map_err(failure)?;
-    let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
-    state.control(msg, Instant::now()).map_err(failure)?;
-    Ok(json!({"v":1,"result":null}))
+    let call = Call::start(&host, &window, "plugin_control", request.body());
+    let reply = (|| {
+        let msg = consumer(request.body(), true).map_err(failure)?;
+        let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
+        state.control(msg, Instant::now()).map_err(failure)?;
+        Ok(json!({"v":1,"result":null}))
+    })();
+    call.json(&host, reply)
 }
 
 #[tauri::command]
@@ -387,13 +414,22 @@ async fn plugin_request(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Response> {
-    let msg = consumer(request.body(), false).map_err(failure)?;
+    let call = Call::start(&host, &window, "plugin_request", request.body());
+    let reply = request_bytes(&window, &host, request.body()).await;
+    call.finish(&host, reply, |bytes| Some(bytes.len()))
+        .map(Response::new)
+}
+
+async fn request_bytes(window: &WebviewWindow, host: &Host, body: &InvokeBody) -> Reply<Vec<u8>> {
+    let msg = consumer(body, false).map_err(failure)?;
     let dispatch = {
-        let (_, mut state) = caller(&window, &host, Some(Role::Consumer))?;
+        let (_, mut state) = caller(window, host, Some(Role::Consumer))?;
         state.dispatch(msg, Instant::now()).map_err(failure)?
     };
     let bytes = match dispatch {
         Dispatch::Setup(channel, Setup { id, notice, ready }) => {
+            host.lock()
+                .record_notice(Role::Editor, "editor_capture", &notice);
             if channel.send(notice).is_err() {
                 host.lock().owner.abort(&id, Instant::now());
                 return Err(failure(Code::Unavailable));
@@ -405,14 +441,15 @@ async fn plugin_request(
             host.lock().owner.description(&id, Instant::now())
         }
         Dispatch::Read(read, snapshot_id, request_id) => {
-            run_read(&host, read, snapshot_id, request_id).await
+            run_read(host, read, snapshot_id, request_id).await
         }
         Dispatch::Paused(wait, snapshot_id, request_id) => {
+            host.send_signal().map_err(failure)?;
             let read = wait.await.unwrap_or(Err(Code::Revoked)).map_err(failure)?;
-            run_read(&host, read, snapshot_id, request_id).await
+            run_read(host, read, snapshot_id, request_id).await
         }
     };
-    bytes.map(Response::new).map_err(failure)
+    bytes.map_err(failure)
 }
 
 async fn run_read(
@@ -432,8 +469,11 @@ async fn run_read(
         }
         Err(code) => Err(code),
     };
-    host.lock()
-        .finish_read(read, &snapshot_id, &request_id, result, Instant::now())
+    let bytes = host
+        .lock()
+        .finish_read(read, &snapshot_id, &request_id, result, Instant::now())?;
+    host.send_signal()?;
+    Ok(bytes)
 }
 
 fn editor_step(
@@ -506,6 +546,9 @@ fn editor_step(
         }
     };
     let job = state.owner.begin(&id, now).map_err(failure)?;
+    if frame.is_some() {
+        state.frame();
+    }
     Ok(Some((job, frame)))
 }
 
@@ -515,7 +558,13 @@ async fn editor_capture(
     host: Managed<'_>,
     request: IpcRequest<'_>,
 ) -> Reply<Value> {
-    let Some((job, frame)) = editor_step(&window, &host, request.body())? else {
+    let call = Call::start(&host, &window, "editor_capture", request.body());
+    let reply = capture(&window, &host, request.body()).await;
+    call.json(&host, reply)
+}
+
+async fn capture(window: &WebviewWindow, host: &Host, body: &InvokeBody) -> Reply<Value> {
+    let Some((job, frame)) = editor_step(window, host, body)? else {
         return Ok(json!({"v":1,"result":null}));
     };
     let outcome = tauri::async_runtime::spawn_blocking(move || job.run(frame))
@@ -530,14 +579,43 @@ async fn editor_capture(
 }
 
 #[tauri::command]
-fn fixture_report(
-    window: WebviewWindow,
-    host: Managed<'_>,
-    session: String,
-    passed: bool,
-) -> Reply<()> {
-    let (role, mut state) = caller(&window, &host, None)?;
-    state.verify(role, &session).map_err(failure)?;
+fn fixture_report(window: WebviewWindow, host: Managed<'_>, request: IpcRequest<'_>) -> Reply<()> {
+    let call = Call::start(&host, &window, "fixture_report", request.body());
+    let reply = report(&window, &host, request.body());
+    call.finish(&host, reply, |()| Some(b"null".len()))
+}
+
+fn report(window: &WebviewWindow, host: &Host, body: &InvokeBody) -> Reply<()> {
+    let (role, mut state) = caller(window, host, None)?;
+    if state.count.as_ref().is_some_and(|r| r.measure.is_some()) {
+        let (raw, channel) = json_body(body).map_err(failure)?;
+        if channel.is_some() {
+            return Err(failure(Code::InvalidInput));
+        }
+        let passed = state.submit(role, raw).map_err(failure)?;
+        drop(state);
+        if !passed {
+            window.app_handle().exit(1);
+        } else {
+            host.send_signal().map_err(failure)?;
+        }
+        return Ok(());
+    }
+    let InvokeBody::Json(Value::Object(frame)) = body else {
+        return Err(failure(Code::InvalidInput));
+    };
+    if frame.len() != 2 {
+        return Err(failure(Code::InvalidInput));
+    }
+    let session = frame
+        .get("session")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure(Code::InvalidInput))?;
+    let passed = frame
+        .get("passed")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| failure(Code::InvalidInput))?;
+    state.verify(role, session).map_err(failure)?;
     let counting = state.count.is_some();
     if counting && role == Role::Consumer && state.peers[role as usize].rounds != 2 {
         return Err(failure(Code::Revoked));
@@ -585,14 +663,24 @@ fn create(app: &tauri::AppHandle, host: &Arc<Host>, role: Role) -> tauri::Result
     Ok(())
 }
 
-pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>, counting: bool) {
+pub(in crate::plugin_native) fn run(
+    context: tauri::Context<tauri::Wry>,
+    counting: bool,
+    trial: Option<measurement::Trial>,
+) {
     let mut state = State::new().expect("capture initialization");
     if counting {
         let Ok(sample) = crate::local_project::Sample::create() else {
             eprintln!("Unable to seed temporary word-count project");
             std::process::exit(1);
         };
-        state.count = Some(count::Runtime::new(sample));
+        state.count = Some(match trial {
+            Some(trial) => count::Runtime::measured(sample, trial).unwrap_or_else(|_| {
+                eprintln!("Unable to verify initial publication");
+                std::process::exit(1);
+            }),
+            None => count::Runtime::new(sample),
+        });
     }
     let host = Arc::new(Host(Mutex::new(state)));
     let owner = host.clone();
@@ -614,6 +702,11 @@ pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>, countin
             for role in ROLES {
                 create(app.handle(), &owner, role)?;
             }
+            if trial.is_some() {
+                app.get_webview_window(Role::Editor.label(true))
+                    .ok_or("Missing measurement editor")?
+                    .set_focus()?;
+            }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let deadline = Instant::now() + Duration::from_secs(75);
@@ -630,7 +723,8 @@ pub(in crate::plugin_native) fn run(context: tauri::Context<tauri::Wry>, countin
                         state.completed = state.passed() && now < deadline;
                         (
                             state.completed,
-                            state.count.as_ref().is_some_and(|c| c.failed),
+                            state.traffic.failed()
+                                || state.count.as_ref().is_some_and(|c| c.failed),
                         )
                     };
                     if done || failed || Instant::now() >= deadline {

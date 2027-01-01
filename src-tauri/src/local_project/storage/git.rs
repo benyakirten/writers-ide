@@ -227,6 +227,17 @@ impl ScratchReader<'_> {
         kind: ObjectType,
         limit: usize,
     ) -> Result<Vec<u8>> {
+        self.read_observed(objects, oid, kind, limit, |_| {})
+    }
+
+    pub(super) fn read_observed(
+        &self,
+        objects: &Dir,
+        oid: Oid,
+        kind: ObjectType,
+        limit: usize,
+        copied: impl FnOnce(usize),
+    ) -> Result<Vec<u8>> {
         let name = oid.to_string();
         let (prefix, name) = name.split_at(2);
         #[cfg(test)]
@@ -243,6 +254,7 @@ impl ScratchReader<'_> {
         drop(phase);
 
         let _file = ScratchReadCopy::new(&private, name.to_owned(), &compressed, self.sync_copy)?;
+        copied(compressed.len());
 
         #[cfg(test)]
         let phase = Phase::prior_detail("prior_detail_open_scratch_repo_and_odb");
@@ -350,11 +362,18 @@ impl Scratch {
     }
 }
 
+impl Scratch {
+    pub(super) fn close(&mut self) -> std::io::Result<()> {
+        if let Some(dir) = self.dir.take() {
+            dir.remove_open_dir_all()?;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if let Some(dir) = self.dir.take() {
-            let _ = dir.remove_open_dir_all();
-        }
+        let _ = self.close();
     }
 }
 

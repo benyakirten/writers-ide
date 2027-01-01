@@ -227,6 +227,7 @@ impl Upload {
 struct PrivateReader {
     sample: Arc<crate::local_project::Sample>,
     storage: std::sync::Mutex<Option<crate::local_project::ReadPass>>,
+    metrics: std::sync::OnceLock<crate::local_project::ReadMetrics>,
 }
 
 impl PrivateReader {
@@ -237,9 +238,10 @@ impl PrivateReader {
             return;
         };
         if let Some(storage) = slot.take() {
+            let cleanup = storage.release();
             let sample = self.sample.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                drop(storage);
+                cleanup();
                 drop(sample);
             });
         }
@@ -276,8 +278,19 @@ impl Snapshot {
             .set(PrivateReader {
                 sample,
                 storage: Default::default(),
+                metrics: Default::default(),
             })
             .map_err(|_| Code::InvalidInput)
+    }
+
+    pub(super) fn measure(&self, metrics: crate::local_project::ReadMetrics) {
+        let reader = self
+            .git
+            .as_ref()
+            .and_then(|git| git.reader.get())
+            .expect("enabled pass");
+        let attached = reader.metrics.set(metrics);
+        assert!(attached.is_ok(), "measure once per pass");
     }
 
     pub(super) fn release_storage(&self) {
@@ -312,7 +325,9 @@ impl Snapshot {
         self.read_with(id, |pin, chapter| {
             let mut storage = reader.storage.try_lock().map_err(|_| Code::Unavailable)?;
             storage
-                .get_or_insert_default()
+                .get_or_insert_with(|| {
+                    crate::local_project::ReadPass::new(reader.metrics.get().cloned())
+                })
                 .read(pin, chapter)
                 .map_err(|_| Code::Unavailable)
         })
@@ -341,6 +356,40 @@ impl Snapshot {
             .map(|bytes| bytes.to_vec())
             .ok_or(Code::NotFound)
     }
+}
+
+#[test]
+fn measured_snapshot_releases_scratch_before_disposal() {
+    use crate::local_project::{ReadMetrics, Sample};
+    use std::time::{Duration, Instant};
+
+    let sample = Arc::new(Sample::create().unwrap());
+    let opening = sample.open().unwrap();
+    let pin = opening.pin(&sample.seed).unwrap();
+    let upload = Upload::new(Baseline::pinned(pin).unwrap(), false, RETAINED_LIMIT);
+    let (snapshot, _) = upload.finish("abcdef1234567890abcdef1234567890").unwrap();
+    snapshot.enable_pass(sample.clone()).unwrap();
+    let metrics = ReadMetrics::default();
+    snapshot.measure(metrics.clone());
+    assert!(snapshot.scratch_path().is_none());
+    snapshot.read(&sample.initial).unwrap();
+    let path = snapshot.scratch_path().unwrap();
+    assert!(metrics.peak() > 0);
+    assert!(metrics.cleanup().is_none());
+    let start = Instant::now();
+    snapshot.release_storage();
+    while metrics.cleanup().is_none()
+        && !metrics.failed()
+        && start.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!metrics.failed());
+    let (released, removed) = metrics.cleanup().unwrap();
+    assert!(start <= released && released <= removed);
+    assert!(!path.try_exists().unwrap());
+    drop(snapshot);
+    assert_eq!(metrics.cleanup(), Some((released, removed)));
 }
 
 #[derive(Serialize)]

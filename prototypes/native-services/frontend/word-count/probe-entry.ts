@@ -1,12 +1,10 @@
-import { denyPlugin, run } from '../capture/fixture';
-import { fields, id } from '../capture/wire';
+import { denyPlugin } from '../capture/fixture';
+import { runRole } from './run';
 import { denyCounter, denyWorkspace } from './transport';
 
-void run(async (session, context) => {
-	fields(context, 'session');
-	id(session);
+void runRole('probe', async ({ session }) => {
 	await denyWorkspace(session);
 	await denyPlugin();
 	await denyCounter(session);
-	return 'passed';
+	return {};
 });

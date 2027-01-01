@@ -35,6 +35,13 @@ impl State {
                         return Err(code);
                     }
                 };
+                if let Some(benchmark) = &mut runtime.measure {
+                    if let Err(code) = benchmark.pause(now) {
+                        runtime.failed = true;
+                        let _ = runtime.finished(&snapshot, &request, &chapter, Err(code), now);
+                        return Err(code);
+                    }
+                }
                 let (reply, receiver) = oneshot::channel();
                 self.paused = Some(Paused {
                     lease,
@@ -73,16 +80,28 @@ impl State {
         let result = runtime.control(&mut self.owner, reader, msg, now);
         // Only an authenticated control call may cancel a waiting request.
         if cancel && result.is_ok() {
-            self.stop_wait(Code::Cancelled, now);
+            let authenticated = runtime.measure.as_ref().map(|_| Instant::now());
+            self.release_wait(Code::Cancelled, now, authenticated);
         }
         self.progress(now);
         result
     }
 
     pub(super) fn stop_wait(&mut self, code: Code, now: Instant) {
+        self.release_wait(code, now, None);
+    }
+
+    fn release_wait(&mut self, code: Code, now: Instant, authenticated: Option<Instant>) {
         if let Some(wait) = self.paused.take() {
             self.owner.release_storage(&wait.snapshot);
             if let Some(runtime) = &mut self.count {
+                if let (Some(benchmark), Some(authenticated)) =
+                    (&mut runtime.measure, authenticated)
+                {
+                    runtime.failed |= benchmark
+                        .resume(Instant::now(), Some(authenticated))
+                        .is_err();
+                }
                 let _ =
                     runtime.finished(&wait.snapshot, &wait.request, &wait.chapter, Err(code), now);
             }
@@ -123,6 +142,15 @@ impl State {
         match read {
             Ok(mut ticket) => {
                 ticket.until = wait.until;
+                if let Some(benchmark) = &mut runtime.measure {
+                    if let Err(code) = benchmark.resume(now, None) {
+                        runtime.failed = true;
+                        let _ =
+                            self.finish_read(ticket, &wait.snapshot, &wait.request, Err(code), now);
+                        let _ = wait.reply.send(Err(code));
+                        return;
+                    }
+                }
                 if let Err(Ok(ticket)) = wait.reply.send(Ok(ticket)) {
                     let _ = self.finish_read(
                         ticket,

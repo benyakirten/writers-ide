@@ -14,9 +14,7 @@ All 25 [native comparison trials](../plugins/word-count-ipc-review.md#stage-4c13
 
 The [integrated native comparison](../plugins/word-count-ipc-review.md#integrated-native-comparison) passed five pairs. Median recording took 53.596 ms with an idle snapshot and 53.472 ms during a 100-chapter scan. Each scan paused once. Median scan time was 122.011 ms. The test excludes WebView traffic and asynchronous directory removal. It verifies cleanup separately.
 
-The [packaged correctness run](../plugins/word-count-ipc-review.md#stage-4c15a-evidence) did not measure overlap. The [Stage 4C.15B proposal](../plugins/word-count-packaged-measurement.md) separates paired editing trials from cancellation. It specifies native evidence of a pause, per-process timing boundaries and memory attribution limits. No packaged benchmark was implemented or run.
-
-The [measurement contracts](../plugins/word-count-packaged-measurement.md#proposed-contracts) are ready for owner review. They separate overlap evidence from correctness, define paired statistics and preserve missing samples. No benchmark was run.
+The [packaged correctness run](../plugins/word-count-ipc-review.md#stage-4c15a-evidence) did not measure overlap. The [approved M1–M5 comparison](../plugins/word-count-packaged-measurement.md#approved-contracts) is implemented in the isolated fixture. Five alternating pairs compare input and recording with counting idle or active. Cancellation stays separate. The supervisor retains misses and reports paired differences for all complete pairs and for verified overlap. A failure stops the campaign without retries. Native memory samples exclude WebKit. Payload sizes exclude transport framing. See the [fixture protocol](../plugins/change-log.md#95--plugin-organization-and-native-services). All 69 frontend tests, 11 browser tests and nine synthetic supervisor tests passed. WebKit ran the three measurement scripts with simulated replies. No packaged timing or memory samples were collected. Packaging and launches are not authorized.
 
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 

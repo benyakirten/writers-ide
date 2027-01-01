@@ -78,14 +78,31 @@ impl ReadPass {
     }
 
     pub(in crate::local_project) fn chapter(&mut self, pin: &Pin, id: &str) -> Result<String> {
+        self.chapter_observed(pin, id, |_| {})
+    }
+
+    pub(in crate::local_project) fn close(mut self) -> Option<std::io::Result<()>> {
+        self.0.as_mut().map(Scratch::close)
+    }
+
+    pub(in crate::local_project) fn chapter_observed(
+        &mut self,
+        pin: &Pin,
+        id: &str,
+        copied: impl FnOnce(usize),
+    ) -> Result<String> {
         pin.read_blob(id, |dir, oid| {
             if self.0.is_none() {
                 self.0 = Some(Scratch::new()?);
             }
             let scratch = self.0.as_ref().unwrap();
-            scratch
-                .prior_snapshot_reader()
-                .read(dir, oid, ObjectType::Blob, DOCUMENT_LIMIT)
+            scratch.prior_snapshot_reader().read_observed(
+                dir,
+                oid,
+                ObjectType::Blob,
+                DOCUMENT_LIMIT,
+                copied,
+            )
         })
     }
 }

@@ -1,0 +1,307 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { encoder, type Mode } from '../capture/wire';
+import { createConsumer } from './consumer';
+import type { Receive } from './control';
+import { consumerTrial } from './trial-consumer';
+import { editorTrial } from './trial-display';
+import { elapsed, notice, passSequence, report, sessionTrial, type Trial } from './trial';
+
+const token = (n: number) => n.toString(16).padStart(32, '0');
+const session = token(500);
+const ack = { v: 1, result: null };
+const binary = (result: unknown) => encoder.encode(JSON.stringify({ v: 1, result })).buffer;
+const cancellation = { v: 1, measure: 'cancel', ordinal: 2 };
+const hint = { v: 1, deliveryId: token(1), modes: ['live', 'recorded'] };
+
+beforeEach(() => {
+	vi.useFakeTimers();
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+it('separates ordinary and measured session shapes, notices and bounded reports', () => {
+	const measurement = { v: 1, trial: 'active' };
+	expect(sessionTrial({ session }, 'probe')).toBeUndefined();
+	expect(sessionTrial({ session, measurement }, 'editor')).toBe('active');
+	expect(sessionTrial({ session, round: 2, offer: {}, measurement }, 'consumer')).toBe('active');
+	for (const invalid of [
+		{ session: 'bad' },
+		{ session, trial: 'idle' },
+		{ session, measurement: { ...measurement, extra: 1 } },
+		{ session, measurement: { v: 1, trial: 'other' } },
+	]) {
+		expect(() => sessionTrial(invalid, 'editor')).toThrow();
+	}
+	expect(notice(hint, 'consumer', 'active')).toBeUndefined();
+	expect(notice(cancellation, 'consumer', 'cancel')).toBe(2);
+	expect(() => notice(cancellation, 'editor', 'cancel')).toThrow();
+	expect(() => notice(cancellation, 'consumer', 'active')).toThrow();
+	expect(() => notice({ ...cancellation, session }, 'consumer', 'cancel')).toThrow();
+	for (const ordinal of [1, 2.5, 101, '2']) {
+		expect(() => notice({ ...cancellation, ordinal }, 'consumer', 'cancel')).toThrow();
+	}
+	expect(JSON.parse(report(session, {}))).toEqual({ v: 1, session, passed: true, metrics: {} });
+	expect(JSON.parse(report(session, 'timeout'))).toEqual({
+		v: 1,
+		session,
+		passed: false,
+		reason: 'timeout',
+	});
+	expect(() => report(session, { text: 'é'.repeat(2048) })).toThrow();
+	expect(elapsed(0, 0)).toBe(0);
+	expect(elapsed(0, 75000)).toBe(75000000);
+	expect(() => elapsed(0, 75001)).toThrow();
+});
+
+it('keeps up to two extra refreshes separate from the six required checkpoints', () => {
+	const sequence = passSequence();
+	expect(sequence.accept('live', 200, 100)).toBe(1);
+	expect(sequence.accept('recorded', 200, 100)).toBe(2);
+	expect(sequence.accept('live', 201, 1)).toBe(3);
+	expect(sequence.accept('live', 201, 0)).toBeUndefined();
+	expect(() => sequence.accept('live', 202, 1)).toThrow();
+	expect(sequence.accept('recorded', 201, 1)).toBe(4);
+	expect(sequence.accept('recorded', 201, 0)).toBeUndefined();
+	expect(sequence.complete()).toBe(false);
+	expect(sequence.accept('live', 202, 1)).toBe(5);
+	expect(sequence.accept('recorded', 202, 1)).toBe(6);
+	expect(sequence.complete()).toBe(true);
+	expect(() => sequence.accept('live', 202, 0)).toThrow();
+});
+
+it('accepts early idle drain only once and rejects idle work', async () => {
+	const editor = editorTrial('idle', vi.fn());
+	expect(() => editor.command('drained')).toThrow();
+	editor.command('start');
+	expect(() => editor.command('start')).toThrow();
+	editor.command('drained');
+	expect(() => editor.command('drained')).toThrow();
+	expect(() => editor.pin('live', 0)).toThrow();
+	const host = await setup('idle');
+	await expect(host.receive(hint)).rejects.toThrow();
+	expect(await host.metrics.result()).toEqual({ passes: [], abortUs: null, rejectUs: null });
+	expect(host.events).toEqual(['bind']);
+});
+
+it.each(['early', 'beforeApply', 'afterApply', 'invalid'])(
+	'checks the first recorded receipt: %s',
+	(order) => {
+		let frame: FrameRequestCallback;
+		vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => {
+			frame = run;
+			return 1;
+		});
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		const sample = editorTrial('active', vi.fn());
+		sample.pin('live', 0);
+		sample.receipt(200, true);
+		sample.pin('recorded', session);
+		sample.command('start');
+		frame!(0);
+		frame!(16.125);
+		if (order === 'afterApply' || order === 'invalid') {
+			sample.applied();
+		}
+		if (order === 'invalid') {
+			expect(() => sample.receipt(200, true)).toThrow();
+			return;
+		}
+		sample.receipt(200, order === 'early');
+		expect(sample.metrics()).toEqual({
+			staleOrder: order === 'early' ? 'none' : order,
+			frames: [
+				{ pass: 1, maxGapUs: null },
+				{ pass: 2, maxGapUs: 16125 },
+			],
+		});
+	},
+);
+
+async function setup(trial: Trial, held = 2, invalidDisposal = false) {
+	const metrics = consumerTrial(trial);
+	const events: string[] = [];
+	const pending = Promise.withResolvers<unknown>();
+	const confirmation = Promise.withResolvers<unknown>();
+	const waiting = Promise.withResolvers<void>();
+	const cancelling = Promise.withResolvers<void>();
+	let receive!: Receive;
+	let mode: Mode = 'live';
+	let pass = 0;
+	let read = 0;
+	let request = '';
+	let delivery = 1;
+	async function refresh(modes: Mode[]) {
+		delivery++;
+		await receive({ v: 1, deliveryId: token(delivery), modes });
+	}
+	async function send(raw: string, channel?: Receive) {
+		const message = JSON.parse(raw);
+		events.push(message.op);
+		if (channel) {
+			receive = channel;
+			if (trial !== 'idle') {
+				await receive(hint);
+			}
+		}
+		if (message.op === 'begin') {
+			pass++;
+			mode = message.freshness;
+			read = 0;
+			return { v: 1, result: { passId: token(pass) } };
+		}
+		if (message.op === 'complete' && trial === 'active') {
+			if (pass === 2) {
+				await refresh(['recorded']);
+			} else if (pass === 3 || pass === 4) {
+				await refresh(['live']);
+			} else if (pass === 5) {
+				await refresh(['recorded']);
+			}
+		}
+		return ack;
+	}
+	async function invoke(_route: string, raw: string) {
+		const message = JSON.parse(raw);
+		const revision = pass <= 2 ? 0 : pass <= 4 ? 1 : 2;
+		if (message.op === 'snapshotContent') {
+			const chapters = Array.from({ length: 100 }, (_, i) => ({
+				id: token(i + 1),
+				title: `Chapter ${i + 1}`,
+				contentVersion: String(i === 41 ? revision : 0),
+			}));
+			return binary({
+				snapshotId: token(pass),
+				freshness: mode,
+				version: String(pass),
+				title: 'Manuscript',
+				chapters,
+			});
+		}
+		if (message.op === 'readContent') {
+			read++;
+			if (trial === 'cancel' && pass === 2 && read === held) {
+				request = message.requestId;
+				waiting.resolve();
+				return pending.promise;
+			}
+			const number = parseInt(message.chapterId, 16);
+			const suffix = number === 42 ? ['', ' extra', ' extra again'][revision] : '';
+			return paragraph(`Chapter ${number}${suffix}`);
+		}
+		events.push(message.op);
+		if (message.op === 'cancel') {
+			expect(message).toEqual({ v: 1, credential: token(501), op: 'cancel', requestId: request });
+			cancelling.resolve();
+			return confirmation.promise;
+		}
+		if (message.op === 'disposeContent' && pass === 2 && invalidDisposal) {
+			throw { v: 1, code: 'invalid-input' };
+		}
+		return ack;
+	}
+	const consumer = createConsumer(
+		session,
+		token(501),
+		send,
+		invoke,
+		vi.fn(),
+		async () => {},
+		undefined,
+		metrics,
+	);
+	await consumer.bind();
+	return { receive, consumer, metrics, events, pending, confirmation, waiting, cancelling };
+}
+
+function paragraph(text: string) {
+	return binary([{ kind: 'paragraph', runs: [{ text, bold: false, italic: false }] }]);
+}
+
+it('counts both modes independently, including a recorded-first refresh and 204 reads', async () => {
+	const host = await setup('active');
+	const result = await host.metrics.result();
+	expect(result.passes.map(({ mode, reads }) => [mode, reads])).toEqual([
+		['live', 100],
+		['recorded', 100],
+		['recorded', 1],
+		['live', 1],
+		['live', 1],
+		['recorded', 1],
+	]);
+	expect(result.passes.every((row) => row.disposeUs === 0 && row.receiptUs === 0)).toBe(true);
+	expect(host.consumer.signal.aborted).toBe(false);
+});
+
+it.each(['ack', 'invoke', 'admitted'])(
+	'drains both cancellation outcomes before disposal: %s first',
+	async (first) => {
+		const host = await setup('cancel', 2, first !== 'admitted');
+		await host.waiting.promise;
+		await host.receive(cancellation);
+		await host.cancelling.promise;
+		await expect(host.receive(cancellation)).rejects.toThrow();
+		await vi.advanceTimersByTimeAsync(3);
+		if (first === 'ack') {
+			host.confirmation.resolve(ack);
+		} else if (first === 'admitted') {
+			host.pending.resolve(paragraph('Chapter 2'));
+		} else {
+			host.pending.reject({ v: 1, code: 'cancelled' });
+		}
+		await vi.advanceTimersByTimeAsync(1);
+		expect(host.events.at(-1)).toBe('cancel');
+		if (first === 'ack') {
+			host.pending.reject({ v: 1, code: 'cancelled' });
+		} else {
+			host.confirmation.resolve(ack);
+		}
+		const result = await host.metrics.result();
+		expect(host.events.slice(-3)).toEqual(['cancel', 'disposeContent', 'abandon']);
+		expect(host.events.filter((op) => op === 'complete')).toHaveLength(1);
+		expect(result.abortUs).toBe(0);
+		expect(result.rejectUs).toBe(first === 'ack' ? 4000 : first === 'invoke' ? 3000 : null);
+		expect(result.passes[1]).toEqual({
+			pass: 2,
+			mode: 'recorded',
+			reads: 1,
+			disposeUs: 4000,
+			receiptUs: null,
+		});
+	},
+);
+
+it('does not retry a missing cancellation acknowledgement or dispose before the invoke settles', async () => {
+	const host = await setup('cancel');
+	await host.waiting.promise;
+	await host.receive(cancellation);
+	await host.cancelling.promise;
+	await vi.advanceTimersByTimeAsync(2001);
+	expect(host.events.at(-1)).toBe('cancel');
+	host.pending.reject({ v: 1, code: 'cancelled' });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(host.events.filter((op) => op === 'cancel')).toHaveLength(1);
+	expect(host.events.slice(-2)).toEqual(['disposeContent', 'abandon']);
+	expect(host.consumer.signal.reason.message).toBe('deadline-exceeded');
+});
+
+it('does not cancel the next request when the matching read already succeeded', async () => {
+	const host = await setup('cancel', 3);
+	await host.waiting.promise;
+	await host.receive(cancellation);
+	host.pending.resolve(paragraph('Chapter 3'));
+	const result = await host.metrics.result();
+	expect(host.events).not.toContain('cancel');
+	expect(result.passes[1].reads).toBe(100);
+	expect(result.passes[1].receiptUs).toBe(0);
+	expect(result.abortUs).toBeNull();
+	expect(result.rejectUs).toBeNull();
+});
+
+it('does not forgive invalid disposal without a failed cancelled read', async () => {
+	const host = await setup('cancel', 0, true);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(host.consumer.signal.aborted).toBe(true);
+	expect(host.events.at(-1)).toBe('abandon');
+});

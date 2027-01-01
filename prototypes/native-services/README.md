@@ -22,13 +22,19 @@ Use `--word-count` as the only argument. The [twenty-pass scenario](../../docs/p
 - The [consumer](frontend/word-count/consumer-entry.ts) alone can use the three plugin commands and `fixture_counter`. File access must grant neither snapshot access nor counter binding. After ending that activation and reloading once, the consumer receives a separate synthetic content grant. Its TypeScript counter reads all 100 chapters for each initial count. It disposes each snapshot before sending a total. Completion waits for the editor to acknowledge that it showed the result.
 - The [probe](frontend/word-count/probe-entry.ts) can only request a session and report its verdict. All three documents test the [role restrictions](../../docs/plugins/word-count-ipc-review.md#p1-separate-callers-and-dependencies).
 
-The [integrated native reader](../../docs/plugins/word-count-ipc-review.md#stage-4c14-evidence) gives recording and history moves priority over new chapter reads. Each claimed snapshot creates a private repository only if it reads Git. The [packaged regression](../../docs/plugins/word-count-ipc-review.md#stage-4c15a-evidence) passed all 20 checks with this reader. Use the [controlled native comparison](#measure-the-integrated-native-reader) to check overlap without launching the app. The [proposed measurement flags and messages](../../docs/plugins/word-count-packaged-measurement.md#proposed-contracts) are not implemented. They are not launch instructions.
+The [integrated native reader](../../docs/plugins/word-count-ipc-review.md#stage-4c14-evidence) gives recording and history moves priority over new chapter reads. Each claimed snapshot creates a private repository only if it reads Git. The [packaged regression](../../docs/plugins/word-count-ipc-review.md#stage-4c15a-evidence) passed all 20 checks with this reader. Use the [controlled native comparison](#measure-the-integrated-native-reader) to check overlap without launching the app.
 
 The editor starts with 200 words in each mode. The script adds a word and checks 201 live words against 200 recorded words. It starts recording and holds the successful reply while the editor accepts a second word. Both totals are hidden until the editor applies the reply and the queued count can run. The live total reaches 202 while the recorded total reaches 201. After the second recording both show 202. Undo restores 201 and Redo restores 202. Up to this point, only chapter 42 is read again. Rust checks that its ordinary file still matches the initial publication.
 
 The extended scenario runs five scripted actions in the isolated workspace. In Project Outline, **Rename Chapter** changes `Chapter 42` to `Revised chapter`. **Move Down** places it after `Chapter 43`. **Add Chapter** inserts a blank `Chapter 101` after the moved chapter. Undo and Redo target the addition. After each action, require 202 live words followed by 202 recorded words. Each mode reads 0, 0, 1, 0 and 1 bodies respectively. Only the blank chapter needs a read. Separate removal and merge cases use controlled tests only.
 
 The editor then closes the project. Native Close revokes content access without waiting for the consumer’s report. Rust requires all three reports and its own count and read checks within 75 seconds. After the event loop returns, it allows up to 30 seconds for workers to drain before removing the temporary directory. This scenario does not exercise Visit, file-update failures or performance comparisons.
+
+## Packaged word-count measurement
+
+The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. **Do not package or launch the fixture or run the campaign supervisor.** These steps need separate approval.
+
+The comparison uses five alternating idle and active pairs. Both variants edit chapter 42 twice. Only the active consumer counts the generated project. Rust must show that a read paused during the first recording and resumed on the original snapshot. A separate cancellation trial targets the paused read. Neither trial delays the writer to force overlap. A missed window is inconclusive. A stale total shown as current is a failure. The ordinary twenty-pass scenario remains separate.
 
 ## Check without launching
 
@@ -40,6 +46,8 @@ pnpm build:locales
 pnpm exec tsc -p prototypes/native-services/tsconfig.json
 pnpm exec svelte-check --tsconfig ./prototypes/native-services/tsconfig.json
 node --test prototypes/native-services/workspace.test.mjs
+node --test prototypes/native-services/measure-packaged-word-count.test.mjs
+node --test prototypes/native-services/frontend/word-count/trial-browser.mjs
 pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
 node prototypes/native-services/build.mjs
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- local_project::storage::tests::capture plugin_native::fixture::content
@@ -47,6 +55,8 @@ cargo test --offline --locked --manifest-path prototypes/native-services/src-tau
 cargo clippy --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path prototypes/native-services/src-tauri/Cargo.toml --check
 ```
+
+The [supervisor test](measure-packaged-word-count.test.mjs) uses synthetic process output and memory samples. Use the `.test.mjs` file, not the campaign executable. The [trial browser test](frontend/word-count/trial-browser.mjs) opens WebKit with simulated transport for idle, active and cancellation. Neither test starts Tauri. Vitest covers the [trial protocol](frontend/word-count/trial.test.ts) and [role reports and timeouts](frontend/word-count/run.test.ts). The fixture Cargo suite includes [native trial scenarios](src-tauri/src/capture/transport/integration/measurement.rs) with temporary Git storage.
 
 The application Vitest configuration only searches `src/`. The explicit fixture root selects the [capture frontend tests](frontend/capture/capture.test.ts). Build the frontend before compiling the Rust fixture. The fixture's [capture tests](src-tauri/src/capture/tests.rs) use a controlled clock. They cannot verify Tauri capability enforcement or raw WebView transfers.
 
@@ -87,7 +97,7 @@ node prototypes/native-services/measure-word-count.mjs
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture plugin_native::capture::count::writer::project::tests::measurements::paired_record_and_cancel -- --exact --ignored --nocapture --test-threads=1
 ```
 
-The [browser comparison](../../docs/browser-performance/context.md#controlled-word-count-benchmark) builds in memory. It prints medians and replaces `performance-results/word-count.json` with the raw samples and summary. The Rust command selects one ignored test. It creates its own temporary Git projects and prints recording and cleanup times in microseconds. Check that Cargo ran one test, not zero. Neither command measures desktop IPC or enforces a performance target. See [measurement limits and results](../../docs/plugins/word-count-ipc-review.md#stage-4c11-evidence). Packaged benchmarking still needs separate approval.
+The [browser comparison](../../docs/browser-performance/context.md#controlled-word-count-benchmark) builds in memory. It prints medians and replaces `performance-results/word-count.json` with the raw samples and summary. The Rust command selects one ignored test. It creates its own temporary Git projects and prints recording and cleanup times in microseconds. Check that Cargo ran one test, not zero. Neither command measures desktop IPC or enforces a performance target. See [measurement limits and results](../../docs/plugins/word-count-ipc-review.md#stage-4c11-evidence). Packaging and launching the [separate comparison](#packaged-word-count-measurement) still require approval.
 
 ### Investigate recording contention
 
