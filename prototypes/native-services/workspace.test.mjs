@@ -220,6 +220,7 @@ async function start(scripted = false) {
 		controls,
 		streams,
 		release: held.resolve,
+		failRecord: () => held.reject(new Error('Recording failed')),
 		mounted,
 		observer,
 		deliver,
@@ -418,6 +419,71 @@ for (const engine of [chromium, webkit]) {
 			assert.deepEqual(errors, []);
 		},
 	);
+	for (const fault of ['rejected', 'timed out']) {
+		test(
+			`${engine.name()}: ${fault} recording clears counts until reopen`,
+			{ timeout: 45000 },
+			async (t) => {
+				const { page, errors } = await workspacePage(t, engine);
+				const time = new Date('2026-01-01T00:00:00Z');
+				await page.clock.install({ time });
+				await page.goto('https://workspace.invalid/');
+				const app = await page.evaluateHandle(start);
+				const editor = page.getByLabel('Paged chapter', { exact: true });
+				await editor.waitFor();
+				await app.evaluate((app) => app.workspace.display.bind());
+				await app.evaluate(async (app) => {
+					await app.capture('recorded');
+					await app.deliver('recorded', 200);
+				});
+				await editor.locator('p').first().click();
+				await page.clock.pauseAt(new Date(time.getTime() + 60000));
+				await page.keyboard.press('x');
+				await app.evaluate(async (app) => {
+					await app.capture('live');
+					await app.deliver('live', 200);
+					await app.capture('live');
+				});
+				const output = page.locator('output');
+				assert.equal(await output.textContent(), '200/200');
+				await page.clock.runFor(400);
+				await page.waitForFunction((app) => app.calls.length === 3, app);
+				assert.equal(await output.textContent(), '200/');
+				if (fault === 'rejected') {
+					await app.evaluate((app) => app.failRecord());
+				} else {
+					await page.clock.fastForward(30000);
+				}
+				await page.getByText(/Could not confirm recording the revision/).waitFor();
+				assert.equal(await output.textContent(), '/');
+				assert.match(await editor.textContent(), /x/);
+				assert.equal(await app.evaluate((app) => app.workspace.display.signal.aborted), true);
+				// Even a successful late writer reply must not restore the old pin or retry the write.
+				await app.evaluate((app) => app.release());
+				await assert.rejects(app.evaluate((app) => app.deliver('live', 200)));
+				await page.clock.fastForward(31000);
+				for (const mode of ['live', 'recorded']) {
+					await assert.rejects(app.evaluate((app, mode) => app.capture(mode), mode));
+				}
+				assert.equal(await output.textContent(), '/');
+				await page.clock.resume();
+				await page.getByRole('button', { name: 'Close Project' }).click();
+				await page.getByRole('button', { name: 'Close Anyway' }).click();
+				await page.getByText('Fixture closed').waitFor();
+				assert.deepEqual(await app.evaluate((app) => app.calls.map((call) => call.op)), [
+					'open',
+					'chapter',
+					'record',
+					'close',
+				]);
+				await app.evaluate((app) => {
+					app.observer.disconnect();
+					return app.workspace.destroy();
+				});
+				assert.deepEqual(errors, []);
+			},
+		);
+	}
 	test(
 		`${engine.name()}: paged editor captures accepted text without loading neighbors`,
 		{ timeout: 45000 },

@@ -48,6 +48,10 @@ impl Harness {
             now,
         }
     }
+    pub(super) fn revoke(&mut self) {
+        self.reader.activation.revoke();
+        self.owner.poll(self.now);
+    }
     pub(super) fn start(&mut self, request: &str, live: bool) -> Result<Setup> {
         let lease = self.reader.lease(&self.credential, self.now)?;
         self.owner.start(lease, request.into(), live, self.now)

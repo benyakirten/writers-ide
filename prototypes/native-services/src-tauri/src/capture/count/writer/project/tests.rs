@@ -503,6 +503,7 @@ fn late_recording_blocks_new_pins_until_reopen_without_publishing_files() {
     let sample = Sample::create().unwrap();
     let mut run = Run::open(&sample);
     let old = run.capture("1", None, &[], None);
+    let old_live = run.capture("2", Some(0), &[], None);
     let position = run.position().id.clone();
     let session = run.writer.session.clone();
     let published = sample.published_chapter().unwrap();
@@ -517,19 +518,36 @@ fn late_recording_blocks_new_pins_until_reopen_without_publishing_files() {
         run.writer.baseline(&session, &position, &run.storage).err(),
         Some(Code::Unavailable)
     );
-    assert_eq!(run.read(&old, &sample.initial, "2").unwrap(), "Chapter 42");
+    assert_eq!(run.read(&old, &sample.initial, "3").unwrap(), "Chapter 42");
     run.close();
+    assert!(run.consumer.owner.idle());
 
     let mut reopened = Run::open(&sample);
-    let current = reopened.capture("1", None, &[], None);
-    assert_ne!(
-        old["chapters"][0]["contentVersion"],
-        current["chapters"][0]["contentVersion"]
-    );
-    assert_eq!(
-        reopened.read(&current, &sample.initial, "2").unwrap(),
-        "Recorded but unpublished"
-    );
+    let before = sample.contents().unwrap();
+    for (request, live, stale, rejected, accepted) in [
+        ("1", None, &old, "3", "4"),
+        ("2", Some(0), &old_live, "5", "6"),
+    ] {
+        let reads = reopened.reads();
+        let current = reopened.capture(request, live, &[], None);
+        assert_ne!(
+            stale["chapters"][0]["contentVersion"],
+            current["chapters"][0]["contentVersion"]
+        );
+        assert_eq!(
+            reopened.read(stale, &sample.initial, rejected),
+            Err(Code::Revoked)
+        );
+        assert_eq!(reopened.reads(), reads);
+        assert_eq!(
+            reopened.read(&current, &sample.initial, accepted).unwrap(),
+            "Recorded but unpublished"
+        );
+        assert_eq!(reopened.reads(), reads + 1);
+        reopened.consumer.dispose(request, handle(&current));
+        assert!(reopened.consumer.owner.idle());
+    }
+    assert!(before == sample.contents().unwrap());
     assert_eq!(sample.published_chapter().unwrap(), published);
     reopened.close();
     sample.cleanup().unwrap();
@@ -561,7 +579,7 @@ fn retired_git_chapters_are_not_readable_in_a_live_outline() {
 }
 
 #[test]
-fn cancelled_worker_keeps_capacity_but_not_the_writer_lease() {
+fn cancelled_worker_keeps_capacity_and_revocation_does_not_block_record_or_close() {
     let sample = Sample::create().unwrap();
     let mut run = Run::open(&sample);
     run.record("Chapter 42 newer");
@@ -588,19 +606,35 @@ fn cancelled_worker_keeps_capacity_but_not_the_writer_lease() {
         .read_chapter("3", handle(&snapshot), &sample.initial)
         .unwrap();
     let result = second.snapshot.read(&sample.initial).unwrap();
-    run.consumer.control("3", Control::Cancel).unwrap();
+
     assert_eq!(
         run.consumer
             .read_chapter("4", handle(&snapshot), &sample.initial)
             .err(),
         Some(Code::LimitExceeded)
     );
+    run.consumer.control("3", Control::Cancel).unwrap();
     assert_eq!(
         run.consumer
             .owner
             .deliver(second, Ok(result), run.consumer.now),
         Err(Code::Cancelled)
     );
+    // Isolate revocation from explicit cancellation and from Close.
+    let third = run
+        .consumer
+        .read_chapter("5", handle(&snapshot), &sample.initial)
+        .unwrap();
+    let result = third.snapshot.read(&sample.initial).unwrap();
+    run.consumer.revoke();
+    assert_eq!(
+        run.consumer
+            .owner
+            .deliver(third, Ok(result), run.consumer.now),
+        Err(Code::Revoked)
+    );
+    assert_eq!(run.consumer.start("6", true).err(), Some(Code::Revoked));
+    assert!(!run.consumer.owner.idle());
     run.record("Chapter 42 newest");
     run.close();
     assert!(!run.consumer.owner.idle());

@@ -10,7 +10,8 @@ import { countCheckpoints } from './checkpoints';
 
 const token = (n: number) => n.toString(16).padStart(32, '0');
 const ack = { v: 1, result: null };
-const credential = token(1000);
+let serial = 0;
+const fresh = () => token(++serial);
 const chapters = Array.from({ length: 100 }, (_, i) => ({
 	id: token(i + 1),
 	title: `Chapter ${i + 1}`,
@@ -24,6 +25,7 @@ const binary = (result: unknown) => encoder.encode(JSON.stringify({ v: 1, result
 const stalled = () => new Promise<never>(() => {});
 
 beforeEach(() => {
+	serial = 1000;
 	vi.useFakeTimers();
 });
 afterEach(() => {
@@ -34,13 +36,15 @@ afterEach(() => {
 async function setup(automatic = false, completed?: (mode: Mode, total: number) => void) {
 	let recording: Promise<void> | undefined;
 	const state = createCaptureState(outline, (run) => (recording ? recording.then(run) : run()));
-	let position = 1;
-	const opening = () => ({ state, positionId: token(position), signal: state.signal });
+	const credential = fresh();
+	const editorSession = fresh();
+	const consumerSession = fresh();
+	let position = fresh();
+	const opening = () => ({ state, positionId: position, signal: state.signal });
 	let hint: Receive;
 	let deliver: Receive;
 	let visible: Totals = {};
-	let serial = 101;
-	const fresh = () => token(++serial);
+
 	const events: string[] = [];
 	const totals: number[] = [];
 	const reads: string[] = [];
@@ -83,7 +87,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		const reply = Promise.withResolvers<void>();
 		recording = reply.promise;
 		return () => {
-			position++;
+			position = fresh();
 			recorded.set(token(42), text);
 			state.confirm(through, outline.commit, recordedChapters);
 			recording = undefined;
@@ -98,7 +102,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		state.accept(next, edits);
 		const through = state.submit(edits, []);
 		state.transition('recording');
-		position++;
+		position = fresh();
 		recordedChapters = next;
 		for (const [id, doc] of edits) {
 			recorded.set(id, doc.textContent);
@@ -111,7 +115,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 			recorded.set(token(42), text);
 		}
 		recordedChapters = next;
-		position++;
+		position = fresh();
 		state.visit({ ...outline, chapters: next });
 	}
 	const sendDisplay: Control = async (raw, receive) => {
@@ -130,18 +134,18 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		}
 		return holds.get(message.op) ?? ack;
 	};
-	const display = createDisplay(token(1), opening, sendDisplay, (value) => {
+	const display = createDisplay(editorSession, opening, sendDisplay, (value) => {
 		visible = value;
 	});
 	await display.bind();
 	const capture = captureEditor(
-		token(1),
+		editorSession,
 		opening,
 		async (input) => {
 			if (typeof input === 'string') {
 				const message = JSON.parse(input);
 				if (message.op === 'pin') {
-					expect(message.positionId).toBe(token(position));
+					expect(message.positionId).toBe(position);
 					frozen = new Map(recorded);
 					frozenChapters = recordedChapters;
 				}
@@ -227,7 +231,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		}
 		if (op === 'readContent') {
 			reads.push(chapterId);
-			await holds.get(op);
+			await (holds.get(chapterId) ?? holds.get(op));
 			const body = text(chapterId);
 			const runs = body ? [{ text: body, bold: false, italic: false }] : [];
 			return binary([{ kind: 'paragraph', runs }]);
@@ -238,7 +242,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		return holds.get(op) ?? ack;
 	}
 	const consumer = createConsumer(
-		token(2),
+		consumerSession,
 		credential,
 		sendCounter,
 		invoke,
@@ -521,6 +525,85 @@ it('abandons an unconfirmed disposal without publishing a partial result', async
 	expect(h.totals).toEqual([]);
 });
 
+it.each(['live', 'recorded'] as const)(
+	'abandons a %s pass if the last chapter fails',
+	async (mode) => {
+		const h = await setup();
+		const last = Promise.withResolvers<void>();
+		h.holds.set(token(100), last.promise);
+		await h.schedule(mode);
+		await settle();
+		expect(h.reads).toEqual(chapters.map(({ id }) => id));
+		last.reject(new Error('Chapter unavailable'));
+		await settle();
+		expect(h.consumer.signal.aborted).toBe(true);
+		expect(h.events.slice(-3)).toEqual(['cancel', 'disposeContent', 'abandon']);
+		expect(h.totals).toEqual([]);
+		expect(h.visible()).toEqual({});
+		await expect(h.schedule(mode)).rejects.toThrow();
+		h.edit('Still writable');
+		h.confirm('Still writable');
+		expect(h.state.status()).toEqual({ sequence: 1, submitted: 1 });
+		expect(h.state.signal.aborted).toBe(false);
+	},
+);
+
+it('rejects a live count edited during its final read and refreshes only the changed body', async () => {
+	const h = await setup();
+	const last = Promise.withResolvers<void>();
+	h.holds.set(token(100), last.promise);
+	await h.schedule('live');
+	await settle();
+	expect(h.reads).toHaveLength(100);
+	h.edit('Chapter 42 extra');
+	await h.schedule('live');
+	last.resolve();
+	await settle();
+	expect(h.totals).toEqual([200, 201]);
+	const receipts = h.events.filter((event) => event === 'shown' || event === 'stale');
+	expect(receipts).toEqual(['stale', 'shown']);
+	expect(h.reads.slice(100)).toEqual([token(42)]);
+	expect(h.visible()).toEqual({ live: 201 });
+});
+
+it('closes during a read and rejects the previous opening’s delivery during a cold restart', async () => {
+	const old = await setup(true);
+	await settle();
+	const delivery = old.delivery();
+	const read = Promise.withResolvers<void>();
+	old.holds.set(token(42), read.promise);
+	old.edit('Chapter 42 extra');
+	await settle();
+	expect(old.reads).toHaveLength(201);
+	old.state.transition('closing');
+	expect(old.visible()).toEqual({});
+	// Native Close retires the activation independently of the editor's local teardown.
+	old.state.stop();
+	old.consumer.stop();
+	read.resolve();
+	await settle();
+	expect(old.events.slice(-3)).toEqual(['cancel', 'disposeContent', 'abandon']);
+	expect(old.totals).toEqual([200, 200]);
+	await expect(old.receive(delivery)).rejects.toThrow();
+	await expect(old.schedule('live')).rejects.toThrow();
+
+	const reopened = await setup();
+	const held = Promise.withResolvers<void>();
+	reopened.holds.set('complete', held.promise);
+	await reopened.schedule('recorded');
+	await settle();
+	expect(reopened.delivery().freshness).toBe(delivery.freshness);
+	await expect(reopened.receive(delivery)).rejects.toThrow();
+	expect(reopened.visible()).toEqual({});
+	held.resolve();
+	await settle();
+	await reopened.schedule('live');
+	await settle();
+	const ids = chapters.map(({ id }) => id);
+	expect(reopened.reads).toEqual([...ids, ...ids]);
+	expect(reopened.visible()).toEqual({ live: 200, recorded: 200 });
+});
+
 it('cancels an active read, disposes, and drops pending work on revocation', async () => {
 	const h = await setup();
 	h.holds.set('readContent', stalled());
@@ -532,6 +615,12 @@ it('cancels an active read, disposes, and drops pending work on revocation', asy
 	expect(h.events.slice(-3)).toEqual(['cancel', 'disposeContent', 'abandon']);
 	expect(h.modes).toEqual(['live']);
 	expect(h.totals).toEqual([]);
+	await expect(h.schedule('recorded')).rejects.toThrow();
+	h.edit('Chapter 42 extra');
+	h.confirm('Chapter 42 extra');
+	expect(h.state.status()).toEqual({ sequence: 1, submitted: 1 });
+	expect(h.state.signal.aborted).toBe(false);
+	expect(h.visible()).toEqual({});
 });
 
 it('preserves live results across a no-op record but rejects the previous recorded position', async () => {
