@@ -3,7 +3,7 @@ import { run } from '../capture/fixture';
 import { check, Failure, wait } from '../capture/wire';
 import { bounded } from '../fixture';
 import { trackProgress, type Progress } from './progress';
-import { report, sessionTrial, type Reason, type Role, type Trial } from './trial';
+import { report, sessionTrial, type Reason, type Role, type Trial, type Workload } from './trial';
 
 function reason(error: unknown): Reason {
 	if (error instanceof Failure) {
@@ -23,6 +23,7 @@ export function runRole(
 		context: Context,
 		trial: Trial | undefined,
 		startProgress: () => Progress | undefined,
+		workload: Workload,
 	) => Promise<object | 'reload'>,
 ) {
 	let progress: Progress | undefined;
@@ -37,7 +38,14 @@ export function runRole(
 		// Carry only the fixed label across the one authorized reload, never a credential.
 		const key = 'word-count-trial';
 		const diagnostic = trial === 'active' && Object.hasOwn(context.measurement!, 'diagnostic');
-		const mode = diagnostic ? 'diagnostic' : (trial ?? null);
+		const workload =
+			trial && Object.hasOwn(context.measurement!, 'workload') ? 'manuscript' : 'small';
+		const mode =
+			workload === 'manuscript'
+				? `manuscript:${trial}`
+				: diagnostic
+					? 'diagnostic'
+					: (trial ?? null);
 		if (role === 'consumer' && !first) {
 			const previous = sessionStorage.getItem(key);
 			sessionStorage.removeItem(key);
@@ -49,7 +57,7 @@ export function runRole(
 			}
 			return progress;
 		}
-		const result = await test(context, trial, startProgress);
+		const result = await test(context, trial, startProgress, workload);
 		if (result === 'reload') {
 			check(first);
 			if (mode) {

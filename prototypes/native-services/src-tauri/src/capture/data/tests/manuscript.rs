@@ -1,74 +1,9 @@
 //! Opt-in checks for the large fixture, independent of the packaged trial protocol.
+use super::super::manuscript::{document, Reference};
 use super::*;
 use crate::local_project::{ReadMetrics, Sample};
 use crate::plugin_native::capture::count::writer::{decode, ProjectWriter};
 use std::time::{Duration, Instant};
-
-// A chapter-local sequence makes regeneration independent of read order and Git IDs.
-struct Prose(u32);
-
-impl Prose {
-    fn pick(&mut self, words: &'static [&'static str]) -> &'static str {
-        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
-        words[(self.0 >> 16) as usize % words.len()]
-    }
-
-    fn passage(&mut self) -> String {
-        let name = self.pick(&[
-            "Ada", "Rowan", "Nell", "Isabel", "Sam", "Tobias", "Lin", "Mira",
-        ]);
-        let time = self.pick(&["dawn", "noon", "midnight", "sunrise", "dusk", "daybreak"]);
-        let color = self.pick(&["red", "silver", "amber", "green", "blue", "violet", "black"]);
-        let object = self.pick(&[
-            "lamp", "compass", "notebook", "key", "parcel", "violin", "kite",
-        ]);
-        let from = self.pick(&[
-            "orchard", "mill", "pier", "station", "inn", "workshop", "library",
-        ]);
-        let to = self.pick(&[
-            "harbor",
-            "bridge",
-            "tower",
-            "farm",
-            "observatory",
-            "market",
-            "river",
-        ]);
-        let place = self.pick(&[
-            "lighthouse",
-            "ferry",
-            "barn",
-            "chapel",
-            "warehouse",
-            "school",
-        ]);
-        let animal = self.pick(&["fox", "hound", "heron", "sparrow", "owl", "cat", "deer"]);
-        let sky = self.pick(&["clouds", "mist", "smoke", "leaves", "seeds", "snow"]);
-        let land = self.pick(&["valley", "sea", "fields", "rooftops", "lake", "hills"]);
-        // Two sentences of 13 and 14 words. Vary the phrasing without changing the budget.
-        let first = match self.pick(&["journey", "discovery"]) {
-            "journey" => format!(
-                "At {time}, {name} carried the {color} {object} from the {from} to the {to}."
-            ),
-            _ => format!(
-                "Leaving the {from} at {time}, {name} found a {color} {object} near the {to}."
-            ),
-        };
-        format!("{first} Behind the old {place}, a patient {animal} watched the {sky} drift across the {land}.")
-    }
-}
-
-fn document(number: usize, title: &str) -> String {
-    let mut prose = Prose(number as u32);
-    let paragraph =
-        |text: &str| json!({"type":"paragraph","content":[{"type":"text","text":text}]});
-    let mut content = vec![paragraph(title)];
-    for _ in 0..37 {
-        let text = format!("{} {}", prose.passage(), prose.passage());
-        content.push(paragraph(&text));
-    }
-    json!({"type":"doc","content":content}).to_string()
-}
 
 fn words(bytes: &[u8]) -> usize {
     let blocks = result(bytes);
@@ -93,6 +28,33 @@ fn generated_chapter_has_a_stable_edit_target_and_distinct_prose() {
     let bytes = authored::body(chapter.as_bytes()).unwrap();
     assert_eq!(words(&bytes), 2000);
     assert_eq!(result(&bytes)[0]["runs"][0]["text"], "Chapter 42");
+}
+
+#[test]
+fn manuscript_reference_rejects_wrong_chapters_versions_prose_and_formatting() {
+    let reference = Reference::new().unwrap();
+    for (version, title) in ["Chapter 42", "Chapter 42 extra", "Chapter 42 extra again"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(reference.total(version), Some(200_000 + version as u64));
+        let source = document(42, title);
+        let body = authored::body(source.as_bytes()).unwrap();
+        assert!(reference.matches(42, version, &body));
+        assert!(!reference.matches(43, version, &body));
+        assert!(!reference.matches(42, (version + 1) % 3, &body));
+        assert!(!reference.matches(42, version, &authored::generated(title.into())));
+
+        let other = document(43, title);
+        let wrong = authored::body(other.as_bytes()).unwrap();
+        assert_eq!(words(&wrong), words(&body));
+        assert!(!reference.matches(42, version, &wrong));
+
+        let mut marked: Value = serde_json::from_str(&source).unwrap();
+        marked["content"][37]["content"][0]["marks"] = json!([{"type":"bold"}]);
+        let wrong = authored::body(marked.to_string().as_bytes()).unwrap();
+        assert!(!reference.matches(42, version, &wrong));
+    }
 }
 
 struct Project {

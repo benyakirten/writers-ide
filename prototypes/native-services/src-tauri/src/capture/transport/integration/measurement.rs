@@ -23,7 +23,7 @@ fn diagnostic(state: &State) -> Value {
 
 #[test]
 fn diagnostic_preserves_the_unpinned_pass_before_expiry_erases_it() {
-    let (host, consumer, _, _, _) = connect(Some(Trial::Active), true);
+    let (host, consumer, _, _, _) = connect(Some(Trial::Active), Profile::Diagnostic);
     let mut state = host.lock();
     let mut pass = consumer.request_pass(&mut state, true);
     let before = diagnostic(&state);
@@ -65,7 +65,7 @@ fn diagnostic_preserves_the_unpinned_pass_before_expiry_erases_it() {
 
 #[test]
 fn diagnostic_rejected_terminal_report_precedes_later_deadline_and_retirement() {
-    let (host, consumer, editor, _, _) = connect(Some(Trial::Active), true);
+    let (host, consumer, editor, _, _) = connect(Some(Trial::Active), Profile::Diagnostic);
     let mut state = host.lock();
     let marker = json!({"v":1,"session":editor,"progress":{
         "step":1,"phase":"start","pass":null,"ordinal":null}});
@@ -102,9 +102,9 @@ fn diagnostic_rejected_terminal_report_precedes_later_deadline_and_retirement() 
 fn diagnostic_distinguishes_role_failure_from_an_unanswered_scenario() {
     for expected in ["roleFailure", "scenarioDeadline", "retirement", "transport"] {
         let mut state = State::new().unwrap();
-        state.diagnostic = Some(Diagnostic::default());
-        state.count =
-            Some(count::Runtime::measured(Sample::create().unwrap(), Trial::Active).unwrap());
+        state
+            .start_count(Some((Trial::Active, Profile::Diagnostic)))
+            .unwrap();
         let host = Host(Mutex::new(state));
         host.reset(Role::Probe, true);
         let probe = host.lock().session(Role::Probe).unwrap().unwrap();
@@ -169,14 +169,46 @@ fn timing_session_rejects_diagnostic_progress() {
     assert!(!counting::finish(&host, 1));
 }
 
+fn manuscript(state: &State) -> bool {
+    state
+        .count
+        .as_ref()
+        .unwrap()
+        .measure
+        .as_ref()
+        .unwrap()
+        .manuscript()
+}
+
+fn initial_words(state: &State) -> usize {
+    if manuscript(state) {
+        200_000
+    } else {
+        200
+    }
+}
+
+fn evidence_json(state: &State, line: &str, kind: &str, limit: usize) -> Value {
+    let version = if manuscript(state) { 2 } else { 1 };
+    let prefix = format!("{kind}_V{version} ");
+    let json = line.strip_prefix(&prefix).unwrap();
+    assert!(json.len() <= limit);
+    let value: Value = serde_json::from_str(json).unwrap();
+    assert_eq!(value["v"], version);
+    if version == 2 {
+        assert_eq!(value["workload"], "manuscript");
+    } else {
+        assert!(value.get("workload").is_none());
+    }
+    value
+}
+
 fn timing_failure(state: &State) -> Value {
     let trace = state.diagnostic.as_ref().unwrap();
     assert!(!trace.frontend());
     assert!(trace.consumer.is_none());
     let line = trace.output(false, false, None).unwrap().unwrap();
-    let json = line.strip_prefix("WIDE_MEASURE_FAILURE_V1 ").unwrap();
-    assert!(json.len() <= 4096);
-    let value: Value = serde_json::from_str(json).unwrap();
+    let value = evidence_json(state, &line, "WIDE_MEASURE_FAILURE", 4096);
     assert!(value.get("roles").is_none());
     assert!(value["native"]["lastNotice"].is_null());
     assert!(value["cleaned"].is_null());
@@ -251,10 +283,15 @@ fn consumer_report(state: &mut State, consumer: &Consumer, rows: &[(&str, usize)
     assert!(!state.passed());
 }
 
-fn editor_metrics(scenario: Scenario, passes: usize) -> Value {
+fn editor_metrics(scenario: Scenario, passes: usize, large: bool) -> Value {
     let gesture = |caret: usize| {
-        json!({"acceptUs":1,"secondFrameUs":4,"sendUs":2,"applyUs":3,
-            "focused":true,"visible":true,"caret":caret})
+        let mut value = json!({"acceptUs":1,"secondFrameUs":4,"sendUs":2,"applyUs":3,
+            "focused":true,"visible":true,"caret":caret});
+        if large {
+            value["firstFrameUs"] = json!(2);
+            value["frameGapUs"] = json!(2);
+        }
+        value
     };
     let mut gestures = vec![gesture(16)];
     if !matches!(
@@ -341,7 +378,7 @@ fn read_original(state: &mut State, dispatch: Dispatch, chapter: &Value, number:
     let reply = fixture::parse(bytes);
     let text = reply["result"][0]["runs"][0]["text"].as_str().unwrap();
     assert_eq!(text, format!("Chapter {number}"));
-    text.split_whitespace().count()
+    recount(&reply)
 }
 
 fn stale_receipt(
@@ -352,7 +389,7 @@ fn stale_receipt(
     total: usize,
     show_stale: bool,
 ) {
-    assert_eq!(total, 200);
+    assert_eq!(total, initial_words(state));
     assert!(state.owner.idle());
     let complete = json!({"op":"complete","passId":pass.pass,"total":total});
     let delivery = consumer.counter(state, complete).unwrap();
@@ -360,7 +397,7 @@ fn stale_receipt(
     assert_eq!(notice["attemptId"], pass.setup.id);
     assert_eq!(notice["passId"], pass.pass);
     assert_eq!(notice["freshness"], "recorded");
-    assert_eq!(notice["total"], 200);
+    assert_eq!(notice["total"], total);
     let mut receipt = delivery.receipt.unwrap();
     assert_eq!(
         receipt.try_recv(),
@@ -409,11 +446,12 @@ fn overlap(
         Scenario::Cancel | Scenario::LateCancel | Scenario::FailureAfterCancel
     );
     let position = open["positionId"].as_str().unwrap();
-    consumer.pass(state, editor, position, Some(0), None, 200);
+    let base = initial_words(state);
+    consumer.pass(state, editor, position, Some(0), None, base);
     assert_eq!(git_reads(state), 100);
     if scenario == Scenario::Early {
         // The consumer finishes before the editor handles the queued start notice.
-        consumer.pass(state, editor, position, None, None, 200);
+        consumer.pass(state, editor, position, None, None, base);
         assert_eq!(git_reads(state), 200);
         signal(state, json!({"v":1,"measure":"start"}));
         consumer.dirty(state, editor, json!(["live"]));
@@ -571,8 +609,13 @@ fn check_evidence(state: &State, scenario: Scenario) {
     drain_scratch(&runtime.sample);
     let benchmark = runtime.measure.as_ref().unwrap();
     let line = benchmark.output(vec![], 0, 0).unwrap();
-    let evidence: Value =
-        serde_json::from_str(line.strip_prefix("WIDE_MEASURE_V1 ").unwrap()).unwrap();
+    let evidence = evidence_json(state, &line, "WIDE_MEASURE", 32768);
+    if manuscript(state) {
+        for gesture in evidence["roles"]["editor"]["gestures"].as_array().unwrap() {
+            assert_eq!(gesture["firstFrameUs"], 2);
+            assert_eq!(gesture["frameGapUs"], 2);
+        }
+    }
     let waits = evidence["waits"].as_array().unwrap();
     let overlap = matches!(
         scenario,
@@ -625,15 +668,30 @@ fn check_evidence(state: &State, scenario: Scenario) {
 }
 
 fn script(scenario: Scenario) {
-    run_script(scenario, false);
+    run_script(scenario, Profile::Small);
 }
 
 #[test]
 fn diagnostic_active_preserves_the_full_workload() {
-    run_script(Scenario::Active, true);
+    run_script(Scenario::Active, Profile::Diagnostic);
 }
 
-fn run_script(scenario: Scenario, diagnostics: bool) {
+#[test]
+#[ignore = "generates five 200,000-word Git projects"]
+fn manuscript_trials_and_failure_evidence() {
+    for scenario in [
+        Scenario::Idle,
+        Scenario::Active,
+        Scenario::Cancel,
+        Scenario::LateCancel,
+        Scenario::Extra,
+    ] {
+        run_script(scenario, Profile::Manuscript);
+    }
+}
+
+fn run_script(scenario: Scenario, profile: Profile) {
+    let diagnostics = profile == Profile::Diagnostic;
     let trial = match scenario {
         Scenario::Idle => Trial::Idle,
         Scenario::Cancel | Scenario::LateCancel | Scenario::FailureAfterCancel => Trial::Cancel,
@@ -661,9 +719,10 @@ fn run_script(scenario: Scenario, diagnostics: bool) {
     let rows = rows.as_slice();
     let idle = matches!(trial, Trial::Idle);
     let cancel = matches!(trial, Trial::Cancel);
-    let metrics = editor_metrics(scenario, rows.len());
-    let (host, consumer, editor, open, first) = connect(Some(trial), diagnostics);
+    let metrics = editor_metrics(scenario, rows.len(), profile == Profile::Manuscript);
+    let (host, consumer, editor, open, first) = connect(Some(trial), profile);
     let mut state = host.lock();
+    let base = initial_words(&state);
     let sample = state.count.as_ref().unwrap().sample.clone();
     let probe = state.session(Role::Probe).unwrap().unwrap();
     check_trial(&state, &probe);
@@ -740,17 +799,24 @@ fn run_script(scenario: Scenario, diagnostics: bool) {
         if idle {
             suppressed_dirty(&mut state, &editor, "live");
         } else {
-            consumer.pass(&mut state, &editor, position, Some(1), None, 201);
+            consumer.pass(&mut state, &editor, position, Some(1), None, base + 1);
             assert_eq!(git_reads(&mut state), 201);
             if scenario == Scenario::Extra {
                 consumer.dirty(&mut state, &editor, json!(["live"]));
                 consumer.dirty(&mut state, &editor, json!(["live"]));
-                consumer.pass(&mut state, &editor, position, Some(1), None, 201);
+                consumer.pass(&mut state, &editor, position, Some(1), None, base + 1);
             }
-            consumer.pass(&mut state, &editor, position, None, None, 201);
+            consumer.pass(&mut state, &editor, position, None, None, base + 1);
             assert_eq!(git_reads(&mut state), 202);
             consumer.dirty(&mut state, &editor, json!(["live"]));
-            consumer.pass(&mut state, &editor, position, Some(2), Some(&second), 202);
+            consumer.pass(
+                &mut state,
+                &editor,
+                position,
+                Some(2),
+                Some(&second),
+                base + 2,
+            );
             assert_eq!(git_reads(&mut state), 202);
         }
         let worker = admit_record(&mut state, &editor, &open, &a, &second, 4);
@@ -764,7 +830,7 @@ fn run_script(scenario: Scenario, diagnostics: bool) {
         } else {
             consumer.dirty(&mut state, &editor, json!(["recorded"]));
             let position = b["positionId"].as_str().unwrap();
-            consumer.pass(&mut state, &editor, position, None, None, 202);
+            consumer.pass(&mut state, &editor, position, None, None, base + 2);
             assert_eq!(git_reads(&mut state), 203);
         }
     }

@@ -1,5 +1,8 @@
 //! Writer ordering. Workers own their tickets, never a borrow of the owner.
-use super::super::{data::authored, token, Code, Result};
+use super::super::{
+    data::{authored, manuscript::Reference},
+    token, Code, Result,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -42,7 +45,12 @@ impl Request {
         )
     }
 
-    pub(super) fn matches_edit(&self, initial: &str, index: usize) -> bool {
+    pub(super) fn matches_edit(
+        &self,
+        initial: &str,
+        index: usize,
+        manuscript: Option<&Reference>,
+    ) -> bool {
         let Operation::Record {
             edits,
             retired_chapter_ids,
@@ -74,7 +82,10 @@ impl Request {
             && edit.id == initial
             && endpoint(before, offset)
             && endpoint(after, offset + 6)
-            && authored::body(edit.document.as_bytes()) == Ok(authored::generated(text.into()))
+            && authored::body(edit.document.as_bytes()).is_ok_and(|body| match manuscript {
+                Some(reference) => reference.matches(42, index + 1, &body),
+                None => body == authored::generated(text.into()),
+            })
     }
 
     pub(in crate::plugin_native::capture) fn chapter_id(&self) -> Option<&str> {

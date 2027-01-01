@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::local_project::{ReadMetrics, Sample};
-
+use data::manuscript::Reference;
 use std::{collections::BTreeMap, path::PathBuf};
 
 fn require(ok: bool) -> Result<()> {
@@ -52,6 +52,7 @@ impl Scan {
 
 pub(in crate::plugin_native::capture) struct Benchmark {
     pub trial: Trial,
+    manuscript: Option<Reference>,
     publication: BTreeMap<PathBuf, Vec<u8>>,
     scans: Vec<Scan>,
     triggers: [Option<&'static str>; 2],
@@ -68,9 +69,19 @@ pub(in crate::plugin_native::capture) struct Benchmark {
 }
 
 impl Benchmark {
-    pub fn new(sample: &Sample, trial: Trial) -> Result<Self> {
+    pub fn new(sample: &Sample, trial: Trial, manuscript: bool) -> Result<Self> {
+        let manuscript = if manuscript {
+            let reference = Reference::new()?;
+            let seed = sample.published_chapter().map_err(|_| Code::Unavailable)?;
+            let body = data::authored::body(seed.as_bytes())?;
+            require(reference.matches(42, 0, &body))?;
+            Some(reference)
+        } else {
+            None
+        };
         Ok(Self {
             trial,
+            manuscript,
             publication: sample
                 .measured_publication()
                 .map_err(|_| Code::Unavailable)?,
@@ -87,6 +98,10 @@ impl Benchmark {
             started: false,
             roles: json!({}),
         })
+    }
+
+    pub fn manuscript(&self) -> bool {
+        self.manuscript.is_some()
     }
 
     pub fn records(&self) -> usize {
@@ -182,7 +197,8 @@ impl Benchmark {
             )?;
         }
         require(
-            self.writes.len() < self.records() && request.matches_edit(initial, self.writes.len()),
+            self.writes.len() < self.records()
+                && request.matches_edit(initial, self.writes.len(), self.manuscript.as_ref()),
         )
     }
 
@@ -245,7 +261,11 @@ impl Benchmark {
     }
 
     fn current(&mut self) -> Result<&mut Scan> {
-        self.scans
+        Self::active(&mut self.scans)
+    }
+
+    fn active(scans: &mut [Scan]) -> Result<&mut Scan> {
+        scans
             .last_mut()
             .filter(|s| s.outcome.is_none())
             .ok_or(Code::InvalidInput)
@@ -272,13 +292,17 @@ impl Benchmark {
     }
 
     pub fn read(&mut self, number: usize, bytes: &[u8]) -> Result<()> {
-        let scan = self.current()?;
+        let scan = Self::active(&mut self.scans)?;
         let expected = if scan.version == 0 {
             scan.reads + 1
         } else {
             42
         };
-        require(number == expected && bytes == data::authored::generated(scan.text(number)))?;
+        require(number == expected)?;
+        require(match &self.manuscript {
+            Some(reference) => reference.matches(number, scan.version, bytes),
+            None => bytes == data::authored::generated(scan.text(number)),
+        })?;
         scan.reads += 1;
         if self.scans.len() == 2 && !self.started {
             self.start();
@@ -312,7 +336,7 @@ impl Benchmark {
     }
 
     pub fn total(&mut self, total: u64) -> Result<()> {
-        let scan = self.current()?;
+        let scan = Self::active(&mut self.scans)?;
         let reads = if scan.redundant {
             0
         } else if scan.version == 0 {
@@ -320,12 +344,11 @@ impl Benchmark {
         } else {
             1
         };
-        require(
-            scan.disposed.is_some()
-                && scan.reads == reads
-                && scan.recount() == total
-                && total == 200 + scan.version as u64,
-        )
+        require(scan.disposed.is_some() && scan.reads == reads)?;
+        require(match &self.manuscript {
+            Some(reference) => reference.total(scan.version) == Some(total),
+            None => scan.recount() == total && total == 200 + scan.version as u64,
+        })
     }
 
     pub fn receipt(&mut self, stale: bool, mutations: usize) -> Result<()> {
@@ -449,8 +472,12 @@ impl Benchmark {
         } else {
             "Chapter 42 extra again"
         };
-        open.chapter(&sample.initial).is_ok_and(|body| {
-            data::authored::body(body.as_bytes()) == Ok(data::authored::generated(text.into()))
+        let Ok(document) = open.chapter(&sample.initial) else {
+            return false;
+        };
+        data::authored::body(document.as_bytes()).is_ok_and(|body| match &self.manuscript {
+            Some(reference) => reference.matches(42, self.records(), &body),
+            None => body == data::authored::generated(text.into()),
         })
     }
 
@@ -479,11 +506,18 @@ impl Benchmark {
         } else {
             !self.waits.is_empty()
         };
-        let value = json!({"v":1,"trial":self.trial,"roles":self.roles,"writes":self.writes,"passes":rows,"waits":self.waits,"traffic":traffic,
+        let mut value = json!({"v":1,"trial":self.trial,"roles":self.roles,"writes":self.writes,"passes":rows,"waits":self.waits,"traffic":traffic,
             "buffers":{"peakStagedBytes":staged,"peakRetainedBytes":retained,"peakCopyBytes":peak},"cancel":cancel,
             "checks":{"roles":true,"writer":true,"selection":true,"counts":self.expected_workload(),"publication":true,"drained":true,"cleanup":true,"overlap":overlap}});
-        let line = format!("WIDE_MEASURE_V1 {value}");
-        if line.len() > 32768 + "WIDE_MEASURE_V1 ".len() {
+        let prefix = if self.manuscript() {
+            value["v"] = json!(2);
+            value["workload"] = json!("manuscript");
+            "WIDE_MEASURE_V2 "
+        } else {
+            "WIDE_MEASURE_V1 "
+        };
+        let line = format!("{prefix}{value}");
+        if line.len() > 32768 + prefix.len() {
             return Err(Code::LimitExceeded);
         }
         Ok(line)

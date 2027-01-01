@@ -1,9 +1,10 @@
 import { check, type Mode } from '../capture/wire';
-import { elapsed, passSequence, type Trial } from './trial';
+import { elapsed, initialTotal, passSequence, type Trial, type Workload } from './trial';
 
 type Frame = { pass: number; maxGapUs: number | null };
 
-export function editorTrial(trial: Trial, applied: () => void) {
+export function editorTrial(trial: Trial, applied: () => void, workload: Workload = 'small') {
+	const base = initialTotal(workload);
 	const frames: Frame[] = [];
 	const start = Promise.withResolvers<void>();
 	const drained = Promise.withResolvers<void>();
@@ -11,7 +12,7 @@ export function editorTrial(trial: Trial, applied: () => void) {
 	let started = false;
 	let ended = false;
 	let appliedCount = 0;
-	const sequence = passSequence();
+	const sequence = passSequence(workload);
 	let pinned: Mode;
 	let expected = 0;
 	let staleOrder: 'beforeApply' | 'afterApply' | 'none' = 'none';
@@ -34,12 +35,12 @@ export function editorTrial(trial: Trial, applied: () => void) {
 		pinned = mode;
 		if (mode === 'live') {
 			check(typeof version === 'number' && version >= appliedCount && version <= 2);
-			expected = 200 + version;
+			expected = base + version;
 		} else {
-			expected = 200 + appliedCount;
+			expected = base + appliedCount;
 		}
 		if (pass <= 2) {
-			check(expected === 200);
+			check(expected === base);
 		}
 		const row: Frame = { pass, maxGapUs: null };
 		frames.push(row);

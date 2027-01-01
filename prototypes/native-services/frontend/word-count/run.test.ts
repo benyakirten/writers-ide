@@ -6,6 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 const session = 'a'.repeat(32);
 const measurement = { v: 1, trial: 'idle' };
 const active = { v: 1, trial: 'active' };
+const manuscript = { v: 2, trial: 'active', workload: 'manuscript' };
 const diagnostic = { ...active, diagnostic: true };
 const reload = vi.fn();
 const status = { dataset: { state: '' }, textContent: '', append: vi.fn() };
@@ -68,7 +69,27 @@ it.each(['idle', 'active'])(
 	},
 );
 
+it('keeps the manuscript workload across reload and uses the v1 terminal envelope', async () => {
+	const { runRole } = await import('./run');
+	const context = { session, offer: {}, measurement: manuscript };
+	invoke.mockResolvedValueOnce({ ...context, round: 1 });
+	await runRole('consumer', async () => 'reload');
+	invoke.mockResolvedValueOnce({ ...context, round: 2 }).mockResolvedValueOnce(null);
+	await runRole('consumer', async (_, trial, start, workload) => {
+		expect(trial).toBe('active');
+		expect(workload).toBe('manuscript');
+		expect(start()).toBeUndefined();
+		return {};
+	});
+	expect(invoke).toHaveBeenLastCalledWith('fixture_report', {
+		raw: JSON.stringify({ v: 1, session, passed: true, metrics: {} }),
+	});
+});
+
 it.each([
+	[{ measurement: active }, { measurement: manuscript }],
+	[{ measurement: manuscript }, { measurement: active }],
+	[{ measurement: manuscript }, { measurement: { ...manuscript, trial: 'idle' } }],
 	[{ measurement: diagnostic }, { measurement: active }],
 	[{ measurement: active }, { measurement: diagnostic }],
 	[{ measurement: diagnostic }, {}],

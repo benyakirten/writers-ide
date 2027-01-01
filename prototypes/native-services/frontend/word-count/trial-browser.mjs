@@ -6,7 +6,11 @@ import { browserPage, workspaceBuild } from '../../workspace-build.mjs';
 // WebKit emits beforeinput for execCommand. Chromium does not.
 const assets = await workspaceBuild('word-count/trial-workspace.ts');
 
-async function exercise({ trial, offsetMs, observe }) {
+const manuscriptTests = process.env.WIDE_TEST_MANUSCRIPT === '1';
+const prose = Array(54).fill('example').join(' ');
+
+async function exercise({ trial, offsetMs, observe, workload, paragraphText }) {
+	const base = workload === 'manuscript' ? 200_000 : 200;
 	const { measuredWorkspace } = await import('/workspace.js');
 	const token = (i) => i.toString(16).padStart(32, '0');
 	const chapters = Array.from({ length: 100 }, (_, i) => ({
@@ -28,6 +32,19 @@ async function exercise({ trial, offsetMs, observe }) {
 	// Shift only the simulated reply that gates edit two. The first gesture also
 	// awaits two frames, so release the reply after those frames have passed.
 	const clock = {};
+	// Count frame boundaries independently of the script's reported durations.
+	let frames = 0;
+	if (workload === 'manuscript') {
+		clock.inputs = [];
+		function advance() {
+			frames++;
+			if (clock.inputs.length < (trial === 'cancel' ? 1 : 2)) {
+				requestAnimationFrame(advance);
+			}
+		}
+		requestAnimationFrame(advance);
+		document.addEventListener('beforeinput', () => clock.inputs.push(frames), true);
+	}
 	let records = 0;
 	const frame = () =>
 		new Promise((resolve) => requestAnimationFrame(() => resolve(performance.now())));
@@ -65,7 +82,12 @@ async function exercise({ trial, offsetMs, observe }) {
 		}
 		if (message.op === 'chapter') {
 			const paragraph = { type: 'paragraph', content: [{ type: 'text', text: 'Chapter 42' }] };
-			const document = JSON.stringify({ type: 'doc', content: [paragraph] });
+			const content = [paragraph];
+			if (paragraphText) {
+				const block = { type: 'paragraph', content: [{ type: 'text', text: paragraphText }] };
+				content.push(...Array(37).fill(block));
+			}
+			const document = JSON.stringify({ type: 'doc', content });
 			return { v: 1, result: { document } };
 		}
 		if (message.op === 'record') {
@@ -108,11 +130,11 @@ async function exercise({ trial, offsetMs, observe }) {
 	async function refresh(modes) {
 		dirty.push(modes);
 		if (dirty.length === 1) {
-			await result('recorded', 200);
+			await result('recorded', base);
 		}
 		for (const mode of modes) {
 			await pin(mode);
-			await result(mode, dirty.length === 1 ? 201 : 202);
+			await result(mode, base + (dirty.length === 1 ? 1 : 2));
 		}
 		if (pass === 6) {
 			await receive({ v: 1, measure: 'drained' });
@@ -121,8 +143,11 @@ async function exercise({ trial, offsetMs, observe }) {
 	async function start() {
 		if (trial !== 'idle') {
 			await pin('live');
-			await result('live', 200);
+			await result('live', base);
 			await pin('recorded');
+		}
+		if (clock.inputs) {
+			clock.start = frames;
 		}
 		await receive({ v: 1, measure: 'start' });
 		if (trial !== 'active') {
@@ -138,6 +163,9 @@ async function exercise({ trial, offsetMs, observe }) {
 			setTimeout(() => refresh(message.modes).catch(pending.reject), 0);
 		} else {
 			outcomes.push(message.outcome);
+			if (clock.inputs && pass === 4) {
+				clock.checkpoint = frames;
+			}
 			if (offsetMs !== undefined && message.op === 'received' && pass === 4) {
 				await releaseCheckpoint();
 			}
@@ -156,20 +184,34 @@ async function exercise({ trial, offsetMs, observe }) {
 	const output = document.createElement('output');
 	const target = document.createElement('main');
 	document.body.append(output, target);
-	const work = measuredWorkspace(target, output, token(500), ports, trial);
+	const work = measuredWorkspace(target, output, token(500), ports, trial, undefined, workload);
 	const metrics = await Promise.race([work, pending.promise]);
+
 	return { calls, outcomes, dirty, metrics, clock };
 }
 
-async function run(page, errors, trial, schedule) {
+async function run(page, errors, trial, schedule, workload = 'small') {
 	await page.goto('https://workspace.invalid/');
 	const { calls, outcomes, dirty, metrics, clock } = await page.evaluate(exercise, {
 		trial,
+		workload,
+		paragraphText: workload === 'manuscript' ? prose : undefined,
 		observe: schedule !== undefined,
 		offsetMs: schedule === 'original' ? undefined : schedule,
 	});
 	assert.deepEqual(errors, []);
 	const offsets = trial === 'cancel' ? [16] : [16, 22];
+	if (workload === 'manuscript') {
+		assert.equal(clock.inputs.length, offsets.length);
+		assert.ok(clock.inputs[0] > clock.start);
+		if (trial !== 'cancel') {
+			// Edit one awaits its two measured frames. Edit two needs a new frame after that.
+			assert.ok(clock.inputs[1] >= clock.inputs[0] + 3);
+			if (trial === 'active') {
+				assert.ok(clock.inputs[1] > clock.checkpoint);
+			}
+		}
+	}
 	assert.deepEqual(
 		calls.map((m) => m.op),
 		['open', 'chapter', ...offsets.map(() => 'record'), 'close'],
@@ -189,6 +231,23 @@ async function run(page, errors, trial, schedule) {
 		assert.equal(row.caret, offset);
 		assert.ok(row.acceptUs >= 0 && row.secondFrameUs >= row.acceptUs);
 		assert.ok(row.sendUs >= 0 && row.applyUs >= row.sendUs);
+		if (workload === 'manuscript') {
+			assert.ok(Number.isInteger(row.firstFrameUs) && Number.isInteger(row.frameGapUs));
+			assert.ok(row.acceptUs <= row.firstFrameUs && row.firstFrameUs <= row.secondFrameUs);
+			assert.ok(row.frameGapUs >= 0);
+			assert.ok(Math.abs(row.firstFrameUs + row.frameGapUs - row.secondFrameUs) <= 1);
+			const { edits } = calls[i + 2];
+			assert.equal(edits.length, 1);
+			assert.equal(edits[0].id, calls[1].chapterId);
+			const paragraph = (text) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+			const title = i === 0 ? 'Chapter 42 extra' : 'Chapter 42 extra again';
+			assert.deepEqual(JSON.parse(edits[0].document), {
+				type: 'doc',
+				content: [paragraph(title), ...Array(37).fill(paragraph(prose))],
+			});
+		} else {
+			assert.ok(!Object.hasOwn(row, 'firstFrameUs') && !Object.hasOwn(row, 'frameGapUs'));
+		}
 	}
 	assert.equal(metrics.staleOrder, trial === 'active' ? 'afterApply' : 'none');
 	assert.equal(metrics.frames.length, trial === 'idle' ? 0 : trial === 'active' ? 6 : 2);
@@ -211,6 +270,37 @@ for (const trial of ['idle', 'active', 'cancel']) {
 		try {
 			const { page, errors } = await browserPage(browser, assets);
 			await run(page, errors, trial);
+		} finally {
+			await browser.close();
+		}
+	});
+}
+
+if (manuscriptTests) {
+	for (const trial of ['idle', 'active', 'cancel']) {
+		test(`WebKit manuscript workspace: ${trial}`, { timeout: 80000 }, async () => {
+			const browser = await webkit.launch();
+			try {
+				const { page, errors } = await browserPage(browser, assets);
+				await run(page, errors, trial, undefined, 'manuscript');
+			} finally {
+				await browser.close();
+			}
+		});
+	}
+	test('WebKit rejects chapter loads from the opposite workload', { timeout: 15000 }, async () => {
+		const browser = await webkit.launch();
+		try {
+			const { page, errors } = await browserPage(browser, assets);
+			for (const workload of ['small', 'manuscript']) {
+				await page.goto('https://workspace.invalid/');
+				const paragraphText = workload === 'small' ? prose : undefined;
+				await assert.rejects(
+					page.evaluate(exercise, { trial: 'idle', workload, paragraphText }),
+					/Invalid capture exchange/,
+				);
+				assert.deepEqual(errors, []);
+			}
 		} finally {
 			await browser.close();
 		}

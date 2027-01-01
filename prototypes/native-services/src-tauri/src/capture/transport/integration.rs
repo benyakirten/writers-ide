@@ -331,11 +331,11 @@ impl Consumer {
             }
             let text = blocks["result"][0]["runs"][0]["text"].as_str().unwrap();
             match (i, expected) {
-                (41, 201) => assert_eq!(text, "Chapter 42 extra"),
-                (41, 202) => assert_eq!(text, "Chapter 42 extra again"),
+                (41, 201 | 200_001) => assert_eq!(text, "Chapter 42 extra"),
+                (41, 202 | 200_002) => assert_eq!(text, "Chapter 42 extra again"),
                 _ => assert_eq!(text, format!("Chapter {}", i + 1)),
             }
-            next.insert(id.into(), (version.into(), text.split_whitespace().count()));
+            next.insert(id.into(), (version.into(), recount(&blocks)));
         }
         assert_eq!(next.len(), chapters.len());
         let total: usize = next.values().map(|(_, words)| words).sum();
@@ -378,6 +378,16 @@ impl Consumer {
     }
 }
 
+fn recount(reply: &Value) -> usize {
+    reply["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|block| block["runs"].as_array().unwrap())
+        .map(|run| run["text"].as_str().unwrap().split_whitespace().count())
+        .sum()
+}
+
 fn check_trial(state: &State, session: &Value) {
     let measure = state.count.as_ref().unwrap().measure.as_ref();
     if state.diagnostic.as_ref().is_some_and(Diagnostic::frontend) {
@@ -386,31 +396,30 @@ fn check_trial(state: &State, session: &Value) {
             json!({"v":1,"trial":"active","diagnostic":true})
         );
     } else if let Some(benchmark) = measure {
-        assert_eq!(
-            session["measurement"],
+        let expected = if benchmark.manuscript() {
+            json!({"v":2,"trial":benchmark.trial,"workload":"manuscript"})
+        } else {
             json!({"v":1,"trial":benchmark.trial})
-        );
+        };
+        assert_eq!(session["measurement"], expected);
     } else {
         assert!(session.get("measurement").is_none());
     }
 }
 
 fn connected() -> (Host, Consumer, String, Value, Value) {
-    connect(None, false)
+    connect(None, Profile::Small)
 }
 
 fn connected_trial(trial: Trial) -> (Host, Consumer, String, Value, Value) {
-    connect(Some(trial), false)
+    connect(Some(trial), Profile::Small)
 }
 
-fn connect(trial: Option<Trial>, diagnostic: bool) -> (Host, Consumer, String, Value, Value) {
+fn connect(trial: Option<Trial>, profile: Profile) -> (Host, Consumer, String, Value, Value) {
     let mut state = State::new().unwrap();
-    state.diagnostic = trial.map(|trial| Diagnostic::new(trial, diagnostic));
-    let sample = Sample::create().unwrap();
-    state.count = Some(match trial {
-        Some(trial) => count::Runtime::measured(sample, trial).unwrap(),
-        None => count::Runtime::new(sample),
-    });
+    state
+        .start_count(trial.map(|trial| (trial, profile)))
+        .unwrap();
     let host = Host(Mutex::new(state));
     for role in ROLES {
         host.reset(role, true);
@@ -462,7 +471,7 @@ fn connect(trial: Option<Trial>, diagnostic: bool) -> (Host, Consumer, String, V
     host.reset(Role::Consumer, true);
     let mut state = host.lock();
     let consumer = Consumer::attach(&mut state, 2);
-    if diagnostic {
+    if profile == Profile::Diagnostic {
         let mut marker = json!({"v":1,"session":first_session,"progress":{
             "step":1,"phase":"bind","pass":null,"ordinal":null}});
         assert_eq!(

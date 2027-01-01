@@ -180,7 +180,7 @@ Within each block, switching from the frame callback to the 8 ms timer shortened
 
 ## Stage 4C.17: manuscript comparison
 
-**Approved scope:** compare idle and active counting on 100 generated chapters of 2,000 words each. Keep chapter 42 as the only editor load. Align both edits to animation frames and separate the first callback from the next frame gap. Retain the [existing correctness checks](#script-and-proof-of-overlap), recording and resource measurements, cancellation, size limits and deadlines. Keep the small fixture and its reports separate. Packaging and desktop launches are not authorized.
+**Approved and implemented in the isolated fixture:** M6–M9 extend [M1–M5](#approved-contracts) to 100 generated chapters of 2,000 words each. The editor still loads only chapter 42. Both workloads use the same [overlap checks](#script-and-proof-of-overlap), recording and resource measurements, cancellation rules, size limits and deadlines. Only the small workload has packaged results. Packaging and desktop launches are not authorized.
 
 ### Native manuscript checks
 
@@ -199,16 +199,45 @@ The cold recorded snapshot was pinned before the first recording and read after 
 
 In the local check, the stored chapter 42 document occupied 16,389 bytes. Compact record requests were 20,857 and 20,863 bytes, below the existing 65,536-byte writer limit. These are test payloads, not measured Tauri traffic. The test does not establish editor mounting, concurrent writer priority, cancellation or timing at this scale.
 
-### Proposed manuscript contracts
+### M6. Select the workload before startup
 
-The existing [M1 session](#m1-select-one-fixed-trial-at-launch), [M4 gestures](#m4-accept-one-bounded-report-per-role) and [M5 reports](#m5-keep-native-evidence-and-supervisor-output-separate) have exact shapes. The following details need approval before implementation. Keep the existing small trial and diagnostic formats unchanged.
+The [campaign supervisor](../../prototypes/native-services/measure-packaged-word-count.mjs) selects the small workload with no arguments. It accepts only a single `--manuscript` argument for the larger workload. For each manuscript trial it passes Rust exactly one flag: `--measure-manuscript-idle`, `--measure-manuscript-active` or `--measure-manuscript-cancel`. There is no manuscript diagnostic mode.
 
-1. **Selection.** Give the campaign supervisor one optional `--manuscript` argument. Rust accepts only one fixed `--measure-manuscript-idle`, `--measure-manuscript-active` or `--measure-manuscript-cancel` flag. Only those trials return `measurement:{v:2,trial,workload:"manuscript"}`. Check the same workload across the consumer reload. The WebViews cannot choose a project, size or timing policy. No authority changes.
-2. **Content checks.** Keep generation in Rust. Before timing, prepare bounded reference digests of the expected encoded chapter bodies and independent full totals for the three revisions. Compare every delivered body against its chapter and revision. This avoids generating prose during a timed read. The TypeScript consumer still runs the real counter. Check the chapter order, paragraph structure, first paragraph, edited versions, counts and read budgets without shipping a second generator or loading all bodies into a WebView. Preserve the small fixture’s exact checks.
-3. **Frame timing.** Only the manuscript script waits for the next frame after each prerequisite checkpoint, before dispatching input. Do not delay an admitted writer. Add `firstFrameUs` and `frameGapUs` to each editor gesture. Measure input to the first callback, first callback to second, and input to second on the same clock. Keep `secondFrameUs` and allow at most one microsecond of rounding difference from the sum. Use the existing report route and size limits. Require the extra fields only under the native manuscript session. Include both new intervals in paired differences and summaries.
-4. **Report separation.** Use `WIDE_MEASURE_V2 ` and `WIDE_MEASURE_FAILURE_V2 ` with `v:2` and `workload:"manuscript"` on the corresponding objects. Keep the existing trial labels, limits, failure categories and stop rule. Reject a different workload or version. Store `campaign.json` and optional `failure.json` in a new `performance-results/word-count-manuscript-` directory with a random suffix. Never pool these results with the small trials.
+Rust returns `measurement: {v:2,trial,workload:"manuscript"}` through `fixture_session`. The consumer checks both trial and workload across its one reload. A WebView cannot select the project, workload or timing policy. Role permissions do not change.
 
-Before requesting a desktop campaign, test both profiles with the controlled native scripts, the paged browser editor, the TypeScript counter and synthetic supervisors. Include wrong-profile reports, inconsistent intervals, cancellation, cleanup and unchanged small-fixture behavior.
+### M7. Check the generated content independently
+
+Before timing, [Rust](../../prototypes/native-services/src-tauri/src/capture/data/manuscript.rs) computes full totals for the three revisions and SHA-256 digests for 100 original encoded bodies and two edits to chapter 42. It checks delivered bodies against the expected chapter and revision without regenerating prose during reads. It also checks the edited documents and final content.
+
+The [TypeScript consumer](../../prototypes/native-services/frontend/word-count/trial-consumer.ts) runs the incremental counter. It checks chapter identity and order, tracks versions separately for live and recorded snapshots and checks that only chapter 42 changes. Each body must have the expected first paragraph and 37 more paragraphs of 54 words each. Each paragraph has one plain text run. The consumer keeps verification metadata, not a second copy of the manuscript. Rust checks exact prose. The [totals above](#native-manuscript-checks) also apply to the active script. It requires 204 body reads, including 203 from Git and one pending edit from the editor. Idle performs no analysis reads.
+
+### M8. Align both inputs and split the frame timing
+
+The [editor script](../../prototypes/native-services/frontend/word-count/trial-workspace.ts) waits for a frame after the start notice. For manuscript trials it also waits for a new frame after the second edit's prerequisite checkpoint. Neither wait delays an admitted writer. Cancellation has only the first gesture.
+
+**The terminal role report stays V1.** Both workloads use the [M4 success and failure envelopes](#m4-accept-one-bounded-report-per-role) on `fixture_report`. Neither envelope carries a workload. Only the native manuscript session requires two extra editor gesture fields. Small trials reject them.
+
+- `firstFrameUs` runs from `beforeinput` to the first animation frame callback.
+- `frameGapUs` runs from that callback to the second.
+- `secondFrameUs` still runs from `beforeinput` to the second callback.
+
+All three intervals use the same local clock. Rust and the supervisor require `acceptUs <= firstFrameUs <= secondFrameUs`. The first two intervals must sum to the third within one microsecond of rounding. These callbacks do not measure when pixels reach the display.
+
+### M9. Keep manuscript reports separate
+
+Rust prefixes manuscript measurements with `WIDE_MEASURE_V2 ` and native failure evidence with `WIDE_MEASURE_FAILURE_V2 `. Both JSON objects use `v:2` and `workload:"manuscript"`. The [supervisor](../../prototypes/native-services/packaged-word-count-report.mjs) rejects mixed versions and mismatched workloads. A wrong-profile measurement stops the campaign before it can enter a pair. Optional failure evidence cannot change the verdict.
+
+The supervisor writes `campaign.json` and any `failure.json` with the same V2 header in a fresh `performance-results/word-count-manuscript-` directory with a random suffix. Paired differences and both summary groups include `firstFrameUs` and `frameGapUs` for each edit. Small campaigns keep their V1 formats and separate directories. Never pool the workloads.
+
+### Controlled manuscript checks
+
+Use the [opt-in commands](../../prototypes/native-services/README.md#check-the-generated-manuscript). The frontend suite passed 95 tests by default and 104 with manuscript cases enabled. All eight WebKit tests passed with the option enabled. All 30 tests across the campaign and diagnostic supervisors passed. These counts include the existing small cases.
+
+Vitest exercises the real counter with simulated snapshots. WebKit mounts the paged editor with simulated transport and supplied totals. Both use repeated `example` words instead of Rust's generated prose. The tests check workload mismatches, cancellation and the frame boundaries separately from native storage. The supervisor tests use synthetic processes and reports. These checks do not establish packaged overlap, Tauri transfer costs or desktop performance.
+
+All 16 [controlled native measurement tests](../../prototypes/native-services/src-tauri/src/capture/transport/integration/measurement.rs) passed with ignored tests enabled. One test ran five manuscript scenarios against temporary Git projects. The active script verified six passes and stale delivery. Cancellation released a paused read. A late cancellation counted as a missed window. An extra refresh produced a seven-pass report with `checks.counts:false` and a separate `finalization` failure. The idle script made no analysis reads.
+
+The Node readers accepted five V2 measurements and one V2 failure from these scripts. They also accepted seven V1 measurements, five V1 failures and seven diagnostic reports. The scripts supply role messages and gesture times. They do not run the TypeScript counter against native prose through Tauri.
 
 ## Remaining fixture work
 
@@ -218,14 +247,16 @@ After the manuscript comparison, review which permission, snapshot, cancellation
 
 Does a project-wide count through Tauri change how quickly the editor accepts input or Git records it? The [Chromium comparison](../browser-performance/context.md#controlled-word-count-benchmark) uses simulated storage. The [native comparison](word-count-ipc-review.md#integrated-native-comparison) omits WebViews. The comparison combines both workloads in the isolated macOS fixture, not the desktop app.
 
-Use a separate opt-in scenario. Keep the existing `--word-count` checks unchanged. Use the same unsigned debug build, three WebViews, generated 100-chapter Git project, editor settings and window layout in both variants. Start each process with a fresh temporary parent. Open only chapter 42. Each chapter starts with two words. Keep the editor in front for input. Report focus and visibility changes.
+Use a separate opt-in scenario. Keep the existing `--word-count` checks unchanged. Use the same unsigned debug build, three WebViews, generated 100-chapter Git project, editor settings and window layout in both variants. Start each process with a fresh temporary parent. Open only chapter 42. The small workload starts with two words per chapter. The [manuscript workload](#stage-4c17-manuscript-comparison) starts with 2,000. Keep the editor in front for input. Report focus and visibility changes.
 
 - **Idle:** Load the same consumer code and check role restrictions. Leave counting inactive. Require no captures, chapter reads or count results.
 - **Active:** Run the TypeScript counter over the real snapshot bridge. Use the normal authorization, deadlines, disposal, writer priority and stale-result checks. Do not substitute a native count.
 
-Start with five pairs. Alternate which variant runs first. Run serially with no retries. Count the first pair and identify it in the report. These are fresh processes, not guaranteed cold filesystem caches. Keep a separate cancellation trial outside the pairs. A complete campaign uses **11 launches**. Defer larger chapters and an 8 GB machine to separate campaigns.
+Start with five pairs. Alternate which variant runs first. Run serially with no retries. Count the first pair and identify it in the report. These are fresh processes, not guaranteed cold filesystem caches. Keep a separate cancellation trial outside the pairs. A complete campaign uses **11 launches**. Keep the two workloads in separate campaigns. An 8 GB machine needs a separate run.
 
 ## Script and proof of overlap
+
+The numbers below describe the small workload. For manuscript trials, add 199,800 to each word total and use [M8 frame alignment](#m8-align-both-inputs-and-split-the-frame-timing).
 
 1. In the active variant, finish a cold live count of 200. Start the cold recorded count. After its first successful chapter delivery, Rust sends one editor-only start notice. In the idle variant send the same notice after setup. Do not use a fixed sleep to guess when the scan is active.
 2. On the next animation frame, use the [workspace input path](../../prototypes/native-services/frontend/word-count/workspace.ts) to append ` extra`. Trigger the first recording on the next microtask after acceptance. Do not delay a writer or hold its reply to manufacture overlap. The old recorded scan must still read the original text. After the new position is applied, the editor must reject the old total as stale. Refresh both modes to 201.
@@ -259,7 +290,7 @@ Have the supervisor collect sanitized numeric samples, scenario verdicts, build 
 
 ## Approved contracts
 
-M1–M5 apply only to the [measurement trials](../../prototypes/native-services/README.md#packaged-word-count-measurement). They do not change the ordinary `--word-count` scenario or the desktop plugin API. The flags below specify the protocol. They are not launch instructions.
+M1–M5 describe the small workload. [M6–M9](#stage-4c17-manuscript-comparison) specify the manuscript differences. These contracts apply only to the [measurement trials](../../prototypes/native-services/README.md#packaged-word-count-measurement). They do not change the ordinary `--word-count` scenario or the desktop plugin API. The flags below specify the protocol. They are not launch instructions.
 
 ### M1. Select one fixed trial at launch
 
@@ -345,4 +376,4 @@ Odd pairs run idle first. `pairs` contains five `{pair,verified,deltaUs}` rows. 
 
 Use the [fixture check commands](../../prototypes/native-services/README.md#check-without-launching) from the repository root. The [WebKit workspace test](../../prototypes/native-services/frontend/word-count/trial-browser.mjs) supplies simulated replies. The [native scenarios](../../prototypes/native-services/src-tauri/src/capture/transport/integration/measurement.rs) use temporary Git projects. The [supervisor tests](../../prototypes/native-services/measure-packaged-word-count.test.mjs) use synthetic evidence instead of a bundle. The tests cover invalid flags, wrong roles and sessions, duplicate reports, limits, cancellation on both sides of wake-up, an early correct result, a stale result shown as current, missed overlap, missing process samples and cleanup failure. Keep the ordinary twenty-pass scenario and frontend tests in the regression checks. These checks cannot establish packaged performance. The owner must review the results and separately authorize packaging and any of the eleven launches. Do not run the [campaign supervisor](../../prototypes/native-services/measure-packaged-word-count.mjs) or the [diagnostic supervisor](../../prototypes/native-services/diagnose-packaged-word-count.mjs) as a check.
 
-**Controlled results:** All seven native trial scenarios passed. The expected active script used 204 consumer reads and 203 Git reads. Idle issued no analysis reads. A cancellation during the pause stopped the read before admission. Cancellation after admission and a result shown before recording were overlap misses. A redundant refresh appeared as a seventh pass and failed the workload. A stale result marked as current stopped the scenario before reporting. The [supervisor parser](../../prototypes/native-services/packaged-word-count-report.mjs) accepted all six reports produced by these tests. These checks do not use a packaged app.
+**Controlled small-workload results:** All seven native trial scenarios passed. The expected active script used 204 consumer reads and 203 Git reads. Idle issued no analysis reads. A cancellation during the pause stopped the read before admission. Cancellation after admission and a result shown before recording were overlap misses. A redundant refresh appeared as a seventh pass and failed the workload. A stale result marked as current stopped the scenario before reporting. The [supervisor parser](../../prototypes/native-services/packaged-word-count-report.mjs) accepted all six reports produced by these tests. These checks do not use a packaged app.

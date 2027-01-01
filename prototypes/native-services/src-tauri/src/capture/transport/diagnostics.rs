@@ -36,6 +36,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Diagnostic {
     timing: Option<measurement::Trial>,
+    manuscript: bool,
     pub(super) consumer: Option<Lease>,
     markers: [Value; 3],
     last_step: Option<&'static str>,
@@ -47,9 +48,10 @@ pub(super) struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(super) fn new(trial: measurement::Trial, frontend: bool) -> Self {
+    pub(super) fn new(trial: measurement::Trial, profile: Profile) -> Self {
         Self {
-            timing: (!frontend).then_some(trial),
+            timing: (profile != Profile::Diagnostic).then_some(trial),
+            manuscript: profile == Profile::Manuscript,
             ..Self::default()
         }
     }
@@ -79,11 +81,15 @@ impl Diagnostic {
         let native = self.frozen.as_ref().ok_or(Code::Unavailable)?;
         let (prefix, report) = if let Some(trial) = self.timing {
             let failure = self.failure.unwrap_or(Failure::Finalization);
-            (
-                "WIDE_MEASURE_FAILURE_V1",
-                json!({"v":1,"trial":trial,"failure":failure,
-                "native":native,"drained":drained,"cleaned":cleaned}),
-            )
+            let mut report = json!({"v":1,"trial":trial,"failure":failure,
+                "native":native,"drained":drained,"cleaned":cleaned});
+            if self.manuscript {
+                report["v"] = json!(2);
+                report["workload"] = json!("manuscript");
+                ("WIDE_MEASURE_FAILURE_V2", report)
+            } else {
+                ("WIDE_MEASURE_FAILURE_V1", report)
+            }
         } else {
             let failure = self
                 .failure

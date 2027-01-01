@@ -2,16 +2,70 @@ import type { content } from '../capture/adapter';
 import { check, Failure, type Mode } from '../capture/wire';
 import { cancellation, Interrupted } from './cancellation';
 import type { Progress } from './progress';
-import { elapsed, passSequence, type Trial } from './trial';
+import { elapsed, initialTotal, passSequence, type Trial, type Workload } from './trial';
 
 type Snapshot = Awaited<ReturnType<ReturnType<typeof content>>>;
 type Row = { pass: number; mode: Mode; reads: number; disposeUs: number; receiptUs: number | null };
 
-export function consumerTrial(trial: Trial, progress?: Progress) {
+// Versions are opaque and scoped to one freshness mode. Keep metadata, never bodies.
+function manuscriptOutline() {
+	let original: Snapshot['chapters'] | undefined;
+	const previous: Partial<Record<Mode, Snapshot['chapters']>> = {};
+	const versions = { live: new Map<string, string>(), recorded: new Map<string, string>() };
+	return function verifyOutline(snapshot: Snapshot) {
+		const { chapters, freshness, version } = snapshot;
+		check(snapshot.title === 'Manuscript');
+		original ??= chapters;
+		const last = previous[freshness];
+		for (const [index, chapter] of chapters.entries()) {
+			check(chapter.id === original[index].id && chapter.title === `Chapter ${index + 1}`);
+			if (last && index !== 41) {
+				check(chapter.contentVersion === last[index].contentVersion);
+			}
+		}
+		const seen = versions[freshness];
+		const edited = chapters[41].contentVersion;
+		if (last && edited === last[41].contentVersion) {
+			check(seen.get(edited) === version);
+		} else {
+			const priorVersions = Array.from(seen.values());
+			check(!seen.has(edited) && !priorVersions.includes(version));
+			seen.set(edited, version);
+		}
+		previous[freshness] = chapters;
+	};
+}
+
+function verifyBody(
+	body: Awaited<ReturnType<Snapshot['readChapter']>>,
+	title: string,
+	workload: Workload,
+) {
+	check(body.length === (workload === 'manuscript' ? 38 : 1));
+	for (const [index, block] of body.entries()) {
+		check(block.kind === 'paragraph' && block.runs.length === 1);
+		const run = block.runs[0];
+		check(!run.bold && !run.italic);
+		if (index === 0) {
+			check(run.text === title);
+		} else {
+			let words = 0;
+			for (const _word of run.text.matchAll(/[^\p{White_Space}]+/gu)) {
+				words++;
+				check(words <= 54);
+			}
+			check(words === 54);
+		}
+	}
+}
+
+export function consumerTrial(trial: Trial, progress?: Progress, workload: Workload = 'small') {
 	const interrupt = trial === 'cancel' ? cancellation() : undefined;
 	const passes: Row[] = [];
 	const done = Promise.withResolvers<void>();
-	const sequence = passSequence();
+	const sequence = passSequence(workload);
+	const base = initialTotal(workload);
+	const outline = workload === 'manuscript' ? manuscriptOutline() : undefined;
 	const limit = trial === 'active' ? 8 : trial === 'cancel' ? 2 : 0;
 	let hinted = false;
 	let started = 0;
@@ -48,15 +102,12 @@ export function consumerTrial(trial: Trial, progress?: Progress) {
 						check(handle.chapters[index]?.id === id);
 						const body = await handle.readChapter(id, signal);
 						const text =
-							index === 41 && expected !== 200
-								? expected === 201
+							index === 41 && expected !== base
+								? expected === base + 1
 									? 'Chapter 42 extra'
 									: 'Chapter 42 extra again'
 								: `Chapter ${index + 1}`;
-						const block = body[0];
-						check(body.length === 1 && block.kind === 'paragraph' && block.runs.length === 1);
-						const run = block.runs[0];
-						check(run.text === text && !run.bold && !run.italic);
+						verifyBody(body, text, workload);
 						reads++;
 						progress?.end();
 						return body;
@@ -98,7 +149,7 @@ export function consumerTrial(trial: Trial, progress?: Progress) {
 			progress?.end();
 			reading = false;
 		}
-		return { observe, validate, finish };
+		return { outline, observe, validate, finish };
 	}
 	function drained() {
 		if (trial === 'active' ? sequence.complete() : started === limit) {

@@ -184,8 +184,8 @@ impl Runtime {
         }
     }
 
-    pub fn measured(sample: Sample, trial: Trial) -> Result<Self> {
-        let measure = Benchmark::new(&sample, trial)?;
+    pub fn measured(sample: Sample, trial: Trial, manuscript: bool) -> Result<Self> {
+        let measure = Benchmark::new(&sample, trial, manuscript)?;
         let mut runtime = Self::new(sample);
         runtime.measure = Some(measure);
         Ok(runtime)

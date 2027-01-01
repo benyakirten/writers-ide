@@ -29,8 +29,10 @@ impl State {
             return Err(Code::Revoked);
         }
         let key = role.key();
-        let trial = runtime.measure.as_ref().ok_or(Code::Revoked)?.trial;
-        let Some(metrics) = measurement::report(raw, session, key, trial)? else {
+        let benchmark = runtime.measure.as_ref().ok_or(Code::Revoked)?;
+        let Some(metrics) =
+            measurement::report(raw, session, key, benchmark.trial, benchmark.manuscript())?
+        else {
             runtime.failed = true;
             return Ok(false);
         };

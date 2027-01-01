@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { runCampaign, runTrial } from './measure-packaged-word-count.mjs';
+import { manuscriptRequested, runCampaign, runTrial } from './measure-packaged-word-count.mjs';
 import { campaign } from './packaged-word-count-campaign.mjs';
 import { failureReader, reportReader } from './packaged-word-count-report.mjs';
 
 const prefix = 'WIDE_MEASURE_V1 ';
-function read(text, trial = 'active') {
-	const reader = reportReader(trial);
+function read(text, trial = 'active', manuscript = false) {
+	const reader = reportReader(trial, manuscript);
 	const data = Buffer.from(text);
 	for (let index = 0; index < data.length; index += 13) {
 		reader.push(data.subarray(index, index + 13));
@@ -143,6 +143,11 @@ test('all five pairs alternate, retain misses and negative deltas, and exclude c
 		order.join(' '),
 		'idle active active idle idle active active idle idle active cancel',
 	);
+	assert.equal(result.v, 1);
+	assert.equal('workload' in result, false);
+	const keys = ['acceptUs', 'secondFrameUs', 'sendUs', 'applyUs', 'workerUs', 'settleUs'];
+	assert.deepEqual(Object.keys(result.pairs[0].deltaUs[0]), keys);
+	assert.deepEqual(Object.keys(result.summary.verified.active[1]), keys);
 	assert.equal(result.trials[10].status, 'pass');
 	assert.equal(result.trials[10].pair, null);
 	assert.equal(result.trials[1].reason, 'overlap');
@@ -419,8 +424,8 @@ function snapshot(trial, failure = 'finalization') {
 	};
 }
 
-function readFailure(text, trial = 'active') {
-	const reader = failureReader(trial);
+function readFailure(text, trial = 'active', manuscript = false) {
+	const reader = failureReader(trial, manuscript);
 	const data = Buffer.from(text);
 	for (let i = 0; i < data.length; i += 7) {
 		reader.push(data.subarray(i, i + 7));
@@ -552,6 +557,178 @@ test('failure evidence requires an uninterrupted stream and a nonzero numeric ex
 	);
 	assert.equal(row.timedOut, true);
 	assert.equal(row.failure, null);
+});
+
+const manuscriptHeader = { v: 2, workload: 'manuscript' };
+const manuscriptPrefix = 'WIDE_MEASURE_V2 ';
+const manuscriptFailurePrefix = 'WIDE_MEASURE_FAILURE_V2 ';
+
+function manuscriptReport(trial) {
+	const report = fixture(trial);
+	for (const gesture of report.roles.editor.gestures) {
+		gesture.firstFrameUs = trial === 'active' ? 8 : 10;
+		gesture.frameGapUs = 20 - gesture.firstFrameUs;
+	}
+	return { ...report, ...manuscriptHeader };
+}
+
+test('only a single explicit manuscript argument opts in', () => {
+	assert.equal(manuscriptRequested([]), false);
+	assert.equal(manuscriptRequested(['--manuscript']), true);
+	for (const args of [
+		['--manuscript', '--manuscript'],
+		['--manuscript=true'],
+		['--measure-manuscript-idle'],
+		['--manuscript', 'active'],
+	]) {
+		assert.throws(() => manuscriptRequested(args));
+	}
+});
+
+test('timing readers bind the exact profile and reject mixed streams in either order', () => {
+	for (const [parse, smallPrefix, largePrefix, small, large, limit] of [
+		[read, prefix, manuscriptPrefix, fixture('active'), manuscriptReport('active'), 32768],
+		[
+			readFailure,
+			failurePrefix,
+			manuscriptFailurePrefix,
+			snapshot('active'),
+			{ ...snapshot('active'), ...manuscriptHeader },
+			4096,
+		],
+	]) {
+		const v1 = smallPrefix + JSON.stringify(small) + '\n';
+		const v2 = largePrefix + JSON.stringify(large).padEnd(limit) + '\r\n';
+		assert.deepEqual(parse(v2, 'active', true), large);
+		assert.equal(parse(v2, 'idle', true), null);
+		assert.equal(
+			parse(largePrefix + JSON.stringify(large).padEnd(limit + 1), 'active', true),
+			null,
+		);
+		assert.equal(parse(v2), null);
+		assert.equal(parse(v1, 'active', true), null);
+		for (const mixed of [v1 + v2, v2 + v1]) {
+			assert.equal(parse(mixed), null);
+			assert.equal(parse(mixed, 'active', true), null);
+		}
+		for (const patch of [{ v: 1 }, { workload: undefined }, { workload: 'small' }]) {
+			assert.equal(
+				parse(largePrefix + JSON.stringify({ ...large, ...patch }), 'active', true),
+				null,
+			);
+		}
+		assert.equal(parse(smallPrefix + JSON.stringify({ ...small, workload: 'manuscript' })), null);
+		assert.equal(parse(largePrefix + JSON.stringify(small), 'active', true), null);
+	}
+});
+
+test('both manuscript gestures require ordered bounded intervals with at most one microsecond drift', () => {
+	const report = manuscriptReport('active');
+	const small = fixture('active');
+	small.roles.editor.gestures = report.roles.editor.gestures;
+	assert.equal(read(prefix + JSON.stringify(small)), null);
+	for (const index of [0, 1]) {
+		function check(patch) {
+			const value = structuredClone(report);
+			Object.assign(value.roles.editor.gestures[index], patch);
+			return read(manuscriptPrefix + JSON.stringify(value), 'active', true);
+		}
+		for (const patch of [
+			{ frameGapUs: 11 },
+			{ frameGapUs: 13 },
+			{ acceptUs: 20, firstFrameUs: 20, frameGapUs: 0 },
+		]) {
+			assert.ok(check(patch));
+		}
+		for (const patch of [
+			{ firstFrameUs: undefined },
+			{ frameGapUs: undefined },
+			{ acceptUs: 9 },
+			{ firstFrameUs: 21, frameGapUs: 0 },
+			{ frameGapUs: 10 },
+			{ frameGapUs: 14 },
+			{ firstFrameUs: 8.5 },
+			{ frameGapUs: 75000001, firstFrameUs: 0, secondFrameUs: 75000000 },
+		]) {
+			assert.equal(check(patch), null);
+		}
+	}
+});
+
+test('a wrong-profile measurement stops the campaign and never enters a pair', async () => {
+	for (const manuscript of [false, true]) {
+		const result = await campaign(
+			{},
+			(trial) => ({
+				...evidence(trial),
+				native: manuscript ? fixture(trial) : manuscriptReport(trial),
+			}),
+			manuscript,
+		);
+		assert.equal(result.trials[0].reason, 'protocol');
+		assert.equal(result.trials[0].native, null);
+		assert.equal(result.trials[1].status, 'notRun');
+		assert.equal(result.pairs[0].deltaUs, null);
+	}
+});
+
+test('manuscript campaigns isolate flags, paired intervals, cleanup and failure evidence', async (t) => {
+	for (const fail of [false, true]) {
+		const base = await temporaryResults(t);
+		const flags = [];
+		const failure = { ...snapshot('active'), ...manuscriptHeader };
+		function launch(_file, args) {
+			flags.push(args);
+			const trial = args[0].slice('--measure-manuscript-'.length);
+			const report = manuscriptReport(trial);
+			const stopped = fail && trial === 'active';
+			report.checks.cleanup = !stopped;
+			let output = manuscriptPrefix + JSON.stringify(report) + '\n';
+			if (stopped) {
+				output += manuscriptFailurePrefix + JSON.stringify(failure) + '\n';
+			}
+			return simulated(output, stopped ? 1 : 0).launch();
+		}
+		const { result, writeError } = await runCampaign(
+			base,
+			{},
+			{ manuscript: true, launch, sample: () => null },
+		);
+		assert.equal(writeError, null);
+		assert.equal(result.v, 2);
+		assert.equal(result.workload, 'manuscript');
+		const expected = result.trials.slice(0, fail ? 2 : 11);
+		assert.deepEqual(
+			flags,
+			expected.map(({ trial }) => [`--measure-manuscript-${trial}`]),
+		);
+		assert.ok(expected.every((slot) => slot.emptyParent && slot.native.workload === 'manuscript'));
+		const [name] = await readdir(base);
+		assert.match(name, /^word-count-manuscript-.+$/);
+		const directory = new URL(name + '/', base);
+		const saved = await readFile(new URL('campaign.json', directory), 'utf8');
+		assert.deepEqual(JSON.parse(saved), result);
+		if (fail) {
+			assert.equal(result.trials[1].reason, 'cleanup');
+			assert.equal(result.trials[2].status, 'notRun');
+			assert.equal(result.summary.verified.deltaUs[0].frameGapUs.n, 0);
+			const sidecar = await readFile(new URL('failure.json', directory), 'utf8');
+			assert.deepEqual(JSON.parse(sidecar), { ...manuscriptHeader, order: 2, evidence: failure });
+			continue;
+		}
+		assert.deepEqual(await readdir(directory), ['campaign.json']);
+		assert.equal(result.trials[10].status, 'pass');
+		for (const index of [0, 1]) {
+			assert.equal(result.pairs[1].deltaUs[index].firstFrameUs, -2);
+			assert.equal(result.pairs[1].deltaUs[index].frameGapUs, 2);
+			for (const group of Object.values(result.summary)) {
+				assert.equal(group.idle[index].firstFrameUs.median, 10);
+				assert.equal(group.active[index].frameGapUs.median, 12);
+				assert.deepEqual(group.deltaUs[index].firstFrameUs, { n: 5, min: -2, median: -2, max: -2 });
+				assert.equal(group.deltaUs[index].frameGapUs.median, 2);
+			}
+		}
+	}
 });
 
 async function temporaryResults(t) {

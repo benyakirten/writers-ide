@@ -361,6 +361,16 @@ The [packaged comparison](prototypes/native-services/README.md#packaged-word-cou
 
 The trial browser test opens WebKit with simulated replies. Vitest checks frontend coordination. The fixture Cargo suite exercises temporary Git storage without desktop WebViews.
 
+To include the [200,000-word manuscript trials](prototypes/native-services/README.md#check-the-generated-manuscript), run these commands separately from the repository root after the setup above:
+
+```sh
+WIDE_TEST_MANUSCRIPT=1 pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
+WIDE_TEST_MANUSCRIPT=1 node --test prototypes/native-services/frontend/word-count/trial-browser.mjs
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture capture::transport::integration::measurement::manuscript -- --ignored --test-threads=1
+```
+
+The environment variable adds frontend and WebKit tests. It does not launch a campaign. These tests use repeated words and simulated transport, not the native generator. The campaign supervisor tests above cover both workloads with synthetic evidence. The Cargo filter runs one ignored test with five manuscript scenarios against temporary Git projects. See [M6–M9](docs/plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) for workload selection, V1 terminal reports and separate V2 manuscript output.
+
 The separate [capture mode](prototypes/native-services/README.md#generated-content-capture) implements [T1–T5](docs/plugins/content-transport-review.md) with a generated baseline only. The explicit Vitest root selects tests outside the application's `src/` tree. The fixture Cargo command includes the Rust capture tests and [temporary Git integration tests](docs/plugins/word-count-ipc-review.md#stage-4c2-evidence). Cargo builds vendored libgit2. The tests create their own projects and require no user files. The packaged capture checks passed locally on macOS. The [Stage 4A tests](docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. The [incremental word-count mode](prototypes/native-services/README.md#incremental-project-word-count) connects the TypeScript counter and editor to a generated Git project. The earlier ten-pass macOS run covered overlapping edits.
 
 The fixture Cargo suite checks the [twenty-pass scenario](docs/plugins/word-count-ipc-review.md#stage-4c8-evidence) without opening WebViews. Native tests supply the writer requests for Rename Chapter, Move Down, Add Chapter, Undo Add and Redo Add. Each action requires 202 live words followed by 202 recorded words. Expect 212 consumer reads, 210 Git body reads, one editor load and five records. These checks do not verify UI interaction. The packaged macOS fixture passed all 20 count checks. Desktop runs need separate approval. The [opt-in word-count measurements](prototypes/native-services/README.md#measure-word-count-without-launching-the-desktop-app) compare Chromium editing and native Git recording separately. Run them serially, outside the regular test suites.

@@ -6,7 +6,7 @@ import { step } from '../fixture';
 import { denyCounter, transport } from './transport';
 import { incrementalWorkspace, type WorkspacePort } from './workspace';
 
-void runRole('editor', async ({ session }, trial, startProgress) => {
+void runRole('editor', async ({ session }, trial, startProgress, workload) => {
 	const progress = startProgress();
 	progress?.begin('bind');
 	await denyPlugin();
@@ -21,7 +21,7 @@ void runRole('editor', async ({ session }, trial, startProgress) => {
 		display: (fail) => transport('fixture_display', fail),
 	};
 	if (trial) {
-		return measuredWorkspace(target, output, session, port, trial, progress);
+		return measuredWorkspace(target, output, session, port, trial, progress, workload);
 	}
 	await incrementalWorkspace(target, output, session, port);
 	step(

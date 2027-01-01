@@ -24,7 +24,11 @@ The [approved D1–D4 diagnostics](../plugins/word-count-packaged-measurement.md
 
 [Stage 4C.16](../plugins/word-count-packaged-measurement.md#stage-4c16-second-edit-frame-alignment) separated the wait for the first animation callback from the gap to the second. The WebKit test passed six blocks of three idle and active pairs. Shifting the simulated reply by 8 ms shortened the measured interval by a median of 9 ms in both modes. The paired active minus idle medians ranged from +0.5 to +1.5 ms across schedules. The test did not reproduce the packaged difference. No desktop application ran for this check.
 
-[Stage 4C.17](../plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) established native snapshot correctness for 100 chapters of 2,000 words. The two compact record requests fit the existing writer limit. All 12 existing browser tests, 91 frontend tests and 25 synthetic supervisor tests passed as regressions. They do not exercise the new manuscript profile. No desktop app ran. The separate timing report and launch choices need approval.
+[Stage 4C.17](../plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) established native snapshot correctness for 100 chapters of 2,000 words. The two compact record requests fit the existing writer limit.
+
+The approved [M6–M9 comparison](context.md#manuscript-word-count-comparison) aligns both manuscript edits to animation frames. Paired summaries now separate the first callback wait from the following frame gap. The supervisor isolates version 2 reports and failure evidence from small campaigns. It rejects mixed profiles and inconsistent intervals. See the [fixture protocol](../plugins/change-log.md#95--plugin-organization-and-native-services).
+
+Frontend tests passed in both configurations (95 default, 104 opt-in). All eight opt-in WebKit stand-in tests and 30 synthetic supervisor tests passed. These checks used simulated replies or processes. The separate native scripts passed all five manuscript scenarios. The Node readers accepted five V2 measurements and the expected failure report for a redundant refresh. The scripts use controlled events, not desktop timings. No packaged manuscript campaign ran. Packaging and launches are not authorized.
 
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 

@@ -34,9 +34,11 @@ The editor then closes the project. Native Close revokes content access without 
 
 The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. The [second campaign](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15f-packaged-comparison) passed all five pairs and the cancellation trial. It did not explain the earlier failure. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test.
 
-The [campaign supervisor](measure-packaged-word-count.mjs) creates a fresh `performance-results/word-count-campaign-` directory with a random suffix. It writes `campaign.json` there. A failed trial can also produce `failure.json` with [validated native evidence](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15e-failure-evidence-for-timing-trials). Timing trials do not enable frontend progress. Missing failure evidence does not imply success. The supervisor leaves earlier reports untouched.
+The [campaign supervisor](measure-packaged-word-count.mjs) selects the small workload with no arguments. It creates a fresh `performance-results/word-count-campaign-` directory with a random suffix. It writes `campaign.json` there. A failed trial can also produce `failure.json` with [validated native evidence](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15e-failure-evidence-for-timing-trials). Timing trials do not enable frontend progress. Missing failure evidence does not imply success. The supervisor leaves earlier reports untouched.
 
-The comparison uses five alternating idle and active pairs. Both variants edit chapter 42 twice. Only the active consumer counts the generated project. Rust must show that a read paused during the first recording and resumed on the original snapshot. A separate cancellation trial targets the paused read. Neither trial delays the writer to force overlap. A missed window is inconclusive. A stale total shown as current is a failure. The ordinary twenty-pass scenario remains separate.
+The approved [M6–M9 manuscript comparison](../../docs/plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) is implemented here but has no packaged results. The supervisor accepts `--manuscript` as its sole argument for this workload. Rust selects one fixed idle, active or cancel trial. The session identifies the workload and trial across the consumer reload. The session's measurement field, native timing and failure output, and saved reports use V2. **Terminal `fixture_report` messages still use V1.** Only manuscript gestures add `firstFrameUs` and `frameGapUs`. Both edits start on a frame. Reports go to a separate `performance-results/word-count-manuscript-` directory with a random suffix. The active diagnostic remains small only.
+
+Each comparison uses five alternating idle and active pairs. Both variants edit chapter 42 twice. Only the active consumer counts the generated project. Rust must show that a read paused during the first recording and resumed on the original snapshot. A separate cancellation trial targets the paused read. Neither trial delays the writer to force overlap. A missed window is inconclusive. A stale total shown as current is a failure. The ordinary twenty-pass scenario remains separate.
 
 ### Active trial diagnostics
 
@@ -106,7 +108,18 @@ From the repository root, run the [native manuscript checks](src-tauri/src/captu
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture capture::data::tests::manuscript -- --include-ignored --nocapture --test-threads=1
 ```
 
-Expect two passing tests. The generator check runs in the ordinary suite. The 200,000-word test runs only when selected with ignored tests enabled. It creates a temporary Git project and prints document and request sizes, not manuscript text. It checks one writer load, two recordings and live and recorded snapshot reads. It does not start a WebView or run the TypeScript counter. See [results and remaining work](../../docs/plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison).
+Expect three tests. The generator and reference checks run in the ordinary suite. The 200,000-word test runs only when selected with ignored tests enabled. It creates a temporary Git project and prints document and request sizes, not manuscript text. It checks one writer load, two recordings and live and recorded snapshot reads. It does not start a WebView or run the TypeScript counter. See the [native snapshot results](../../docs/plugins/word-count-packaged-measurement.md#native-manuscript-checks).
+
+After [fixture setup](#check-without-launching), run the manuscript trial checks separately from the repository root. The environment variable adds cases to the default frontend and WebKit suites. It does not select a desktop workload. The supervisor tests need no opt-in flag.
+
+```sh
+WIDE_TEST_MANUSCRIPT=1 pnpm exec vitest run --root prototypes/native-services frontend/capture frontend/word-count
+WIDE_TEST_MANUSCRIPT=1 node --test prototypes/native-services/frontend/word-count/trial-browser.mjs
+node --test prototypes/native-services/measure-packaged-word-count.test.mjs
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture capture::transport::integration::measurement::manuscript -- --ignored --test-threads=1
+```
+
+Vitest runs the TypeScript counter against simulated chapter reads. WebKit mounts the paged editor with simulated replies and totals. Both use 37 paragraphs of 54 repeated `example` words after the title. They do not reproduce Rust's prose or its encoded size. The supervisor tests simulate process output and cleanup. The last command runs one ignored native transport test. It checks idle, active, cancellation, late cancellation and a redundant refresh in five separate temporary Git projects. None of these checks measures a packaged app.
 
 ## Measure word count without launching the desktop app
 

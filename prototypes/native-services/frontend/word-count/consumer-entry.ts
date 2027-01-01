@@ -22,7 +22,7 @@ async function denyBinding(session: string, credential: string) {
 	throw new Error('Unexpected counter access');
 }
 
-void runRole('consumer', async ({ session, round, offer }, trial, startProgress) => {
+void runRole('consumer', async ({ session, round, offer }, trial, startProgress, workload) => {
 	await denyWorkspace(session);
 	step(`Round ${round}: attaching and confirming`);
 	const { activation, credential } = await confirmOffer(offer);
@@ -38,7 +38,7 @@ void runRole('consumer', async ({ session, round, offer }, trial, startProgress)
 	}
 
 	if (trial) {
-		const measurement = consumerTrial(trial, startProgress());
+		const measurement = consumerTrial(trial, startProgress(), workload);
 		const consumer = createConsumer(
 			session,
 			credential,

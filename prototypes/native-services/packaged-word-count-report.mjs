@@ -1,4 +1,3 @@
-const prefix = Buffer.from('WIDE_MEASURE_V1 ');
 const limit = 32 * 1024;
 const roles = ['editor', 'consumer', 'probe'];
 const routes = [
@@ -55,25 +54,32 @@ function rows(max, fields, min = 0) {
 		Array.isArray(value) && value.length >= min && value.length <= max && value.every(check);
 }
 
-const editor = exact({
-	gestures: rows(
-		2,
-		{
-			acceptUs: duration,
-			secondFrameUs: duration,
-			sendUs: duration,
-			applyUs: duration,
-			focused: flag,
-			visible: flag,
-			caret: events,
-		},
-		1,
-	),
-	frames: rows(8, { pass, maxGapUs: nullable(duration) }),
-	focusChanges: events,
-	visibilityChanges: events,
-	staleOrder: choice('beforeApply', 'afterApply', 'none'),
-});
+function profileFields(manuscript) {
+	return manuscript ? { v: choice(2), workload: choice('manuscript') } : { v: choice(1) };
+}
+
+function editorShape(manuscript) {
+	return exact({
+		gestures: rows(
+			2,
+			{
+				acceptUs: duration,
+				...(manuscript ? { firstFrameUs: duration, frameGapUs: duration } : {}),
+				secondFrameUs: duration,
+				sendUs: duration,
+				applyUs: duration,
+				focused: flag,
+				visible: flag,
+				caret: events,
+			},
+			1,
+		),
+		frames: rows(8, { pass, maxGapUs: nullable(duration) }),
+		focusChanges: events,
+		visibilityChanges: events,
+		staleOrder: choice('beforeApply', 'afterApply', 'none'),
+	});
+}
 const consumer = exact({
 	passes: rows(8, {
 		pass,
@@ -91,50 +97,51 @@ const cancellation = exact({
 	disposedToCleanUs: nullable(duration),
 	cleanBeforeDispose: flag,
 });
-const shape = exact({
-	v: choice(1),
-	trial: choice('idle', 'active', 'cancel'),
-	roles: exact({ editor, consumer, probe: exact({}) }),
-	writes: rows(2, { workerUs: duration, settleUs: duration }, 1),
-	passes: rows(8, {
-		pass,
-		mode,
-		gitReads: integer(100),
-		uploads: events,
-		outcome: choice('shown', 'stale', 'abandoned'),
-		trigger: choice('initial', 'edit', 'confirmation', 'stale', 'coalesced'),
-	}),
-	waits: rows(2, {
-		write: integer(2, 1),
-		pass,
-		ordinal: integer(100, 1),
-		waitUs: duration,
-		end: choice('admitted', 'cancelled', 'stopped'),
-	}),
-	traffic: rows(96, {
-		role: choice(...roles),
-		route: choice(...routes),
-		kind: choice('request', 'reply', 'error', 'notice'),
-		measurement: flag,
-		count: integer(65535, 1),
-		bytes,
-	}),
-	buffers: exact({ peakStagedBytes: bytes, peakRetainedBytes: bytes, peakCopyBytes: bytes }),
-	cancel: nullable(cancellation),
-	checks: exact({
-		roles: flag,
-		writer: flag,
-		selection: flag,
-		counts: flag,
-		publication: flag,
-		drained: flag,
-		cleanup: flag,
-		overlap: flag,
-	}),
-});
+function reportShape(manuscript) {
+	return exact({
+		...profileFields(manuscript),
+		trial: choice('idle', 'active', 'cancel'),
+		roles: exact({ editor: editorShape(manuscript), consumer, probe: exact({}) }),
+		writes: rows(2, { workerUs: duration, settleUs: duration }, 1),
+		passes: rows(8, {
+			pass,
+			mode,
+			gitReads: integer(100),
+			uploads: events,
+			outcome: choice('shown', 'stale', 'abandoned'),
+			trigger: choice('initial', 'edit', 'confirmation', 'stale', 'coalesced'),
+		}),
+		waits: rows(2, {
+			write: integer(2, 1),
+			pass,
+			ordinal: integer(100, 1),
+			waitUs: duration,
+			end: choice('admitted', 'cancelled', 'stopped'),
+		}),
+		traffic: rows(96, {
+			role: choice(...roles),
+			route: choice(...routes),
+			kind: choice('request', 'reply', 'error', 'notice'),
+			measurement: flag,
+			count: integer(65535, 1),
+			bytes,
+		}),
+		buffers: exact({ peakStagedBytes: bytes, peakRetainedBytes: bytes, peakCopyBytes: bytes }),
+		cancel: nullable(cancellation),
+		checks: exact({
+			roles: flag,
+			writer: flag,
+			selection: flag,
+			counts: flag,
+			publication: flag,
+			drained: flag,
+			cleanup: flag,
+			overlap: flag,
+		}),
+	});
+}
 
-function validate(report, trial) {
-	requireValid(shape(report) && report.trial === trial);
+function validate(report, trial, manuscript) {
 	const {
 		roles: { editor, consumer },
 		passes,
@@ -153,6 +160,12 @@ function validate(report, trial) {
 	requireValid(writes.length === (cancelling ? 1 : 2) && editor.gestures.length === writes.length);
 	for (const [index, gesture] of editor.gestures.entries()) {
 		requireValid(gesture.caret === [16, 22][index] && gesture.sendUs <= gesture.applyUs);
+		if (manuscript) {
+			const { acceptUs, firstFrameUs, frameGapUs, secondFrameUs } = gesture;
+			requireValid(acceptUs <= firstFrameUs && firstFrameUs <= secondFrameUs);
+			const difference = firstFrameUs + frameGapUs - secondFrameUs;
+			requireValid(Math.abs(difference) <= 1);
+		}
 		requireValid(
 			gesture.acceptUs <= gesture.secondFrameUs && writes[index].workerUs <= writes[index].settleUs,
 		);
@@ -242,18 +255,19 @@ export function validSnapshot(value) {
 	);
 }
 
-const failure = exact({
-	v: choice(1),
-	trial: choice('idle', 'active', 'cancel'),
-	failure: choice(...diagnosticFailures, 'finalization'),
-	native: validSnapshot,
-	drained: nullable(flag),
-	cleaned: nullable(flag),
-});
+export function failureReader(trial, manuscript = false) {
+	const failure = exact({
+		...profileFields(manuscript),
+		trial: choice('idle', 'active', 'cancel'),
+		failure: choice(...diagnosticFailures, 'finalization'),
+		native: validSnapshot,
+		drained: nullable(flag),
+		cleaned: nullable(flag),
+	});
 
-export function failureReader(trial) {
-	return lineReader(
-		Buffer.from('WIDE_MEASURE_FAILURE_V1 '),
+	return timingReader(
+		'WIDE_MEASURE_FAILURE_V',
+		manuscript,
 		4096,
 		(value) => failure(value) && value.trial === trial && value.native.lastNotice === null,
 	);
@@ -278,15 +292,24 @@ function parse(payload, check) {
 	return report;
 }
 
-export function reportReader(trial) {
-	return lineReader(prefix, limit, (report) => {
-		validate(report, trial);
+export function reportReader(trial, manuscript = false) {
+	const shape = reportShape(manuscript);
+	return timingReader('WIDE_MEASURE_V', manuscript, limit, (report) => {
+		requireValid(shape(report) && report.trial === trial);
+		validate(report, trial, manuscript);
 		return true;
 	});
 }
 
+function timingReader(stem, manuscript, limit, check) {
+	const prefix = Buffer.from(stem + (manuscript ? '2 ' : '1 '));
+	const other = Buffer.from(stem + (manuscript ? '1 ' : '2 '));
+	return lineReader(prefix, limit, check, other);
+}
+
 // Discard unrelated lines without accumulating child logs or decoding partial UTF-8.
-export function lineReader(prefix, limit, check) {
+export function lineReader(prefix, limit, check, forbidden = null) {
+	let otherMatched = 0;
 	const payload = Buffer.alloc(limit + 1);
 	let matched = 0;
 	let size = 0;
@@ -298,8 +321,18 @@ export function lineReader(prefix, limit, check) {
 				return;
 			}
 			if (byte === 10) {
+				otherMatched = 0;
 				matched = 0;
-			} else if (matched === prefix.length) {
+				continue;
+			}
+			if (forbidden && otherMatched >= 0) {
+				otherMatched = byte === forbidden[otherMatched] ? otherMatched + 1 : -1;
+				if (otherMatched === forbidden.length) {
+					invalid = true;
+					return;
+				}
+			}
+			if (matched === prefix.length) {
 				if (size === payload.length) {
 					invalid = true;
 					return;

@@ -1,6 +1,8 @@
 import { check, encoder, fields, id, raw, wait, type Mode } from '../capture/wire';
 
 export type Trial = 'idle' | 'active' | 'cancel';
+export type Workload = 'small' | 'manuscript';
+export const initialTotal = (workload: Workload) => (workload === 'manuscript' ? 200_000 : 200);
 export type Role = 'editor' | 'consumer' | 'probe';
 export type Reason = 'validation' | 'timeout' | 'transport' | 'cleanup';
 
@@ -33,6 +35,12 @@ export function sessionTrial(context: unknown, role: Role) {
 	}
 	if (!measured) {
 		return;
+	}
+	if (data.measurement != null && Object.hasOwn(data.measurement, 'workload')) {
+		const { v, trial, workload } = fields(data.measurement, 'v', 'trial', 'workload');
+		check(v === 2 && workload === 'manuscript');
+		check(trial === 'idle' || trial === 'active' || trial === 'cancel');
+		return trial;
 	}
 	const diagnostic = data.measurement != null && Object.hasOwn(data.measurement, 'diagnostic');
 	const {
@@ -70,8 +78,9 @@ export function elapsed(start: number, end = performance.now()) {
 
 // Keep redundant refreshes in the native workload evidence and both role reports.
 // They never substitute for a required transition or advance a writer checkpoint.
-export function passSequence() {
-	const totals = { live: 199, recorded: 199 };
+export function passSequence(workload: Workload = 'small') {
+	const base = initialTotal(workload);
+	const totals = { live: base - 1, recorded: base - 1 };
 	let step = 0;
 	let extras = 0;
 	function accept(mode: Mode, total: number, reads?: number) {
@@ -81,7 +90,7 @@ export function passSequence() {
 			return;
 		}
 		check(step < 6 && total === totals[mode] + 1);
-		check(total === 200 + Math.floor(step / 2));
+		check(total === base + Math.floor(step / 2));
 		check(step === 2 || step === 3 || mode === (step % 2 ? 'recorded' : 'live'));
 		check(reads === undefined || reads === (step < 2 ? 100 : 1));
 		totals[mode] = total;

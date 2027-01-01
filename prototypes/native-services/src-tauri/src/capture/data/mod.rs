@@ -1,5 +1,6 @@
 pub(super) mod authored;
 mod frame;
+pub(super) mod manuscript;
 #[cfg(test)]
 mod tests;
 

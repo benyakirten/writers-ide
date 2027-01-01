@@ -2,6 +2,7 @@
 mod counting;
 mod diagnostics;
 use diagnostics::{Diagnostic, Failure};
+use measurement::Profile;
 #[cfg(test)]
 mod integration;
 mod priority;
@@ -108,6 +109,24 @@ impl State {
             diagnostic: None,
         })
     }
+    fn start_count(&mut self, selection: Option<(measurement::Trial, Profile)>) -> Result<()> {
+        use crate::local_project::Sample;
+        let manuscript = matches!(selection, Some((_, Profile::Manuscript)));
+        let sample = if manuscript {
+            Sample::seeded(data::manuscript::document)
+        } else {
+            Sample::create()
+        }
+        .map_err(|_| Code::Unavailable)?;
+        self.count = Some(match selection {
+            Some((trial, profile)) => {
+                self.diagnostic = Some(Diagnostic::new(trial, profile));
+                count::Runtime::measured(sample, trial, manuscript)?
+            }
+            None => count::Runtime::new(sample),
+        });
+        Ok(())
+    }
     fn reader(&mut self) -> Result<&mut Reader> {
         self.reader.as_mut().ok_or(Code::Revoked)
     }
@@ -156,7 +175,11 @@ impl State {
             }
         };
         if let Some(measure) = self.count.as_ref().and_then(|r| r.measure.as_ref()) {
-            reply["measurement"] = json!({"v":1,"trial":measure.trial});
+            reply["measurement"] = if measure.manuscript() {
+                json!({"v":2,"trial":measure.trial,"workload":"manuscript"})
+            } else {
+                json!({"v":1,"trial":measure.trial})
+            };
             if self.diagnostic.as_ref().is_some_and(Diagnostic::frontend) {
                 reply["measurement"]["diagnostic"] = json!(true);
             }
@@ -740,23 +763,12 @@ fn create(app: &tauri::AppHandle, host: &Arc<Host>, role: Role) -> tauri::Result
 pub(in crate::plugin_native) fn run(
     context: tauri::Context<tauri::Wry>,
     counting: bool,
-    trial: Option<measurement::Trial>,
-    diagnostic: bool,
+    selection: Option<(measurement::Trial, Profile)>,
 ) {
     let mut state = State::new().expect("capture initialization");
-    state.diagnostic = trial.map(|trial| Diagnostic::new(trial, diagnostic));
-    if counting {
-        let Ok(sample) = crate::local_project::Sample::create() else {
-            eprintln!("Unable to seed temporary word-count project");
-            std::process::exit(1);
-        };
-        state.count = Some(match trial {
-            Some(trial) => count::Runtime::measured(sample, trial).unwrap_or_else(|_| {
-                eprintln!("Unable to verify initial publication");
-                std::process::exit(1);
-            }),
-            None => count::Runtime::new(sample),
-        });
+    if counting && state.start_count(selection).is_err() {
+        eprintln!("Unable to seed or verify temporary word-count project");
+        std::process::exit(1);
     }
     let host = Arc::new(Host(Mutex::new(state)));
     let owner = host.clone();
@@ -778,7 +790,7 @@ pub(in crate::plugin_native) fn run(
             for role in ROLES {
                 create(app.handle(), &owner, role)?;
             }
-            if trial.is_some() {
+            if selection.is_some() {
                 app.get_webview_window(Role::Editor.label(true))
                     .ok_or("Missing measurement editor")?
                     .set_focus()?;

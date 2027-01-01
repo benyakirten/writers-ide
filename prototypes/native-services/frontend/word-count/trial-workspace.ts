@@ -1,7 +1,7 @@
 import { tick } from 'svelte';
 import { ack } from '../../../../src/lib/plugins/native/replies';
 import { check, Failure, raw, wait } from '../capture/wire';
-import { elapsed, scenario, type Trial } from './trial';
+import { elapsed, initialTotal, scenario, type Trial, type Workload } from './trial';
 import { editorTrial } from './trial-display';
 import type { Progress } from './progress';
 import { click, mountWorkspace, texts, type WorkspacePort } from './workspace';
@@ -9,10 +9,15 @@ import { click, mountWorkspace, texts, type WorkspacePort } from './workspace';
 const selector = '[aria-label="Paged chapter"]';
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-function caret(view: HTMLElement, index: number) {
+function caret(view: HTMLElement, index: number, workload: Workload) {
 	const selection = document.getSelection();
 	const text = view.querySelector('p')?.firstChild;
-	check(text instanceof Text && text.data === texts[index] && view.textContent === text.data);
+	check(text instanceof Text && text.data === texts[index]);
+	check(
+		workload === 'manuscript'
+			? view.querySelectorAll('p').length > 1
+			: view.textContent === text.data,
+	);
 	check(
 		selection?.isCollapsed === true &&
 			selection.anchorNode === text &&
@@ -21,11 +26,28 @@ function caret(view: HTMLElement, index: number) {
 	return text.length;
 }
 
-function gesture(view: HTMLElement, index: number, progress?: Progress) {
+async function manuscriptFrames(at: number) {
+	await frame();
+	const first = performance.now();
+	await frame();
+	const second = performance.now();
+	const firstFrameUs = elapsed(at, first);
+	const frameGapUs = elapsed(first, second);
+	const secondFrameUs = elapsed(at, second);
+	check(firstFrameUs <= secondFrameUs && Math.abs(firstFrameUs + frameGapUs - secondFrameUs) <= 1);
+	return { firstFrameUs, frameGapUs, secondFrameUs };
+}
+
+function gesture(view: HTMLElement, index: number, workload: Workload, progress?: Progress) {
 	const accepted = Promise.withResolvers<void>();
 	const applied = Promise.withResolvers<void>();
 	let input:
-		| { at: number; focused: boolean; visible: boolean; painted: Promise<number> }
+		| {
+				at: number;
+				focused: boolean;
+				visible: boolean;
+				painted: Promise<number> | ReturnType<typeof manuscriptFrames>;
+		  }
 		| undefined;
 	let callback: (() => void) | undefined;
 	let acceptUs: number | undefined;
@@ -34,9 +56,12 @@ function gesture(view: HTMLElement, index: number, progress?: Progress) {
 	let applyUs: number | undefined;
 	function beforeInput() {
 		const at = performance.now();
-		const painted = frame()
-			.then(frame)
-			.then(() => elapsed(at));
+		const painted =
+			workload === 'manuscript'
+				? manuscriptFrames(at)
+				: frame()
+						.then(frame)
+						.then(() => elapsed(at));
 		input = {
 			at,
 			focused: document.hasFocus(),
@@ -45,7 +70,7 @@ function gesture(view: HTMLElement, index: number, progress?: Progress) {
 		};
 	}
 	async function append() {
-		caret(view, index);
+		caret(view, index, workload);
 		view.addEventListener('beforeinput', beforeInput, { once: true, capture: true });
 		try {
 			check(document.execCommand('insertText', false, index === 0 ? ' extra' : ' again'));
@@ -90,16 +115,16 @@ function gesture(view: HTMLElement, index: number, progress?: Progress) {
 		);
 		const { focused, visible, painted } = input;
 		progress?.begin('frame');
-		const secondFrameUs = await painted;
-		check(acceptUs <= secondFrameUs);
+		const timing = await painted;
+		check(acceptUs <= (typeof timing === 'number' ? timing : timing.firstFrameUs));
 		return {
 			acceptUs,
-			secondFrameUs,
+			...(typeof timing === 'number' ? { secondFrameUs: timing } : timing),
 			sendUs,
 			applyUs,
 			focused,
 			visible,
-			caret: caret(view, index + 1),
+			caret: caret(view, index + 1, workload),
 		};
 	}
 	return { append, record, hold, send, apply, result };
@@ -112,7 +137,9 @@ export async function measuredWorkspace(
 	port: WorkspacePort,
 	trial: Trial,
 	progress?: Progress,
+	workload: Workload = 'small',
 ) {
+	const base = initialTotal(workload);
 	const deadline = performance.now() + 75_000;
 	const ready = Promise.withResolvers<HTMLElement>();
 	const closed = Promise.withResolvers<void>();
@@ -144,7 +171,7 @@ export async function measuredWorkspace(
 		options,
 	);
 	let current: ReturnType<typeof gesture> | undefined;
-	const measurement = editorTrial(trial, () => current?.apply());
+	const measurement = editorTrial(trial, () => current?.apply(), workload);
 	function fail(error: unknown) {
 		workspace.display?.stop(error);
 	}
@@ -197,13 +224,16 @@ export async function measuredWorkspace(
 		await frame();
 		const gestures = [];
 		for (let index = 0; index < (trial === 'cancel' ? 1 : 2); index++) {
+			if (index === 1 && workload === 'manuscript') {
+				await frame();
+			}
 			progress?.begin('accept');
-			current = gesture(view, index, progress);
+			current = gesture(view, index, workload, progress);
 			await current.append();
 			if (index === 1) {
 				progress?.begin('checkpoint', 5);
 				await measurement.through(5);
-				check(trial === 'idle' || output.textContent === '202/201');
+				check(trial === 'idle' || output.textContent === `${base + 2}/${base + 1}`);
 			}
 			progress?.begin('apply');
 			if (index === 1) {
@@ -215,7 +245,7 @@ export async function measuredWorkspace(
 			progress?.begin('checkpoint', pass);
 			await measurement.through(pass);
 			await tick();
-			const total = 201 + index;
+			const total = base + 1 + index;
 			check(trial !== 'active' || output.textContent === `${total}/${total}`);
 			check(
 				workspace.loads() === 1 && mounted.size === 1 && target.querySelector(selector) === view,

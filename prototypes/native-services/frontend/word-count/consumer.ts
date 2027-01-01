@@ -64,10 +64,15 @@ export function createConsumer(
 			const counter = count;
 			check(!!counter);
 			const handle = await snapshot(mode, signal, begin);
-			if (handle.chapters.length > 101 || (sample && handle.chapters.length !== 100)) {
+			try {
+				if (handle.chapters.length > 101 || (sample && handle.chapters.length !== 100)) {
+					throw new Error('Unexpected fixture outline size');
+				}
+				sample?.outline?.(handle);
+			} catch (error) {
 				progress?.fail();
 				await handle.dispose();
-				throw new Error('Unexpected fixture outline size');
+				throw error;
 			}
 			// The counter owns disposal, including cancellation and chapter failures.
 			const total = await counter(sample?.observe(handle) ?? handle, signal);

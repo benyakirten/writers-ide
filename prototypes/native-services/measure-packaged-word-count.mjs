@@ -5,7 +5,7 @@ import { sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { root, supervise, resultsDirectory, saveResult } from './packaged-word-count-process.mjs';
 import { promisify } from 'node:util';
-import { campaign } from './packaged-word-count-campaign.mjs';
+import { campaign, profile } from './packaged-word-count-campaign.mjs';
 import { failureReader, reportReader } from './packaged-word-count-report.mjs';
 
 const execute = promisify(execFile);
@@ -83,7 +83,7 @@ function monitor(child, memory, sample, clock) {
 	};
 }
 
-export async function runTrial(trial, { launch, sample, clock = now }) {
+export async function runTrial(trial, { launch, sample, clock = now, manuscript = false }) {
 	if (!['idle', 'active', 'cancel'].includes(trial)) {
 		throw new Error('Unknown trial');
 	}
@@ -96,8 +96,8 @@ export async function runTrial(trial, { launch, sample, clock = now }) {
 		memory: { native: null, webkit: null },
 		timedOut: false,
 	};
-	const measurement = reportReader(trial);
-	const failure = failureReader(trial);
+	const measurement = reportReader(trial, manuscript);
+	const failure = failureReader(trial, manuscript);
 	const reader = {
 		push(chunk) {
 			measurement.push(chunk);
@@ -110,7 +110,8 @@ export async function runTrial(trial, { launch, sample, clock = now }) {
 			return measurement.finish();
 		},
 	};
-	const native = await supervise(`--measure-word-count-${trial}`, launch, reader, evidence, {
+	const workload = manuscript ? 'manuscript' : 'word-count';
+	const native = await supervise(`--measure-${workload}-${trial}`, launch, reader, evidence, {
 		clock,
 		monitor: (child) => monitor(child, evidence.memory, sample, clock),
 	});
@@ -119,21 +120,28 @@ export async function runTrial(trial, { launch, sample, clock = now }) {
 }
 
 export async function runCampaign(base, metadata, options) {
-	const path = await mkdtemp(new URL('word-count-campaign-', base));
+	const { manuscript = false } = options;
+	const prefix = manuscript ? 'word-count-manuscript-' : 'word-count-campaign-';
+	const path = await mkdtemp(new URL(prefix, base));
 	const directory = pathToFileURL(path + sep);
 	let failure = null;
-	const result = await campaign(metadata, async (trial) => {
+	async function run(trial) {
 		const row = await runTrial(trial, options);
 		failure = row.failure;
 		return row;
-	});
+	}
+	const result = await campaign(metadata, run, manuscript);
 	const failed = result.trials.find((slot) => slot.status === 'fail');
 	let file = 'campaign.json';
 	try {
 		await saveResult(directory, file, result);
 		if (failed && failure) {
 			file = 'failure.json';
-			await saveResult(directory, file, { v: 1, order: failed.order, evidence: failure });
+			await saveResult(directory, file, {
+				...profile(manuscript),
+				order: failed.order,
+				evidence: failure,
+			});
 		}
 	} catch {
 		return { result, writeError: file };
@@ -141,14 +149,26 @@ export async function runCampaign(base, metadata, options) {
 	return { result, writeError: null };
 }
 
-async function main() {
-	if (platform() !== 'darwin' || process.argv.length !== 2) {
-		throw new Error('Expected macOS and no arguments');
+export function manuscriptRequested(args) {
+	if (args.length === 0) {
+		return false;
 	}
+	if (args.length === 1 && args[0] === '--manuscript') {
+		return true;
+	}
+	throw new Error('Expected no arguments or --manuscript');
+}
+
+async function main() {
+	if (platform() !== 'darwin') {
+		throw new Error('Expected macOS');
+	}
+	const manuscript = manuscriptRequested(process.argv.slice(2));
 	const directory = await resultsDirectory();
 	const { result, writeError } = await runCampaign(directory, environment(), {
 		launch: spawn,
 		sample: rss,
+		manuscript,
 	});
 	if (writeError) {
 		console.error(`Could not write ${writeError}.`);

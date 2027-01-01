@@ -14,22 +14,41 @@ pub(in crate::plugin_native) enum Trial {
     Cancel,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::plugin_native) enum Profile {
+    Small,
+    Diagnostic,
+    Manuscript,
+}
+
 pub(in crate::plugin_native) fn select(
     args: &[OsString],
-) -> std::result::Result<Option<(Trial, bool)>, &'static str> {
+) -> std::result::Result<Option<(Trial, Profile)>, &'static str> {
     let measurement = args.iter().any(|arg| {
         let bytes = arg.as_encoded_bytes();
-        bytes.starts_with(b"--measure-word-count") || bytes.starts_with(b"--diagnose-word-count")
+        bytes.starts_with(b"--measure-word-count")
+            || bytes.starts_with(b"--diagnose-word-count")
+            || bytes.starts_with(b"--measure-manuscript")
+            || bytes.starts_with(b"--diagnose-manuscript")
     });
     if !measurement {
         return Ok(None);
     }
     match args {
-        [arg] if arg == "--measure-word-count-idle" => Ok(Some((Trial::Idle, false))),
-        [arg] if arg == "--measure-word-count-active" => Ok(Some((Trial::Active, false))),
-        [arg] if arg == "--measure-word-count-cancel" => Ok(Some((Trial::Cancel, false))),
-        [arg] if arg == "--diagnose-word-count-active" => Ok(Some((Trial::Active, true))),
-        _ => Err("Expected --measure-word-count-{idle,active,cancel} or --diagnose-word-count-active as the sole argument"),
+        [arg] if arg == "--measure-word-count-idle" => Ok(Some((Trial::Idle, Profile::Small))),
+        [arg] if arg == "--measure-word-count-active" => Ok(Some((Trial::Active, Profile::Small))),
+        [arg] if arg == "--measure-word-count-cancel" => Ok(Some((Trial::Cancel, Profile::Small))),
+        [arg] if arg == "--diagnose-word-count-active" => {
+            Ok(Some((Trial::Active, Profile::Diagnostic)))
+        }
+        [arg] if arg == "--measure-manuscript-idle" => Ok(Some((Trial::Idle, Profile::Manuscript))),
+        [arg] if arg == "--measure-manuscript-active" => {
+            Ok(Some((Trial::Active, Profile::Manuscript)))
+        }
+        [arg] if arg == "--measure-manuscript-cancel" => {
+            Ok(Some((Trial::Cancel, Profile::Manuscript)))
+        }
+        _ => Err("Expected one fixed word-count or manuscript trial as the sole argument"),
     }
 }
 
@@ -78,6 +97,18 @@ struct Editor {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Gesture {
     accept_us: u64,
+    #[serde(
+        default,
+        deserialize_with = "interval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    first_frame_us: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "interval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    frame_gap_us: Option<u64>,
     second_frame_us: u64,
     send_us: u64,
     apply_us: u64,
@@ -134,7 +165,12 @@ fn check_rows(len: usize, trial: Trial) -> Result<()> {
     }
 }
 
-fn editor(metrics: &Editor, trial: Trial) -> Result<()> {
+// V1 omits these fields. Explicit null is not valid under either profile.
+fn interval<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
+}
+
+fn editor(metrics: &Editor, trial: Trial, manuscript: bool) -> Result<()> {
     if metrics.gestures.len() > 2 {
         return Err(Code::LimitExceeded);
     }
@@ -143,6 +179,16 @@ fn editor(metrics: &Editor, trial: Trial) -> Result<()> {
     for (gesture, caret) in metrics.gestures.iter().zip([16, 22]) {
         check(gesture.caret == caret)?;
         check(gesture.accept_us <= gesture.second_frame_us && gesture.second_frame_us <= MAX_US)?;
+        match (manuscript, gesture.first_frame_us, gesture.frame_gap_us) {
+            (false, None, None) => {}
+            (true, Some(first), Some(gap)) => {
+                check(
+                    gesture.accept_us <= first && first <= gesture.second_frame_us && gap <= MAX_US,
+                )?;
+                check((first + gap).abs_diff(gesture.second_frame_us) <= 1)?;
+            }
+            _ => return Err(Code::InvalidInput),
+        }
         check(gesture.send_us <= gesture.apply_us && gesture.apply_us <= MAX_US)?;
     }
     check_rows(metrics.frames.len(), trial)?;
@@ -176,7 +222,7 @@ fn decode<T: serde::de::DeserializeOwned + Serialize>(
     raw: &str,
     session: &str,
     trial: Trial,
-    validate: fn(&T, Trial) -> Result<()>,
+    validate: impl FnOnce(&T, Trial) -> Result<()>,
 ) -> Result<Option<Value>> {
     let report: Report<T> = serde_json::from_str(raw).map_err(|_| Code::InvalidInput)?;
     let (v, supplied, metrics) = match report {
@@ -288,13 +334,21 @@ pub(super) fn progress(
         .map_err(|_| Code::InvalidInput)
 }
 
-pub(super) fn report(raw: &str, session: &str, role: &str, trial: Trial) -> Result<Option<Value>> {
+pub(super) fn report(
+    raw: &str,
+    session: &str,
+    role: &str,
+    trial: Trial,
+    manuscript: bool,
+) -> Result<Option<Value>> {
     if raw.len() > REPORT_BYTES {
         return Err(Code::LimitExceeded);
     }
     check(raw.trim_start().starts_with('{'))?;
     match role {
-        "editor" => decode(raw, session, trial, editor),
+        "editor" => decode(raw, session, trial, |metrics, trial| {
+            editor(metrics, trial, manuscript)
+        }),
         "consumer" => decode(raw, session, trial, consumer),
         "probe" => decode::<Probe>(raw, session, trial, |_, _| Ok(())),
         _ => Err(Code::InvalidInput),
@@ -316,10 +370,17 @@ mod tests {
             assert_eq!(select(&[flag.into()]), Ok(None));
         }
         for (name, trial) in [("idle", Idle), ("active", Active), ("cancel", Cancel)] {
+            let large = OsString::from(format!("--measure-manuscript-{name}"));
+            assert_eq!(
+                select(std::slice::from_ref(&large)),
+                Ok(Some((trial, Profile::Manuscript)))
+            );
             let flag = OsString::from(format!("--measure-word-count-{name}"));
+            assert!(select(&[large.clone(), flag.clone()]).is_err());
+            assert!(select(&[large, "extra".into()]).is_err());
             assert_eq!(
                 select(std::slice::from_ref(&flag)),
-                Ok(Some((trial, false)))
+                Ok(Some((trial, Profile::Small)))
             );
             assert_eq!(serde_json::to_value(trial).unwrap(), name);
             assert!(select(&[flag.clone(), flag.clone()]).is_err());
@@ -328,6 +389,7 @@ mod tests {
         }
         for suffix in ["", "-", "-other", "-idle=1", "-Active"] {
             assert!(select(&[format!("--measure-word-count{suffix}").into()]).is_err());
+            assert!(select(&[format!("--measure-manuscript{suffix}").into()]).is_err());
         }
     }
 
@@ -336,7 +398,7 @@ mod tests {
         let flag = OsString::from("--diagnose-word-count-active");
         assert_eq!(
             select(std::slice::from_ref(&flag)),
-            Ok(Some((Active, true)))
+            Ok(Some((Active, Profile::Diagnostic)))
         );
         for other in [
             "--capture",
@@ -358,6 +420,7 @@ mod tests {
     fn non_utf8_suffix_cannot_fall_back_to_ordinary_mode() {
         use std::os::unix::ffi::OsStringExt;
         for prefix in [
+            "--measure-manuscript-active",
             "--measure-word-count-active",
             "--diagnose-word-count-active",
         ] {
@@ -369,6 +432,10 @@ mod tests {
 
     fn success(metrics: &Value) -> String {
         json!({"v":1,"session":SESSION,"passed":true,"metrics":metrics}).to_string()
+    }
+
+    fn report(raw: &str, session: &str, role: &str, trial: Trial) -> Result<Option<Value>> {
+        super::report(raw, session, role, trial, false)
     }
 
     fn parse(metrics: &Value, role: &str, trial: Trial) -> Result<Option<Value>> {
@@ -575,6 +642,44 @@ mod tests {
         cancelled["abortUs"] = json!(0);
         cancelled["rejectUs"] = json!(MAX_US);
         assert_eq!(parse(&cancelled, "consumer", Cancel), Ok(Some(cancelled)));
+    }
+
+    #[test]
+    fn manuscript_gestures_require_bounded_consistent_intervals_for_each_edit() {
+        let parse_large =
+            |metrics: &Value| super::report(&success(metrics), SESSION, "editor", Active, true);
+        let mut metrics = editor_sample(6);
+        assert_eq!(parse_large(&metrics), Err(Code::InvalidInput));
+        for gesture in metrics["gestures"].as_array_mut().unwrap() {
+            gesture["acceptUs"] = json!(1);
+            gesture["firstFrameUs"] = json!(4);
+            gesture["frameGapUs"] = json!(5);
+            gesture["secondFrameUs"] = json!(9);
+        }
+        assert_eq!(parse(&metrics, "editor", Active), Err(Code::InvalidInput));
+        for total in [8, 9, 10] {
+            metrics["gestures"][0]["secondFrameUs"] = json!(total);
+            assert_eq!(parse_large(&metrics), Ok(Some(metrics.clone())));
+        }
+        for (field, invalid) in [
+            ("firstFrameUs", json!(0)),
+            ("frameGapUs", json!(null)),
+            ("firstFrameUs", json!(u64::MAX)),
+            ("frameGapUs", json!(u64::MAX)),
+            ("secondFrameUs", json!(11)),
+        ] {
+            let mut row = metrics.clone();
+            row["gestures"][1][field] = invalid;
+            assert_eq!(parse_large(&row), Err(Code::InvalidInput));
+        }
+        let mut small = editor_sample(6);
+        small["gestures"][0]["firstFrameUs"] = Value::Null;
+        assert_eq!(parse(&small, "editor", Active), Err(Code::InvalidInput));
+        metrics["gestures"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("firstFrameUs");
+        assert_eq!(parse_large(&metrics), Err(Code::InvalidInput));
     }
 
     #[test]

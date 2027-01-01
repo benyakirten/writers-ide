@@ -34,6 +34,8 @@ The [second campaign](../plugins/word-count-packaged-measurement.md#stage-4c15f-
 
 The [manuscript test](../plugins/word-count-packaged-measurement.md#stage-4c17-manuscript-comparison) seeded a temporary 200,000-word project through the existing storage adapter. It verified the original recorded snapshot after a new commit, the pending live body without a Git read and version reuse after confirmation. Both recordings preserved the published reference, index and ordinary files. Scratch and project cleanup passed. Desktop storage is unchanged.
 
+The approved [M6–M9 fixture](../plugins/change-log.md#95--plugin-organization-and-native-services) reuses the deterministic generator for temporary Git projects. Rust prepares 100 original body digests, two edited digests and three independent totals before timing. It checks the writer edits and delivered bodies without generating prose during timed reads. The [controlled frontend and supervisor checks](../browser-performance/change-log.md#95--controlled-word-count-measurements) do not verify Git storage. The separate native scripts passed idle, active, cancellation, late cancellation and redundant refresh checks against temporary Git projects. They verified the recorded chapter after reopening and checked that publication stayed unchanged. No packaged manuscript campaign ran.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

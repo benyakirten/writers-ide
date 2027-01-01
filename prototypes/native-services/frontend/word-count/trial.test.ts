@@ -5,7 +5,16 @@ import type { Receive } from './control';
 import { consumerTrial } from './trial-consumer';
 import { trackProgress, type Progress } from './progress';
 import { editorTrial } from './trial-display';
-import { elapsed, notice, passSequence, report, scenario, sessionTrial, type Trial } from './trial';
+import {
+	elapsed,
+	notice,
+	passSequence,
+	report,
+	scenario,
+	sessionTrial,
+	type Trial,
+	type Workload,
+} from './trial';
 
 const token = (n: number) => n.toString(16).padStart(32, '0');
 const session = token(500);
@@ -30,7 +39,16 @@ it('separates ordinary and measured session shapes, notices and bounded reports'
 	expect(
 		sessionTrial({ session, measurement: { ...measurement, diagnostic: true } }, 'editor'),
 	).toBe('active');
+	const manuscript = { v: 2, workload: 'manuscript', trial: 'active' };
+	for (const trial of ['idle', 'active', 'cancel']) {
+		expect(sessionTrial({ session, measurement: { ...manuscript, trial } }, 'editor')).toBe(trial);
+	}
 	for (const invalid of [
+		{ session, measurement: { ...manuscript, diagnostic: true } },
+		{ session, measurement: { ...manuscript, v: 1 } },
+		{ session, measurement: { ...manuscript, workload: 'small' } },
+		{ session, measurement: { ...manuscript, trial: 'other' } },
+		{ session, measurement: { ...measurement, v: 2 } },
 		{ session, measurement: { ...measurement, diagnostic: false } },
 		{ session, measurement: { ...measurement, diagnostic: 1 } },
 		{ session, measurement: { ...measurement, diagnostic: true, extra: 1 } },
@@ -134,8 +152,13 @@ async function setup(
 	invalidDisposal = false,
 	stall?: 'read' | 'receipt',
 	tracker?: Progress,
+	workload: Workload = 'small',
+	fault?: 'profile' | 'order' | 'version' | 'edit' | 'paragraph' | 'format',
 ) {
-	const metrics = consumerTrial(trial, tracker);
+	const metrics = consumerTrial(trial, tracker, workload);
+	const totals: number[] = [];
+	const large = (workload === 'manuscript') !== (fault === 'profile');
+	const prose = large ? Array(54).fill('example').join(' ') : '';
 	const events: string[] = [];
 	const pending = Promise.withResolvers<unknown>();
 	const confirmation = Promise.withResolvers<unknown>();
@@ -171,6 +194,7 @@ async function setup(
 			operation = 'cleanup';
 		}
 		if (message.op === 'complete' && trial === 'active') {
+			totals.push(message.total);
 			operation = 'receipt';
 			if (stall === 'receipt' && pass === 2) {
 				waiting.resolve();
@@ -195,6 +219,12 @@ async function setup(
 				title: `Chapter ${i + 1}`,
 				contentVersion: String(i === 41 ? revision : 0),
 			}));
+			if (fault === 'order' && pass === 2) {
+				chapters.reverse();
+			}
+			if (fault === 'version' && pass === 5) {
+				chapters[41].contentVersion = '0';
+			}
 			return binary({
 				snapshotId: token(pass),
 				freshness: mode,
@@ -213,7 +243,22 @@ async function setup(
 			}
 			const number = parseInt(message.chapterId, 16);
 			const suffix = number === 42 ? ['', ' extra', ' extra again'][revision] : '';
-			return paragraph(`Chapter ${number}${suffix}`);
+			const title = `Chapter ${number}${fault === 'edit' && revision ? ' wrong' : suffix}`;
+			if (!large) {
+				return paragraph(title);
+			}
+			const block = (text: string, bold = false) => ({
+				kind: 'paragraph',
+				runs: [{ text, bold, italic: false }],
+			});
+			const body = Array(37).fill(block(prose));
+			if (fault === 'paragraph') {
+				body[0] = block(`${prose} extra`);
+				body[1] = block(prose.slice(8));
+			} else if (fault === 'format') {
+				body[36] = block(prose, true);
+			}
+			return binary([block(title), ...body]);
 		}
 		events.push(message.op);
 		if (message.op === 'cancel') {
@@ -244,6 +289,7 @@ async function setup(
 		receive,
 		consumer,
 		metrics,
+		totals,
 		events,
 		pending,
 		confirmation,
@@ -325,6 +371,46 @@ it('counts both modes independently, including a recorded-first refresh and 204 
 	expect(result.passes.every((row) => row.disposeUs === 0 && row.receiptUs === 0)).toBe(true);
 	expect(host.consumer.signal.aborted).toBe(false);
 });
+
+if (process.env.WIDE_TEST_MANUSCRIPT === '1') {
+	it('counts 204 manuscript bodies through the adapter and independent mode caches', async () => {
+		const host = await setup('active', 2, false, undefined, undefined, 'manuscript');
+		const result = await scenario(75000, host.metrics.result, host.consumer.signal);
+		expect(host.totals).toEqual([200000, 200000, 200001, 200001, 200002, 200002]);
+		expect(result.passes.map((row) => row.reads)).toEqual([100, 100, 1, 1, 1, 1]);
+		expect(host.events.filter((op) => op === 'disposeContent')).toHaveLength(6);
+	});
+
+	it('abandons an interrupted manuscript pass without publishing a partial count', async () => {
+		const host = await setup('cancel', 2, true, undefined, undefined, 'manuscript');
+		await host.waiting.promise;
+		await host.receive(cancellation);
+		await host.cancelling.promise;
+		host.confirmation.resolve(ack);
+		host.pending.reject({ v: 1, code: 'cancelled' });
+		const result = await scenario(75000, host.metrics.result, host.consumer.signal);
+		expect(result.passes.map((row) => row.reads)).toEqual([100, 1]);
+		expect(host.events.slice(-3)).toEqual(['cancel', 'disposeContent', 'abandon']);
+		expect(host.events.filter((op) => op === 'complete')).toHaveLength(1);
+	});
+
+	it.each(['profile', 'order', 'version', 'edit', 'paragraph', 'format'] as const)(
+		'rejects manuscript %s mismatch and releases the snapshot',
+		async (fault) => {
+			const host = await setup('active', 2, false, undefined, undefined, 'manuscript', fault);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(host.consumer.signal.aborted).toBe(true);
+			expect(host.events.slice(-2)).toEqual(['disposeContent', 'abandon']);
+		},
+	);
+
+	it('rejects manuscript bodies in the small workload', async () => {
+		const host = await setup('active', 2, false, undefined, undefined, 'small', 'profile');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(host.consumer.signal.aborted).toBe(true);
+		expect(host.events.slice(-2)).toEqual(['disposeContent', 'abandon']);
+	});
+}
 
 it.each(['ack', 'invoke', 'admitted'])(
 	'drains both cancellation outcomes before disposal: %s first',

@@ -1,4 +1,10 @@
-const metrics = ['acceptUs', 'secondFrameUs', 'sendUs', 'applyUs', 'workerUs', 'settleUs'];
+const smallMetrics = ['acceptUs', 'secondFrameUs', 'sendUs', 'applyUs', 'workerUs', 'settleUs'];
+
+const manuscriptMetrics = [...smallMetrics, 'firstFrameUs', 'frameGapUs'];
+
+export function profile(manuscript) {
+	return manuscript ? { v: 2, workload: 'manuscript' } : { v: 1 };
+}
 
 export function validWorkload(native) {
 	const {
@@ -128,7 +134,7 @@ function gestures(slot) {
 	}));
 }
 
-function byGesture(get) {
+function byGesture(metrics, get) {
 	return [0, 1].map((index) => {
 		const result = {};
 		for (const key of metrics) {
@@ -149,10 +155,10 @@ function stats(values) {
 	return { n, min: values[0], median, max: values[n - 1] };
 }
 
-function summarize(rows) {
+function summarize(rows, metrics) {
 	const group = {};
 	for (const field of ['idle', 'active', 'deltaUs']) {
-		group[field] = byGesture((index, key) => {
+		group[field] = byGesture(metrics, (index, key) => {
 			const values = rows.map((row) => row[field][index][key]);
 			return stats(values);
 		});
@@ -184,11 +190,15 @@ function plan() {
 	return trials;
 }
 
-export async function campaign(environment, run) {
+export async function campaign(environment, run, manuscript = false) {
+	const metrics = manuscript ? manuscriptMetrics : smallMetrics;
+	const header = profile(manuscript);
 	const trials = plan();
 	for (const slot of trials) {
 		const evidence = await run(slot.trial);
-		record(slot, evidence);
+		const { native } = evidence;
+		const mixed = native && (native.v !== header.v || native.workload !== header.workload);
+		record(slot, mixed ? { ...evidence, native: null } : evidence);
 		if (slot.status === 'fail') {
 			break;
 		}
@@ -203,12 +213,15 @@ export async function campaign(environment, run) {
 		}
 		const idle = gestures(slots.find((slot) => slot.trial === 'idle'));
 		const active = gestures(slots.find((slot) => slot.trial === 'active'));
-		const deltaUs = byGesture((index, key) => active[index][key] - idle[index][key]);
+		const deltaUs = byGesture(metrics, (index, key) => active[index][key] - idle[index][key]);
 		const verified = slots.every((slot) => slot.status === 'pass');
 		pairs.push({ pair, verified, deltaUs });
 		complete.push({ verified, idle, active, deltaUs });
 	}
 	const verified = complete.filter((row) => row.verified);
-	const summary = { allComplete: summarize(complete), verified: summarize(verified) };
-	return { v: 1, environment, trials, pairs, summary };
+	const summary = {
+		allComplete: summarize(complete, metrics),
+		verified: summarize(verified, metrics),
+	};
+	return { ...header, environment, trials, pairs, summary };
 }
