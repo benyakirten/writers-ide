@@ -14,6 +14,8 @@ The paged editor now marks the opening chapter for Git history even when neighbo
 
 The [Stage 4C.9 controlled tests](../plugins/word-count-ipc-review.md#stage-4c9-evidence) verify that a rejected or late recording clears both displayed totals without losing the visible draft or retrying the write. Separate Git tests recover an unpublished edit in both modes after reopening. Stale snapshot IDs fail before a body read. Revoking analysis while a worker holds a Git result still allows recording and Close. The full native suite passed 692 tests with eight ignored. Chromium and WebKit passed both writer failure cases. These tests do not change the storage format or desktop commands.
 
+[Stage 4C.10](../plugins/word-count-ipc-review.md#stage-4c10-evidence) checks visits between two children of the same revision. Both modes follow the selected child. Earlier snapshots retain their original bodies. A real external chapter change causes the file update to fail without changing the active or published revision. The application browser tests separately verify capture after a refused update and a lost reply after publication. No new file or history access was added.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

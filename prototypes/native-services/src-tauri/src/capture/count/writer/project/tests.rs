@@ -353,6 +353,197 @@ fn overlay_versions_survive_recording_and_lazy_reads_follow_the_original_pin() {
     sample.cleanup().unwrap();
 }
 
+const EDIT_A: &str = "Chapter 42 extra";
+const EDIT_B: &str = "Chapter 42 extra again";
+
+// The scripted command only admits Visit to the seed. Exercise retained siblings
+// directly at the storage and result-application boundary, not through IPC.
+fn visit_retained(run: &mut Run, target: &str, text: &str) {
+    let request = Request {
+        session: run.writer.session.clone(),
+        id: run.next + 1,
+        operation: Operation::Move {
+            position_id: run.position().id.clone(),
+            base_commit: run.position().commit.clone(),
+            direction: Direction::Visit {
+                commit: target.into(),
+            },
+            loaded: vec![run.sample.initial.clone()],
+        },
+    };
+    let allowed = request.operation.validate(run.position(), &run.sample.seed);
+    assert_eq!(allowed.is_ok(), target == run.sample.seed);
+    let outcome = run.storage.execute(run.sample, &request).unwrap();
+    let bytes = run.writer.apply(request.operation, outcome).unwrap();
+    let reply = fixture::parse(bytes);
+    let visit = &reply["result"]["visit"];
+    assert_eq!(reply["result"]["positionId"], run.position().id);
+    assert_eq!(visit["current"]["commit"], target);
+    assert_eq!(run.position().commit, target);
+    assert_eq!(visit["changed"], json!([run.sample.initial]));
+    let body = visit["bodies"][&run.sample.initial].as_str().unwrap();
+    assert_eq!(
+        authored::body(body.as_bytes()).unwrap(),
+        authored::generated(text.into())
+    );
+}
+
+fn full_count(run: &mut Run, snapshot: &Value, text: &str, total: usize, next: &mut u64) {
+    let chapters = snapshot["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 100);
+    let mut words = 0;
+    for (index, chapter) in chapters.iter().enumerate() {
+        let id = chapter["id"].as_str().unwrap();
+        assert_eq!(id, run.sample.chapter_ids[index]);
+        let body = run.read(snapshot, id, &next.to_string()).unwrap();
+        *next += 1;
+        if index == 41 {
+            assert_eq!(body, text);
+        } else {
+            assert_eq!(body, format!("Chapter {}", index + 1));
+        }
+        words += body.split_whitespace().count();
+    }
+    assert_eq!(words, total);
+}
+
+#[test]
+fn visits_between_siblings_rotate_positions_without_retargeting_pins() {
+    for live in [false, true] {
+        let sample = Sample::create().unwrap();
+        let mut run = Run::open(&sample);
+        let mut positions = vec![run.position().id.clone()];
+        let first = run.invoke(run.record_fields(EDIT_A));
+        assert_eq!(first["revision"]["parent"], sample.seed);
+        let a = run.position().commit.clone();
+        positions.push(run.position().id.clone());
+        run.navigate(json!({"kind":"undo"}));
+        assert_eq!(run.position().commit, sample.seed);
+        positions.push(run.position().id.clone());
+        let second = run.invoke(run.record_fields(EDIT_B));
+        assert_eq!(second["revision"]["parent"], sample.seed);
+        let b = run.position().commit.clone();
+        assert_ne!(a, b);
+        positions.push(run.position().id.clone());
+
+        let mut previous = run.capture("1", live.then_some(3), &[], None);
+        assert_eq!(run.reads(), 0);
+        let mut previous_request = String::from("1");
+        let mut previous_text = EDIT_B;
+        let mut versions = BTreeMap::from([(&b, previous["chapters"].clone())]);
+        let mut next = 2;
+        for (target, text, words) in [
+            (&a, EDIT_A, 201),
+            (&b, EDIT_B, 202),
+            (&sample.seed, "Chapter 42", 200),
+            (&a, EDIT_A, 201),
+        ] {
+            let reads = run.reads();
+            visit_retained(&mut run, target, text);
+            let before = sample.contents().unwrap();
+            let session = run.writer.session.clone();
+            for old in &positions {
+                assert_ne!(old, &run.position().id);
+                assert!(matches!(
+                    run.writer.baseline(&session, old, &run.storage),
+                    Err(Code::Unavailable)
+                ));
+            }
+            let request = next.to_string();
+            next += 1;
+            let sequence = positions.len() as u64;
+            positions.push(run.position().id.clone());
+            let current = run.capture(&request, live.then_some(sequence), &[], None);
+            assert_eq!(run.reads(), reads);
+            let mut expected = previous["chapters"].clone();
+            assert_ne!(version(&previous), version(&current));
+            expected[41]["contentVersion"] = version(&current).clone();
+            assert_eq!(current["chapters"], expected);
+            assert_eq!(
+                versions.entry(target).or_insert(expected),
+                &current["chapters"]
+            );
+
+            let old = run
+                .read(&previous, &sample.initial, &next.to_string())
+                .unwrap();
+            next += 1;
+            assert_eq!(old, previous_text);
+            assert_eq!(run.reads(), reads + 1);
+            run.consumer.dispose(&previous_request, handle(&previous));
+            let changed = run
+                .read(&current, &sample.initial, &next.to_string())
+                .unwrap();
+            next += 1;
+            assert_eq!(changed, text);
+            assert_eq!(run.reads(), reads + 2);
+            full_count(&mut run, &current, text, words, &mut next);
+            assert_eq!(run.reads(), reads + 102);
+            assert!(before == sample.contents().unwrap());
+            assert!(sample.publication_unchanged());
+            previous = current;
+            previous_request = request;
+            previous_text = text;
+        }
+        run.consumer.dispose(&previous_request, handle(&previous));
+        assert!(run.consumer.owner.idle());
+        run.close();
+        sample.cleanup().unwrap();
+    }
+}
+
+#[test]
+fn visible_chapter_conflict_preserves_recorded_and_pending_analysis() {
+    let sample = Sample::create().unwrap();
+    let mut run = Run::open(&sample);
+    run.record(EDIT_A);
+    let active = run.position().commit.clone();
+    let position = run.position().id.clone();
+    let external = document("External chapter");
+    sample.change_visible_chapter(&external).unwrap();
+    let before = sample.contents().unwrap();
+    let opening = run.storage.opening.as_mut().unwrap();
+    let error = opening.update_files(&sample.seed, &active).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Visible project file {}.json changed outside the app.",
+            sample.initial
+        )
+    );
+    let summary: Summary = opening.summary().unwrap();
+    assert_eq!(summary.commit, active);
+    assert_eq!(summary.published_commit.as_ref(), Some(&sample.seed));
+    assert!(before == sample.contents().unwrap());
+
+    let mut next = 1;
+    for (live, text, total, git_reads) in [
+        (Some(1), EDIT_A, 201, 100),
+        (Some(2), EDIT_B, 202, 99),
+        (None, EDIT_A, 201, 100),
+    ] {
+        let edits = if live == Some(2) {
+            vec![(sample.initial.as_str(), document(EDIT_B))]
+        } else {
+            vec![]
+        };
+        let reads = run.reads();
+        let request = next.to_string();
+        next += 1;
+        let snapshot = run.capture(&request, live, &edits, None);
+        assert_eq!(run.reads(), reads);
+        full_count(&mut run, &snapshot, text, total, &mut next);
+        assert_eq!(run.reads(), reads + git_reads);
+        run.consumer.dispose(&request, handle(&snapshot));
+        assert_eq!(run.position().id, position);
+        assert_eq!(sample.published_chapter().unwrap(), external);
+        assert!(before == sample.contents().unwrap());
+    }
+    assert!(run.consumer.owner.idle());
+    run.close();
+    sample.cleanup().unwrap();
+}
+
 #[test]
 fn removing_nonempty_chapter_restores_membership_and_versions_on_undo() {
     retirement(false);

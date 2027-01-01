@@ -109,14 +109,14 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		}
 		state.confirm(through, outline.commit, next);
 	}
-	function move(text?: string, next = recordedChapters) {
+	function move(text?: string, next = recordedChapters, commit = outline.commit) {
 		state.transition('moving');
 		if (text !== undefined) {
 			recorded.set(token(42), text);
 		}
 		recordedChapters = next;
 		position = fresh();
-		state.visit({ ...outline, chapters: next });
+		state.visit({ ...outline, commit, chapters: next });
 	}
 	const sendDisplay: Control = async (raw, receive) => {
 		const message = JSON.parse(raw);
@@ -460,6 +460,28 @@ it('rejects a result after typing and coalesces hints while awaiting the stale r
 	expect(h.visible()).toEqual({ live: 201, recorded: 200 });
 	await expect(h.receive(old)).rejects.toThrow();
 	await expect(h.receive(h.delivery())).rejects.toThrow();
+});
+
+it('counts the active sibling on each visit without rereading unchanged chapters', async () => {
+	const h = await setup(true);
+	await settle();
+	const seed = { commit: outline.commit, text: 'Chapter 42', total: 200 };
+	const a = { commit: 'b'.repeat(40), text: 'Chapter 42 extra', total: 201 };
+	const b = { commit: 'c'.repeat(40), text: 'Chapter 42 extra again', total: 202 };
+	for (const revision of [b, a, b, seed, a]) {
+		const reads = h.reads.length;
+		const passes = h.modes.length;
+		h.move(revision.text, chapters, revision.commit);
+		expect(h.visible()).toEqual({});
+		await settle();
+		expect(h.modes.slice(passes)).toEqual(['live', 'recorded']);
+		expect(h.reads.slice(reads)).toEqual([token(42), token(42)]);
+		expect(h.visible()).toEqual({ live: revision.total, recorded: revision.total });
+	}
+	h.edit('Chapter 42 extra again');
+	await settle();
+	expect(h.visible()).toEqual({ live: 202, recorded: 201 });
+	expect(h.reads).toHaveLength(211);
 });
 
 it('uses positions, not matching commits, and ignores foreign attempts without consuming the pin', async () => {

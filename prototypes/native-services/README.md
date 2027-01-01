@@ -69,6 +69,8 @@ The [Stage 4C.4 coordination tests](frontend/word-count/coordination.test.ts) us
 
 The [Stage 4C.9 failure checks](../../docs/plugins/word-count-ipc-review.md#stage-4c9-evidence) run with the same non-launch commands. Vitest checks failed and superseded counts, cancellation and fresh openings. Chromium and WebKit use a controlled clock to check rejected and late writer replies. Cargo tests check revocation during a held Git read and recovery after an unconfirmed recording. The packaged `--word-count` script does not inject these failures.
 
+The [Stage 4C.10 checks](../../docs/plugins/word-count-ipc-review.md#stage-4c10-evidence) use Cargo for Git revision visits and an ordinary file conflict. Vitest checks incremental reads across simulated visits. To exercise the application’s Revision History controls and file-update failures with simulated storage, run `pnpm exec playwright test e2e/local-project-git-undo.test.ts --grep 'Editor content capture' --workers=2` from the repository root. These browser tests do not launch the desktop app. The packaged writer still restricts Visit to the seed revision.
+
 The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. This Rust reference counter is test-only. The word-count executable mode uses the TypeScript counter.
 
 The Rust test target also includes the [generated filesystem tests](../../docs/plugins/native-permission-review.md#generated-saved-reads) on macOS and Linux. These require `mkfifo` and a local temporary filesystem that supports symbolic links and hard links. The disk worker is not compiled into the packaged executable.

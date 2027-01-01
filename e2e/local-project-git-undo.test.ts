@@ -591,6 +591,83 @@ test.describe('Editor content capture', () => {
 		expect(await probe.status()).toMatchObject({ serialized: 1 });
 	});
 
+	test('both captures follow sibling visits and returning to the same revision', async ({
+		page,
+	}) => {
+		const probe = await captureFixture(page);
+		const calls = await mockProjectHistory(page);
+		await page.goto('/');
+		const project = await openProject(page);
+		await project.history.click();
+		await typePrefix(page, project.editor, 1, 'x');
+		await expectMarker(project.revision(firstEdit), 'Current');
+		await project.undo.click();
+		await expectMarker(project.revision(root), 'Current');
+		await typePrefix(page, project.editor, 1, 'y');
+		await expectMarker(project.revision(alternate), 'Current');
+
+		let generation = 3;
+		for (const [commit, prefix] of [
+			[firstEdit, 'x'],
+			[alternate, 'y'],
+			[root, ''],
+			[firstEdit, 'x'],
+		]) {
+			await project.revision(commit).click();
+			await expectMarker(project.revision(commit), 'Current');
+			await expect(
+				project.editor.getByText(prefix + openingText(1), { exact: true }),
+			).toBeVisible();
+			generation++;
+			expect(await probe.capture()).toMatchObject({
+				commit,
+				generation,
+				sequence: generation,
+				edits: [],
+			});
+			expect(await probe.capture('recorded')).toEqual({ commit, generation });
+		}
+		await expectMarker(project.revision(root), 'Published');
+		const parents = recordedChanges(calls).map((record) => record.baseCommit);
+		expect(parents).toEqual([root, root]);
+		expect(argsFor(calls, commands.save)).toEqual([]);
+	});
+
+	for (const outcome of ['refused', 'reply lost']) {
+		test(`both captures survive a file update with the write ${outcome}`, async ({ page }) => {
+			const probe = await captureFixture(page);
+			const calls = await mockProjectHistory(page, {
+				refuseFileUpdates: outcome === 'refused',
+				loseSaveReply: outcome === 'reply lost',
+			});
+			const now = new Date('2026-01-01T00:00:00Z');
+			await page.clock.install({ time: now });
+			await page.goto('/');
+			const { editor, workspace } = await openProject(page);
+			await typePrefix(page, editor, 1, 'x');
+			await expect.poll(() => recordedChanges(calls)).toHaveLength(1);
+			const position = { commit: firstEdit, generation: 1 };
+			expect(await probe.capture('recorded')).toEqual(position);
+			await page.keyboard.press('ControlOrMeta+s');
+			await expect(workspace.getByRole('alert')).toContainText(
+				'Could not confirm the project file update',
+			);
+			expect(await probe.capture()).toMatchObject({ ...position, sequence: 1, edits: [] });
+			expect(await probe.capture('recorded')).toEqual(position);
+			await page.clock.pauseAt(new Date(now.getTime() + 60_000));
+			await page.keyboard.press('y');
+			expect(await probe.capture()).toMatchObject({
+				...position,
+				sequence: 2,
+				edits: [{ id: chapters[0].id, document: fixtureDocument(1, 'xy') }],
+			});
+			expect(await probe.capture('recorded')).toEqual(position);
+			expect(recordedChanges(calls)).toHaveLength(1);
+			expect(argsFor(calls, commands.save)).toHaveLength(1);
+			expect(argsFor(calls, commands.check)).toEqual([]);
+		});
+	}
+
 	test('failed recording suppresses both modes without retrying a write', async ({ page }) => {
 		const probe = await captureFixture(page);
 		const calls = await mockProjectHistory(page, { fail: 'record' });

@@ -210,9 +210,28 @@ pub(crate) fn pending_identity(document: &[u8]) -> Result<Vec<u8>> {
     Ok(storage::pinned::pending_blob(document)?.as_bytes().to_vec())
 }
 
-// Compare every persisted byte, including refs, loose objects and the index, around analysis.
+#[cfg(test)]
+impl Opening {
+    pub fn update_files(&mut self, published: &str, active: &str) -> Result<()> {
+        self.project
+            .save_history("update".into(), published.into(), active.into())?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 impl Sample {
+    pub fn change_visible_chapter(&self, document: &str) -> Result<()> {
+        let path = self
+            .root
+            .path()
+            .join(TITLE)
+            .join("chapters")
+            .join(format!("{}.json", self.initial));
+        Ok(std::fs::write(path, document)?)
+    }
+
+    // Compare every persisted byte, including refs, loose objects and the index, around analysis.
     pub fn contents(&self) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
         let mut files = std::collections::BTreeMap::new();
         let mut directories = vec![self.root.path().join(TITLE)];
