@@ -16,6 +16,8 @@ The [integrated native comparison](../plugins/word-count-ipc-review.md#integrate
 
 The [packaged correctness run](../plugins/word-count-ipc-review.md#stage-4c15a-evidence) did not measure overlap. The [Stage 4C.15B proposal](../plugins/word-count-packaged-measurement.md) separates paired editing trials from cancellation. It specifies native evidence of a pause, per-process timing boundaries and memory attribution limits. No packaged benchmark was implemented or run.
 
+The [measurement contracts](../plugins/word-count-packaged-measurement.md#proposed-contracts) are ready for owner review. They separate overlap evidence from correctness, define paired statistics and preserve missing samples. No benchmark was run.
+
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 
 **In progress / unmerged.** The built app now has a separate opt-in Chromium benchmark for a generated 64-chapter project. It checks first-chapter reads, typing with a small and large loaded span, retained jumps, a drag across unread chapters, and the Save capture. It reports elapsed time, frame gaps, JavaScript and embedder heap, and DOM growth. See [run instructions and limits](context.md#manuscript-workspace-benchmark). The desktop bridge is mocked, no production instrumentation is added, and Storybook CI is unchanged.
