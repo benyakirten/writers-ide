@@ -59,7 +59,8 @@ fn scripted_history_rejects_a_sibling_record_and_undo_to_seed() {
     let sample = Sample::create().unwrap();
     let mut run = Run::open(&sample);
     run.record("Chapter 42 extra");
-    let mut recorded = vec![run.position().commit.clone()];
+    let mut recorded = History::default();
+    recorded.records.push(run.position().commit.clone());
     let request = run.admit(run.record_fields("Chapter 42 extra again"));
     let outcome = run.storage.execute(&sample, &request);
     let mut done = Completion { request, outcome };
@@ -89,6 +90,59 @@ fn scripted_history_rejects_a_sibling_record_and_undo_to_seed() {
     visit.current.commit = sample.seed.clone();
     assert!(!done.verify_history(&sample, &mut recorded, 3));
     drop(run);
+    sample.cleanup().unwrap();
+}
+
+#[test]
+fn zero_read_claims_check_actual_titles_order_ids_and_absence_of_overlays() {
+    let sample = Sample::create().unwrap();
+    let mut run = Run::open(&sample);
+    let history = History::default();
+    let mut chapters = run.position().chapters.clone();
+    chapters[41].title = "Revised chapter".into();
+    run.invoke(
+        json!({"op":"record","baseCommit":sample.seed,"positionId":run.position().id,
+        "chapters":chapters,"edits":[],"retiredChapterIds":[]}),
+    );
+    let mut wrong_title = chapters.clone();
+    wrong_title[99].title = "Changed elsewhere".into();
+    let mut wrong_order = chapters.clone();
+    wrong_order.swap(1, 2);
+    let mut wrong_id = chapters.clone();
+    wrong_id[0].id = token().unwrap();
+    let replacement = wrong_id[0].id.clone();
+    for (request, outline, edits, matches) in [
+        ("1", None, vec![], true),
+        ("2", Some(json!(chapters)), vec![], true),
+        ("3", Some(json!(wrong_title)), vec![], false),
+        ("4", Some(json!(wrong_order)), vec![], false),
+        (
+            "5",
+            Some(json!(wrong_id)),
+            vec![(replacement.as_str(), document("Chapter 1"))],
+            false,
+        ),
+        (
+            "6",
+            None,
+            vec![(sample.initial.as_str(), document("Chapter 42"))],
+            true,
+        ),
+    ] {
+        let snapshot = run.capture(request, Some(5), &edits, outline);
+        let (_, _, claimed) = run
+            .consumer
+            .owner
+            .claimed(request, handle(&snapshot))
+            .unwrap();
+        let actual = claimed.git_outline().unwrap();
+        assert_eq!(history.matches_outline(&sample, 5, actual), matches);
+        assert_eq!(claimed.matches_overlay(None), request == "1");
+        run.consumer.dispose(request, handle(&snapshot));
+    }
+    assert_eq!(run.reads(), 0);
+    assert!(run.consumer.owner.idle());
+    run.close();
     sample.cleanup().unwrap();
 }
 
@@ -297,6 +351,151 @@ fn overlay_versions_survive_recording_and_lazy_reads_follow_the_original_pin() {
     assert!(before == sample.contents().unwrap());
     run.close();
     sample.cleanup().unwrap();
+}
+
+#[test]
+fn removing_nonempty_chapter_restores_membership_and_versions_on_undo() {
+    retirement(false);
+}
+
+#[test]
+fn merging_nonempty_chapters_changes_only_survivor_and_restores_both_on_undo() {
+    retirement(true);
+}
+
+// The one-chapter workspace cannot submit these edits. Drive the same Git writer directly.
+fn retirement(merge: bool) {
+    for live in [false, true] {
+        let sample = Sample::create().unwrap();
+        let mut run = Run::open(&sample);
+        let initial = &sample.initial;
+        let mut chapters = run.position().chapters.clone();
+        let removed = chapters.remove(42).id;
+        let before = sample.contents().unwrap();
+        let seed = run.capture("1", live.then_some(0), &[], None);
+        assert_eq!(run.reads(), 0);
+        assert!(before == sample.contents().unwrap());
+        let combined = "Chapter 42 Chapter 43";
+        let edits = if merge {
+            json!([{"id":initial,"document":document(combined)}])
+        } else {
+            json!([])
+        };
+        let record = run.invoke(json!({"op":"record","baseCommit":sample.seed,
+            "positionId":run.position().id,"chapters":chapters,"edits":edits,
+            "retiredChapterIds":[removed]}));
+        assert_eq!(record["revision"]["parent"], sample.seed);
+        let child = run.position().commit.clone();
+        assert_ne!(child, sample.seed);
+        let mut previous = seed.clone();
+        let mut recorded = Value::Null;
+        let mut next_request = 2;
+        for step in 1..=3 {
+            let undo = step == 2;
+            if step > 1 {
+                let direction = if undo { "undo" } else { "redo" };
+                let visit = run.navigate(json!({"kind":direction}));
+                let target = if undo { &sample.seed } else { &child };
+                assert_eq!(&run.position().commit, target);
+                assert_eq!(visit["current"]["commit"], *target);
+                let changed = if merge {
+                    json!([initial, removed])
+                } else {
+                    json!([removed])
+                };
+                assert_eq!(visit["changed"], changed);
+                if merge {
+                    let body = visit["bodies"][initial].as_str().unwrap();
+                    let expected = if undo { "Chapter 42" } else { combined };
+                    assert_eq!(
+                        authored::body(body.as_bytes()).unwrap(),
+                        authored::generated(expected.into())
+                    );
+                } else {
+                    assert_eq!(visit["bodies"], json!({}));
+                }
+            }
+            let before = sample.contents().unwrap();
+            let reads = run.reads();
+            let request = next_request.to_string();
+            next_request += 1;
+            let snapshot = run.capture(&request, live.then_some(step), &[], None);
+            assert_eq!(run.reads(), reads);
+            let mut expected = seed["chapters"].as_array().unwrap().clone();
+            if !undo {
+                expected.remove(42);
+                if merge {
+                    assert_ne!(version(&snapshot), version(&seed));
+                    expected[41]["contentVersion"] = version(&snapshot).clone();
+                }
+                assert_eq!(
+                    run.read(&snapshot, &removed, &next_request.to_string()),
+                    Err(Code::NotFound)
+                );
+                next_request += 1;
+                assert_eq!(run.reads(), reads);
+            }
+            assert_eq!(snapshot["chapters"], json!(expected));
+            if step == 1 {
+                recorded = snapshot.clone();
+                assert_ne!(recorded["version"], seed["version"]);
+            } else {
+                let target = if undo { &seed } else { &recorded };
+                assert_eq!(snapshot["version"], target["version"]);
+                assert_eq!(snapshot["chapters"], target["chapters"]);
+            }
+            let mut fetched = Vec::new();
+            let mut words = 0;
+            for chapter in &expected {
+                let id = chapter["id"].as_str().unwrap();
+                let unchanged = previous["chapters"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|old| old == chapter);
+                if unchanged {
+                    words += 2;
+                    continue;
+                }
+                let text = run.read(&snapshot, id, &next_request.to_string()).unwrap();
+                next_request += 1;
+                let expected_text = if id == removed {
+                    "Chapter 43"
+                } else if undo {
+                    "Chapter 42"
+                } else {
+                    combined
+                };
+                assert_eq!(text, expected_text);
+                words += text.split_whitespace().count();
+                fetched.push(id);
+            }
+            let mut wanted = Vec::new();
+            if merge {
+                wanted.push(initial.as_str());
+            }
+            if undo {
+                wanted.push(removed.as_str());
+            }
+            assert_eq!(fetched, wanted);
+            assert_eq!(words, if undo || merge { 200 } else { 198 });
+            assert_eq!(run.reads(), reads + wanted.len());
+            run.consumer.dispose(&request, handle(&snapshot));
+            previous = snapshot;
+            assert!(before == sample.contents().unwrap());
+            assert!(sample.publication_unchanged());
+        }
+        let before = sample.contents().unwrap();
+        let reads = run.reads();
+        assert_eq!(run.read(&seed, &removed, "90").unwrap(), "Chapter 43");
+        assert_eq!(run.read(&seed, initial, "91").unwrap(), "Chapter 42");
+        assert_eq!(run.reads(), reads + 2);
+        run.consumer.dispose("1", handle(&seed));
+        assert!(run.consumer.owner.idle());
+        assert!(before == sample.contents().unwrap());
+        run.close();
+        sample.cleanup().unwrap();
+    }
 }
 
 #[test]

@@ -16,13 +16,15 @@ Rust requires all three reports, the file-only refusal, four claims and an idle 
 
 ## Incremental project word count
 
-Use `--word-count` as the only argument. The [ten-pass script](../../docs/plugins/word-count-ipc-review.md#stage-4c7-evidence) passed in a packaged macOS run with all three WebViews. **Further packaged runs require separate approval.** Rust creates and publishes a generated 100-chapter project in a private temporary directory. The fixture accepts no path. It does not use a writer’s project or normal application settings.
+Use `--word-count` as the only argument. The [twenty-pass scenario](../../docs/plugins/word-count-ipc-review.md#stage-4c8-evidence) has separate frontend and native tests. It has not been packaged or launched. The earlier [macOS run](../../docs/plugins/word-count-ipc-review.md#stage-4c7-evidence) covered only the first ten passes. **Further packaged runs require separate approval.** Rust creates and publishes a generated 100-chapter project in a private temporary directory. The fixture accepts no path. It does not use a writer’s project or normal application settings.
 
-- The [editor](frontend/word-count/editor-entry.ts) opens chapter 42 directly in the paged workspace. It alone can call `fixture_writer`, `editor_capture` and `fixture_display`. It checks for one chapter at a time and one writer load. Undo and Redo each replace the view of chapter 42.
+- The [editor](frontend/word-count/editor-entry.ts) opens chapter 42 directly in the paged workspace. It alone can call `fixture_writer`, `editor_capture` and `fixture_display`. It checks for one chapter at a time and one writer load. Undo and Redo of the second edit each replace the view of chapter 42.
 - The [consumer](frontend/word-count/consumer-entry.ts) alone can use the three plugin commands and `fixture_counter`. File access must grant neither snapshot access nor counter binding. After ending that activation and reloading once, the consumer receives a separate synthetic content grant. Its TypeScript counter reads all 100 chapters for each initial count. It disposes each snapshot before sending a total. Completion waits for the editor to acknowledge that it showed the result.
 - The [probe](frontend/word-count/probe-entry.ts) can only request a session and report its verdict. All three documents test the [role restrictions](../../docs/plugins/word-count-ipc-review.md#p1-separate-callers-and-dependencies).
 
-The editor starts with 200 words in each mode. The script adds a word and checks 201 live words against 200 recorded words. It starts recording and holds the successful reply while the editor accepts a second word. Both totals are hidden until the editor applies the reply and the queued count can run. The live total reaches 202 while the recorded total reaches 201. After the second recording both show 202. Undo restores 201 and Redo restores 202. Only chapter 42 is read again. Rust checks that its ordinary file still matches the initial publication.
+The editor starts with 200 words in each mode. The script adds a word and checks 201 live words against 200 recorded words. It starts recording and holds the successful reply while the editor accepts a second word. Both totals are hidden until the editor applies the reply and the queued count can run. The live total reaches 202 while the recorded total reaches 201. After the second recording both show 202. Undo restores 201 and Redo restores 202. Up to this point, only chapter 42 is read again. Rust checks that its ordinary file still matches the initial publication.
+
+The extended scenario runs five scripted actions in the isolated workspace. In Project Outline, **Rename Chapter** changes `Chapter 42` to `Revised chapter`. **Move Down** places it after `Chapter 43`. **Add Chapter** inserts a blank `Chapter 101` after the moved chapter. Undo and Redo target the addition. After each action, require 202 live words followed by 202 recorded words. Each mode reads 0, 0, 1, 0 and 1 bodies respectively. Only the blank chapter needs a read. Separate removal and merge cases use controlled tests only.
 
 The editor then closes the project. Native Close revokes content access without waiting for the consumer’s report. Rust requires all three reports and its own count and read checks within 75 seconds. After the event loop returns, it allows up to 30 seconds for workers to drain before removing the temporary directory. This scenario does not exercise Visit, file-update failures or performance comparisons.
 
@@ -54,7 +56,7 @@ The [Stage 4C.2 tests](../../docs/plugins/word-count-ipc-review.md#stage-4c2-evi
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::count::writer::project
 ```
 
-To check the [native role transitions and cleanup](src-tauri/src/capture/transport/integration.rs) without WebViews, run the first command below. The optional second command builds the binary with embedded assets. It does not package or launch the app.
+The native integration test supplies the writer requests directly. It checks five records and both pairs of history moves. It does not run the editor or the TypeScript counter. To check the [native role transitions and cleanup](src-tauri/src/capture/transport/integration.rs) without WebViews, run the first command below. The optional second command builds the binary with embedded assets. It does not package or launch the app.
 
 ```sh
 cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets plugin_native::capture::transport
@@ -63,7 +65,7 @@ cargo build --offline --locked --manifest-path prototypes/native-services/src-ta
 
 The [Stage 4C.3 workspace test](workspace.test.mjs) needs the Chromium and WebKit binaries from the toolchain setup. Run `pnpm build:locales` first to generate the messages used by shared workspace modules. The test builds the Svelte editor in memory and serves its assets through Playwright request interception. It opens chapter 42, types, captures a draft, delays a recording reply, checks Undo and closes. The test supplies both transports. It does not open a Git project, start a desktop app or add a page to the packaged fixture. The [editor tests](frontend/word-count/editor.test.ts) also check interruption and upload deadlines.
 
-The [Stage 4C.4 coordination tests](frontend/word-count/coordination.test.ts) use a simulated host to connect the snapshot adapter, incremental counter and display. They run in the Vitest command above. The browser test separately checks the mounted workspace with supplied totals. It compares both recording requests against the same edits with analysis disabled. It rejects a result when typing makes it stale. Neither test connects to the Rust storage process. See [what these checks establish](../../docs/plugins/word-count-ipc-review.md#stage-4c4-evidence).
+The [Stage 4C.4 coordination tests](frontend/word-count/coordination.test.ts) use a simulated host to connect the snapshot adapter, incremental counter and display. They run in the Vitest command above. The browser test separately checks the mounted workspace with supplied totals. It checks all five records and both pairs of history moves. It compares the two typing requests against the same edits with analysis disabled. It rejects a result when typing makes it stale. Neither test connects to the Rust storage process. See [what these checks establish](../../docs/plugins/word-count-ipc-review.md#stage-4c4-evidence).
 
 The Rust test target also includes the [project content model and word counter](../../docs/plugins/project-content-review.md#first-implementation-and-verification). They use generated chapters and a synthetic grant. This Rust reference counter is test-only. The word-count executable mode uses the TypeScript counter.
 
@@ -83,7 +85,7 @@ The bundle embeds eight HTML entries. For the [incremental count](#incremental-p
 'src-tauri/target/debug/bundle/macos/Native Services Fixture.app/Contents/MacOS/native-services-fixture' --word-count
 ```
 
-Leave all three windows open without typing. Require exit code 0, `count-editor: passed`, `count-consumer: passed`, `count-probe: passed` and `Word-count fixture passed: 10 passes, live/recorded 200/200, edit 201/200, second edit live 202, record 1 recorded 201, record 2 202/202, Undo 201/201, Redo 202/202; 208 consumer reads, 206 Git reads, one editor load, two records, ordinary file unchanged; temporary project removed`. A timeout or missing cleanup confirmation is not a pass.
+Leave all three windows open without typing. Require exit code 0, `count-editor: passed`, `count-consumer: passed`, `count-probe: passed` and `Word-count fixture passed: 20 passes, live/recorded 200/200, edit 201/200, second edit live 202, record 1 recorded 201, record 2 202/202, Undo 201/201, Redo 202/202, rename/reorder/Add/Undo Add/Redo Add 202/202; 212 consumer reads, 210 Git reads, one editor load, five records, ordinary file unchanged; temporary project removed`. A timeout or missing cleanup confirmation is not a pass.
 
 For generated content capture, run:
 

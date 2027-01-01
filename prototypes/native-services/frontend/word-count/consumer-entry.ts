@@ -38,7 +38,7 @@ void run(async (session, context) => {
 		return 'reload';
 	}
 
-	step('Binding for overlapping edits, recording, Undo and Redo checks');
+	step('Binding for overlapping edits, outline changes and history checks');
 	const counts = countCheckpoints();
 	let reads = 0;
 	const consumer = createConsumer(
@@ -60,7 +60,7 @@ void run(async (session, context) => {
 	);
 	window.addEventListener('pagehide', () => consumer.stop(), { once: true });
 	await consumer.bind();
-	await counts.through('redone', consumer.signal);
+	await counts.through('redoAdd', consumer.signal);
 	// Native Close owns revocation of the confirmed second activation.
 	return 'passed';
 });

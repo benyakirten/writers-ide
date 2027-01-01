@@ -75,6 +75,7 @@ pub(super) struct Upload {
     stream: frame::Stream,
     next: u16,
     targets: Vec<usize>,
+    supplied_outline: bool,
     pending: usize,
     outline_bytes: usize,
     failed: bool,
@@ -89,6 +90,7 @@ impl Upload {
             stream: frame::Stream::default(),
             next: 0,
             targets: Vec::new(),
+            supplied_outline: false,
             pending: 0,
             outline_bytes: 0,
             failed: false,
@@ -125,7 +127,8 @@ impl Upload {
         let (offset, complete) = self.stream.push(attempt, stream, bytes)?;
         if let Some(input) = complete {
             if stream == 0 {
-                let (chapters, targets) = authored::plan(&input, &self.pin.chapters)?;
+                let (chapters, targets, supplied) = authored::plan(&input, &self.pin.chapters)?;
+                self.supplied_outline = supplied;
                 self.outline_bytes = reserve_outline(&chapters, self.limit)?;
                 self.pin
                     .bodies
@@ -205,10 +208,12 @@ impl Upload {
         };
         let bytes = encode(&description, PLAN_LIMIT.min(self.limit - self.pending))?;
         let snapshot = Snapshot {
-            git: self
-                .pin
-                .git
-                .map(|pin| (pin, self.pin.chapters.into_iter().map(|c| c.id).collect())),
+            git: self.pin.git.map(|pin| GitSnapshot {
+                pin,
+                members: self.pin.chapters.iter().map(|c| c.id.clone()).collect(),
+                supplied_outline: self.supplied_outline,
+                outline: self.pin.chapters,
+            }),
             bodies: self.pin.bodies,
             charge: self.pending + bytes.len(),
         };
@@ -216,33 +221,43 @@ impl Upload {
     }
 }
 
+struct GitSnapshot {
+    pin: crate::local_project::Pin,
+    members: std::collections::HashSet<String>,
+    supplied_outline: bool,
+    outline: Vec<Chapter>,
+}
+
 pub(super) struct Snapshot {
-    git: Option<(crate::local_project::Pin, std::collections::HashSet<String>)>,
+    git: Option<GitSnapshot>,
     bodies: Bodies,
     charge: usize,
 }
 impl Snapshot {
-    pub(super) fn chapter_count(&self) -> u64 {
-        self.git
-            .as_ref()
-            .map_or(self.bodies.len(), |(_, members)| members.len()) as u64
+    pub(super) fn git_outline(&self) -> Option<&[Chapter]> {
+        Some(&self.git.as_ref()?.outline)
+    }
+
+    pub(super) fn matches_overlay(&self, pending: Option<&str>) -> bool {
+        self.git.as_ref().is_some_and(|git| !git.supplied_outline)
+            && self.bodies.keys().map(String::as_str).eq(pending)
     }
 
     pub(super) fn bytes(&self) -> usize {
         self.charge
     }
     pub(super) fn read(&self, id: &str) -> Result<Vec<u8>, Code> {
-        if let Some((pin, members)) = &self.git {
-            if !pin.valid() {
+        if let Some(git) = &self.git {
+            if !git.pin.valid() {
                 return Err(Code::Revoked);
             }
-            if !members.contains(id) {
+            if !git.members.contains(id) {
                 return Err(Code::NotFound);
             }
             if let Some(bytes) = self.bodies.get(id) {
                 return Ok(bytes.to_vec());
             }
-            let document = pin.read(id).map_err(|_| Code::Unavailable)?;
+            let document = git.pin.read(id).map_err(|_| Code::Unavailable)?;
             return authored::body(document.as_bytes());
         }
         self.bodies

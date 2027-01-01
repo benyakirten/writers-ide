@@ -1,4 +1,4 @@
-import { Schema } from 'prosemirror-model';
+import { Schema, type Node } from 'prosemirror-model';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createCaptureState } from '../../../../src/lib/editor/local-project/capture-state';
 import { encoder, type Mode } from '../capture/wire';
@@ -16,6 +16,7 @@ const chapters = Array.from({ length: 100 }, (_, i) => ({
 	title: `Chapter ${i + 1}`,
 }));
 const outline = { commit: 'a'.repeat(40), title: 'Manuscript', chapters };
+const blank = { id: token(101), title: 'Chapter 101' };
 const schema = new Schema({
 	nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} },
 });
@@ -38,20 +39,24 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 	let hint: Receive;
 	let deliver: Receive;
 	let visible: Totals = {};
-	let serial = 100;
+	let serial = 101;
 	const fresh = () => token(++serial);
 	const events: string[] = [];
 	const totals: number[] = [];
 	const reads: string[] = [];
 	const dirty: Mode[][] = [];
 	const modes: Mode[] = [];
+	const outlines: (typeof chapters)[] = [];
 	const holds = new Map<string, Promise<unknown>>();
 	let requestId = '';
 	let passId = '';
 	let attemptId = '';
 	let mode: Mode = 'live';
-	let recorded = 'Chapter 42';
-	let frozen = '';
+	const recorded = new Map(chapters.map(({ id, title }) => [id, title]));
+	let recordedChapters = chapters;
+	let frozenChapters = chapters;
+	let frozen = new Map<string, string>();
+	let uploads: string[] = [];
 	let pending: Record<string, unknown> = {};
 	const versions = new Map<string, string>();
 	function version(key: string) {
@@ -70,7 +75,7 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		return new Map([[token(42), schema.node('doc', null, paragraph)]]);
 	}
 	function edit(text: string) {
-		state.accept(chapters, bodies(text));
+		state.accept(recordedChapters, bodies(text));
 	}
 	function submit(text: string) {
 		const through = state.submit(bodies(text), []);
@@ -79,8 +84,8 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		recording = reply.promise;
 		return () => {
 			position++;
-			recorded = text;
-			state.confirm(through, outline.commit, chapters);
+			recorded.set(token(42), text);
+			state.confirm(through, outline.commit, recordedChapters);
 			recording = undefined;
 			reply.resolve();
 		};
@@ -89,11 +94,25 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		const apply = submit(text);
 		apply();
 	}
-	function move(text = recorded) {
-		state.transition('moving');
-		recorded = text;
+	function recordOutline(next: typeof chapters, edits = new Map<string, Node>()) {
+		state.accept(next, edits);
+		const through = state.submit(edits, []);
+		state.transition('recording');
 		position++;
-		state.visit(outline);
+		recordedChapters = next;
+		for (const [id, doc] of edits) {
+			recorded.set(id, doc.textContent);
+		}
+		state.confirm(through, outline.commit, next);
+	}
+	function move(text?: string, next = recordedChapters) {
+		state.transition('moving');
+		if (text !== undefined) {
+			recorded.set(token(42), text);
+		}
+		recordedChapters = next;
+		position++;
+		state.visit({ ...outline, chapters: next });
 	}
 	const sendDisplay: Control = async (raw, receive) => {
 		const message = JSON.parse(raw);
@@ -123,14 +142,19 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 				const message = JSON.parse(input);
 				if (message.op === 'pin') {
 					expect(message.positionId).toBe(token(position));
-					frozen = recorded;
+					frozen = new Map(recorded);
+					frozenChapters = recordedChapters;
 				}
 				return ack;
 			}
 			const stream = new DataView(input.buffer).getUint16(18);
-			if (stream === 1) {
-				const doc = JSON.parse(new TextDecoder().decode(input.subarray(32)));
-				frozen = doc.content[0].content[0].text;
+			const data = JSON.parse(new TextDecoder().decode(input.subarray(32)));
+			if (stream === 0) {
+				frozenChapters = data.outline ?? frozenChapters;
+				uploads = data.edits;
+			} else {
+				const doc = schema.nodeFromJSON(data);
+				frozen.set(uploads[stream - 1], doc.textContent);
 			}
 			return { v: 1, result: { attemptId, stream, nextOffset: input.length - 32 } };
 		},
@@ -174,7 +198,11 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		return holds.get(message.op) ?? ack;
 	};
 	function text(key: string) {
-		return key === token(42) ? frozen : `Chapter ${Number.parseInt(key, 16)}`;
+		const body = frozen.get(key);
+		if (body === undefined) {
+			throw new Error(`Missing chapter ${key}`);
+		}
+		return body;
 	}
 	async function invoke(_route: string, raw: string) {
 		const message = JSON.parse(raw);
@@ -184,7 +212,8 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 			expect(message.requestId).toBe(requestId);
 			attemptId = fresh();
 			await capture({ v: 1, attemptId, freshness: mode });
-			const entries = chapters.map((chapter) => ({
+			outlines.push(frozenChapters);
+			const entries = frozenChapters.map((chapter) => ({
 				...chapter,
 				contentVersion: version(chapter.id),
 			}));
@@ -199,9 +228,9 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		if (op === 'readContent') {
 			reads.push(chapterId);
 			await holds.get(op);
-			return binary([
-				{ kind: 'paragraph', runs: [{ text: text(chapterId), bold: false, italic: false }] },
-			]);
+			const body = text(chapterId);
+			const runs = body ? [{ text: body, bold: false, italic: false }] : [];
+			return binary([{ kind: 'paragraph', runs }]);
 		}
 		if (op === 'disposeContent') {
 			disposed = true;
@@ -227,11 +256,13 @@ async function setup(automatic = false, completed?: (mode: Mode, total: number) 
 		totals,
 		dirty,
 		modes,
+		outlines,
 		holds,
 		state,
 		edit,
 		submit,
 		confirm,
+		recordOutline,
 		move,
 		schedule,
 		visible: () => visible,
@@ -264,7 +295,23 @@ it('waits for both complete replies without stopping the consumer', async () => 
 	expect(h.consumer.signal.aborted).toBe(false);
 });
 
-it('counts a second edit once after the first recording settles and follows both revisions', async () => {
+it('coalesces an immediately submitted outline change with its delayed confirmation', async () => {
+	const h = await setup();
+	const renamed = chapters.with(41, { ...chapters[41], title: 'Revised chapter' });
+	const edits = new Map<string, Node>();
+	h.state.accept(renamed, edits);
+	const through = h.state.submit(edits, []);
+	await settle();
+	expect(h.dirty).toEqual([]);
+	h.state.transition('recording');
+	await settle();
+	expect(h.dirty).toEqual([]);
+	h.state.confirm(through, outline.commit, renamed);
+	await settle();
+	expect(h.dirty).toEqual([['live', 'recorded']]);
+});
+
+it('counts overlapping edits and follows both revisions, outline changes and Add history', async () => {
 	const counts = countCheckpoints();
 	let previous = 0;
 	const h = await setup(true, (mode, total) => {
@@ -299,6 +346,35 @@ it('counts a second edit once after the first recording settles and follows both
 	expect(h.visible()).toEqual({ live: 202, recorded: 202 });
 	expect(h.reads.slice(200)).toEqual(Array(8).fill(token(42)));
 	expect(h.totals).toEqual([200, 200, 201, 202, 201, 202, 201, 201, 202, 202]);
+
+	const renamed = chapters.with(41, { ...chapters[41], title: 'Revised chapter' });
+	const moved = renamed.slice();
+	[moved[41], moved[42]] = [moved[42], moved[41]];
+	const added = moved.toSpliced(43, 0, blank);
+	async function verify(
+		name: 'renamed' | 'moved' | 'added' | 'undoAdd' | 'redoAdd',
+		expected: typeof chapters,
+	) {
+		await counts.through(name, signal);
+		expect(h.modes.slice(-2)).toEqual(['live', 'recorded']);
+		expect(h.outlines.slice(-2)).toEqual([expected, expected]);
+		expect(h.visible()).toEqual({ live: 202, recorded: 202 });
+	}
+	h.recordOutline(renamed);
+	await verify('renamed', renamed);
+	h.recordOutline(moved);
+	await verify('moved', moved);
+	const paragraph = schema.node('paragraph');
+	const doc = schema.node('doc', null, paragraph);
+	h.recordOutline(added, new Map([[blank.id, doc]]));
+	await verify('added', added);
+	h.move(undefined, moved);
+	await verify('undoAdd', moved);
+	h.move(undefined, added);
+	await verify('redoAdd', added);
+	expect(h.totals).toHaveLength(20);
+	expect(h.reads).toHaveLength(212);
+	expect(h.reads.slice(208)).toEqual(Array(4).fill(blank.id));
 });
 
 it('refuses a delayed live total across a second edit while the first reply is pending', async () => {

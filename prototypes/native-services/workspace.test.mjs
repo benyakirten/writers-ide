@@ -27,6 +27,9 @@ async function start(scripted = false) {
 	const streams = [];
 	let positionId = '1'.repeat(32);
 	const held = Promise.withResolvers();
+	const history = [{ outline, documents: { [initialChapterId]: body } }];
+	let active = 0;
+	const commits = ['c', 'd', 'e', 'f', 'a'];
 	async function writer(raw) {
 		const message = JSON.parse(raw);
 		calls.push(message);
@@ -49,24 +52,43 @@ async function start(scripted = false) {
 		if (op === 'chapter' && message.chapterId === initialChapterId) {
 			return { v, result: { document: body } };
 		}
+		const base = history[active];
+		if (message.baseCommit !== base.outline.commit) {
+			throw new Error('Wrong revision');
+		}
+		positionId = (calls.length - 1).toString(16).repeat(32);
 		if (op === 'record') {
 			await held.promise;
-			const first = message.baseCommit === seed;
-			positionId = (first ? '2' : '3').repeat(32);
-			const revision = { commit: (first ? 'c' : 'd').repeat(40), parent: message.baseCommit };
+			const commit = commits.shift().repeat(40);
+			const revision = { commit, parent: message.baseCommit };
+			const documents = { ...base.documents };
+			for (const edit of message.edits) {
+				documents[edit.id] = edit.document;
+			}
+			active++;
+			history.splice(active, history.length, {
+				outline: { ...outline, chapters: message.chapters, commit },
+				documents,
+				changed: message.edits.map((edit) => edit.id),
+				caret: message.caret,
+			});
 			return { v, result: { positionId, revision } };
 		}
 		if (op === 'move') {
 			const undo = message.direction.kind === 'undo';
-			const records = calls.filter((call) => call.op === 'record');
-			const index = records.length - (undo ? 2 : 1);
-			const commit = index < 0 ? seed : (index === 0 ? 'c' : 'd').repeat(40);
-			positionId = String(calls.length - 1).repeat(32);
-			const visit = {
-				current: { ...outline, commit },
-				changed: [initialChapterId],
-				bodies: { [initialChapterId]: records[index]?.edits[0].document ?? body },
-			};
+			active += undo ? -1 : 1;
+			const target = history[active];
+			const { changed, caret } = undo ? base : target;
+			const bodies = {};
+			for (const id of message.loaded) {
+				if (changed.includes(id) && target.documents[id]) {
+					bodies[id] = target.documents[id];
+				}
+			}
+			const visit = { current: target.outline, changed, bodies };
+			if (caret) {
+				visit.caret = caret;
+			}
 			return { v, result: { positionId, visit } };
 		}
 		throw new Error('Unexpected writer operation');
@@ -144,6 +166,17 @@ async function start(scripted = false) {
 			},
 			display: () => send,
 		});
+		let failure;
+		done.catch((error) => {
+			failure = error;
+		});
+		function dirtyCount() {
+			if (failure) {
+				const operations = calls.map((m) => m.op);
+				throw new Error(`${failure.stack}; calls: ${operations}, mounts: ${mounted.size}`);
+			}
+			return changes.filter((m) => m.op === 'dirty').length;
+		}
 		async function result(freshness, index, total = 200) {
 			const attemptId = String(index).padStart(32, '0');
 			await capture({ v: 1, attemptId, freshness });
@@ -155,6 +188,7 @@ async function start(scripted = false) {
 			done,
 			streams,
 			controls,
+			dirtyCount,
 			bound: () => !!receive,
 			result,
 			calls,
@@ -222,7 +256,7 @@ async function workspacePage(t, engine) {
 
 for (const engine of [chromium, webkit]) {
 	test(
-		`${engine.name()}: overlapping edits preserve recording groups with and without analysis`,
+		`${engine.name()}: overlapping edits preserve recording groups and outline changes follow history`,
 		{ timeout: 45000 },
 		async (t) => {
 			const { page, errors } = await workspacePage(t, engine);
@@ -248,12 +282,10 @@ for (const engine of [chromium, webkit]) {
 				await app.pending;
 			});
 			async function refresh(index, modes, total) {
-				await page.waitForFunction(
-					({ app, index }) => app.changes.filter((m) => m.op === 'dirty').length >= index,
-					{ app, index },
-				);
-				const dirty = await app.evaluate((app) =>
-					app.changes.filter((m) => m.op === 'dirty').at(-1),
+				await page.waitForFunction(({ app, index }) => app.dirtyCount() >= index, { app, index });
+				const dirty = await app.evaluate(
+					(app, index) => app.changes.filter((m) => m.op === 'dirty')[index - 1],
+					index,
 				);
 				assert.deepEqual(dirty.modes, modes);
 				for (const mode of modes) {
@@ -283,19 +315,56 @@ for (const engine of [chromium, webkit]) {
 			await refresh(4, ['recorded'], 202);
 			await refresh(5, ['live', 'recorded'], 201);
 			await refresh(6, ['live', 'recorded'], 202);
+			for (let index = 7; index <= 11; index++) {
+				await refresh(index, ['live', 'recorded'], 202);
+			}
 			await app.evaluate((app) => app.done);
 			assert.deepEqual(
 				await app.evaluate((app) => app.calls.map((m) => m.direction?.kind ?? m.op)),
-				['open', 'chapter', 'record', 'record', 'undo', 'redo', 'close'],
+				[
+					'open',
+					'chapter',
+					'record',
+					'record',
+					'undo',
+					'redo',
+					'record',
+					'record',
+					'record',
+					'undo',
+					'redo',
+					'close',
+				],
 			);
 			const pins = await app.evaluate((app) => app.controls.filter((m) => m.op === 'pin'));
 			assert.deepEqual(
 				pins.map((m) => m.positionId),
-				['1', '1', '1', '2', '2', '3', '4', '4', '5', '5'].map((n) => n.repeat(32)),
+				[
+					'1',
+					'1',
+					'1',
+					'2',
+					'2',
+					'3',
+					'4',
+					'4',
+					'5',
+					'5',
+					'6',
+					'6',
+					'7',
+					'7',
+					'8',
+					'8',
+					'9',
+					'9',
+					'a',
+					'a',
+				].map((n) => n.repeat(32)),
 			);
 			assert.deepEqual(
 				pins.filter((m) => m.sequence).map((m) => m.sequence),
-				['0', '1', '2', '3', '4'],
+				['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
 			);
 			const records = await app.evaluate((app) => app.calls.filter((m) => m.op === 'record'));
 			const drafts = await app.evaluate((app) =>
@@ -306,14 +375,36 @@ for (const engine of [chromium, webkit]) {
 				['Chapter 42 extra', 'Chapter 42 extra again'],
 			);
 			assert.deepEqual(
-				records.map((record) => JSON.parse(record.edits[0].document)),
+				records.slice(0, 2).map((record) => JSON.parse(record.edits[0].document)),
 				drafts,
 			);
 			assert.deepEqual(
 				records.map((record) => record.baseCommit),
-				['b'.repeat(40), 'c'.repeat(40)],
+				['b', 'c', 'd', 'e', 'f'].map((digit) => digit.repeat(40)),
 			);
-			assert.equal(await app.evaluate((app) => app.mounted.size), 3);
+			const [, typed, renamed, moved, added] = records;
+			const expected = structuredClone(typed.chapters);
+			const original = expected[41].id;
+			expected[41].title = 'Revised chapter';
+			assert.deepEqual(renamed.chapters, expected);
+			assert.deepEqual(renamed.edits, []);
+			[expected[41], expected[42]] = [expected[42], expected[41]];
+			assert.deepEqual(moved.chapters, expected);
+			assert.deepEqual(moved.edits, []);
+			assert.equal(added.edits.length, 1);
+			const { id, document } = added.edits[0];
+			assert.match(id, /^[0-9a-f]{32}$/);
+			assert.ok(!expected.some((chapter) => chapter.id === id));
+			expected.splice(43, 0, { id, title: 'Chapter 101' });
+			assert.deepEqual(added.chapters, expected);
+			assert.deepEqual(JSON.parse(document), { type: 'doc', content: [{ type: 'paragraph' }] });
+			assert.equal(added.caret.before.chapter, original);
+			assert.deepEqual(added.caret.after, { chapter: id, block: 0, offset: 0, affinity: 'after' });
+			const loaded = await app.evaluate((app) =>
+				app.calls.filter((m) => m.op === 'move').map((m) => m.loaded),
+			);
+			assert.deepEqual(loaded, [[original], [original], [original, id], [original]]);
+			assert.equal(await app.evaluate((app) => app.mounted.size), 6);
 			assert.equal(await page.locator('output').textContent(), '');
 
 			await page.reload();
@@ -321,7 +412,7 @@ for (const engine of [chromium, webkit]) {
 			await page.getByLabel('Paged chapter', { exact: true }).waitFor();
 			await off.evaluate((app) => app.run());
 			await page.getByText('Project files are out of date.', { exact: true }).waitFor();
-			assert.deepEqual(await off.evaluate((app) => app.calls.slice(2)), records);
+			assert.deepEqual(await off.evaluate((app) => app.calls.slice(2)), records.slice(0, 2));
 			assert.deepEqual(await off.evaluate((app) => app.controls), []);
 			await off.evaluate((app) => app.workspace.destroy());
 			assert.deepEqual(errors, []);

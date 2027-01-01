@@ -59,7 +59,7 @@ pub(super) struct Job {
 
 pub(super) enum Outcome {
     Continue(Box<Upload>, u16, usize),
-    Complete(String, Snapshot, Vec<u8>),
+    Complete(String, Arc<Snapshot>, Vec<u8>),
 }
 
 impl Job {
@@ -73,7 +73,7 @@ impl Job {
             None => {
                 let id = token()?;
                 let (snapshot, bytes) = self.upload.finish(&id)?;
-                Ok(Outcome::Complete(id, snapshot, bytes))
+                Ok(Outcome::Complete(id, Arc::new(snapshot), bytes))
             }
         }
     }
@@ -331,7 +331,7 @@ impl Owner {
                     request: p.request.clone(),
                     lease: p.lease.clone(),
                     expires: now + Duration::from_secs(60),
-                    snapshot: Arc::new(snapshot),
+                    snapshot,
                     stopped: None,
                 };
                 p.phase = Phase::Ready {
@@ -367,13 +367,13 @@ impl Owner {
 
     // Only a successful claim can supply these facts to the counter. Keep the
     // original expiry instead of extending the snapshot's life at claim time.
-    pub fn claimed(&self, request: &str, id: &str) -> Result<(&str, Instant, u64)> {
+    pub fn claimed(&self, request: &str, id: &str) -> Result<(&str, Instant, &Snapshot)> {
         let slot = self
             .slots
             .iter()
             .find(|s| s.request == request && s.id == id && s.stopped.is_none())
             .ok_or(Code::Revoked)?;
-        Ok((&slot.attempt, slot.expires, slot.snapshot.chapter_count()))
+        Ok((&slot.attempt, slot.expires, &slot.snapshot))
     }
 
     pub fn control(&mut self, reader: &mut Reader, msg: Consumer, now: Instant) -> Result<()> {

@@ -51,7 +51,7 @@ struct Envelope {
 #[serde(deny_unknown_fields)]
 pub(super) struct Edit {
     pub(super) id: String,
-    document: String,
+    pub(super) document: String,
 }
 
 #[derive(Deserialize, Serialize)]

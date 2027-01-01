@@ -4,7 +4,7 @@ use std::{fmt, marker::PhantomData};
 
 use crate::local_project::validation as format;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(in crate::plugin_native::capture) struct Chapter {
     pub id: String,
@@ -40,9 +40,10 @@ fn outline<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Vec<Ch
 pub(super) fn plan(
     bytes: &[u8],
     pinned: &[Chapter],
-) -> std::result::Result<(Vec<Chapter>, Vec<usize>), Code> {
+) -> std::result::Result<(Vec<Chapter>, Vec<usize>, bool), Code> {
     let Object(plan) =
         serde_json::from_slice::<Object<Plan>>(bytes).map_err(|_| Code::InvalidInput)?;
+    let supplied_outline = plan.outline.is_some();
     let chapters = plan.outline.unwrap_or_else(|| pinned.to_vec());
     if chapters.len() > format::MAX_CHAPTERS || plan.edits.len() > format::MAX_CHAPTERS {
         return Err(Code::LimitExceeded);
@@ -62,7 +63,7 @@ pub(super) fn plan(
     if edits.next().is_some() {
         return Err(Code::InvalidInput);
     }
-    Ok((chapters, targets))
+    Ok((chapters, targets, supplied_outline))
 }
 
 // Serde normally also accepts positional arrays for named structs. Require
@@ -210,6 +211,10 @@ pub(in crate::plugin_native::capture) fn body(bytes: &[u8]) -> std::result::Resu
         return Err(Code::UnsupportedEntry);
     }
     encode(&doc.content, BODY_LIMIT)
+}
+
+pub(in crate::plugin_native::capture) fn blank() -> Vec<u8> {
+    encode(&[Block::Paragraph { runs: vec![] }], BODY_LIMIT).expect("empty fixture paragraph")
 }
 
 pub(in crate::plugin_native::capture) fn generated(text: String) -> Vec<u8> {

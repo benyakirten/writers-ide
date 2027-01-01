@@ -7,6 +7,8 @@ use std::{
 };
 
 mod codec;
+mod history;
+pub(super) use history::History;
 mod project;
 use authored::Chapter;
 pub(in crate::plugin_native::capture) use project::ProjectWriter;
@@ -129,71 +131,6 @@ pub(in crate::plugin_native::capture) struct Completion {
 impl Completion {
     pub(super) fn is_close(&self) -> bool {
         self.request.is_close()
-    }
-
-    pub(super) fn verify_history(
-        &self,
-        sample: &crate::local_project::Sample,
-        recorded: &mut Vec<String>,
-        mutations: usize,
-    ) -> bool {
-        match (&self.request.operation, &self.outcome) {
-            (Operation::Open {}, Ok(Outcome::Open(summary))) => summary.commit == sample.seed,
-            (
-                Operation::Record {
-                    edits,
-                    chapters,
-                    base_commit,
-                    ..
-                },
-                Ok(Outcome::Record(revision)),
-            ) => {
-                let parent = match (mutations, recorded.as_slice()) {
-                    (1, []) => &sample.seed,
-                    (2, [first]) => first,
-                    _ => return false,
-                };
-                let valid = base_commit == parent
-                    && edits.len() == 1
-                    && edits[0].id == sample.initial
-                    && chapters
-                        .iter()
-                        .map(|chapter| &chapter.id)
-                        .eq(&sample.chapter_ids)
-                    && revision.parent.as_ref() == Some(parent)
-                    && revision.commit != sample.seed
-                    && revision.commit != *parent;
-                if valid {
-                    recorded.push(revision.commit.clone());
-                }
-                valid
-            }
-            (
-                Operation::Move {
-                    direction,
-                    loaded,
-                    base_commit,
-                    ..
-                },
-                Ok(Outcome::Move(Some(visit))),
-            ) => {
-                let [first, second] = recorded.as_slice() else {
-                    return false;
-                };
-                let (base, target) = match (mutations, direction) {
-                    (3, Direction::Undo {}) => (second, first),
-                    (4, Direction::Redo {}) => (first, second),
-                    _ => return false,
-                };
-                base_commit == base
-                    && visit.current.commit == *target
-                    && loaded == std::slice::from_ref(&sample.initial)
-                    && visit.changed == *loaded
-            }
-            (Operation::Chapter { .. }, Ok(Outcome::Chapter(_)))
-            | (Operation::Close {}, Ok(Outcome::Closed)) => true,
-            _ => false,
-        }
     }
 }
 

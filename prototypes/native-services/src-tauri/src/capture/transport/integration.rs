@@ -1,6 +1,9 @@
 //! The actual native role state machine and Git store, without constructing a WebView.
 use super::*;
 use crate::local_project::Sample;
+use std::{cell::RefCell, collections::HashMap};
+
+type Counts = HashMap<String, (String, usize)>;
 
 fn envelope(session: &str, mut fields: Value) -> InvokeBody {
     fields["v"] = json!(1);
@@ -72,6 +75,8 @@ struct RequestedPass {
 }
 
 struct Consumer {
+    live: RefCell<Counts>,
+    recorded: RefCell<Counts>,
     session: String,
     credential: String,
 }
@@ -101,6 +106,8 @@ impl Consumer {
             )
             .unwrap();
         Self {
+            live: RefCell::default(),
+            recorded: RefCell::default(),
             session: offered["session"].as_str().unwrap().into(),
             credential,
         }
@@ -176,7 +183,7 @@ impl Consumer {
     }
 
     fn request_pass(&self, state: &mut State, live: bool) -> RequestedPass {
-        let request = 1 + state.owner.claims * 101;
+        let request = 1 + state.owner.claims * 102;
         let mode = if live { "live" } else { "recorded" };
         let begin = self
             .counter(
@@ -213,7 +220,7 @@ impl Consumer {
             mut setup,
         } = started;
         let (sequence, pending) = draft;
-        let cold = state.owner.claims < 2;
+        let checkpoint = state.owner.claims;
         state
             .count
             .as_mut()
@@ -251,18 +258,28 @@ impl Consumer {
                 snapshot_id: snapshot_id.clone(),
             },
         );
-        let mut total = if cold { 0 } else { 198 };
+        assert!(!state.count.as_ref().unwrap().failed);
+        let cache = if sequence.is_some() {
+            &self.live
+        } else {
+            &self.recorded
+        };
+        let mut next = Counts::new();
         let chapters = data["chapters"].as_array().unwrap();
-        assert_eq!(chapters.len(), 100);
+        let added = matches!(checkpoint, 14 | 15 | 18 | 19);
+        assert_eq!(chapters.len(), if added { 101 } else { 100 });
         for (i, chapter) in chapters.iter().enumerate() {
-            if !cold && i != 41 {
+            let id = chapter["id"].as_str().unwrap();
+            let version = chapter["contentVersion"].as_str().unwrap();
+            if let Some(entry) = cache.borrow().get(id).filter(|(old, _)| old == version) {
+                next.insert(id.into(), entry.clone());
                 continue;
             }
             let op = Operation::Read {
                 snapshot_id: snapshot_id.clone(),
-                chapter_id: chapter["id"].as_str().unwrap().into(),
+                chapter_id: id.into(),
             };
-            let Dispatch::Read(read, key, id) = state
+            let Dispatch::Read(read, key, request_id) = state
                 .dispatch(self.message(request + i + 1, op), Instant::now())
                 .unwrap()
             else {
@@ -270,18 +287,27 @@ impl Consumer {
             };
             let body = read.snapshot.read(&read.chapter);
             let reply = state
-                .finish_read(read, &key, &id, body, Instant::now())
+                .finish_read(read, &key, &request_id, body, Instant::now())
                 .unwrap();
             let blocks = fixture::parse(reply);
+            if added {
+                assert_eq!(i, 43);
+                assert_eq!(blocks["result"], json!([{"kind":"paragraph","runs":[]} ]));
+                next.insert(id.into(), (version.into(), 0));
+                continue;
+            }
             let text = blocks["result"][0]["runs"][0]["text"].as_str().unwrap();
             match (i, expected) {
                 (41, 201) => assert_eq!(text, "Chapter 42 extra"),
                 (41, 202) => assert_eq!(text, "Chapter 42 extra again"),
                 _ => assert_eq!(text, format!("Chapter {}", i + 1)),
             }
-            total += text.split_whitespace().count();
+            next.insert(id.into(), (version.into(), text.split_whitespace().count()));
         }
+        assert_eq!(next.len(), chapters.len());
+        let total: usize = next.values().map(|(_, words)| words).sum();
         assert_eq!(total, expected);
+        cache.replace(next);
         let complete = json!({"op":"complete","passId":pass,"total":total});
         assert_eq!(
             self.counter(state, complete.clone()).err(),
@@ -304,12 +330,17 @@ impl Consumer {
             json!({"op":"received","passId":pass,"deliveryId":notice["deliveryId"],"outcome":"shown"}),
         );
         assert_eq!(receipt.try_recv(), Ok(Ok(())));
-        assert!(!state.count.as_ref().unwrap().failed);
+        let runtime = state.count.as_mut().unwrap();
+        assert!(
+            !runtime.failed,
+            "checkpoint {checkpoint}, Git reads {}",
+            runtime.writer().unwrap().reads().unwrap()
+        );
     }
 }
 
 #[test]
-fn generated_git_project_requires_denials_overlapping_edits_two_records_undo_redo_and_cleanup() {
+fn generated_git_project_requires_denials_overlapping_edits_structure_history_and_cleanup() {
     let mut state = State::new().unwrap();
     state.count = Some(count::Runtime::new(Sample::create().unwrap()));
     let host = Host(Mutex::new(state));
@@ -465,13 +496,19 @@ fn generated_git_project_requires_denials_overlapping_edits_two_records_undo_red
         assert!(before == sample.contents().unwrap());
     }
     assert_eq!(state.owner.claims, 10);
+    structural_actions(&mut state, &consumer, &editor, &open, position, b.clone());
+    assert_eq!(state.owner.claims, 20);
     assert!(sample.publication_unchanged());
     drop(sample);
     for peer in &mut state.peers {
         peer.passed = true;
     }
     assert!(!state.passed());
-    writer(&mut state, &editor, json!({"op":"close","operationId":"7"}));
+    writer(
+        &mut state,
+        &editor,
+        json!({"op":"close","operationId":"12"}),
+    );
     assert!(state.reader.is_none());
     assert_eq!(state.session(Role::Probe), Err(Code::Revoked));
     assert!(state.verify(Role::Consumer, &consumer.session).is_ok());
@@ -479,6 +516,79 @@ fn generated_git_project_requires_denials_overlapping_edits_two_records_undo_red
     state.completed = true;
     drop(state);
     assert!(counting::finish(&host, 0));
+}
+
+fn structural_actions(
+    state: &mut State,
+    consumer: &Consumer,
+    editor: &str,
+    open: &Value,
+    mut position: String,
+    mut base: Value,
+) {
+    let sample = state.count.as_ref().unwrap().sample.clone();
+    let added = super::super::token().unwrap();
+    let mut chapters = open["outline"]["chapters"].as_array().unwrap().clone();
+    let mut commits = Vec::new();
+    let caret = json!({
+        "before":{"chapter":sample.initial,"block":0,"offset":22,"affinity":"after"},
+        "after":{"chapter":added,"block":0,"offset":0,"affinity":"after"}
+    });
+    for sequence in 5..=9 {
+        let mut fields = json!({"operationId":(sequence + 2).to_string(),"positionId":position,"baseCommit":base});
+        let reply = if sequence <= 7 {
+            fields["op"] = json!("record");
+            fields["edits"] = json!([]);
+            fields["retiredChapterIds"] = json!([]);
+            match sequence {
+                5 => chapters[41]["title"] = json!("Revised chapter"),
+                6 => chapters.swap(41, 42),
+                7 => {
+                    chapters.insert(43, json!({"id":added,"title":"Chapter 101"}));
+                    let blank = json!({"type":"doc","content":[{"type":"paragraph"}]}).to_string();
+                    fields["edits"] = json!([{"id":added,"document":blank}]);
+                    fields["caret"] = caret.clone();
+                }
+                _ => unreachable!(),
+            }
+            fields["chapters"] = json!(chapters);
+            let reply = writer(state, editor, fields);
+            assert_eq!(reply["revision"]["parent"], base);
+            base = reply["revision"]["commit"].clone();
+            commits.push(base.clone());
+            reply
+        } else {
+            let undo = sequence == 8;
+            fields["op"] = json!("move");
+            fields["direction"] = json!({"kind":if undo {"undo"} else {"redo"}});
+            fields["loaded"] = if undo {
+                json!([sample.initial, added])
+            } else {
+                json!([sample.initial])
+            };
+            let reply = writer(state, editor, fields);
+            let visit = &reply["visit"];
+            base = commits[if undo { 1 } else { 2 }].clone();
+            assert_eq!(visit["current"]["commit"], base);
+            assert_eq!(visit["changed"], json!([added]));
+            assert_eq!(visit["bodies"], json!({}));
+            assert_eq!(visit["caret"], caret);
+            let mut expected = chapters.clone();
+            if undo {
+                expected.remove(43);
+            }
+            assert_eq!(visit["current"]["chapters"], json!(expected));
+            reply
+        };
+        assert_ne!(reply["positionId"], position);
+        position = reply["positionId"].as_str().unwrap().into();
+        let before = sample.contents().unwrap();
+        consumer.dirty(state, editor, json!(["live", "recorded"]));
+        consumer.pass(state, editor, &position, Some(sequence), None, 202);
+        consumer.pass(state, editor, &position, None, None, 202);
+        assert!(before == sample.contents().unwrap());
+        assert!(sample.publication_unchanged());
+    }
 }
 
 #[test]

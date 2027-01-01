@@ -1,5 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import LocalProjectWorkspace from '../../../../src/lib/editor/local-project/LocalProjectWorkspace.svelte';
+import ProjectOutline from '../../../../src/lib/editor/local-project/outline/ProjectOutline.svelte';
+import ProjectOutlineToolbar from '../../../../src/lib/editor/local-project/outline/ProjectOutlineToolbar.svelte';
 import { ProjectOutlineSlot } from '../../../../src/lib/editor/local-project/outline/project-outline.svelte';
 import { InsertElementsSlot } from '../../../../src/lib/editor/local-project/insert-elements/insert-elements.svelte';
 import { createWriter, type WriterTransport } from './writer';
@@ -28,11 +30,12 @@ export function mountWorkspace(
 	const display = results
 		? createDisplay(session, project.opening, results.send, results.render, results.shown)
 		: undefined;
+	const outlineSlot = new ProjectOutlineSlot();
 	const component = mount(LocalProjectWorkspace, {
 		target,
 		props: {
 			fixtureWriter: project.writer,
-			outlineSlot: new ProjectOutlineSlot(),
+			outlineSlot,
 			elementsSlot: new InsertElementsSlot(),
 			pagedChapterTrial: true,
 			gitUndoTrial: true,
@@ -41,6 +44,7 @@ export function mountWorkspace(
 	});
 	return {
 		display,
+		outlineSlot,
 		capture: captureEditor(session, project.opening, upload, display),
 		loads: project.loads,
 		destroy: () => unmount(component),
@@ -184,8 +188,10 @@ export async function incrementalWorkspace(
 		},
 		edits.holdRecording,
 	);
-	const { display } = workspace;
+	const { display, outlineSlot } = workspace;
 	check(!!display);
+	const unregister = outlineSlot.register(ProjectOutline);
+	const toolbar = mount(ProjectOutlineToolbar, { target, props: { slot: outlineSlot } });
 	try {
 		await wait(performance.now() + 60_000, () => ready.promise);
 		const enroll = port.enroll(fail);
@@ -211,7 +217,8 @@ export async function incrementalWorkspace(
 			check(output.textContent === `Live: ${live} · Recorded: ${recorded}`);
 			const chapters = target.querySelectorAll<HTMLElement>(selector);
 			check(mounted.size === mounts && chapters.length === 1 && workspace.loads() === 1);
-			check(chapters[0].textContent === texts[live - 200]);
+			const expected = name === 'added' ? '' : texts[live - 200];
+			check(chapters[0].textContent === expected);
 			return chapters[0];
 		}
 		const editor = await checkpoint('initial', 200, 200, 1);
@@ -235,6 +242,33 @@ export async function incrementalWorkspace(
 		await checkpoint('undone', 201, 201, 2);
 		click(target, 'Redo Revision');
 		await checkpoint('redone', 202, 202, 3);
+		const original = outlineSlot.props?.currentId;
+		check(!!original && outlineSlot.props?.chapters[41].id === original);
+		click(target, 'Rename Chapter');
+		await tick();
+		const input = target.querySelector<HTMLInputElement>('form input[required]');
+		check(!!input && input.value === 'Chapter 42');
+		input.value = 'Revised chapter';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await tick();
+		click(target, 'Apply Name');
+		await checkpoint('renamed', 202, 202, 3);
+		check(outlineSlot.props?.chapters[41].title === 'Revised chapter');
+		click(target, 'Move Down');
+		await checkpoint('moved', 202, 202, 4);
+		check(outlineSlot.props?.chapters[42].id === original);
+		click(target, 'Add Chapter');
+		await checkpoint('added', 202, 202, 5);
+		const added = outlineSlot.props?.chapters[43];
+		check(added?.title === 'Chapter 101' && outlineSlot.props?.currentId === added.id);
+		click(target, 'Undo Revision');
+		await checkpoint('undoAdd', 202, 202, 6);
+		check(outlineSlot.props?.chapters.length === 100 && outlineSlot.props.currentId === original);
+		click(target, 'Redo Revision');
+		await checkpoint('redoAdd', 202, 202, 6);
+		check(
+			outlineSlot.props?.chapters[43].id === added.id && outlineSlot.props.currentId === original,
+		);
 		click(target, 'Close Project');
 		await wait(performance.now() + 30_000, () => closed.promise);
 		check(display.signal.aborted && !output.textContent);
@@ -242,6 +276,8 @@ export async function incrementalWorkspace(
 		edits.applyFirst();
 		observer.disconnect();
 		display.stop();
+		await unmount(toolbar);
+		unregister();
 		await workspace.destroy();
 	}
 }

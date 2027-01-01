@@ -70,6 +70,14 @@ export function createDisplay(
 		sending = true;
 		try {
 			while (pending.size) {
+				// Outline actions submit in the same turn as acceptance. Send both
+				// modes on confirmation, but don't defer newer unsubmitted typing.
+				if (pending.has('live') && !pending.has('recorded')) {
+					const { sequence, submitted } = opening().state.status();
+					if (sequence === submitted) {
+						return;
+					}
+				}
 				const modes = (['live', 'recorded'] as const).filter((mode) => pending.has(mode));
 				pending.clear();
 				await lane.confirm('dirty', { modes });

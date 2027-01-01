@@ -23,7 +23,7 @@ void run(async (session, context) => {
 		},
 	);
 	step(
-		'Ten totals acknowledged across two overlapping edits. Only chapter 42 loaded. Project closed.',
+		'Twenty totals acknowledged across edits, outline changes and history moves. One chapter load. Project closed.',
 	);
 	return 'passed';
 });

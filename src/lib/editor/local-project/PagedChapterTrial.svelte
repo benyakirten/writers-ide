@@ -1464,7 +1464,8 @@
 
 		let dispose: (() => void) | undefined;
 		try {
-			const initial = paginateChapterFrom(doc, adjacent ? chapterId : null);
+			// History carets need a chapter marker even when neighbor loading is off.
+			const initial = paginateChapterFrom(doc, adjacent || ownsGitHistory ? chapterId : null);
 			if (!readPagedManuscript(initial, [chapterId]).get(chapterId)?.eq(doc)) {
 				throw new Error('Cannot round-trip the opened chapter.');
 			}

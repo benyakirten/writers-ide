@@ -11,9 +11,31 @@ const passes = [
 	['recorded', 201, 1],
 	['live', 202, 1],
 	['recorded', 202, 1],
+	['live', 202, 0],
+	['recorded', 202, 0],
+	['live', 202, 0],
+	['recorded', 202, 0],
+	['live', 202, 1],
+	['recorded', 202, 1],
+	['live', 202, 0],
+	['recorded', 202, 0],
+	['live', 202, 1],
+	['recorded', 202, 1],
 ] as const;
 
-const checkpoints = { initial: 2, edited: 3, firstRecord: 5, recorded: 6, undone: 8, redone: 10 };
+const checkpoints = {
+	initial: 2,
+	edited: 3,
+	firstRecord: 5,
+	recorded: 6,
+	undone: 8,
+	redone: 10,
+	renamed: 12,
+	moved: 14,
+	added: 16,
+	undoAdd: 18,
+	redoAdd: 20,
+};
 
 // Each WebView advances independently, only after its own acknowledged exchange.
 export function countCheckpoints() {

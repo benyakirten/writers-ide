@@ -1,6 +1,6 @@
 # Stage 4B: private word-count transport
 
-**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The isolated `--word-count` mode implements [overlapping edits and incremental counts](#stage-4c7-evidence). The ten-pass case passed in a packaged macOS run. Further runs need separate approval.
+**P1–P5 are approved. Rust tests use temporary Git storage. Separate frontend tests check counting, refresh and result delivery with simulated host replies.** [Stage 4A](word-count-review.md#stage-4a-evidence) checks counting and Git identity separately. The [ten-pass macOS run](#stage-4c7-evidence) covered overlapping edits. The [twenty-pass scenario](#stage-4c8-evidence) adds Project Outline actions. Separate frontend and native tests cover the extended sequence. It has not been packaged or launched. A desktop run needs separate approval.
 
 The writer must be able to type, record, navigate and close without waiting for the counter. A complete count can still be out of date. Only the editor knows whether another edit was accepted while the result was in transit.
 
@@ -67,7 +67,7 @@ The [one-edit packaged run](change-log.md#95--plugin-organization-and-native-ser
 
 ## Stage 4C.7 evidence
 
-The [current editor script](../../prototypes/native-services/frontend/word-count/workspace.ts) opens chapter 42 and inserts two words in separate edits. The fixture controls when each recording starts. It holds the first successful recording reply **after Rust has finished the write**. The writer can accept another edit before the editor applies that reply. This tests delayed confirmation, not the speed of Git or typing during a blocked disk operation.
+The [editor script](../../prototypes/native-services/frontend/word-count/workspace.ts) opens chapter 42 and inserts two words in separate edits. The fixture controls when each recording starts. It holds the first successful recording reply **after Rust has finished the write**. The writer can accept another edit before the editor applies that reply. This tests delayed confirmation, not the speed of Git or typing during a blocked disk operation.
 
 The editor hides the recorded total during recording. The second edit also invalidates the live total. The script waits for the live capture request to enter the editor queue, then releases the first reply. It does not wait for the snapshot or its result. The queued capture can now pin the first revision and use the second draft for chapter 42. The recorded count reads the first revision without the draft. These barriers belong to the script, not normal editing.
 
@@ -88,7 +88,31 @@ Both pending drafts come from the editor. The ten passes therefore need 208 cons
 - The [coordination tests](../../prototypes/native-services/frontend/word-count/coordination.test.ts) use simulated storage with the TypeScript counter. A separate delayed result for the first edit is rejected after the second edit. Replaying it cannot replace the current total.
 - The [Chromium and WebKit checks](../../prototypes/native-services/workspace.test.mjs) supply totals and writer replies. They compare the two recording requests, including chapter bodies and caret data, with analysis on and off. The script checks the DOM selection between each pin and its acknowledgement. The writer loads one chapter. Undo and Redo each replace its view. Analysis does not mount a chapter.
 
-The [ten-pass packaged case](../../prototypes/native-services/README.md#incremental-project-word-count) passed on macOS. All three WebViews reported success. Rust verified the totals and read budgets above, one editor load, two revisions and unchanged ordinary chapter bytes. The process exited successfully and removed the temporary project. See the [run record](change-log.md#95--plugin-organization-and-native-services). The comparison with analysis disabled and the deliberately stale result are controlled tests only. This script does not measure typing or recording latency.
+The earlier ten-pass packaged case passed on macOS. All three WebViews reported success. Rust verified the totals and read budgets above, one editor load, two revisions and unchanged ordinary chapter bytes. The process exited successfully and removed the temporary project. See the [run record](change-log.md#95--plugin-organization-and-native-services). The comparison with analysis disabled and the deliberately stale result are controlled tests only. This script does not measure typing or recording latency.
+
+## Stage 4C.8 evidence
+
+The [isolated word-count scenario](../../prototypes/native-services/README.md#incremental-project-word-count) continues after Redo of the second edit. The script uses the real Project Outline controls in the isolated workspace. **Rename Chapter** changes `Chapter 42` to `Revised chapter`. **Move Down** puts it after `Chapter 43`. **Add Chapter** inserts a blank `Chapter 101` immediately after the moved chapter. Undo and Redo target only the addition. Standalone removal and merge have controlled test coverage only. They are not Project Outline actions in this scenario.
+
+After each action, the counter checks the live manuscript first and the recorded revision second. Each pass must report 202 words. A matching total alone cannot prove that the outline changed correctly.
+
+The workspace submits each outline change immediately. The display hides the invalidated count at once. If the latest change is already submitted when the display would send a live refresh, it combines that refresh with the recorded refresh on confirmation. This prevents analysis from starting ahead of the write. Newer unsubmitted typing still triggers a live refresh during an earlier recording. The writer never waits for the counter.
+
+The [browser tests](../../prototypes/native-services/workspace.test.mjs) use controlled replies in Chromium and WebKit. They check all five recording requests and both pairs of history moves. Git history needs an opening chapter marker to capture the caret even with neighbor loading off. Add selects the blank chapter. Undo returns to chapter 42. Redo restores the new chapter without replacing the view of chapter 42. The [counter tests](../../prototypes/native-services/frontend/word-count/coordination.test.ts) separately verify the outlines, totals and body reads with a simulated host.
+
+| Action         | Chapters | Body reads per mode | Cumulative Git body reads |
+| -------------- | -------- | ------------------- | ------------------------- |
+| Rename Chapter | 100      | 0                   | 206                       |
+| Move Down      | 100      | 0                   | 206                       |
+| Add Chapter    | 101      | 1                   | 208                       |
+| Undo Add       | 100      | 0                   | 208                       |
+| Redo Add       | 101      | 1                   | 210                       |
+
+Rename and Move Down preserve body versions. Add and Redo Add each require one read of the blank chapter per mode. Undo drops that chapter from each cache. Across all 20 passes, the [native runtime](../../prototypes/native-services/src-tauri/src/capture/count/runtime.rs) requires 212 consumer reads and 210 Git body reads. The two pending drafts account for the difference. The writer loads chapter 42 once. The two edits and three outline actions produce five records. Undo and Redo navigate existing revisions.
+
+The [history checks](../../prototypes/native-services/src-tauri/src/capture/count/writer/history.rs) verify revision parents, exact chapter order and titles, the new chapter ID, the blank body and the caret transition. Undo returns to the Move Down revision. Redo restores the same chapter ID. These checks describe expected results. They do not grant new writer or consumer authority.
+
+The [native integration test](../../prototypes/native-services/src-tauri/src/capture/transport/integration.rs) supplies writer requests directly against temporary Git storage. It checks the pinned positions, read budgets and unchanged project bytes around analysis. The ordinary chapter file still matches the seed. This test does not drive the UI or run the TypeScript counter. **Stage 4C.8 has not been packaged or launched.** The earlier macOS result covers only the first ten passes.
 
 ## P1. Separate callers and dependencies
 
@@ -190,4 +214,4 @@ An acknowledgement timeout does not prove a message was never delivered. Retire 
 3. Verify every [4A checkpoint](../../prototypes/native-services/frontend/word-count/cases.json) against independent full counts. Compare recording groups, selection, active history, index and ordinary files. Check file-update failure separately without granting the counter a file operation. Record the [WC5 measurements](word-count-review.md#wc5-verify-against-a-separate-full-recount) and any gaps. Do not log text, credentials, paths or raw messages.
 4. Require all role checks, expected counts and read budgets, no unexpected publication, drained workers and successful removal of only the owned temporary directory. Missing evidence is not a pass. A future packaged run needs its own approved scenario list, overall watchdog and cleanup verification. No other desktop campaign is included.
 
-**Next step:** Plan the remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount), including structural changes, Visit, failures and performance comparisons. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.
+**Next step:** Plan the remaining [WC5 checks](word-count-review.md#wc5-verify-against-a-separate-full-recount), including Visit, failures and performance comparisons. Review any required expansion of writer authority, CSP or dependencies before proceeding. Public APIs, subscriptions, production integration and executable plugins remain outside this decision.

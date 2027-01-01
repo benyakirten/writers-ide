@@ -50,6 +50,9 @@ it('counts a complete outline in each mode, reading only changed survivors', asy
 			}
 			expect(await count(handle)).toBe(step[mode]);
 			expect(handle.readChapter).toHaveBeenCalledTimes(step.reads[mode === 'live' ? 0 : 1]);
+			if (name === 'merged' || name === 'redo') {
+				expect(handle.readChapter.mock.calls[0][0]).toBe('42');
+			}
 			expect(handle.dispose).toHaveBeenCalledOnce();
 		}
 	}

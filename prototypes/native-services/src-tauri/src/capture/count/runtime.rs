@@ -45,7 +45,11 @@ impl Checkpoint {
     }
 
     fn matches_read(&self, number: usize, body: &[u8]) -> bool {
-        (self.cold() || number == 42) && body == authored::generated(self.text(number))
+        match self.mutations {
+            7 | 9 => number == 101 && body == authored::blank(),
+            5 | 6 | 8 => false,
+            _ => (self.cold() || number == 42) && body == authored::generated(self.text(number)),
+        }
     }
 
     fn matches_display(
@@ -55,7 +59,11 @@ impl Checkpoint {
         reads: usize,
         git_reads: usize,
     ) -> bool {
-        let expected_reads = if self.cold() { 100 } else { 1 };
+        let expected_reads = match self.mutations {
+            5 | 6 | 8 => 0,
+            _ if self.cold() => 100,
+            _ => 1,
+        };
         self.mode == mode
             && total == Some(self.total)
             && self.recount() == self.total
@@ -68,23 +76,31 @@ impl Checkpoint {
             return match (self.sequence, self.mutations) {
                 (Some(0) | None, 0) => "Chapter 42",
                 (Some(1), 0) | (None, 1) | (_, 3) => "Chapter 42 extra",
-                (Some(2), 1) | (_, 2 | 4) => "Chapter 42 extra again",
+                (Some(2), 1) | (_, 2 | 4..=9) => "Chapter 42 extra again",
                 _ => unreachable!("unexpected scripted checkpoint"),
             }
             .into();
+        }
+        if number == 101 {
+            return String::new();
         }
         format!("Chapter {number}")
     }
 
     // Each generated body is one paragraph. Never count a cached or delivered body here.
     fn recount(&self) -> u64 {
-        (1..=100)
+        let chapters = if matches!(self.mutations, 7 | 9) {
+            101
+        } else {
+            100
+        };
+        (1..=chapters)
             .map(|number| self.text(number).split_whitespace().count() as u64)
             .sum()
     }
 }
 
-const CHECKPOINTS: [Checkpoint; 10] = [
+const CHECKPOINTS: [Checkpoint; 20] = [
     Checkpoint::live(0, 0, 200, 100),
     Checkpoint::recorded(0, 200, 200),
     Checkpoint::live(1, 0, 201, 200),
@@ -95,6 +111,16 @@ const CHECKPOINTS: [Checkpoint; 10] = [
     Checkpoint::recorded(3, 201, 204),
     Checkpoint::live(4, 4, 202, 205),
     Checkpoint::recorded(4, 202, 206),
+    Checkpoint::live(5, 5, 202, 206),
+    Checkpoint::recorded(5, 202, 206),
+    Checkpoint::live(6, 6, 202, 206),
+    Checkpoint::recorded(6, 202, 206),
+    Checkpoint::live(7, 7, 202, 207),
+    Checkpoint::recorded(7, 202, 208),
+    Checkpoint::live(8, 8, 202, 208),
+    Checkpoint::recorded(8, 202, 208),
+    Checkpoint::live(9, 9, 202, 209),
+    Checkpoint::recorded(9, 202, 210),
 ];
 
 pub(in crate::plugin_native::capture) struct Delivery {
@@ -124,7 +150,7 @@ pub(in crate::plugin_native::capture) struct Runtime {
     display: Option<Channel<Value>>,
     hints: Option<Channel<Value>>,
     mutations: usize,
-    recorded: Vec<String>,
+    history: writer::History,
     consumer_reads: usize,
     loads: usize,
     reads: HashSet<String>,
@@ -146,7 +172,7 @@ impl Runtime {
             display: None,
             hints: None,
             mutations: 0,
-            recorded: Vec::new(),
+            history: writer::History::default(),
             consumer_reads: 0,
             loads: 0,
             reads: HashSet::new(),
@@ -177,13 +203,13 @@ impl Runtime {
             && !self.failed
             && self.denied
             && self.ended
-            && self.mutations == 4
-            && self.recorded.len() == 2
+            && self.mutations == 9
+            && self.history.complete()
             && self.loads == 1
             && claims == CHECKPOINTS.len()
             && self.shown == CHECKPOINTS.len()
-            && self.consumer_reads == 208
-            && self.git_reads == 206
+            && self.consumer_reads == 212
+            && self.git_reads == 210
     }
 
     pub fn poll(&mut self, now: Instant) {
@@ -229,7 +255,7 @@ impl Runtime {
 
     pub fn settle(&mut self, done: writer::Completion, now: Instant) -> Result<Vec<u8>> {
         let close = done.is_close();
-        self.failed |= !done.verify_history(&self.sample, &mut self.recorded, self.mutations);
+        self.failed |= !done.verify_history(&self.sample, &mut self.history, self.mutations);
         let reply = self.writer()?.settle(done, now)?;
         self.closed = close;
         Ok(reply)
@@ -382,9 +408,17 @@ impl Runtime {
             return Err(Code::InvalidInput);
         }
         if claim {
-            let (attempt, expires, chapters) = owner.claimed(&request, &snapshot)?;
-            self.failed |= chapters != 100;
-            pass.claimed(attempt, &snapshot, chapters, expires)
+            let (attempt, expires, claimed) = owner.claimed(&request, &snapshot)?;
+            let outline = claimed.git_outline().ok_or(Code::Unavailable)?;
+            self.failed |= CHECKPOINTS.get(self.shown).is_none_or(|expected| {
+                let pending = matches!(expected.sequence, Some(1 | 2))
+                    .then_some(self.sample.initial.as_str());
+                !claimed.matches_overlay(pending)
+                    || !self
+                        .history
+                        .matches_outline(&self.sample, expected.mutations, outline)
+            });
+            pass.claimed(attempt, &snapshot, outline.len() as u64, expires)
         } else {
             pass.disposed(&snapshot, now, Ok(()))
         }
@@ -407,7 +441,13 @@ impl Runtime {
             .read_finished(snapshot, request, outcome.map(|_| ()))?;
         self.consumer_reads += 1;
         let fresh = self.reads.insert(chapter.to_owned());
-        let index = self.sample.chapter_ids.iter().position(|id| id == chapter);
+        let index = self
+            .sample
+            .chapter_ids
+            .iter()
+            .map(String::as_str)
+            .chain(self.history.added())
+            .position(|id| id == chapter);
         let expected = CHECKPOINTS.get(self.shown).zip(index);
         let body = outcome?;
         self.failed |= !fresh
@@ -448,6 +488,24 @@ mod tests {
         assert!(!recorded.matches_read(42, &b));
         assert!(!recorded.matches_display(Mode::Recorded, Some(201), 0, 200));
         assert!(!CHECKPOINTS[5].matches_read(42, &a));
+    }
+
+    #[test]
+    fn structural_passes_require_exact_sequences_and_blank_git_reads_only_on_add_and_redo() {
+        for step in 5..=9 {
+            let live = &CHECKPOINTS[step * 2];
+            assert!(!live.matches_pin(Some(step as u64 - 1), step));
+            assert!(!live.matches_pin(Some(step as u64), step - 1));
+            for pass in &CHECKPOINTS[step * 2..step * 2 + 2] {
+                let reads = usize::from(matches!(step, 7 | 9));
+                assert!(pass.matches_display(pass.mode, Some(202), reads, pass.git_reads));
+                assert!(!pass.matches_display(pass.mode, Some(202), 1 - reads, pass.git_reads));
+                assert!(!pass.matches_display(pass.mode, Some(202), reads, pass.git_reads + 1));
+                assert!(!pass.matches_read(42, &authored::blank()));
+                assert!(!pass.matches_read(101, &authored::generated(" ".into())));
+                assert_eq!(pass.matches_read(101, &authored::blank()), reads == 1);
+            }
+        }
     }
 
     #[test]
