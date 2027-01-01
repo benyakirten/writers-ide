@@ -1,6 +1,6 @@
 # Stage 4C.15B: packaged word-count measurement
 
-**Approved and implemented:** the workload, instrumentation and [M1–M5 contracts](#approved-contracts) for the isolated native services fixture. The [first packaged campaign](#first-packaged-campaign) stopped during the first pair. **Further packaging and launches require separate approval.** Start with the [non-launch checks](#approval-and-non-launch-checks). The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
+**Approved and implemented:** the workload, instrumentation and [M1–M5 contracts](#approved-contracts) for the isolated native services fixture. The [first packaged campaign](#first-packaged-campaign) stopped during the first pair. The [second campaign](#stage-4c15f-packaged-comparison) passed all five pairs and the separate cancellation trial. **Further packaging and launches require separate approval.** Start with the [non-launch checks](#approval-and-non-launch-checks). The [packaged correctness run](word-count-ipc-review.md#stage-4c15a-evidence) verified the integrated reader. It did not measure the effect of counting on typing or recording.
 
 ## First packaged campaign
 
@@ -106,6 +106,56 @@ Accept failure evidence only for the matching trial with a nonzero numeric exit 
 The [controlled Rust scenarios](../../prototypes/native-services/src-tauri/src/capture/transport/integration/measurement.rs) passed all 15 tests. The Node readers accepted seven M5 reports, seven separate diagnostic reports and five timing failure reports. A redundant refresh produced both M5 and `finalization`. Success and clean misses produced no timing failure line. Cancellation before and after admission did not mask an unrelated rejection. Expiry preserved the offered pass. A rejected report took precedence over a later deadline.
 
 The [synthetic campaign tests](../../prototypes/native-services/measure-packaged-word-count.test.mjs) use simulated children and temporary directories. They cover invalid evidence, interrupted streams, watchdog expiry, supervisor-only failures, unchanged summaries, repeated runs from one revision, preservation of existing files and write errors. All 17 campaign and eight diagnostic tests passed. These checks do not establish packaged performance or explain the first failure. Any unsigned build and campaign of up to eleven launches require separate approval.
+
+## Stage 4C.15F: packaged comparison
+
+The owner approved one unsigned debug build and one campaign. All 11 launches passed at clean revision `393a3c13` on macOS 27.0.1 (Apple M2 Max, 64 GiB). All five pairs verified overlap. There were no misses, retries, focus changes or visibility changes. Each process exited with code 0. The fixture verified publication, drained the workers and removed its project. The supervisor found each temporary parent empty. The local report is `performance-results/word-count-campaign-3d1I2Y/campaign.json`. No failure file was produced. The earlier reports were unchanged. This run did not explain the [first failure](#first-packaged-campaign). Further builds and launches require separate approval.
+
+### Input and recording
+
+Each cell shows milliseconds for the first and second edits, in that order. The last column is the median of the five differences within pairs. It need not equal the difference between the two column medians. Recording intervals overlap. Do not add them.
+
+| Interval                            | Idle median     | Active median   | Median active minus idle |
+| ----------------------------------- | --------------- | --------------- | ------------------------ |
+| Input to acceptance                 | 3 / 1           | 4 / 1           | 0 / 0                    |
+| Input to second animation frame     | 33 / 10         | 32 / 26         | −1 / +15                 |
+| Recording callback to request       | 0 / 0           | 1 / 0           | 0 / 0                    |
+| Recording callback to applied reply | 53 / 51         | 47 / 46         | −6 / −5                  |
+| Native worker                       | 50.095 / 49.727 | 43.919 / 44.550 | −5.712 / −4.877          |
+| Native decoding through settlement  | 50.895 / 50.459 | 44.760 / 45.392 | −5.709 / −4.877          |
+
+All pairs are included below. Differences are active minus idle in milliseconds. Each active trial paused exactly one chapter read in the second pass. Rust admitted it on the original snapshot after the first recording settled. The editor rejected the stale result after applying the recording reply.
+
+| Pair | First trial | Second frame, edit 1 / 2 | Native settlement, edit 1 / 2 | Paused read number | Pause (ms) |
+| ---- | ----------- | ------------------------ | ----------------------------- | ------------------ | ---------- |
+| 1    | Idle        | −1 / +24                 | −5.369 / −8.293               | 6                  | 43.542     |
+| 2    | Active      | 0 / +16                  | −6.698 / −4.877               | 7                  | 43.915     |
+| 3    | Idle        | +7 / +8                  | +0.419 / −4.686               | 17                 | 50.136     |
+| 4    | Active      | −1 / +13                 | −6.251 / −5.489               | 20                 | 43.928     |
+| 5    | Idle        | −6 / +15                 | −5.709 / −2.759               | 12                 | 44.039     |
+
+The second edit reached its second animation frame later with counting active in every pair. Acceptance took 1 ms in both variants. The [input script](../../prototypes/native-services/frontend/word-count/trial-workspace.ts) aligns only the first edit to an animation frame. The second follows the first applied reply when idle and the count checkpoint when active. The inputs may start at different points in the frame cycle. These samples cannot distinguish that effect from actual work on the editor thread. They do not measure display latency or establish that counting speeds up recording.
+
+### Count, cancellation and resource use
+
+Each active trial made 204 consumer reads and 203 Git reads. Both cold passes read 100 chapters. Each refresh read one chapter. The pending live edit came from the editor without a Git read. The table shows median milliseconds from starting a pass through disposal and through editor receipt. Receipt includes disposal.
+
+| Pass                           | Result                        | Disposal | Receipt |
+| ------------------------------ | ----------------------------- | -------- | ------- |
+| 1. Cold live                   | 200                           | 124      | 126     |
+| 2. Cold recorded               | Stale, not shown              | 177      | 178     |
+| 3. Live after edit             | 201                           | 17       | 18      |
+| 4. Recorded after confirmation | 201                           | 15       | 16      |
+| 5. Live pending edit           | 202 while recorded stayed 201 | 7        | 9       |
+| 6. Recorded after confirmation | 202                           | 16       | 17      |
+
+The largest observed frame gap during a cold pass was 18 ms. No incremental pass yielded a frame gap sample. Missing samples are not zero.
+
+The separate cancellation trial stopped recorded read 13 before admission. The consumer received the rejection after 2 ms. Rust released the wait 6 microseconds after authentication. Scratch cleanup took 9.191 ms from storage release and completed 7.986 ms after disposal. No partial result was delivered. The writer settled. This trial is not part of either timing summary.
+
+Excluding measurement traffic, idle used 30 application messages and 22,775 payload bytes per trial. Active used 575 messages and 182,220 bytes. Including measurement traffic, idle used 46 messages and 23,983–23,986 bytes. Active used 591 messages and 184,048–184,052 bytes. These totals include replies and notices, not transport framing. Active retained at most 14,998 tracked bytes. The largest compressed read copy was 124 bytes. The staged byte peak was zero.
+
+Sampled native process maxima ranged from 128.58 to 129.47 MiB idle and 129.41 to 130.33 MiB active. The largest sample gap was 117.051 ms. WebKit memory was unavailable. These are not whole-app peaks. Five pairs on one machine with 100 two-word chapters do not establish performance for full manuscripts or the 8 GB baseline.
 
 ## Question and comparison
 

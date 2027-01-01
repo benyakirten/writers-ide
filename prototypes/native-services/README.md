@@ -32,7 +32,7 @@ The editor then closes the project. Native Close revokes content access without 
 
 ## Packaged word-count measurement
 
-The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test.
+The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. The [second campaign](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15f-packaged-comparison) passed all five pairs and the cancellation trial. It did not explain the earlier failure. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test.
 
 The [campaign supervisor](measure-packaged-word-count.mjs) creates a fresh `performance-results/word-count-campaign-` directory with a random suffix. It writes `campaign.json` there. A failed trial can also produce `failure.json` with [validated native evidence](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15e-failure-evidence-for-timing-trials). Timing trials do not enable frontend progress. Missing failure evidence does not imply success. The supervisor leaves earlier reports untouched.
 
