@@ -66,6 +66,42 @@ it.each(['idle', 'active'])(
 	},
 );
 
+it.each(['start', 'checkpoint', 'drained'] as const)(
+	'the existing failure envelope cannot distinguish an editor waiting for %s',
+	async (operation) => {
+		const { runRole } = await import('./run');
+		const { scenario } = await import('./trial');
+		const { editorTrial } = await import('./trial-display');
+		invoke.mockResolvedValueOnce({ session, measurement: { v: 1, trial: 'active' } });
+		invoke.mockResolvedValueOnce(null);
+		const editor = editorTrial('active', vi.fn());
+		const controller = new AbortController();
+		const task = runRole('editor', async () => {
+			const wait = operation === 'checkpoint' ? editor.through(4) : editor[operation];
+			await scenario(performance.now() + 75000, () => wait, controller.signal);
+			return editor.metrics();
+		});
+		await vi.advanceTimersByTimeAsync(74999);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await task;
+		expect(invoke).toHaveBeenCalledTimes(2);
+		expect(invoke).toHaveBeenLastCalledWith('fixture_report', {
+			raw: JSON.stringify({ v: 1, session, passed: false, reason: 'timeout' }),
+		});
+	},
+);
+
+it('does not send another terminal report when Rust rejects the first one', async () => {
+	const { runRole } = await import('./run');
+	invoke.mockResolvedValueOnce({ session, measurement });
+	invoke.mockRejectedValueOnce({ v: 1, code: 'invalid-input' });
+	await runRole('probe', async () => ({}));
+	expect(invoke).toHaveBeenCalledTimes(2);
+	expect(status.dataset.state).toBe('failed');
+	expect(status.textContent).toContain('not confirmed');
+});
+
 it('sends one sanitized failure and stops waiting after two seconds without retrying', async () => {
 	const { runRole } = await import('./run');
 	invoke.mockResolvedValueOnce({ session, measurement }).mockReturnValueOnce(new Promise(() => {}));

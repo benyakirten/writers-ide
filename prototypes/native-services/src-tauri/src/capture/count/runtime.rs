@@ -548,6 +548,41 @@ impl Runtime {
     }
 }
 
+// Test-only projection: sample before poll or retirement can erase the active pass.
+#[cfg(test)]
+impl Runtime {
+    pub(in crate::plugin_native::capture) fn diagnostic(&self, paused: bool) -> Value {
+        let pass = self.lane.pass.as_ref();
+        let phase = match pass.map(|p| &p.phase) {
+            None => "idle",
+            Some(Phase::Reserved) => "reserved",
+            Some(Phase::Offered) => "offered",
+            Some(Phase::Pinned) => "pinned",
+            Some(Phase::Claimed { reading: None, .. }) => "claimed",
+            Some(Phase::Claimed { .. }) if paused => "paused",
+            Some(Phase::Claimed { .. }) => "reading",
+            Some(Phase::Disposed { .. }) => "disposed",
+            Some(Phase::Sent { .. }) => "receipt",
+            Some(Phase::Failed) => "failed",
+        };
+        let writer = match self.writer.as_ref() {
+            None => "absent",
+            Some(_) if self.closed => "closed",
+            Some(w) if w.is_closed() => "closing",
+            Some(w) if w.mutating() => "recording",
+            Some(w) if w.is_busy() => "loading",
+            Some(_) => "idle",
+        };
+        let ordinal = matches!(phase, "paused" | "reading").then_some(self.reads.len() + 1);
+        let number = self
+            .measure
+            .as_ref()
+            .and_then(|m| m.diagnostic_pass(pass.is_some()));
+        json!({"phase":phase, "pass":number, "mode":pass.map(|p| p.mode),
+            "ordinal":ordinal, "writer":writer, "hintPending":self.lane.outstanding.is_some()})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

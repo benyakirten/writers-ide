@@ -10,7 +10,47 @@ The owner approved one unsigned debug build and a campaign of up to eleven launc
 - **Active failed.** The process exited with code 1 after 78.543 seconds. The supervisor recorded `exit`, not `timeout`. It had no validated native report for this process. Elapsed time alone cannot establish whether the fixture reached its own 75-second deadline or which operation failed.
 - Both temporary parents were empty after exit. The other nine slots, including cancellation, were `notRun`. No trial was retried. Neither summary has a complete pair. The idle observations alone cannot establish the cost of counting.
 
-The failure remains unresolved. The current report does not identify the last successful step on an abnormal exit. Review how to collect bounded failure evidence before requesting another launch.
+The failure remains unresolved. The current report does not identify the last successful step on an abnormal exit. See the [diagnostic proposal](#stage-4c15c-failure-diagnostics).
+
+## Stage 4C.15C: failure diagnostics
+
+**Current scope:** controlled tests and design only. D1–D4 below need owner approval before implementation. No new command, flag, output format or launch is enabled by these tests.
+
+### What the controlled tests establish
+
+- The [native tests](../../prototypes/native-services/src-tauri/src/capture/transport/integration/measurement.rs) use temporary Git storage. They inspect a test-only snapshot of the [count runtime](../../prototypes/native-services/src-tauri/src/capture/count/runtime.rs). When the editor never pins an offered capture, expiry removes the pass. The owner still has an unanswered notice until retirement. A shutdown-only snapshot would miss the offer. The tests also distinguish a paused read from the same read after admission and from a pending editor receipt.
+- The [editor tests](../../prototypes/native-services/frontend/word-count/run.test.ts) use a simulated clock. Waiting for `start`, a count checkpoint or `drained` produces the same `timeout` envelope. A rejected terminal report is not retried. The [consumer tests](../../prototypes/native-services/frontend/word-count/trial.test.ts) hold a chapter reply or a completion receipt. The waits expire after 30 seconds and two seconds respectively. Both paths end in `abandon`. Recording only the final operation would hide the original wait.
+- The [supervisor test](../../prototypes/native-services/measure-packaged-word-count.test.mjs) uses a simulated child process. It reproduces the observed exit and missing report, not the cause. It preserves `exit`, stops after two slots and excludes the incomplete pair. It does not read or replace the campaign file.
+
+These are separate failure cases. None identifies the cause of the packaged failure.
+
+### D1. Isolate the diagnostic run
+
+Propose one sole argument, `--diagnose-word-count-active`, for the isolated fixture. Rust would select the existing active workload and add `diagnostic: true` inside the [M1 session measurement object](#m1-select-one-fixed-trial-at-launch) only in this mode. Check the same mode across the consumer reload. Keep all existing role checks, permissions, deadlines and correctness checks. Do not add a delay, retry or alternate path to completion.
+
+Native observations alone cannot show whether the editor is waiting for input, a frame or a count. Extra messages could change scheduling. Use them only in this diagnostic mode. Never pool a diagnostic run with the timing pairs. A passing diagnostic run would not disprove a race.
+
+### D2. Preserve the first native failure before cleanup
+
+Keep a fixed-size record in Rust. Update it on existing state transitions, not by reading files or polling WebViews. Track the last completed step and current wait separately. Before expiry, rejection or retirement clears state, copy the first failing snapshot once. Record an expected file-only denial as a completed check, not a failure. Preserve a rejected terminal report even if the scenario deadline fires later.
+
+- Record the count phase (`idle`, `reserved`, `offered`, `pinned`, `claimed`, `paused`, `reading`, `disposed`, `receipt` or `failed`), pass 1–8, freshness, current read ordinal 1–100 and whether a hint awaits acknowledgement. Use `null` when a number or mode does not apply. Count the reserved pass before the pin. A read ordinal is not a chapter identifier.
+- Record writer state (`absent`, `idle`, `loading`, `recording`, `closing` or `closed`), settled record count 0–2, owner idle status and whether each role reported. Record the last successful notice send separately from a receipt. A send does not establish delivery.
+- Distinguish a native operation deadline, a scenario deadline, a role failure, a rejected report, a transport failure and an unexpected retirement. Use only fixed reason and route names. Do not classify from elapsed time. Record drain and project cleanup separately after teardown. Use `null` for unavailable evidence. Never wait for a frontend response during shutdown.
+
+### D3. Identify frontend waits without granting authority
+
+Propose a diagnostic-only progress message on the existing `fixture_report` route. Keep the outer `{raw}` argument. The proposed inner object is exactly `{v:1,session,progress:{step,phase,pass,ordinal}}`. Limit it to 256 UTF-8 bytes. Use a consecutive local `step` from 1 through 64 per reporting document. Use nullable pass and ordinal bounds from D2. Apply the [M4 validation rules](#m4-accept-one-bounded-report-per-role). Rust derives the role from the caller. Accept only the editor, confirmed second consumer or probe in its own session before its terminal report. Reject extra fields, duplicates, wrong phases, retired callers and excess messages. A progress message cannot satisfy a terminal report, authorize work, renew a deadline or change a verdict.
+
+Use fixed editor phases `bind`, `start`, `frame`, `accept`, `apply`, `checkpoint`, `drained`, `close` and `report`. Use `bind`, `hint`, `setup`, `read`, `dispose`, `receipt` and `report` for the consumer. Use `denials` and `report` for the probe. Track the current operation locally. Send one marker only if the same wait lasts one second. Cancel its timer on completion. Never send one message per chapter. Preserve the failed operation before cleanup replaces it. Attempt one final marker for an earlier failure if no marker covered that wait. Do not block a writer, delay a terminal report or retry an uncertain marker. Bound outstanding progress calls to one per role. Treat missing markers as unknown. A stalled event loop may not send anything. The latest accepted marker is a hint, not proof that the wait persists.
+
+### D4. Keep failure evidence separate from benchmark results
+
+Propose one `WIDE_DIAGNOSTIC_V1 ` line with at most 4 KiB of JSON after teardown. Use exactly `{v:1,trial:"active",failure,native,roles,drained,cleaned}`. `failure` is the first native failure category from D2 or `null` on success. `native` is the frozen D2 snapshot or the final snapshot on success. `roles` holds only each role’s last accepted progress fields or `null`. Never copy sessions, IDs, paths, text, raw messages, exception strings or stack traces. Emit outside the state lock. A failure still exits nonzero. Keep the successful [M5 report](#m5-keep-native-evidence-and-supervisor-output-separate) unchanged.
+
+Use a separate single-run supervisor. Validate the fixed fields and bounds. Discard unrelated output. Reject duplicate, malformed and oversized evidence. Save only validated evidence and independent process exit, watchdog and temporary-parent checks to `performance-results/word-count-diagnostic.json`. Never replace `word-count-packaged.json`. A crash or forced termination can prevent any diagnostic line. Preserve that absence rather than inventing a phase. Do not retry.
+
+**Before requesting a launch:** test the approved codecs, message budgets, session changes, first-failure retention, missing markers, cleanup failures and interrupted output without a desktop process. Review the results before separately authorizing one diagnostic build and one active launch.
 
 ## Question and comparison
 

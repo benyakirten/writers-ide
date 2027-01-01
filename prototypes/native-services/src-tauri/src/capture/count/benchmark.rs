@@ -107,6 +107,12 @@ impl Benchmark {
         self.scans.iter().filter(|s| !s.redundant).count()
     }
 
+    #[cfg(test)]
+    pub(super) fn diagnostic_pass(&self, active: bool) -> Option<usize> {
+        // A reserved pass does not enter scans until the editor pins it.
+        active.then_some(self.scans.len() + usize::from(self.begun.is_some()))
+    }
+
     pub fn expected_workload(&self) -> bool {
         self.scans.len() == self.limit()
     }

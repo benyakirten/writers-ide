@@ -34,6 +34,8 @@ The editor then closes the project. Native Close revokes content access without 
 
 The [M1–M5 contracts](../../docs/plugins/word-count-packaged-measurement.md#approved-contracts) are approved. They are implemented in this fixture only. The [first campaign](../../docs/plugins/word-count-packaged-measurement.md#first-packaged-campaign) stopped after idle passed and active exited with code 1. **Further packaging or launches require separate approval.** Do not rerun the supervisor as a test. It replaces the local report.
 
+The [failure diagnostics](../../docs/plugins/word-count-packaged-measurement.md#stage-4c15c-failure-diagnostics) are a proposal, not a launch mode. The non-launch checks below include simulated editor and consumer stalls, a temporary Git capture that expires before pinning and a simulated process exit without a report. They do not read or replace the packaged report.
+
 The comparison uses five alternating idle and active pairs. Both variants edit chapter 42 twice. Only the active consumer counts the generated project. Rust must show that a read paused during the first recording and resumed on the original snapshot. A separate cancellation trial targets the paused read. Neither trial delays the writer to force overlap. A missed window is inconclusive. A stale total shown as current is a failure. The ordinary twenty-pass scenario remains separate.
 
 ## Check without launching

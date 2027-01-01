@@ -4,7 +4,7 @@ import { createConsumer } from './consumer';
 import type { Receive } from './control';
 import { consumerTrial } from './trial-consumer';
 import { editorTrial } from './trial-display';
-import { elapsed, notice, passSequence, report, sessionTrial, type Trial } from './trial';
+import { elapsed, notice, passSequence, report, scenario, sessionTrial, type Trial } from './trial';
 
 const token = (n: number) => n.toString(16).padStart(32, '0');
 const session = token(500);
@@ -119,7 +119,7 @@ it.each(['early', 'beforeApply', 'afterApply', 'invalid'])(
 	},
 );
 
-async function setup(trial: Trial, held = 2, invalidDisposal = false) {
+async function setup(trial: Trial, held = 2, invalidDisposal = false, stall?: 'read' | 'receipt') {
 	const metrics = consumerTrial(trial);
 	const events: string[] = [];
 	const pending = Promise.withResolvers<unknown>();
@@ -132,6 +132,7 @@ async function setup(trial: Trial, held = 2, invalidDisposal = false) {
 	let read = 0;
 	let request = '';
 	let delivery = 1;
+	let operation: 'read' | 'receipt' | 'cleanup' | undefined;
 	async function refresh(modes: Mode[]) {
 		delivery++;
 		await receive({ v: 1, deliveryId: token(delivery), modes });
@@ -151,7 +152,15 @@ async function setup(trial: Trial, held = 2, invalidDisposal = false) {
 			read = 0;
 			return { v: 1, result: { passId: token(pass) } };
 		}
+		if (message.op === 'abandon') {
+			operation = 'cleanup';
+		}
 		if (message.op === 'complete' && trial === 'active') {
+			operation = 'receipt';
+			if (stall === 'receipt' && pass === 2) {
+				waiting.resolve();
+				return pending.promise;
+			}
 			if (pass === 2) {
 				await refresh(['recorded']);
 			} else if (pass === 3 || pass === 4) {
@@ -180,8 +189,9 @@ async function setup(trial: Trial, held = 2, invalidDisposal = false) {
 			});
 		}
 		if (message.op === 'readContent') {
+			operation = 'read';
 			read++;
-			if (trial === 'cancel' && pass === 2 && read === held) {
+			if ((trial === 'cancel' || stall === 'read') && pass === 2 && read === held) {
 				request = message.requestId;
 				waiting.resolve();
 				return pending.promise;
@@ -212,8 +222,43 @@ async function setup(trial: Trial, held = 2, invalidDisposal = false) {
 		metrics,
 	);
 	await consumer.bind();
-	return { receive, consumer, metrics, events, pending, confirmation, waiting, cancelling };
+	function progress() {
+		return { pass, mode, operation, ordinal: operation === 'read' ? read : null };
+	}
+	return {
+		receive,
+		consumer,
+		metrics,
+		events,
+		pending,
+		confirmation,
+		waiting,
+		cancelling,
+		progress,
+	};
 }
+
+it.each(['read', 'receipt'] as const)('preserves the stalled %s before cleanup', async (stall) => {
+	const host = await setup('active', 42, false, stall);
+	const result = scenario(75000, host.metrics.result, host.consumer.signal);
+	const rejected = expect(result).rejects.toThrow('deadline-exceeded');
+	await host.waiting.promise;
+	const budget = stall === 'read' ? 30000 : 2000;
+	await vi.advanceTimersByTimeAsync(budget - 1);
+	expect(host.consumer.signal.aborted).toBe(false);
+	const before = host.progress();
+	await vi.advanceTimersByTimeAsync(1);
+	await rejected;
+	expect(host.events.at(-1)).toBe('abandon');
+	expect(host.progress().operation).toBe('cleanup');
+	expect(before).toEqual({
+		pass: 2,
+		mode: 'recorded',
+		operation: stall,
+		ordinal: stall === 'read' ? 42 : null,
+	});
+	expect(host.events.filter((op) => op === 'complete')).toHaveLength(stall === 'read' ? 1 : 2);
+});
 
 function paragraph(text: string) {
 	return binary([{ kind: 'paragraph', runs: [{ text, bold: false, italic: false }] }]);

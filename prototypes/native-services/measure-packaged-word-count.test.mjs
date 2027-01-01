@@ -387,6 +387,40 @@ function fakeChild() {
 	return child;
 }
 
+test('a slow active exit without a report is not evidence of a watchdog timeout', async () => {
+	let time = 0;
+	const launches = [];
+	function launch(_file, args) {
+		launches.push(args[0]);
+		const child = fakeChild();
+		queueMicrotask(() => {
+			if (launches.length === 1) {
+				child.stdout.write(prefix + JSON.stringify(fixture('idle')) + '\n');
+				time += 4992.079;
+				child.finish(0);
+				return;
+			}
+			child.stdout.write('private detail\n');
+			time += 78542.968;
+			child.finish(1);
+		});
+		return child;
+	}
+	const result = await campaign({}, (trial) =>
+		runTrial(trial, { launch, clock: () => time, sample: () => null }),
+	);
+	assert.deepEqual(launches, ['--measure-word-count-idle', '--measure-word-count-active']);
+	const failed = result.trials[1];
+	assert.equal(failed.elapsedUs, 78542968);
+	assert.equal(failed.status, 'fail');
+	assert.equal(failed.reason, 'exit');
+	assert.equal(failed.native, null);
+	assert.equal(failed.emptyParent, true);
+	assert.ok(result.trials.slice(2).every((slot) => slot.status === 'notRun'));
+	assert.ok(result.pairs.every((pair) => pair.deltaUs === null));
+	assert.doesNotMatch(JSON.stringify(result), /private detail/);
+});
+
 test('external monitor samples only the launched PID and tracks gaps across failed observations', async (t) => {
 	t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 	let time = 0;

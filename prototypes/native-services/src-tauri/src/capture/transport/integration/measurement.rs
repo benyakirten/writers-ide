@@ -12,6 +12,42 @@ enum Scenario {
     ShowStale,
 }
 
+fn diagnostic(state: &State) -> Value {
+    state
+        .count
+        .as_ref()
+        .unwrap()
+        .diagnostic(state.paused.is_some())
+}
+
+#[test]
+fn diagnostic_preserves_the_unpinned_pass_before_expiry_erases_it() {
+    let (host, consumer, _, _, _) = connected_trial(Trial::Active);
+    let mut state = host.lock();
+    let mut pass = consumer.request_pass(&mut state, true);
+    let before = diagnostic(&state);
+    let expired = Instant::now() + Duration::from_secs(11);
+    state.owner.poll(expired);
+    state.count.as_mut().unwrap().poll(expired);
+    assert_eq!(diagnostic(&state)["phase"], "idle");
+    assert_eq!(
+        before,
+        json!({"phase":"offered","pass":1,"mode":"live",
+        "ordinal":null,"writer":"idle","hintPending":false})
+    );
+    assert_eq!(pass.setup.ready.try_recv(), Ok(Err(Code::DeadlineExceeded)));
+    assert!(!state.passed());
+    // Expiring the setup does not answer the editor notice. Retirement does.
+    assert!(!state.owner.idle());
+    let retired = state.retire();
+    assert!(state.owner.idle());
+    let sample = state.count.as_ref().unwrap().sample.clone();
+    drop(state);
+    drop(retired);
+    drop(host);
+    Arc::into_inner(sample).unwrap().cleanup().unwrap();
+}
+
 fn signal(state: &mut State, expected: Value) {
     let (_, notice) = state.take_signal().unwrap();
     assert_eq!(notice, expected);
@@ -163,6 +199,11 @@ fn stale_receipt(
         receipt.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     );
+    assert_eq!(
+        diagnostic(state),
+        json!({"phase":"receipt","pass":2,"mode":"recorded",
+        "ordinal":null,"writer":"idle","hintPending":false})
+    );
     let outcome = if show_stale { "shown" } else { "stale" };
     let ack = envelope(
         editor,
@@ -243,6 +284,12 @@ fn overlap(
     };
     assert_eq!(key, snapshot);
     assert_eq!(id, (request + 2).to_string());
+    let paused = diagnostic(state);
+    assert_eq!(
+        paused,
+        json!({"phase":"paused","pass":2,"mode":"recorded",
+        "ordinal":2,"writer":"recording","hintPending":false})
+    );
     assert!(matches!(
         wait.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
@@ -289,6 +336,12 @@ fn overlap(
     let record = settle_record(state, worker);
     let resumed = wait.try_recv().unwrap().unwrap();
     assert_eq!(resumed.until, now + Duration::from_secs(30));
+    assert_eq!(
+        diagnostic(state),
+        json!({"phase":"reading","pass":2,"mode":"recorded",
+        "ordinal":2,"writer":"idle","hintPending":false})
+    );
+    assert_eq!(paused["phase"], "paused");
     assert_eq!(git_reads(state), 101);
     consumer.dirty(state, editor, json!(["recorded"]));
     let mut counts = Counts::new();
