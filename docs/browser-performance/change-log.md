@@ -28,7 +28,9 @@ The [approved D1–D4 diagnostics](../plugins/word-count-packaged-measurement.md
 
 The approved [M6–M9 comparison](context.md#manuscript-word-count-comparison) aligns both manuscript edits to animation frames. Paired summaries now separate the first callback wait from the following frame gap. The supervisor isolates version 2 reports and failure evidence from small campaigns. It rejects mixed profiles and inconsistent intervals. See the [fixture protocol](../plugins/change-log.md#95--plugin-organization-and-native-services).
 
-Frontend tests passed in both configurations (95 default, 104 opt-in). All eight opt-in WebKit stand-in tests and 30 synthetic supervisor tests passed. These checks used simulated replies or processes. The separate native scripts passed all five manuscript scenarios. The Node readers accepted five V2 measurements and the expected failure report for a redundant refresh. The scripts use controlled events, not desktop timings. No packaged manuscript campaign ran. Packaging and launches are not authorized.
+Frontend tests passed in both configurations (95 default, 104 opt-in). All eight opt-in WebKit stand-in tests and 30 synthetic supervisor tests passed. These checks used simulated replies or processes. The separate native scripts passed all five manuscript scenarios. The Node readers accepted five V2 measurements and the expected failure report for a redundant refresh. The scripts use controlled events, not desktop timings.
+
+The [packaged manuscript campaign](../plugins/word-count-packaged-measurement.md#packaged-manuscript-results) passed five pairs and cancellation at `1eed418c`. Median paired differences were zero for acceptance and both frame components on each edit. The second callback differences were 0 and −1 ms. The cold live count reached the editor in a median of 329 ms. Incremental receipts took 11–21 ms at the median. Further builds and launches require approval.
 
 ### `bh/continue-persistance-work` — Default manuscript workspace benchmark
 

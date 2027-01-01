@@ -416,7 +416,7 @@ The native client would not inherit browser connection-pool or CORS enforcement.
 
 **Manuscript comparison (M6–M9):** The approved [manuscript profile](word-count-ipc-review.md#manuscript-measurement-profile) is implemented only in the isolated fixture. Rust selects the workload and checks each delivered body against a digest for its chapter and revision. The TypeScript consumer checks chapter order, body structure and version changes. It runs the incremental counter with separate live and recorded caches. The six active passes require 204 body reads, including 203 from Git. The pending edit comes from the editor. No new permission, command or larger message limit is needed.
 
-The [browser comparison](../browser-performance/context.md#manuscript-word-count-comparison) separates the wait for the first animation callback from the gap to the second. Controlled tests do not establish packaged performance. Packaging and launches are not authorized.
+The [browser comparison](../browser-performance/context.md#manuscript-word-count-comparison) separates the wait for the first animation callback from the gap to the second. The [packaged campaign](word-count-packaged-measurement.md#packaged-manuscript-results) verified all five pairs and cancellation. The real counter included the pending edit without reading it from Git. Further packaging and launches require approval.
 
 ### File metadata permissions
 

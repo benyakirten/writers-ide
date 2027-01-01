@@ -81,7 +81,7 @@ For each gesture, `firstFrameUs` measures from `beforeinput` to the first animat
 
 The [supervisor](../../prototypes/native-services/measure-packaged-word-count.mjs) keeps version 2 manuscript results in a fresh `performance-results/word-count-manuscript-` directory with a random suffix. It writes `campaign.json` and, when available, separate native evidence in `failure.json`. It never combines these results with version 1 trials. A wrong-profile timing report stops the campaign without a retry.
 
-With `WIDE_TEST_MANUSCRIPT=1`, the [WebKit tests](../../prototypes/native-services/frontend/word-count/trial-browser.mjs) exercise the editor with simulated host replies. [Separate frontend tests](../../prototypes/native-services/frontend/word-count/trial.test.ts) exercise the counter through its adapter. Neither measures Tauri traffic or establishes native overlap. No packaged manuscript results are available. Packaging and launches are not authorized.
+With `WIDE_TEST_MANUSCRIPT=1`, the [WebKit tests](../../prototypes/native-services/frontend/word-count/trial-browser.mjs) exercise the editor with simulated host replies. [Separate frontend tests](../../prototypes/native-services/frontend/word-count/trial.test.ts) exercise the counter through its adapter. Neither measures Tauri traffic or establishes native overlap. The separate [packaged campaign](../plugins/word-count-packaged-measurement.md#packaged-manuscript-results) verified overlap in all five pairs. Median paired input acceptance differences were zero. The second edit reached its second callback between 4 ms earlier and 10 ms later with counting active. Both chapter size and scheduling differed from the small campaign. Further launches require approval.
 
 ## Manuscript workspace benchmark
 

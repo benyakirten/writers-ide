@@ -180,7 +180,7 @@ Within each block, switching from the frame callback to the 8 ms timer shortened
 
 ## Stage 4C.17: manuscript comparison
 
-**Approved and implemented in the isolated fixture:** M6–M9 extend [M1–M5](#approved-contracts) to 100 generated chapters of 2,000 words each. The editor still loads only chapter 42. Both workloads use the same [overlap checks](#script-and-proof-of-overlap), recording and resource measurements, cancellation rules, size limits and deadlines. Only the small workload has packaged results. Packaging and desktop launches are not authorized.
+**Approved and implemented in the isolated fixture:** M6–M9 extend [M1–M5](#approved-contracts) to 100 generated chapters of 2,000 words each. The editor still loads only chapter 42. Both workloads use the same [overlap checks](#script-and-proof-of-overlap), recording and resource measurements, cancellation rules, size limits and deadlines. The [packaged manuscript campaign](#packaged-manuscript-results) passed. Further builds and launches require separate approval.
 
 ### Native manuscript checks
 
@@ -239,9 +239,43 @@ All 16 [controlled native measurement tests](../../prototypes/native-services/sr
 
 The Node readers accepted five V2 measurements and one V2 failure from these scripts. They also accepted seven V1 measurements, five V1 failures and seven diagnostic reports. The scripts supply role messages and gesture times. They do not run the TypeScript counter against native prose through Tauri.
 
+### Packaged manuscript results
+
+All 11 launches passed on macOS 27.0.1 (Apple M2 Max, 64 GiB). The owner authorized one unsigned debug build and one campaign at clean revision `1eed418c`. All five alternating pairs verified overlap. There were no retries, focus changes or visibility changes. Each process exited with code 0 after checking publication, draining workers and removing its project. Each temporary parent was empty. The local report is `performance-results/word-count-manuscript-Gc9XqT/campaign.json`. There was no failure file. The four earlier reports were unchanged.
+
+Each cell shows milliseconds for edits one and two. The last column uses the median of the five within-pair differences. It is not the difference between the column medians. Recording intervals overlap.
+
+| Interval                            | Idle median     | Active median   | Median active minus idle |
+| ----------------------------------- | --------------- | --------------- | ------------------------ |
+| Input to acceptance                 | 4 / 1           | 4 / 1           | 0 / 0                    |
+| Input to first frame callback       | 17 / 17         | 16 / 17         | 0 / 0                    |
+| First to second callback            | 17 / 17         | 17 / 17         | 0 / 0                    |
+| Input to second callback            | 33 / 34         | 33 / 33         | 0 / −1                   |
+| Recording callback to request       | 0 / 0           | 0 / 1           | 0 / +1                   |
+| Recording callback to applied reply | 57 / 56         | 54 / 54         | −4 / −4                  |
+| Native worker                       | 51.238 / 50.615 | 49.317 / 49.362 | −1.947 / −1.703          |
+| Native decoding through settlement  | 53.934 / 53.132 | 51.787 / 51.847 | −2.147 / −1.859          |
+
+For edit two, the paired difference to the second callback ranged from −4 to +10 ms. The [small campaign](#input-and-recording) showed a consistent delay. This campaign did not. Both input scheduling and chapter size changed. The comparison cannot isolate the cause of the earlier delay. Five pairs do not establish a recording speedup or predict performance on an 8 GiB machine.
+
+Each active trial loaded only chapter 42 in the editor. The counter read 204 bodies, 203 from Git. One recorded read paused for 43.939–51.254 ms in each trial. It resumed on the pinned revision. The editor rejected the stale total after applying the recording reply. The table shows median milliseconds from pass start. Receipt includes disposal.
+
+| Pass                            | Result           | Disposal | Receipt |
+| ------------------------------- | ---------------- | -------- | ------- |
+| Cold live                       | 200,000          | 326      | 329     |
+| Cold recorded                   | Stale, not shown | 348      | 349     |
+| Live after first recording      | 200,001          | 20       | 21      |
+| Recorded after first recording  | 200,001          | 17       | 18      |
+| Live with pending edit          | 200,002          | 10       | 11      |
+| Recorded after second recording | 200,002          | 17       | 18      |
+
+The longest observed frame gap during a cold pass was 18 ms. Incremental passes had no frame gap samples. The separate cancellation trial stopped recorded read 10 before admission. Rust released the wait 6 microseconds after authentication. The consumer received the rejection after 1 ms. Scratch cleanup took 7.459 ms from release. No partial total appeared. The writer settled.
+
+Excluding measurement traffic, each idle trial used 30 messages and 67,730 payload bytes. Each active trial used 575 messages and 3,069,148 bytes. These are application payloads, not transport framing. Active trials retained at most 28,836 tracked bytes. The largest compressed copy was 2,191 bytes. No bytes were staged. The median sampled native resident memory peak was 136.4 MiB idle and 138.7 MiB active. Sampling can miss peaks. WebKit memory was unavailable. These are not whole-app memory figures.
+
 ## Remaining fixture work
 
-After the manuscript comparison, review which permission, snapshot, cancellation and resource controls are ready for production and which remain fixture-only. This review does not authorize packaging or a desktop launch.
+Review which permission, snapshot, cancellation and resource controls are ready for production and which remain fixture-only. This review does not authorize packaging or a desktop launch.
 
 ## Question and comparison
 
