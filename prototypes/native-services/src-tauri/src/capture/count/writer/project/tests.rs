@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::thread;
 
 mod measurements;
+mod priority;
 
 #[test]
 fn close_revokes_immediately_but_releases_only_after_worker_settlement() {

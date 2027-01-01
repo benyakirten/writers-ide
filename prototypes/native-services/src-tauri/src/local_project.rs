@@ -210,6 +210,25 @@ impl Pin {
     }
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ReadPass(storage::pinned::ReadPass);
+
+#[cfg(test)]
+impl ReadPass {
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.0.path()
+    }
+
+    pub fn read(&mut self, pin: &Pin, id: &str) -> Result<String> {
+        if !pin.valid() {
+            return Err("Closed opening".into());
+        }
+        pin.reads.fetch_add(1, Ordering::Relaxed);
+        self.0.chapter(&pin.mapping, id)
+    }
+}
+
 pub(crate) fn pending_identity(document: &[u8]) -> Result<Vec<u8>> {
     Ok(storage::pinned::pending_blob(document)?.as_bytes().to_vec())
 }

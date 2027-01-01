@@ -65,7 +65,7 @@ Four pairs per size on an Apple M2 Max with 64 GiB RAM, macOS 27.0.1, Chromium 1
 | 100      | 200           | 2.45 / 4.85         | 32.45 / 32.85 | 0.25 / 0.35      | 444.35     | 4.55               |
 | 100      | 198,002       | 2.55 / 4.45         | 32.50 / 30.05 | 0.25 / 0.35      | 499.00     | 4.65               |
 
-For 198,002 words, median used heap grew by 283,392 bytes in the editor with analysis off and 1,110,704 bytes with it on. The consumer page grew by 0 and 742,108 bytes respectively. The cold count reads all chapters. The pending edit count reads one small chapter. This does not predict the cost of editing a large chapter. Frame scheduling and the small sample make the differences unsuitable for a speedup claim. The [native contention diagnostic](../plugins/word-count-ipc-review.md#stage-4c12-evidence) measures competing filesystem work separately. It does not run Chromium.
+For 198,002 words, median used heap grew by 283,392 bytes in the editor with analysis off and 1,110,704 bytes with it on. The consumer page grew by 0 and 742,108 bytes respectively. The cold count reads all chapters. The pending edit count reads one small chapter. This does not predict the cost of editing a large chapter. Frame scheduling and the small sample make the differences unsuitable for a speedup claim. The [native contention diagnostic](../plugins/word-count-ipc-review.md#stage-4c12-evidence) measures competing filesystem work separately. A [native comparison](../plugins/word-count-ipc-review.md#stage-4c13-evidence) times recording and a 100-chapter scan with writer priority and private repository reuse. Neither native test runs Chromium or the TypeScript counter.
 
 ## Manuscript workspace benchmark
 

@@ -247,6 +247,39 @@ fn pending_identity_matches_the_recorded_blob_and_survives_navigation() {
 }
 
 #[test]
+fn disposable_pass_rechecks_source_and_never_owns_the_opening() {
+    let (_temp, folder, mut project) = merge_fixture();
+    record_second(&mut project, FIRST_BODY).unwrap();
+    let opening = Opening::new(project);
+    let pin = opening.pin(&opening.position()).unwrap();
+    let oid = pin.chapters[SECOND].to_string();
+    let (prefix, name) = oid.split_at(2);
+    let mut pass = super::super::pinned::ReadPass::default();
+    assert_eq!(
+        pass.chapter(&pin, SECOND).unwrap(),
+        pin.chapter(SECOND).unwrap()
+    );
+    let path = pass.path().unwrap().to_owned();
+    assert!(path.is_dir());
+    assert!(!path
+        .join("objects")
+        .join(prefix)
+        .join(name)
+        .try_exists()
+        .unwrap());
+    let blob = folder.join(".git/objects").join(prefix).join(name);
+    let bytes = fs::read(&blob).unwrap();
+    fs::remove_file(&blob).unwrap();
+    assert!(pass.chapter(&pin, SECOND).is_err());
+    fs::write(blob, bytes).unwrap();
+    assert!(pass.chapter(&pin, SECOND).is_ok());
+    drop(opening);
+    assert!(pass.chapter(&pin, SECOND).is_err());
+    drop(pass);
+    assert!(!path.try_exists().unwrap());
+}
+
+#[test]
 fn missing_blob_is_detected_only_on_read_and_never_falls_back_to_files() {
     let (_temp, folder, mut project) = merge_fixture();
     record_second(&mut project, FIRST_BODY).unwrap();

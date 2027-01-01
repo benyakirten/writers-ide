@@ -97,6 +97,16 @@ cargo test --offline --locked --manifest-path prototypes/native-services/src-tau
 
 This ignored test compares nine reader workloads over four rounds. It uses a new generated Git project for each trial. It does not launch a WebView. Expect 36 sample lines and one passing test. Group lines by `load` and compare the median `record_us` across rounds. The first four phase fields measure parts of that same recording. `steps` counts reader operations, including an operation that finishes after the write. `reader_us` includes any time parked. The remaining fields are accumulated reader phase times, not writer delays. A zero can mean the phase was not instrumented for that workload. See [workloads, results and limitations](../../docs/plugins/word-count-ipc-review.md#stage-4c12-evidence).
 
+### Compare writer priority and private read passes
+
+Run this ignored native test from the repository root with no other benchmark running. It does not launch the app.
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --bin native-services-fixture plugin_native::capture::count::writer::project::tests::measurements::compare_passes -- --exact --ignored --nocapture --test-threads=1
+```
+
+Expect 25 sample lines and one passing test. Group samples by `mode`. Compare median `record_us` from request decoding through settlement and `scan_us` from the first request through disposal. `Off` has no scan. `Current` uses a new private repository per chapter. `Scheduling` pauses new reads for recording. `StorageOnly` reuses one private repository and skips flushing disposable read copies. `Combined` does both. Each active scan checks 100 Git bodies. `reads_during` counts completions inside the recording interval, not admissions. See [results and limits](../../docs/plugins/word-count-ipc-review.md#stage-4c13-evidence).
+
 ## Run the macOS bundle
 
 Run `pnpm build:locales` from the repository root before building the Svelte entries. Then from `prototypes/native-services/`, build the unsigned debug app. Choose one mode to run from a desktop terminal.

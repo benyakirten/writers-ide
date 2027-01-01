@@ -247,6 +247,14 @@ impl Snapshot {
         self.charge
     }
     pub(super) fn read(&self, id: &str) -> Result<Vec<u8>, Code> {
+        self.read_with(id, crate::local_project::Pin::read)
+    }
+
+    pub(super) fn read_with<E>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&crate::local_project::Pin, &str) -> Result<String, E>,
+    ) -> Result<Vec<u8>, Code> {
         if let Some(git) = &self.git {
             if !git.pin.valid() {
                 return Err(Code::Revoked);
@@ -257,7 +265,7 @@ impl Snapshot {
             if let Some(bytes) = self.bodies.get(id) {
                 return Ok(bytes.to_vec());
             }
-            let document = git.pin.read(id).map_err(|_| Code::Unavailable)?;
+            let document = read(&git.pin, id).map_err(|_| Code::Unavailable)?;
             return authored::body(document.as_bytes());
         }
         self.bodies

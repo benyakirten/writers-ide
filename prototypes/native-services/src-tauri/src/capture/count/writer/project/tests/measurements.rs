@@ -1,5 +1,8 @@
 //! Controlled native diagnostics, not a desktop latency or throughput test.
-use super::*;
+use super::{
+    priority::{Priority, Scan},
+    *,
+};
 use std::sync::mpsc;
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -10,7 +13,8 @@ fn paired_record_and_cancel() {
     for pair in 1..=4 {
         let first = pair % 2 == 0;
         for analysis in [first, !first] {
-            let (elapsed, during, reads) = trial(analysis);
+            let mode = if analysis { Mode::Original } else { Mode::Off };
+            let (elapsed, during, reads, _) = trial(mode);
             println!(
                 "pair={pair} analysis={analysis} record_us={} reads_completed_during_record={during} git_body_reads={reads}",
                 elapsed.as_micros()
@@ -21,7 +25,36 @@ fn paired_record_and_cancel() {
     println!("cancel_to_idle_us={} git_body_reads=1", elapsed.as_micros());
 }
 
-fn trial(analysis: bool) -> (Duration, usize, usize) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Off,
+    Original,
+    Current,
+    Scheduling,
+    StorageOnly,
+    Combined,
+}
+
+#[test]
+#[ignore = "opt-in recording and full scan comparison; run serially"]
+fn compare_passes() {
+    use Mode::*;
+    let mut modes = [Off, Current, Scheduling, StorageOnly, Combined];
+    for round in 1..=5 {
+        for mode in modes {
+            let (record, during, reads, scan) = trial(mode);
+            println!("round={round} mode={mode:?} record_us={} scan_us={} reads_during={during} git_body_reads={reads}", record.as_micros(), scan.as_micros());
+        }
+        modes.rotate_left(2);
+    }
+}
+
+fn trial(mode: Mode) -> (Duration, usize, usize, Duration) {
+    let analysis = mode != Mode::Off;
+    let scheduled = matches!(mode, Mode::Scheduling | Mode::Combined);
+    let reuse = matches!(mode, Mode::StorageOnly | Mode::Combined);
+    let priority = Priority::default();
+    let gate = scheduled.then_some(&priority);
     let sample = Sample::create().unwrap();
     let mut run = Run::open(&sample);
     let loaded = run
@@ -44,7 +77,7 @@ fn trial(analysis: bool) -> (Duration, usize, usize) {
     let consumer = &mut run.consumer;
     let writer = &mut run.writer;
     let storage = &mut run.storage;
-    let (elapsed, during, bytes) = thread::scope(|scope| {
+    let (elapsed, during, bytes, duration) = thread::scope(|scope| {
         let (ready, waiting) = mpsc::channel();
         let (start, go) = mpsc::channel();
         let (settled, finish) = mpsc::channel();
@@ -54,26 +87,56 @@ fn trial(analysis: bool) -> (Duration, usize, usize) {
                 let chapters = snapshot["chapters"].as_array().unwrap();
                 assert_eq!(chapters.len(), 100);
                 let mut completions = Vec::with_capacity(100);
-                // Chapter 42 is deliberately lazy until after the active revision changes.
+                let start_time = Instant::now();
+                let mut pass = Scan::new(snapshot, gate, reuse);
+                // The original benchmark forces chapter 42 past settlement. New
+                // trials let the scan finish naturally, even before the writer.
                 for index in (0..100).filter(|&i| i != 41).chain([41]) {
-                    if index == 41 {
+                    if mode == Mode::Original && index == 41 {
                         finish.recv_timeout(WAIT).unwrap();
                     }
                     let id = chapters[index]["id"].as_str().unwrap();
                     assert!(id == ids[index]);
-                    read_seed(consumer, snapshot, id, index, completions.len() + 2);
+                    let request = (completions.len() + 2).to_string();
+                    consumer.now = Instant::now();
+                    let ticket = match pass.admit(consumer, &request, id).unwrap() {
+                        Some(ticket) => ticket,
+                        None => {
+                            assert!(scheduled && index == 2);
+                            finish.recv_timeout(WAIT).unwrap();
+                            consumer.now = Instant::now();
+                            pass.admit(consumer, &request, id).unwrap().unwrap()
+                        }
+                    };
+                    if mode != Mode::Original && index == 1 {
+                        ready.send(()).unwrap();
+                        go.recv_timeout(WAIT).unwrap();
+                    }
+                    let result = pass.read(&ticket);
+                    consumer.now = Instant::now();
+                    let bytes = consumer
+                        .owner
+                        .deliver(ticket, result, consumer.now)
+                        .unwrap();
+                    let reply = fixture::parse(bytes);
+                    assert!(
+                        reply["result"][0]["runs"][0]["text"] == format!("Chapter {}", index + 1)
+                    );
                     completions.push(Instant::now());
-                    if index == 0 {
+                    if mode == Mode::Original && index == 0 {
                         ready.send(()).unwrap();
                         go.recv_timeout(WAIT).unwrap();
                     }
                 }
-                consumer.dispose("1", handle(snapshot));
-                completions
+                pass.finish(consumer);
+                (completions, start_time.elapsed())
             })
         });
         if scan.is_some() {
             waiting.recv_timeout(WAIT).unwrap();
+        }
+        let pending = gate.map(Priority::pending);
+        if scan.is_some() {
             start.send(()).unwrap();
         }
         let begin = Instant::now();
@@ -87,15 +150,25 @@ fn trial(analysis: bool) -> (Duration, usize, usize) {
         let bytes = writer.settle(ticket, outcome, Instant::now()).unwrap();
         let end = Instant::now();
         // No reader join or progress check on the writer's timed path.
+        drop(pending);
         let mut during = 0;
+        let mut duration = Duration::ZERO;
         if let Some(scan) = scan {
-            settled.send(()).unwrap();
-            let times = scan.join().unwrap();
+            // Unscheduled scans may have already returned and dropped the receiver.
+            let _ = settled.send(());
+            let (times, elapsed) = scan.join().unwrap();
+            duration = elapsed;
             assert_eq!(times.len(), 100);
-            assert!(times[0] <= begin && times[99] >= end);
+            assert!(times[0] <= begin);
+            if scheduled || mode == Mode::Original {
+                assert!(times[99] >= end);
+            }
             during = times.iter().filter(|&&t| begin <= t && t < end).count();
+            if scheduled {
+                assert!(during <= 1);
+            }
         }
-        (end - begin, during, bytes)
+        (end - begin, during, bytes, duration)
     });
     let reply = fixture::parse(bytes);
     let result = &reply["result"];
@@ -115,19 +188,7 @@ fn trial(analysis: bool) -> (Duration, usize, usize) {
     assert!(before == sample.publication());
     run.close();
     sample.cleanup().unwrap();
-    (elapsed, during, reads)
-}
-
-fn read_seed(consumer: &mut Harness, snapshot: &Value, id: &str, index: usize, request: usize) {
-    consumer.now = Instant::now();
-    let read = consumer
-        .read_chapter(&request.to_string(), handle(snapshot), id)
-        .unwrap();
-    let result = read.snapshot.read(id);
-    consumer.now = Instant::now();
-    let bytes = consumer.owner.deliver(read, result, consumer.now).unwrap();
-    let reply = fixture::parse(bytes);
-    assert!(reply["result"][0]["runs"][0]["text"] == format!("Chapter {}", index + 1));
+    (elapsed, during, reads, duration)
 }
 
 fn held_read_cleanup() -> Duration {

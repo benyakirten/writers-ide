@@ -49,12 +49,45 @@ impl Project {
 
 impl Pin {
     pub(in crate::local_project) fn chapter(&self, id: &str) -> Result<String> {
+        self.read_blob(id, |dir, oid| {
+            Scratch::new()?.read(dir, oid, ObjectType::Blob, DOCUMENT_LIMIT)
+        })
+    }
+
+    fn read_blob(
+        &self,
+        id: &str,
+        read: impl FnOnce(&Dir, Oid) -> Result<Vec<u8>>,
+    ) -> Result<String> {
         let oid = self.chapters.get(id).ok_or("Unknown chapter")?;
         let objects = self.objects.upgrade().ok_or("Closed opening")?;
-        let scratch = Scratch::new()?;
-        let bytes = scratch.read(&objects.dir, *oid, ObjectType::Blob, DOCUMENT_LIMIT)?;
+        let bytes = read(&objects.dir, *oid)?;
         format::validate_document(&bytes)?;
         Ok(String::from_utf8(bytes)?)
+    }
+}
+
+// The pass owns only disposable storage. Each read still needs a live opening.
+#[cfg(test)]
+#[derive(Default)]
+pub(in crate::local_project) struct ReadPass(Option<Scratch>);
+
+#[cfg(test)]
+impl ReadPass {
+    pub(in crate::local_project) fn path(&self) -> Option<&std::path::Path> {
+        self.0.as_ref().map(Scratch::test_path)
+    }
+
+    pub(in crate::local_project) fn chapter(&mut self, pin: &Pin, id: &str) -> Result<String> {
+        pin.read_blob(id, |dir, oid| {
+            if self.0.is_none() {
+                self.0 = Some(Scratch::new()?);
+            }
+            let scratch = self.0.as_ref().unwrap();
+            scratch
+                .prior_snapshot_reader()
+                .read(dir, oid, ObjectType::Blob, DOCUMENT_LIMIT)
+        })
     }
 }
 

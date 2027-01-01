@@ -178,6 +178,11 @@ impl Scratch {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn test_path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     fn repo(&self) -> Result<Repository> {
         let repo = Repository::open_bare(&self.path)?;
         repo.set_config(&Config::new()?)?;

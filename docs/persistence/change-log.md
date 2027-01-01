@@ -20,6 +20,8 @@ The [Stage 4C.11 native benchmark](../plugins/word-count-ipc-review.md#native-re
 
 The [Stage 4C.12 diagnostic](../plugins/word-count-ipc-review.md#stage-4c12-evidence) compares nine reader workloads. The reader and writer share a generated project, not a Git scratch repository. All 36 trials verified the original pin, active edit, publication, index and cleanup. Reusing a private repository while flushing each copy still slowed the writer. Reuse with the existing disposable-copy reader reduced the median to 59.49 ms against 51.56 ms with the reader parked. These are controlled storage timings, not a decision to change scratch lifetime or durability.
 
+The [Stage 4C.13 test pass](../plugins/word-count-ipc-review.md#stage-4c13-evidence) reuses private Git storage and skips flushes only for disposable copies. The source must still exist on every read. Closing the opening stops access. All eight storage capture tests passed. No project write or desktop storage behavior changed.
+
 ### First desktop project workflow
 
 **In progress / unmerged.** Branch: `bh/continue-persistance-work`.

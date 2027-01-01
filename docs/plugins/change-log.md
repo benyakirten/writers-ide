@@ -77,6 +77,8 @@ The unsigned debug bundle at `cb339ce1` passed the approved twenty-pass `--word-
 
 [Stage 4C.12](word-count-ipc-review.md#stage-4c12-evidence) isolates competing reader work in a test-only storage diagnostic. All 36 trials passed. Private repository setup and repeated temporary object flushes each reproduced the recording delay. Source reads and in-memory validation alone did not. Pausing after one read reduced the median from 104.39 ms to 66.28 ms in this test. The [original scan comparison](word-count-ipc-review.md#native-recording-and-cancellation) reproduced the delay on rerun. The regular native suite passed 694 tests with ten ignored. Formatting and Clippy passed. No runtime change or desktop benchmark was made.
 
+[Stage 4C.13](word-count-ipc-review.md#stage-4c13-evidence) tests writer priority and private repository reuse with disposable read copies. All 25 comparison trials and the original paired benchmark passed. The fixture suite passed 699 tests with 11 ignored. Tests cover pending bodies, repeated recordings, cancellation, expiry, revocation, Close and cleanup. Continuous writes could still delay analysis until expiry. Neither the packaged fixture nor the app enables the optimization.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools
