@@ -91,6 +91,8 @@ The unsigned debug bundle at `cb339ce1` passed the approved twenty-pass `--word-
 
 [Stage 4C.15F](word-count-packaged-measurement.md#stage-4c15f-packaged-comparison) passed five alternating pairs and one cancellation trial in the unsigned macOS debug fixture at `393a3c13`. Each active trial discarded the stale result and verified pending and recorded counts with 204 consumer reads and 203 Git reads. The earlier failure remains unexplained. Both previous reports were preserved. Further builds and launches require approval.
 
+[Stage 4C.16](word-count-packaged-measurement.md#stage-4c16-second-edit-frame-alignment) varies only simulated replies in WebKit. All 36 timing samples preserved the expected edit and count sequence. All 12 fixture browser tests and 91 frontend tests passed. The packaged script and bridge are unchanged. See the [frame timing results](../browser-performance/change-log.md#95--controlled-word-count-measurements).
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

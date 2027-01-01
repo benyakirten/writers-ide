@@ -6,7 +6,7 @@ import { browserPage, workspaceBuild } from '../../workspace-build.mjs';
 // WebKit emits beforeinput for execCommand. Chromium does not.
 const assets = await workspaceBuild('word-count/trial-workspace.ts');
 
-async function exercise(trial) {
+async function exercise({ trial, offsetMs, observe }) {
 	const { measuredWorkspace } = await import('/workspace.js');
 	const token = (i) => i.toString(16).padStart(32, '0');
 	const chapters = Array.from({ length: 100 }, (_, i) => ({
@@ -25,6 +25,37 @@ async function exercise(trial) {
 	let pass = 0;
 	const dirty = [];
 	const pending = Promise.withResolvers();
+	// Shift only the simulated reply that gates edit two. The first gesture also
+	// awaits two frames, so release the reply after those frames have passed.
+	const clock = {};
+	let records = 0;
+	const frame = () =>
+		new Promise((resolve) => requestAnimationFrame(() => resolve(performance.now())));
+	async function releaseCheckpoint() {
+		clock.anchor = await frame();
+		if (offsetMs) {
+			await new Promise((resolve) => setTimeout(resolve, offsetMs));
+		}
+		clock.release = performance.now();
+	}
+	async function observeFrames() {
+		clock.input = performance.now();
+		clock.first = await frame();
+		clock.second = await frame();
+	}
+	if (observe) {
+		let inputs = 0;
+		document.addEventListener(
+			'beforeinput',
+			() => {
+				inputs++;
+				if (inputs === 2) {
+					void observeFrames();
+				}
+			},
+			true,
+		);
+	}
 	async function writer(raw) {
 		const message = JSON.parse(raw);
 		calls.push(message);
@@ -38,6 +69,14 @@ async function exercise(trial) {
 			return { v: 1, result: { document } };
 		}
 		if (message.op === 'record') {
+			records++;
+			if (offsetMs !== undefined && records === 1) {
+				await frame();
+				await frame();
+				if (trial === 'idle') {
+					await releaseCheckpoint();
+				}
+			}
 			positionId = token(calls.length);
 			const revision = { commit: String(calls.length).repeat(40), parent: message.baseCommit };
 			return { v: 1, result: { positionId, revision } };
@@ -99,6 +138,9 @@ async function exercise(trial) {
 			setTimeout(() => refresh(message.modes).catch(pending.reject), 0);
 		} else {
 			outcomes.push(message.outcome);
+			if (offsetMs !== undefined && message.op === 'received' && pass === 4) {
+				await releaseCheckpoint();
+			}
 		}
 		return ack;
 	}
@@ -116,7 +158,51 @@ async function exercise(trial) {
 	document.body.append(output, target);
 	const work = measuredWorkspace(target, output, token(500), ports, trial);
 	const metrics = await Promise.race([work, pending.promise]);
-	return { calls, outcomes, dirty, metrics };
+	return { calls, outcomes, dirty, metrics, clock };
+}
+
+async function run(page, errors, trial, schedule) {
+	await page.goto('https://workspace.invalid/');
+	const { calls, outcomes, dirty, metrics, clock } = await page.evaluate(exercise, {
+		trial,
+		observe: schedule !== undefined,
+		offsetMs: schedule === 'original' ? undefined : schedule,
+	});
+	assert.deepEqual(errors, []);
+	const offsets = trial === 'cancel' ? [16] : [16, 22];
+	assert.deepEqual(
+		calls.map((m) => m.op),
+		['open', 'chapter', ...offsets.map(() => 'record'), 'close'],
+	);
+	const endpoint = (offset) => ({
+		chapter: calls[1].chapterId,
+		block: 0,
+		offset,
+		affinity: 'before',
+	});
+	for (const [i, offset] of offsets.entries()) {
+		assert.deepEqual(calls[i + 2].caret, {
+			before: endpoint(offset - 6),
+			after: endpoint(offset),
+		});
+		const row = metrics.gestures[i];
+		assert.equal(row.caret, offset);
+		assert.ok(row.acceptUs >= 0 && row.secondFrameUs >= row.acceptUs);
+		assert.ok(row.sendUs >= 0 && row.applyUs >= row.sendUs);
+	}
+	assert.equal(metrics.staleOrder, trial === 'active' ? 'afterApply' : 'none');
+	assert.equal(metrics.frames.length, trial === 'idle' ? 0 : trial === 'active' ? 6 : 2);
+	assert.deepEqual(dirty, trial === 'active' ? [['live', 'recorded'], ['live'], ['recorded']] : []);
+	assert.deepEqual(
+		outcomes,
+		trial === 'active'
+			? ['shown', 'stale', 'shown', 'shown', 'shown', 'shown']
+			: trial === 'cancel'
+				? ['shown']
+				: [],
+	);
+
+	return { metrics, clock };
 }
 
 for (const trial of ['idle', 'active', 'cancel']) {
@@ -124,46 +210,60 @@ for (const trial of ['idle', 'active', 'cancel']) {
 		const browser = await webkit.launch();
 		try {
 			const { page, errors } = await browserPage(browser, assets);
-			await page.goto('https://workspace.invalid/');
-			const { calls, outcomes, dirty, metrics } = await page.evaluate(exercise, trial);
-			assert.deepEqual(errors, []);
-			const offsets = trial === 'cancel' ? [16] : [16, 22];
-			assert.deepEqual(
-				calls.map((m) => m.op),
-				['open', 'chapter', ...offsets.map(() => 'record'), 'close'],
-			);
-			const endpoint = (offset) => ({
-				chapter: calls[1].chapterId,
-				block: 0,
-				offset,
-				affinity: 'before',
-			});
-			for (const [i, offset] of offsets.entries()) {
-				assert.deepEqual(calls[i + 2].caret, {
-					before: endpoint(offset - 6),
-					after: endpoint(offset),
-				});
-				const row = metrics.gestures[i];
-				assert.equal(row.caret, offset);
-				assert.ok(row.acceptUs >= 0 && row.secondFrameUs >= row.acceptUs);
-				assert.ok(row.sendUs >= 0 && row.applyUs >= row.sendUs);
-			}
-			assert.equal(metrics.staleOrder, trial === 'active' ? 'afterApply' : 'none');
-			assert.equal(metrics.frames.length, trial === 'idle' ? 0 : trial === 'active' ? 6 : 2);
-			assert.deepEqual(
-				dirty,
-				trial === 'active' ? [['live', 'recorded'], ['live'], ['recorded']] : [],
-			);
-			assert.deepEqual(
-				outcomes,
-				trial === 'active'
-					? ['shown', 'stale', 'shown', 'shown', 'shown', 'shown']
-					: trial === 'cancel'
-						? ['shown']
-						: [],
-			);
+			await run(page, errors, trial);
 		} finally {
 			await browser.close();
 		}
 	});
 }
+
+function sample({ metrics, clock }, schedule) {
+	const { anchor, release, input, first, second } = clock;
+	assert.ok(input <= first && first <= second);
+	if (schedule === 'original') {
+		assert.equal(anchor, undefined);
+	} else {
+		assert.ok(anchor <= release && release <= input);
+	}
+	const edit = metrics.gestures[1];
+	assert.ok(edit.focused && edit.visible);
+	return {
+		start: schedule === 'original' ? null : input - anchor,
+		accept: edit.acceptUs / 1000,
+		first: first - input,
+		gap: second - first,
+		total: edit.secondFrameUs / 1000,
+	};
+}
+
+// Use every schedule order once and alternate which trial goes first.
+// Assert ordering and workload, not performance thresholds on a shared machine.
+test(
+	'WebKit second edit: matched and shifted checkpoint release',
+	{ timeout: 60000 },
+	async (t) => {
+		const browser = await webkit.launch();
+		try {
+			const { page, errors } = await browserPage(browser, assets);
+			const schedules = ['original', 0, 8];
+			for (let block = 0; block < 6; block++) {
+				const order = block % 2 ? schedules.toReversed() : schedules;
+				const trials = block % 2 ? ['active', 'idle'] : ['idle', 'active'];
+				for (const schedule of order) {
+					const pair = {};
+					for (const trial of trials) {
+						const result = await run(page, errors, trial, schedule);
+						pair[trial] = sample(result, schedule);
+					}
+					t.diagnostic(JSON.stringify({ block: block + 1, schedule, ...pair }));
+				}
+				if (block % 2) {
+					const first = schedules.shift();
+					schedules.push(first);
+				}
+			}
+		} finally {
+			await browser.close();
+		}
+	},
+);

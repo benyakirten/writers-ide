@@ -157,6 +157,31 @@ Excluding measurement traffic, idle used 30 application messages and 22,775 payl
 
 Sampled native process maxima ranged from 128.58 to 129.47 MiB idle and 129.41 to 130.33 MiB active. The largest sample gap was 117.051 ms. WebKit memory was unavailable. These are not whole-app peaks. Five pairs on one machine with 100 two-word chapters do not establish performance for full manuscripts or the 8 GB baseline.
 
+## Stage 4C.16: second edit frame alignment
+
+The [packaged comparison](#input-and-recording) measured a 15 ms median difference for the second edit. The [WebKit test](../../prototypes/native-services/frontend/word-count/trial-browser.mjs) checks whether the interval changes when the simulated host releases a reply at a different point in the animation frame cycle. It does not change the [packaged input script](../../prototypes/native-services/frontend/word-count/trial-workspace.ts). It uses the real paged editor and simulated replies, not Tauri, Git or a running counter.
+
+Run `node --test prototypes/native-services/frontend/word-count/trial-browser.mjs` from the repository root after [fixture setup](../../prototypes/native-services/README.md#check-without-launching). Each of six blocks runs idle and active with three schedules. Each sample opens a fresh document. The blocks use all six schedule orders and alternate which trial runs first. All 36 samples check the same edits, carets, recording calls, count outcomes and close operation as the original browser tests.
+
+- `original` uses the existing simulated replies without added waits. It does not replay the packaged timings.
+- `0` and `8` hold the first recording reply for two animation callbacks so the first edit can finish its frame measurement. The test then controls the reply that allows edit two to start. This is the first recording reply when idle and the fourth count receipt acknowledgement when active. It releases that reply at a frame callback or requests an additional 8 ms timer. The delay precedes the measured input. It is not a simulated cost of typing.
+
+Each diagnostic row contains the block, schedule and paired observations in milliseconds. `start` measures from the reference frame callback to the second `beforeinput` event. It is null without a reference frame. `first` measures from that event to the next animation callback. `gap` measures between the next two callbacks. `accept` and `total` come from the existing workspace measurements for acceptance and the second callback. The observer and workspace read the clock in separate callbacks, so the components need not sum exactly. Tests check event order, focus, visibility and workload, not a latency threshold.
+
+In one local run the medians were:
+
+| Schedule                   | Start idle / active | First idle / active | Gap idle / active | Total idle / active | Median paired total difference |
+| -------------------------- | ------------------- | ------------------- | ----------------- | ------------------- | ------------------------------ |
+| Original simulated replies | —                   | 16 / 16.5           | 17 / 16.5         | 33 / 33             | +0.5                           |
+| At frame                   | 1 / 0               | 16 / 16.5           | 17 / 17           | 33 / 34             | +1                             |
+| 8 ms timer                 | 9 / 8.5             | 7.5 / 8             | 16 / 17           | 24 / 25             | +1.5                           |
+
+Within each block, switching from the frame callback to the 8 ms timer shortened the measured total by a median of 9 ms in both variants. Most of the change occurred before the first callback. The median paired acceptance difference was zero under each schedule. Starting later can shorten the measured interval without making the editor faster. The browser did not reproduce the packaged difference. It establishes sensitivity to start time, not the cause of the packaged result. In particular, the packaged report did not separate the two callback intervals.
+
+## Remaining fixture work
+
+The next planned comparison uses a generated manuscript of about 200,000 words across 100 chapters. It should keep one chapter loaded and distinguish pending edits from recorded content. The exact workload and report format remain open. After that comparison, review which permission, snapshot, cancellation and resource controls are ready for production and which remain fixture-only. Neither stage authorizes packaging or a desktop launch.
+
 ## Question and comparison
 
 Does a project-wide count through Tauri change how quickly the editor accepts input or Git records it? The [Chromium comparison](../browser-performance/context.md#controlled-word-count-benchmark) uses simulated storage. The [native comparison](word-count-ipc-review.md#integrated-native-comparison) omits WebViews. The comparison combines both workloads in the isolated macOS fixture, not the desktop app.
