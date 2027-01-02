@@ -351,12 +351,17 @@ fn validate_catalog(catalog: &Value) -> Checked<()> {
             )?;
         }
         unique(capabilities, canonical_json)?;
-        let permissions = rows(&component["permissions"], 3)?;
+        let permissions = rows(&component["permissions"], 4)?;
         for value in permissions {
             record(value, &["operation", "resource"])?;
             enumeration(
                 &value["operation"],
-                &["project.files.list", "project.files.read", "external.open"],
+                &[
+                    "project.files.list",
+                    "project.files.read",
+                    "external.open",
+                    "project.content.read",
+                ],
             )?;
             enumeration(&value["resource"], &["project", "http-https"])?;
             ensure((value["operation"] == "external.open") == (value["resource"] == "http-https"))?;

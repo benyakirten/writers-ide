@@ -1,4 +1,8 @@
-use std::{fs::OpenOptions, path::Path, time::Duration};
+use std::{
+    fs::{DirBuilder, OpenOptions},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rusqlite::{
     backup::{Backup, StepResult},
@@ -7,8 +11,9 @@ use rusqlite::{
 
 use super::{
     error::{RegistryError, Result},
+    migrations,
     model::RegistryLimits,
-    schema,
+    schema, store,
 };
 
 fn open_existing(path: &Path) -> Result<Connection> {
@@ -181,6 +186,48 @@ fn backup_validated(
     Ok(())
 }
 
+/// The host must control the staging parent exclusively. Claim a new directory
+/// so neither database can inherit stale SQLite sidecars. Retain failed attempts
+/// for inspection. Only a successful return supplies an input to prepare_restore.
+pub(super) fn stage_legacy_backup(
+    backup: &Path,
+    staging: &Path,
+    limits: &RegistryLimits,
+) -> Result<PathBuf> {
+    limits.validate()?;
+    let source = open_existing(backup)?;
+    let snapshot = source.unchecked_transaction()?;
+    let version = store::validate_supported_snapshot(&snapshot, limits)?;
+    if !matches!(version, 1 | 2) {
+        return Err(RegistryError::RecoveryRequired(
+            "legacy staging requires a schema-1 or schema-2 backup".into(),
+        ));
+    }
+
+    let mut directory = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(staging)?;
+    let working = staging.join("working.sqlite");
+    let pre_upgrade = staging.join("pre-upgrade.sqlite");
+    let mut target = claim_destination(&working)?;
+    copy(&snapshot, &mut target)?;
+    if store::validate_supported_snapshot(&target, limits)? != version {
+        return Err(RegistryError::RecoveryRequired(
+            "staged schema version differs from its source".into(),
+        ));
+    }
+    snapshot.commit()?;
+    migrations::upgrade_to_current(&mut target, &pre_upgrade, limits)?;
+    store::validate_snapshot(&target, limits)?;
+    target.close().map_err(|(_, error)| error)?;
+    sync_destination(&working)?;
+    Ok(working)
+}
+
 pub(crate) fn prepare_restore(
     backup: &Path,
     current: Option<&Path>,
@@ -191,7 +238,8 @@ pub(crate) fn prepare_restore(
     limits.validate()?;
     let source = open_existing(backup)?;
     let source_snapshot = source.unchecked_transaction()?;
-    super::store::validate_supported_snapshot(&source_snapshot, limits)?;
+    // Upgrade eligibility does not imply direct restore eligibility.
+    store::validate_snapshot(&source_snapshot, limits)?;
 
     // Hold both read transactions until preparation completes. Validation,
     // history reads and the SQLite backup must refer to the same snapshots.
@@ -270,7 +318,7 @@ pub(crate) fn prepare_restore(
     copy(&source_snapshot, &mut target)?;
     // Run the current-schema preparation hook only on the owned working copy.
     // The read-only backup and current snapshots stay intact on failure.
-    super::migrations::upgrade_restore_copy(&mut target, limits)?;
+    migrations::upgrade_restore_copy(&mut target, limits)?;
     let transaction = target.transaction()?;
     // Raise the sequences before merging any new package identities. Matching
     // numeric IDs in different snapshots are not evidence of matching identity.
@@ -290,9 +338,9 @@ pub(crate) fn prepare_restore(
     }
     quarantine_approvals(&transaction)?;
     transaction.execute("UPDATE host_settings SET permission_mode='secure'", [])?;
-    super::store::validate_snapshot(&transaction, limits)?;
+    store::validate_snapshot(&transaction, limits)?;
     transaction.commit()?;
-    super::store::validate_snapshot(&target, limits)?;
+    store::validate_snapshot(&target, limits)?;
     target.close().map_err(|(_, error)| error)?;
     sync_destination(destination)?;
     Ok(())

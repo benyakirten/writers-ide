@@ -207,6 +207,13 @@ function synthetic(
 }
 function chain(reason: string): ManifestRuntimeCatalog {
 	const source = synthetic();
+	const permissions: ManifestRuntimeComponent['permissions'][number][] = [];
+	if (reason === 'native' || reason === 'mixed') {
+		permissions.push({ operation: 'project.files.read', resource: 'project' });
+	}
+	if (reason === 'content' || reason === 'mixed') {
+		permissions.push({ operation: 'project.content.read', resource: 'project' });
+	}
 	const components = source.components.map((component, index) => ({
 		...component,
 		dependencies:
@@ -223,10 +230,7 @@ function chain(reason: string): ManifestRuntimeCatalog {
 						},
 					]
 				: [],
-		permissions:
-			index === 0 && reason === 'native'
-				? [{ operation: 'project.files.read' as const, resource: 'project' as const }]
-				: [],
+		permissions: index === 0 ? permissions : [],
 		styles: index === 0 && reason === 'styles' ? ['style.css'] : [],
 	}));
 	const resolutions = components.map((value, index) => ({
@@ -383,39 +387,45 @@ describe('manifest component assembly from real Rust output', () => {
 });
 
 describe('manifest admission closure policy with synthetic normalized catalogs', () => {
-	it.each(['disabled', 'missing-entry', 'mismatched-entry', 'native', 'styles', 'unsupported'])(
-		'refuses the entire required closure for %s before any closure callback',
-		(reason) => {
-			const catalog = chain(reason);
-			const f = fixture(catalog);
-			if (reason === 'disabled') {
-				f.choices = f.choices.map((choice) => ({
-					...choice,
-					enabled: choice.componentId !== 'component-0',
-				}));
-			}
-			if (reason === 'missing-entry') {
-				f.entries = f.entries.filter((entry) => entry.componentId !== 'component-0');
-			}
-			if (reason === 'mismatched-entry') {
-				f.entries = f.entries.map((entry) => ({
-					...entry,
-					entry: entry.componentId === 'component-0' ? 'wrong.js' : entry.entry,
-				}));
-			}
-			const host = createHost();
-			const owner = open(coordinator(catalog), f, 'window', () => bridge(host));
-			const project = owner.openProject('first', 'First');
-			for (const component of catalog.components.slice(0, 3)) {
-				expect(() => owner.activate(component, project)).toThrow(/not admitted/);
-			}
-			expect(f.events).toEqual([]);
-			expect(host.list()).toHaveLength(1);
-			expect(owner.list().filter((row) => row.admission === 'blocked')).toHaveLength(3);
-			owner.activate(catalog.components[3], project);
-			expect(f.events).toEqual(['start:component-3:first']);
-		},
-	);
+	it.each([
+		'disabled',
+		'missing-entry',
+		'mismatched-entry',
+		'native',
+		'content',
+		'mixed',
+		'styles',
+		'unsupported',
+	])('refuses the entire required closure for %s before any closure callback', (reason) => {
+		const catalog = chain(reason);
+		const f = fixture(catalog);
+		if (reason === 'disabled') {
+			f.choices = f.choices.map((choice) => ({
+				...choice,
+				enabled: choice.componentId !== 'component-0',
+			}));
+		}
+		if (reason === 'missing-entry') {
+			f.entries = f.entries.filter((entry) => entry.componentId !== 'component-0');
+		}
+		if (reason === 'mismatched-entry') {
+			f.entries = f.entries.map((entry) => ({
+				...entry,
+				entry: entry.componentId === 'component-0' ? 'wrong.js' : entry.entry,
+			}));
+		}
+		const host = createHost();
+		const owner = open(coordinator(catalog), f, 'window', () => bridge(host));
+		const project = owner.openProject('first', 'First');
+		for (const component of catalog.components.slice(0, 3)) {
+			expect(() => owner.activate(component, project)).toThrow(/not admitted/);
+		}
+		expect(f.events).toEqual([]);
+		expect(host.list()).toHaveLength(1);
+		expect(owner.list().filter((row) => row.admission === 'blocked')).toHaveLength(3);
+		owner.activate(catalog.components[3], project);
+		expect(f.events).toEqual(['start:component-3:first']);
+	});
 });
 
 class RegistrationFailureHost extends CommandComponentHost {

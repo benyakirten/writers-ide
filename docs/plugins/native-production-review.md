@@ -1,6 +1,6 @@
 # Native services: production readiness review
 
-**Status: design review, not approval to implement.** The [packaged manuscript campaign](word-count-packaged-measurement.md#packaged-manuscript-results) tested a generated project in the isolated fixture. The desktop app does not offer plugin access to project content. This review recommends a first integration scope. It does not authorize a database migration, SDK change, desktop launch or external package loading.
+**Status: Stage 5A implemented. Later stages are proposals.** The [packaged manuscript campaign](word-count-packaged-measurement.md#packaged-manuscript-results) tested a generated project in the isolated fixture. The desktop app does not offer plugin access to project content. The catalog extension does not authorize an SDK change, desktop launch or external package loading.
 
 ## What the campaign established
 
@@ -19,7 +19,7 @@ The median cold live receipt took 329 ms. After a pending edit, the median live 
 | Create an explicit checkpoint or request restoration | `project.history.checkpoint` or `project.history.restore` respectively                                                        | Write arbitrary commits, delete history or silently restore a revision. Restoration needs trusted review. |
 | Read or write annotations                            | [Metadata permissions](native-permission-review.md#c-separate-private-annotations-from-shared-metadata) for `own` or `shared` | Access arbitrary SQLite data or control the writer's independent Metadata Undo stack.                     |
 
-Ordinary authorized edits still record automatically. They do not require checkpoint permission. None of the content, history or metadata pairs is currently recognized by the manifest parser.
+Ordinary authorized edits still record automatically. They do not require checkpoint permission. The parser recognizes content reads but not the history or metadata pairs.
 
 **The fixture does not prove a real grant.** Its [reader](../../prototypes/native-services/src-tauri/src/capture/mod.rs) creates a file-read component and checks a separate `content_granted` flag. Its [owner](../../prototypes/native-services/src-tauri/src/capture/owner.rs) uses fixture reservations. Do not transfer that flag into the application. The [Rust operation check](../../src-tauri/src/plugin_native/activation/permissions.rs) needs to derive the content requirement from a typed operation. A plugin cannot choose its own identity, grant, project or revision.
 
@@ -27,7 +27,7 @@ Follow the [existing consent rules](native-permission-review.md#how-rust-decides
 
 ### Stage 5A: one new catalog pair
 
-The owner approved specifying `project.content.read` alone. The [compatibility specification](content-permission-compatibility.md) proposes manifest and registry rules, backed-up upgrades, restore handling and a test matrix. Adding all nine planned pairs together could reduce the number of upgrades. It would also tie current reading to unfinished history actions and metadata contracts. The counter needs none of them. Implementation still requires approval.
+The approved [compatibility rules](content-permission-compatibility.md) add `project.content.read` alone. The counter does not require history actions or metadata. The registry can store decisions. Native attachment blocks any component that requires the unavailable content service.
 
 ## 2. Bridge and trust boundaries
 
@@ -79,7 +79,7 @@ Two gaps matter before promising a current total:
 
 ## Recommended order and approval gates
 
-1. **Review [Stage 5A](content-permission-compatibility.md).** Approve or revise A1–A5 before changing the parser or registry. No desktop command is needed.
+1. **[Stage 5A](content-permission-compatibility.md) is implemented.** The catalog extension adds no desktop command.
 2. **Prove live enforcement privately.** Connect real declaration and decision evaluation to typed content operations in a non-launch harness. Deny missing, inherited-invalid, revoked and wrong-opening access before any editor notice. Exercise failed saves, late replies and setup failure. Keep the desktop host unavailable.
 3. **Prove concurrent service behavior.** Review and test scheduling, subscription delivery, cleanup and stale display with multiple activations. Resolve the presentation contract and production budget evidence separately.
 4. **Review desktop integration.** Specify the trusted caller, editor handoff, registry readiness, management and shutdown dependencies. Require separate approval for wiring and packaged verification. Review the public service surface and author examples against the implemented behavior before exposure.

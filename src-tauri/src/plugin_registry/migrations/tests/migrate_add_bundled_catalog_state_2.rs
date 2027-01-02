@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{database, limits};
+use super::{database, execute_supported, limits};
 
 fn schema1() -> Connection {
     let connection = Connection::open_in_memory().unwrap();
@@ -160,7 +160,7 @@ fn recognized_schema1_requires_explicit_upgrade_and_preserves_backup() {
     let backup = directory.path().join("before.sqlite");
     upgrade_to_current(&mut connection, &backup, &limits()).unwrap();
     schema::validate_with_limits(&connection, &limits()).unwrap();
-    assert_preserved(&connection, 2);
+    assert_preserved(&connection, schema::VERSION);
     let retained = Connection::open(&backup).unwrap();
     assert_eq!(schema::validate_supported(&retained).unwrap(), 1);
     assert_eq!(definitions(&retained), original);
@@ -180,7 +180,7 @@ fn recognized_schema1_requires_explicit_upgrade_and_preserves_backup() {
     assert_eq!(configured, 0);
     // A current restore copy remains unchanged and does not initialize the catalog.
     upgrade_restore_copy(&mut connection, &limits()).unwrap();
-    assert_preserved(&connection, 2);
+    assert_preserved(&connection, schema::VERSION);
 }
 
 #[test]
@@ -216,7 +216,10 @@ fn current_restore_copy_preserves_catalog_and_all_choice_combinations() {
             assert_eq!(choices, (editor, menu));
             assert_eq!(definitions(&restored), definitions(&connection));
             assert_eq!(schema::allocation_bounds(&restored).unwrap(), [2, 2, 0]);
-            assert_eq!(schema::validate_supported(&restored).unwrap(), 2);
+            assert_eq!(
+                schema::validate_supported(&restored).unwrap(),
+                schema::VERSION
+            );
         }
     }
 }
@@ -234,7 +237,7 @@ fn bounded_schema1_upgrade_retains_exact_source() {
     )
     .unwrap();
     upgrade_to_current_bounded(&mut connection, &policy, &limits()).unwrap();
-    assert_preserved(&connection, 2);
+    assert_preserved(&connection, schema::VERSION);
     let retained = Connection::open(evidence.join("attempt-1/registry.sqlite")).unwrap();
     assert_eq!(schema::validate_supported(&retained).unwrap(), 1);
     assert_preserved(&retained, 1);
@@ -243,7 +246,7 @@ fn bounded_schema1_upgrade_retains_exact_source() {
 }
 
 #[test]
-fn real_schema2_target_rejection_rolls_back_and_existing_backup_blocks_upgrade() {
+fn real_current_target_rejection_rolls_back_and_existing_backup_blocks_upgrade() {
     let mut connection = schema1();
     let original = definitions(&connection);
     let directory = tempfile::tempdir().unwrap();

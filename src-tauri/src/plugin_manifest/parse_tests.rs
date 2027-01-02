@@ -537,6 +537,76 @@ fn permissions_are_exact_pairs_with_inheritance_but_no_sibling_authority() {
 }
 
 #[test]
+fn content_is_project_only_and_sorts_after_existing_permissions() {
+    let content = r#"{operation = "project.content.read", resource = "project"}"#;
+    let all = format!(
+        r#"{content},
+        {{operation = "external.open", resource = "http-https"}},
+        {{operation = "project.files.read", resource = "project"}},
+        {{operation = "project.files.list", resource = "project"}}"#
+    );
+    let app = COMPONENT
+        .replace("id = \"main\"", "id = \"sibling\"")
+        .replace("\"project\"", "\"application\"");
+    let mixed = parsed(&format!(
+        "{PACKAGE}{COMPONENT}permissions = [{content}]\n{app}"
+    ));
+    assert_eq!(
+        mixed.effective_permissions(&mixed.components[0]),
+        [Permission {
+            operation: PermissionOperation::ProjectContentRead,
+            resource: PermissionResource::Project,
+        }]
+    );
+    assert!(mixed.effective_permissions(&mixed.components[1]).is_empty());
+    let manifest = parsed(&format!(
+        "{PACKAGE}permissions = [{all}]\n{COMPONENT}permissions = [{all}]\n"
+    ));
+    let effective = manifest.effective_permissions(&manifest.components[0]);
+    let operations: Vec<_> = effective.iter().map(|pair| pair.operation).collect();
+    assert_eq!(
+        operations,
+        [
+            PermissionOperation::ProjectFilesList,
+            PermissionOperation::ProjectFilesRead,
+            PermissionOperation::ExternalOpen,
+            PermissionOperation::ProjectContentRead,
+        ]
+    );
+    for (list, suffix) in [
+        (format!("{all}, {content}"), ""),
+        (format!("{content}, {content}"), "[1]"),
+    ] {
+        rejected(
+            &format!("{PACKAGE}permissions = [{list}]\n{COMPONENT}"),
+            &format!("package.permissions{suffix}"),
+        );
+        rejected(
+            &format!("{PACKAGE}{COMPONENT}permissions = [{list}]\n"),
+            &format!("components[0].permissions{suffix}"),
+        );
+    }
+    rejected(
+        &format!("{PACKAGE}permissions = [{content}]\n{COMPONENT}{app}"),
+        "components[1].permissions",
+    );
+    rejected(
+        &format!("{PACKAGE}{app}permissions = [{content}]\n"),
+        "components[0].permissions",
+    );
+    let wrong_resource = content.replace("\"project\"", "\"http-https\"");
+    rejected(
+        &format!("{PACKAGE}{COMPONENT}permissions = [{wrong_resource}]\n"),
+        "components[0].permissions[0]",
+    );
+    let unknown = content.replace("project.content.read", "project.history.read");
+    rejected(
+        &format!("{PACKAGE}{COMPONENT}permissions = [{unknown}]\n"),
+        "components[0].permissions[0].operation",
+    );
+}
+
+#[test]
 fn capabilities_are_known_distinct_and_required() {
     parsed(&source().replace("capabilities = []", "capabilities = [\"contributions.toolbar\", \"contributions.view\", \"contributions.command\"]"));
     rejected(

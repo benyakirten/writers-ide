@@ -188,13 +188,67 @@ fn insert(
     )?;
     Ok(())
 }
-fn native_permission(permission: &plugin_manifest::model::Permission) -> NativePermission {
-    use plugin_manifest::model::PermissionOperation;
-    match permission.operation {
-        PermissionOperation::ProjectFilesList => NativePermission::ProjectFilesList,
-        PermissionOperation::ProjectFilesRead => NativePermission::ProjectFilesRead,
-        PermissionOperation::ExternalOpen => NativePermission::ExternalOpen,
+
+#[test]
+fn content_seed_and_wire_preserve_mixed_requirements_without_granting_access() {
+    let candidate = tempfile::tempdir().unwrap();
+    for (name, bytes) in FILES {
+        std::fs::write(candidate.path().join(name), bytes).unwrap();
     }
+    let path = candidate.path().join("manifest.toml");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let mixed = source.replace(
+        "permissions = [",
+        r#"permissions = [{ operation = "project.content.read", resource = "project" }, "#,
+    );
+    std::fs::write(path, mixed).unwrap();
+    let limits = integrity_limits();
+    let record = plugin_integrity::create_record(candidate.path(), &limits).unwrap();
+    let verified = plugin_integrity::verify_package(candidate.path(), &record, &limits).unwrap();
+    let manifest = plugin_manifest::parse::parse_verified(&verified, &limits).unwrap();
+    let native = manifest
+        .components
+        .iter()
+        .find(|c| c.id == "native")
+        .unwrap();
+    assert_eq!(
+        native_requirements(&manifest, native).unwrap(),
+        [
+            NativePermission::ProjectFilesRead,
+            NativePermission::ProjectContentRead
+        ]
+    );
+    let mut connection = Connection::open_in_memory().unwrap();
+    crate::plugin_registry::schema::initialize(&mut connection).unwrap();
+    insert(&connection, &manifest, &record).unwrap();
+    let counts: (i64, i64) = connection
+        .query_row(
+            "SELECT count(*), (SELECT count(*) FROM permission_approvals)
+             FROM artifact_component_permissions JOIN components ON components.id=component_id
+             WHERE local_id='native' AND resource='project'
+             AND operation IN ('project.files.read','project.content.read')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (2, 0));
+    let catalog = [manifest];
+    let resolution = plugin_manifest::resolve::resolve(&catalog, &[PROFILE]).unwrap();
+    let wire = wire::handoff(&catalog, &[verified], &resolution).unwrap();
+    assert_eq!(wire["schemaVersion"], 1);
+    let reader = wire["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["componentId"] == "native")
+        .unwrap();
+    assert_eq!(
+        reader["permissions"],
+        json!([
+            {"operation":"project.files.read","resource":"project"},
+            {"operation":"project.content.read","resource":"project"}
+        ])
+    );
 }
 fn check_budget(c: &Connection, tables: &[String], limits: &RegistryLimits) -> Result<(), String> {
     let mut rows = 0usize;

@@ -50,7 +50,7 @@ fn unknown_schema_never_exposes_a_ready_service_or_creates_backup() {
         let (directory, lease, path) = fixture();
         let connection = Connection::open(&path).unwrap();
         connection
-            .execute_batch("UPDATE registry_metadata SET schema_version=999")
+            .execute_batch("UPDATE registry_metadata SET schema_version=4")
             .unwrap();
         connection.close().unwrap();
         let original = std::fs::read(&path).unwrap();
@@ -72,9 +72,12 @@ fn unknown_schema_never_exposes_a_ready_service_or_creates_backup() {
                 capacity,
             ))
         };
-        assert!(matches!(result, Err(RegistryError::RecoveryRequired(_))));
+        assert!(
+            matches!(result, Err(RegistryError::RecoveryRequired(message))
+            if message == "unsupported registry schema version 4")
+        );
         assert!(!backup.exists());
-        assert_eq!(version(&path), 999);
+        assert_eq!(version(&path), 4);
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 }
@@ -136,4 +139,47 @@ fn current_schema_upgrade_open_preserves_saved_limits_and_never_overwrites_backu
         settings
     );
     run(reopened.owner.shutdown()).unwrap();
+}
+
+#[test]
+fn failed_readiness_after_upgrade_requires_cleanup_not_a_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("registry");
+    let lease = LocationLease::acquire(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("registry.sqlite");
+    let backup = directory.path().join("before.sqlite");
+    let source = Connection::open(&path).unwrap();
+    crate::plugin_registry::migrations::seed_version(&source, 1);
+    source.close().unwrap();
+    let (entered, receive) = std::sync::mpsc::channel();
+    let (release, barrier) = std::sync::mpsc::channel();
+    drop(release);
+    let probe = ProbeStartup {
+        lease: lease.guard(),
+        after_open: Some((entered, barrier)),
+    };
+    let mut opening = Registry::begin_with_upgrade(
+        path.clone(),
+        limits(),
+        RegistryCapacity::with_observers(4, 4, 4).unwrap(),
+        false,
+        Some(lease.clone()),
+        Some(UpgradeBackup::Destination(backup.clone())),
+        Some(probe),
+    )
+    .unwrap_or_else(|failure| panic!("{}", failure.error));
+    receive
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let failure = match run(opening.complete()) {
+        Ok(_) => panic!("failed readiness exposed a handle"),
+        Err(failure) => failure,
+    };
+    assert!(failure.error.to_string().contains("startup barrier"));
+    assert!(Store::open(&path, limits()).is_err());
+    run(failure.cleanup()).unwrap();
+    assert_eq!(version(&backup), 1);
+    assert_eq!(version(&path), 3);
+    drop(Store::open(&path, limits()).unwrap());
 }

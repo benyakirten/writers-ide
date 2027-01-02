@@ -556,6 +556,109 @@ fn away_and_back_installation_revision_and_exhaustion() {
     assert_eq!(current(&mut s, a.package), snapshot);
 }
 #[test]
+fn content_and_file_coverage_are_independent_across_selection() {
+    use NativePermission::{ProjectContentRead, ProjectFilesRead};
+    let (dir, mut s) = store();
+    let manifest = source("1.0.0", "project", false).replace(
+        "permissions = []",
+        r#"permissions = [{operation="project.files.read", resource="project"}, {operation="project.content.read", resource="project"}]"#,
+    );
+    let mixed = accept_source(&mut s, &manifest);
+    let files = accept_source(
+        &mut s,
+        &source("2.0.0", "project", true)
+            .replace("external.open", "project.files.read")
+            .replace("http-https", "project"),
+    );
+    let installed = install(&mut s, &mixed);
+    let component = component(&mut s, &mixed);
+    let first = project(&mut s, 1);
+    let other = project(&mut s, 2);
+    let key = |permission| DecisionKey {
+        component,
+        permission,
+        coverage: Coverage::Project(first),
+    };
+    let content = key(ProjectContentRead);
+    let file = key(ProjectFilesRead);
+    review(
+        &mut s,
+        &installed,
+        mixed.id,
+        file.clone(),
+        PermissionEffect::ApproveExplicit,
+        false,
+    )
+    .unwrap();
+    let covered = |mode, project, decisions: &[PermissionDecision]| {
+        permission_covered(
+            mode,
+            component,
+            ProjectContentRead,
+            Some(project),
+            decisions,
+        )
+    };
+    let previous = details(&mut s, mixed.package).decisions;
+    assert!(!covered(PermissionMode::Trust, first, &previous));
+    let secure = s.read_settings().unwrap();
+    let trust = HostSettings {
+        permission_mode: PermissionMode::Trust,
+        ..secure
+    };
+    s.set_host_settings(secure, trust).unwrap();
+    review(
+        &mut s,
+        &installed,
+        mixed.id,
+        content.clone(),
+        PermissionEffect::ApproveAutomatic,
+        false,
+    )
+    .unwrap();
+    let automatic = details(&mut s, mixed.package).decisions;
+    assert!(covered(PermissionMode::Trust, first, &automatic));
+    assert!(!covered(PermissionMode::Trust, other, &automatic));
+    assert!(!covered(PermissionMode::Secure, first, &automatic));
+    review(
+        &mut s,
+        &installed,
+        mixed.id,
+        content.clone(),
+        PermissionEffect::ApproveExplicit,
+        false,
+    )
+    .unwrap();
+    drop(s);
+    let mut s = Store::open(&dir.path().join("registry.sqlite"), limits()).unwrap();
+    let staged = stage(&mut s, installed, files.id);
+    let explicit = details(&mut s, mixed.package).decisions;
+    assert!(covered(PermissionMode::Secure, first, &explicit));
+    let denial = DecisionKey {
+        coverage: Coverage::Application,
+        ..content.clone()
+    };
+    review(
+        &mut s,
+        &staged,
+        mixed.id,
+        denial.clone(),
+        PermissionEffect::Deny,
+        false,
+    )
+    .unwrap();
+    let denied = details(&mut s, mixed.package).decisions;
+    assert!(!covered(PermissionMode::Trust, first, &denied));
+    promote(&mut s, staged);
+    assert_eq!(decision_for(&mut s, &content).approval, None);
+    assert!(decision_for(&mut s, &denial).denied);
+    assert_eq!(
+        decision_for(&mut s, &file).approval,
+        Some(ApprovalSource::Explicit)
+    );
+}
+
+#[test]
 fn denied_precedence_scope_and_trust_promotion_rules() {
     let (_dir, mut s) = store();
     let a = accept_version(&mut s, "1.0.0");
@@ -1562,7 +1665,7 @@ fn multiline_manifest_display_metadata_survives_acceptance_and_reopen() {
 fn small_data_row_budget_does_not_restrict_fixed_schema_objects() {
     let dir = tempfile::tempdir().unwrap();
     let mut small = limits();
-    small.max_rows = 3;
+    small.max_rows = 4;
     let path = dir.path().join("small.sqlite");
     let mut s = Store::create(&path, small.clone()).unwrap();
     let tx = s.connection.transaction().unwrap();

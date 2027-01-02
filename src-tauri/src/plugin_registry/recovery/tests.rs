@@ -238,17 +238,26 @@ fn quarantine_ors_source_facts_keeps_denials_and_does_not_merge_current_grants()
          INSERT INTO permission_approvals VALUES (1,'project.files.read','project','project',1,'automatic');
          INSERT INTO recovered_permission_approvals VALUES (1,'project.files.read','project','project',1,1,0);
          INSERT INTO permission_approvals VALUES (1,'project.files.list','project','project',1,'explicit');
-         INSERT INTO permission_denials VALUES (1,'project.files.read','project','project',1);"
+         INSERT INTO permission_denials VALUES (1,'project.files.read','project','project',1);
+         INSERT INTO permission_approvals VALUES (1,'project.content.read','project','project',1,'explicit');
+         INSERT INTO recovered_permission_approvals VALUES (1,'project.content.read','project','project',1,0,1);
+         INSERT INTO permission_denials VALUES (1,'project.content.read','project','project',1);"
     ).unwrap();
     backup_database(&current, &backup_path).unwrap();
-    current.execute_batch("INSERT INTO permission_approvals VALUES (1,'external.open','http-https','project',1,'explicit')").unwrap();
+    current.execute_batch(
+        "INSERT INTO permission_approvals VALUES (1,'external.open','http-https','project',1,'explicit');
+         INSERT INTO permission_approvals VALUES (1,'project.content.read','project','application',NULL,'automatic');
+         DELETE FROM permission_denials WHERE operation='project.content.read';"
+    ).unwrap();
     prepare_restore(&backup_path, Some(&current_path), &target_path, false).unwrap();
     let target = open_existing(&target_path).unwrap();
     for (query, expected) in [
         ("SELECT count(*) FROM permission_approvals",0),
-        ("SELECT count(*) FROM recovered_permission_approvals",3),
-        ("SELECT count(*) FROM recovered_permission_approvals WHERE had_explicit_approval=1 AND had_automatic_approval=1",2),
-        ("SELECT count(*) FROM permission_denials",1),
+        ("SELECT count(*) FROM recovered_permission_approvals",4),
+        ("SELECT count(*) FROM recovered_permission_approvals WHERE had_explicit_approval=1 AND had_automatic_approval=1",3),
+        ("SELECT count(*) FROM recovered_permission_approvals WHERE operation='project.content.read' AND project_registration_id=1 AND had_explicit_approval=1 AND had_automatic_approval=1",1),
+        ("SELECT count(*) FROM permission_denials",2),
+        ("SELECT count(*) FROM permission_denials WHERE operation='project.content.read' AND project_registration_id=1",1),
     ] {
         assert_eq!(target.query_row(query, [], |row| row.get::<_, i64>(0)).unwrap(), expected);
     }
@@ -737,20 +746,140 @@ fn granular_evidence_does_not_bypass_explicit_limits() {
     assert!(!target_path.exists());
 }
 
-#[test]
-fn invalid_backup_and_unsupported_versions_do_not_create_destination() {
-    let directory = tempdir().unwrap();
-    let backup_path = directory.path().join("backup.db");
-    let backup = database(&backup_path);
-    backup
-        .execute_batch("UPDATE registry_metadata SET schema_version=4")
+fn legacy_backup(path: &Path, version: i64, identity: &[u8]) {
+    let connection = Connection::open(path).unwrap();
+    migrations::create_schema_version(&connection, version).unwrap();
+    connection
+        .execute(
+            "INSERT INTO registry_metadata VALUES (1,?1,?2)",
+            params![version, identity],
+        )
         .unwrap();
-    let target = directory.path().join("target.db");
-    assert!(matches!(
-        prepare_restore(&backup_path, None, &target, true),
-        Err(RegistryError::RecoveryRequired(_))
-    ));
-    assert!(!target.exists());
+    connection
+        .execute_batch("INSERT INTO host_settings(singleton,permission_mode) VALUES (1,'trust')")
+        .unwrap();
+    history(&connection, "original", "1.0.0", 1);
+    assert_eq!(
+        store::validate_supported_snapshot(&connection, &limits()).unwrap(),
+        version
+    );
+}
+
+#[test]
+fn noncurrent_registry_on_either_side_blocks_restore_before_destination_claim() {
+    for version in [1, 2, 4] {
+        let directory = tempdir().unwrap();
+        let current = directory.path().join("current.db");
+        let other = directory.path().join("other.db");
+        let target = directory.path().join("target.db");
+        let connection = database(&current);
+        if version == 4 {
+            backup_database(&connection, &other).unwrap();
+            Connection::open(&other)
+                .unwrap()
+                .execute_batch("UPDATE registry_metadata SET schema_version=4")
+                .unwrap();
+        } else {
+            legacy_backup(&other, version, &namespace(&connection));
+        }
+        drop(connection);
+        let current_bytes = std::fs::read(&current).unwrap();
+        let other_bytes = std::fs::read(&other).unwrap();
+        for (backup, live) in [(&other, &current), (&current, &other)] {
+            for acknowledge in [false, true] {
+                assert!(matches!(
+                    prepare_restore(backup, Some(live), &target, acknowledge),
+                    Err(RegistryError::RecoveryRequired(_))
+                ));
+                assert!(!target.exists());
+            }
+        }
+        assert_eq!(std::fs::read(&current).unwrap(), current_bytes);
+        assert_eq!(std::fs::read(&other).unwrap(), other_bytes);
+    }
+}
+
+fn assert_legacy_copy(path: &Path, version: i64, identity: &[u8]) {
+    let copy = open_existing(path).unwrap();
+    assert_eq!(
+        store::validate_supported_snapshot(&copy, &limits()).unwrap(),
+        version
+    );
+    assert_eq!(namespace(&copy), identity);
+    assert_eq!(schema::allocation_bounds(&copy).unwrap(), [1, 0, 0]);
+}
+
+#[test]
+fn staged_upgrade_is_not_a_restore_or_a_live_replacement() {
+    for version in [1, 2] {
+        let directory = tempdir().unwrap();
+        let current_path = directory.path().join("current.db");
+        let backup = directory.path().join("legacy.db");
+        let staging = directory.path().join("staging");
+        let target = directory.path().join("restore.db");
+        let current = database(&current_path);
+        let identity = namespace(&current);
+        history(&current, "later", "2.0.0", 2);
+        current
+            .execute_batch("UPDATE sqlite_sequence SET seq=50 WHERE name='packages'")
+            .unwrap();
+        drop(current);
+        legacy_backup(&backup, version, &identity);
+        let original = std::fs::read(&backup).unwrap();
+        let live = std::fs::read(&current_path).unwrap();
+
+        let staged = stage_legacy_backup(&backup, &staging, &limits()).unwrap();
+        assert!(!target.exists());
+        assert!(stage_legacy_backup(&backup, &staging, &limits()).is_err());
+        assert_legacy_copy(&staging.join("pre-upgrade.sqlite"), version, &identity);
+        let staged_bytes = std::fs::read(&staged).unwrap();
+        prepare_restore(&staged, Some(&current_path), &target, false).unwrap();
+        let restored = open_existing(&target).unwrap();
+        store::validate_snapshot(&restored, &limits()).unwrap();
+        assert_eq!(namespace(&restored), identity);
+        assert_eq!(schema::allocation_bounds(&restored).unwrap(), [51, 0, 0]);
+        for (path, mode, pins) in [(&staged, "trust", 1), (&target, "secure", 2)] {
+            let connection = open_existing(path).unwrap();
+            let state: (i64, String, i64) = connection
+                .query_row(
+                    "SELECT schema_version,permission_mode,(SELECT count(*) FROM package_version_history)
+                     FROM registry_metadata CROSS JOIN host_settings",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(state, (3, mode.into(), pins));
+        }
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert_eq!(std::fs::read(&current_path).unwrap(), live);
+        assert_eq!(std::fs::read(&staged).unwrap(), staged_bytes);
+    }
+}
+
+#[test]
+fn staged_upgrade_capacity_refusal_preserves_the_copy_without_starting_backup() {
+    for version in [1, 2] {
+        let directory = tempdir().unwrap();
+        let backup = directory.path().join("legacy.db");
+        let staging = directory.path().join("staging");
+        let target = directory.path().join("restore.db");
+        let identity = [7; 16];
+        legacy_backup(&backup, version, &identity);
+        let original = std::fs::read(&backup).unwrap();
+        // Preflight accounts for the fourth catalog row before backup.
+        let mut restricted = limits();
+        restricted.max_rows = 3;
+        assert!(matches!(
+            stage_legacy_backup(&backup, &staging, &restricted),
+            Err(RegistryError::LimitExceeded(_))
+        ));
+        let working = staging.join("working.sqlite");
+        assert_legacy_copy(&working, version, &identity);
+        assert!(!staging.join("pre-upgrade.sqlite").exists());
+        assert!(prepare_restore(&working, None, &target, true).is_err());
+        assert!(!target.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+    }
 }
 
 #[test]

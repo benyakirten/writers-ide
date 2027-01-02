@@ -263,5 +263,6 @@ pub(super) fn permission(p: &crate::plugin_manifest::model::Permission) -> Nativ
         PermissionOperation::ProjectFilesList => NativePermission::ProjectFilesList,
         PermissionOperation::ProjectFilesRead => NativePermission::ProjectFilesRead,
         PermissionOperation::ExternalOpen => NativePermission::ExternalOpen,
+        PermissionOperation::ProjectContentRead => NativePermission::ProjectContentRead,
     }
 }

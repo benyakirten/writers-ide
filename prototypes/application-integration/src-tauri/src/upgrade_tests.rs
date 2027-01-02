@@ -36,7 +36,10 @@ fn current_and_unknown_inputs_use_real_opening_and_preserve_all_records() {
         let seed_baseline: upgrade_data::Baseline =
             serde_json::from_slice(&fs::read(parent.parent.join("upgrade-baseline.json")).unwrap())
                 .unwrap();
-        let expected_version = scenario.source_schema();
+        let expected_version = match scenario {
+            UpgradeScenario::Current => 3,
+            UpgradeScenario::Unknown => 4,
+        };
         assert_eq!(seed_baseline.schema_version, expected_version);
         assert!(seed_modules::seed_input(&parent.root(), Some(scenario)).is_err());
         assert_eq!(upgrade_data::logical(&path, true).unwrap(), baseline);

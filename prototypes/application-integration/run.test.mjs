@@ -21,6 +21,7 @@ import {
 	executeUpgradeCampaign,
 	upgradeScenarios,
 	requiredStages,
+	validateCurrentSeed,
 	verifyOwnership,
 } from './run.mjs';
 
@@ -48,7 +49,7 @@ function report(policy = 'strict-baseline') {
 		fixture: {
 			resourcePolicy: policy,
 			publicationAttempted: false,
-			preseededSchema: 2,
+			preseededSchema: 3,
 			nativeSourceSha256: 'b'.repeat(64),
 			frontendDistSha256: 'c'.repeat(64),
 			replacement: {
@@ -106,19 +107,35 @@ test('requires every current stage and lower-revision frontend replacement', () 
 	value.fixture.replacement.frontendReattached = false;
 	assert.throws(() => parse(value), /replacement/);
 });
+test('default and enablement seeds require the current registry schema', () => {
+	for (const scenario of [null, 'normal', 'faults']) {
+		const seed = {
+			runId,
+			schema: 3,
+			closed: true,
+			preseeded: true,
+			publicationAttempted: false,
+			...(scenario ? { campaign: 'enablement', scenario } : {}),
+		};
+		validateCurrentSeed(seed, runId, scenario);
+		for (const schema of [1, 2, 4]) {
+			assert.throws(() => validateCurrentSeed({ ...seed, schema }, runId, scenario));
+		}
+	}
+});
 test('old and unsupported schema evidence cannot validate current startup', () => {
-	for (const schema of [1, 3]) {
+	for (const schema of [1, 2, 4]) {
 		const staleSchema = report();
 		staleSchema.fixture.preseededSchema = schema;
 		assert.throws(() => parse(staleSchema));
+		const staleStage = report();
+		staleStage.nativeStages = staleStage.nativeStages.map((stage) =>
+			stage.name === 'strict-schema3-owned-startup'
+				? { name: `strict-schema${schema}-owned-startup`, ok: true }
+				: stage,
+		);
+		assert.throws(() => parse(staleStage), /Required native stage/);
 	}
-	const staleStage = report();
-	staleStage.nativeStages = staleStage.nativeStages.map((stage) =>
-		stage.name === 'strict-schema2-owned-startup'
-			? { name: 'strict-schema1-owned-startup', ok: true }
-			: stage,
-	);
-	assert.throws(() => parse(staleStage), /Required native stage/);
 });
 test('denial policy requires an allowed workspace positive control and manager/probe denial', () => {
 	const value = report('requester-denial');
@@ -303,7 +320,7 @@ const refusalUpgradeStages = [
 ];
 function upgradeReport(scenario) {
 	const ready = scenario === 'current';
-	const schema = scenario === 'current' ? 2 : 3;
+	const schema = scenario === 'current' ? 3 : 4;
 	return {
 		version: 1,
 		runId,
@@ -348,7 +365,7 @@ function upgradeReport(scenario) {
 			refusalKind: ready ? null : 'unsupported-schema',
 			refusalReason: ready
 				? null
-				: 'registry recovery required: unsupported registry schema version 3',
+				: 'registry recovery required: unsupported registry schema version 4',
 		},
 	};
 }
@@ -389,8 +406,8 @@ test('removed upgrade scenarios are refused before running a child', async () =>
 test('current and unknown reports require their exact schema versions', () => {
 	for (const scenario of upgradeScenarios) {
 		for (const field of ['sourceSchemaBefore', 'sourceSchemaAfter']) {
-			const expectedSchema = scenario === 'current' ? 2 : 3;
-			for (const schema of [1, 2, 3]) {
+			const expectedSchema = scenario === 'current' ? 3 : 4;
+			for (const schema of [1, 2, 3, 4]) {
 				if (schema === expectedSchema) {
 					continue;
 				}
@@ -519,6 +536,8 @@ test('upgrade refusal kinds and exact wrapped reasons must agree with the expect
 			'busy',
 			'registry recovery required: unsupported registry schema version 1',
 			'registry recovery required: unsupported registry schema version 2',
+			'registry recovery required: unsupported registry schema version 3',
+			'registry recovery required: unsupported registry schema version 4: unrelated failure',
 			1,
 		]) {
 			const value = upgradeReport(scenario);
@@ -716,7 +735,7 @@ test('upgrade failures retain scratch and reject invalid seed, native file, clea
 								version: 1,
 								runId,
 								upgradeScenario: 'current',
-								schema: 2,
+								schema: 3,
 								closed: true,
 								preseeded: true,
 								publicationAttempted: false,

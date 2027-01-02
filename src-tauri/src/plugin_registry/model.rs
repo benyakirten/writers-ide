@@ -220,6 +220,7 @@ pub(crate) enum NativePermission {
     ProjectFilesList,
     ProjectFilesRead,
     ExternalOpen,
+    ProjectContentRead,
 }
 impl NativePermission {
     pub(crate) fn sql(self) -> (&'static str, &'static str) {
@@ -227,6 +228,7 @@ impl NativePermission {
             Self::ProjectFilesList => ("project.files.list", "project"),
             Self::ProjectFilesRead => ("project.files.read", "project"),
             Self::ExternalOpen => ("external.open", "http-https"),
+            Self::ProjectContentRead => ("project.content.read", "project"),
         }
     }
     pub(crate) fn parse(operation: &str, resource: &str) -> Result<Self> {
@@ -234,6 +236,7 @@ impl NativePermission {
             ("project.files.list", "project") => Ok(Self::ProjectFilesList),
             ("project.files.read", "project") => Ok(Self::ProjectFilesRead),
             ("external.open", "http-https") => Ok(Self::ExternalOpen),
+            ("project.content.read", "project") => Ok(Self::ProjectContentRead),
             _ => Err(RegistryError::RecoveryRequired(
                 "unrecognized native permission".into(),
             )),

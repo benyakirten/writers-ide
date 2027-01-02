@@ -15,7 +15,11 @@ export type ManifestRuntimeIdentity = {
 type Api = { readonly id: string; readonly major: number };
 type Command = { readonly id: string; readonly contractId: string; readonly major: number };
 type Permission = {
-	readonly operation: 'project.files.list' | 'project.files.read' | 'external.open';
+	readonly operation:
+		| 'project.files.list'
+		| 'project.files.read'
+		| 'external.open'
+		| 'project.content.read';
 	readonly resource: 'project' | 'http-https';
 };
 export type ManifestRuntimeDependency = {
@@ -248,6 +252,7 @@ function permission(value: unknown): Permission {
 		'project.files.list',
 		'project.files.read',
 		'external.open',
+		'project.content.read',
 	]);
 	const resource = choice(row.resource, ['project', 'http-https']);
 	if ((operation === 'external.open') !== (resource === 'http-https')) {
@@ -308,7 +313,7 @@ function component(value: unknown): ManifestRuntimeComponent {
 			),
 			(value) => value,
 		),
-		permissions: unique(array(row.permissions, 3, permission), (value) =>
+		permissions: unique(array(row.permissions, 4, permission), (value) =>
 			JSON.stringify([value.operation, value.resource]),
 		),
 		provides: apiList(row.provides),

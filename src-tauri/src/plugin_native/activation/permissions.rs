@@ -51,6 +51,10 @@ impl Grants {
             permissions: permissions.clone(),
         };
         grants.check_coverage(mode, &component.decisions)?;
+        // Requirements are mandatory. Stored coverage cannot substitute for a missing service.
+        if permissions.contains(&NativePermission::ProjectContentRead) {
+            return Err(Code::Unavailable);
+        }
         Ok(grants)
     }
 

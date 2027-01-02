@@ -92,7 +92,12 @@ describe('private manifest-runtime catalog boundary', () => {
 		});
 		expect(
 			source.components.find((value) => value.componentId === 'restricted')?.permissions,
-		).toEqual([{ operation: 'project.files.read', resource: 'project' }]);
+		).toEqual([
+			{ operation: 'project.files.list', resource: 'project' },
+			{ operation: 'project.files.read', resource: 'project' },
+			{ operation: 'external.open', resource: 'http-https' },
+			{ operation: 'project.content.read', resource: 'project' },
+		]);
 		expect(source.components.find((value) => value.componentId === 'styled')?.styles).toEqual([
 			'style.css',
 		]);
@@ -161,6 +166,26 @@ describe('private manifest-runtime catalog boundary', () => {
 			delete row[Object.keys(row)[0]];
 			expect(() => capture(input)).toThrow();
 		}
+	});
+
+	it('keeps content permissions bounded, distinct and project-only', () => {
+		const content = { operation: 'project.content.read', resource: 'project' };
+		const input = copy();
+		const restricted = ['components', 5];
+		const permissions = [...restricted, 'permissions'];
+		const all = source.components[5].permissions;
+		set(input, permissions, [...all, content]);
+		expect(() => capture(input)).toThrow(/array limit/);
+		set(input, permissions, [content, content]);
+		expect(() => capture(input)).toThrow(/duplicate declaration/);
+		set(input, permissions, [{ ...content, resource: 'http-https' }]);
+		expect(() => capture(input)).toThrow(/permission pair/);
+		set(input, permissions, [{ ...content, operation: 'project.history.read' }]);
+		expect(() => capture(input)).toThrow();
+		set(input, permissions, [content]);
+		expect(capture(input).components[5].permissions).toEqual([content]);
+		set(input, [...restricted, 'scope'], 'application');
+		expect(() => capture(input)).toThrow(/application project permission/);
 	});
 
 	it('rejects malformed fields, enums and unsafe integers', () => {

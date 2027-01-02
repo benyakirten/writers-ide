@@ -1,10 +1,12 @@
 # Registry schema review
 
-**Status: approved implementation baseline, implemented.** This page explains schema version `2` of the internal host registry. The authoritative executable definitions are the ordered [`20261205122619_create_registry.sql`](../../src-tauri/src/plugin_registry/migrations/20261205122619_create_registry.sql) and [`20261206065512_add_bundled_catalog_state.sql`](../../src-tauri/src/plugin_registry/migrations/20261206065512_add_bundled_catalog_state.sql) migrations. The 21-table schema includes resource settings, [enablement persistence](enablement-persistence-review.md) and approved [bundled ownership](enablement-bundled-durable-review.md). The earlier schema-1 baseline passed local macOS native, Node and packaged default/normal/faults validation. See the [historical schema-1 validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for evidence and remaining limitations. The owner reports passing CI and app verification for this baseline. Per-platform reports have not been independently reviewed. These schema-1 results are historical, not schema-2 coverage. No new schema-2 packaged campaigns have been run. This does not establish production or storage qualification. Production application integration remains absent.
+**Status: approved and implemented in the internal registry.** Schema version `3` has 21 tables. It retains resource settings, [enablement persistence](enablement-persistence-review.md) and [bundled ownership](enablement-bundled-durable-review.md). The [ordered migration list](registry-foundation.md#approved-normal-schema-migration) defines the schema.
+
+The earlier schema-1 baseline passed local macOS native, Node and packaged default/normal/faults validation. See the [historical schema-1 validation record](change-log.md#bhcreate-plugin-enablement-layer--enablement-and-activation-planning) for evidence and remaining limitations. The owner reports passing CI and app verification for this baseline. Per-platform reports have not been independently reviewed. These schema-1 results are historical, not coverage of schemas 2 or 3. No new schema-2 packaged campaigns have been run. This does not establish production or storage qualification. Production application integration remains absent.
 
 The registry records accepted plugin installations and user decisions. It does not store manuscript contents, plugin-owned data, the project file index or live native credentials. Package files remain in immutable directories outside SQLite. Selection, enablement, scope acknowledgement and native approval are separate facts. None alone authorizes activation.
 
-The [Stage 5A proposal](content-permission-compatibility.md) describes a possible schema-3 catalog extension and its upgrade and restore rules. It does not change the schema-2 baseline below.
+[Stage 5A](content-permission-compatibility.md) adds `project.content.read` with resource `project` to the permission catalog. Recognition does not authorize access to live or recorded content. A mandatory content requirement blocks activation even when the component also requires an available service.
 
 ## Sources and review boundary
 
@@ -12,7 +14,7 @@ Read the [registry foundation](registry-foundation.md) for responsibilities and 
 
 The owner approved the [bounded final sign-off](registry-implementation-review.md#final-sign-off-proposal). Approval covers the internal database/integrity slice, not production publication, native location validation or external loading.
 
-The SQL below mirrors the ordered migrations. Schema creation does not seed bundled identities or feature choices. [`schema/mod.rs`](../../src-tauri/src/plugin_registry/schema/mod.rs) uses `migrations::create_schema` for creation and expected-definition validation. Rust inserts namespace and settings rows in the creation transaction. Ordinary opening validates existing storage and never recreates missing required rows. Application startup does not call the registry yet.
+The SQL below mirrors the ordered migrations. Schema creation does not seed bundled identities or feature choices. [`schema/mod.rs`](../../src-tauri/src/plugin_registry/schema/mod.rs) uses `migrations::create_schema` for fresh creation and `migrations::create_schema_version` to check the expected definitions for each recognized version. Rust inserts namespace and settings rows in the creation transaction. Ordinary opening validates existing storage and never recreates missing required rows. Application startup does not call the registry yet.
 
 This review covers these table families:
 
@@ -55,7 +57,15 @@ The worker must inspect the resulting settings. An in-memory review database can
 
 The required metadata row holds a random 16-byte logical namespace generated in trusted Rust with `getrandom`. A physical registry generation is not this namespace. Public project-ID string encoding and host integration remain open.
 
-`schema_version = 2` identifies the current 21-table schema. Ordinary opening accepts schema 2 and refuses schema 1 without migrating. Explicit upgrade opening supports schema 1 to 2: validate the recognized source, complete a validated non-overwriting SQLite-aware backup, apply the schema/version changes transactionally, and validate the target before readiness. Valid current schema-2 storage needs no backup or mutation. Unknown versions and nonmatching definitions reject without reset. See the [opening contract](registry-implementation-review.md#application-lifecycle-owner) and [single-list migration conventions](registry-foundation.md#approved-normal-schema-migration).
+`schema_version = 3` identifies the current schema. Ordinary opening accepts only version 3. Explicit upgrade opening takes one backup at the original version and runs the complete chain in one transaction. Opening a valid current database requires no backup. Unknown versions and mismatched definitions or catalogs fail without reset. See the [opening contract](registry-implementation-review.md#application-lifecycle-owner).
+
+| Version | Tables | Exact permission catalog | Row probe limit | Maximum operation / resource bytes | Upgrade path    |
+| ------- | -----: | ------------------------ | --------------: | ---------------------------------: | --------------- |
+| 1       |     20 | Original three pairs     |               4 |                            18 / 10 | `1 → 2 → 3`     |
+| 2       |     21 | Original three pairs     |               4 |                            18 / 10 | `2 → 3`         |
+| 3       |     21 | All four pairs           |               5 |                            20 / 10 | Already current |
+
+The validator checks at most one row beyond the expected count. It checks byte lengths before decoding text. It then compares every operation and resource in database sort order. Versions 2 and 3 have identical table layouts but different catalogs. Editing the version alone cannot upgrade a database.
 
 ```sql
 CREATE TABLE registry_metadata (
@@ -103,7 +113,9 @@ The singleton keys enforce **at most** one row. Rust must require exactly one ro
 
 The eight resource columns require positive JavaScript-safe integers. Their revision is a separate nonnegative SQLite integer, initially zero. Native `CommandResourceSettings` validation enforces the same bounds before SQL conversion. `CommandResourceRevision` uses canonical decimal-string serde. Reads and writes return a complete `CommandResourceSettingsSnapshot`; permission `HostSettings` still has only its original two fields. Resource edits therefore do not alter permission-review comparisons or permission cleanup. See the [implemented resource contract](resource-settings-plan.md#implemented-update-and-conflict-contract).
 
-Restore accepts only current schema-2 backups read-only and prepares an owned working copy. It preserves bundled catalog ownership and both choices, saved resource values, the resource revision, blocked-activation policy and shared enablement revision. Existing namespace, history merging and allocation high-water rules remain in force. Restore forces Secure mode and quarantines recovered approvals. The original backup and current database remain unchanged. Do not add generic key/value or JSON settings storage. Stage B's fake-source coordinator/client and opt-in ledger integration are implemented internally. The real-registry Rust coordinator also changes no schema. Every successful ordinary mutation, including accepted no-ops, advances the shared enablement revision once. It is not the command resource revision. Production saved-settings loading, window transport and controls remain unimplemented. All production and platform qualification gates remain unchanged.
+[Restore preparation](registry-implementation-review.md#backup-migrations-and-restore-preparation) accepts only schema-3 backups directly. Convert a legacy backup on a separate copy first. Restore preserves bundled ownership and choices, saved resource values, the resource revision, the blocked-activation policy and the shared enablement revision. It forces Secure mode and keeps recovered approvals inactive. Neither input changes.
+
+Do not add generic key/value or JSON settings storage. Stage B's fake-source coordinator/client and opt-in ledger integration are implemented internally. The real-registry Rust coordinator also changes no schema. Every successful ordinary mutation, including accepted no-ops, advances the shared enablement revision once. It is not the command resource revision. Production saved-settings loading, window transport and controls remain unimplemented. All production and platform qualification gates remain unchanged.
 
 ## Stable package, component and version identity
 
@@ -253,11 +265,11 @@ INSERT INTO native_permissions(operation, resource) VALUES
     ('external.open', 'http-https');
 ```
 
-Catalog maintenance is host-owned initialization/migration work. Do not insert manifest-supplied permissions into it. Rust must independently recognize and implement each pair. Catalog membership is not authority.
+The initial migration inserts these three pairs. Schema 2 keeps the same catalog. The host maintains it through fixed migrations, never through manifest-supplied SQL or values. The [third migration](#content-permission-catalog-extension) adds one pair.
 
 Rust derives file rows, fingerprint and declarations from the same verified package snapshot. Acceptance requires a matching trusted publication receipt and one atomic insert transaction. Reconstruct integrity records through bounded reads and the database-independent integrity validator. Validate paths, exact digests, supported format/layout identifiers, counts, byte budgets and declaration binding. Recompute and compare the approved file-set fingerprint. SQL cannot prove that a complete set matches `manifest.toml` or that files were durably published.
 
-Effective requirements are the deduplicated union of package and component requirements. Keys reject duplicates within each level and allow overlap between levels. Rust also rejects project-file requirements on application-scoped components, including inherited package requirements. This scope rule is not encoded by catalog membership or the foreign keys.
+Effective requirements are the deduplicated union of package and component requirements. Keys reject duplicates within each level and allow overlap between levels. Application components cannot require project files or content, either directly or through the package. Sibling components do not inherit each other's requirements. Catalog foreign keys alone do not enforce scope.
 
 The implemented layout tag is `writers-ide.artifact-store/1`, as in the artifact review. Rust derives a location from the supported layout and artifact ID under a host-owned root. Unknown tags must fail, not fall back. No absolute artifact path is stored.
 
@@ -535,6 +547,16 @@ CREATE TABLE bundled_catalog_state (
 
 Rust accepts only `writers-ide.bundled/1`. Its references must identify `@writers-ide/word-processing` / `editor` and `@writers-ide/basic-menu` / `toolbar`, with both application choices present. Validation rejects extra reserved-package components, installed history/artifacts/selection, project overrides and scope/permission records for these components. Reserved package names cannot enter artifact acceptance, even before initialization. Generic installed setters cannot modify bundled state. The row and its catalog text count toward whole-registry bounds. See [N1–N6](enablement-bundled-durable-review.md) for the complete private contract and integration exclusions.
 
+## Content permission catalog extension
+
+The [third migration](../../src-tauri/src/plugin_registry/migrations/20270102000906_add_project_content_read.sql) runs after the bundled ownership table exists. It uses a plain insert. A fourth row in a legacy catalog is invalid source data, not an already completed upgrade.
+
+```sql
+INSERT INTO native_permissions(operation, resource) VALUES ('project.content.read', 'project');
+```
+
+Only the catalog and schema version change in a schema-2 upgrade. A schema-1 upgrade also adds the empty bundled ownership table. Both preserve the namespace, identity keys, allocation counters, version history, artifact records and fingerprints, declarations, installation pointers, project registrations, scope decisions, bundled choices, settings and revisions. Existing approvals, denials and recovered candidates stay unchanged. File approvals never cover content. Migration creates no automatic approvals, even in Trust mode.
+
 ## Validation responsibilities that remain in Rust
 
 The SQL protects row shape and references. Trusted Rust domain operations must also provide:
@@ -558,7 +580,7 @@ Project columns store versioned binary fields, but supported native path/identit
 
 The settings row stores permission mode, repair-conflict policy, eight command-resource limits and their independent revision. Typed persistence and the shared initial-schema migration path are implemented in [Stage A](resource-settings-plan.md). Stage B models distribution and existing-ledger updates with a fake source; see [internal setup and lifetime](resource-settings-plan.md#internal-fixture-setup-and-lifetime). The approved [internal Rust coordinator](resource-settings-plan.md#internal-rust-coordinator-and-remaining-production-integration) now reads/saves through an injected real `RegistryHandle`. Internal registry lifecycle observers and the native settings validity watcher are implemented. They add no frontend/source adapter or production IPC/window notifications. Production command/runtime integration still needs lifecycle integration, startup ownership, a frontend/source adapter, saved-settings loading, window transport and a settings menu. The blocked-activation preference is persisted internally. Lifecycle/management integration must distribute it, wire activation behavior and add its toggle. Both are Part 4 completion gates.
 
-The private migration helper implements backed-up schema-1 to schema-2 upgrade with source and target validation and transactional rollback. Ordinary opening refuses schema 1. Current schema-2 opening validates without a backup or reset; unknown versions and nonmatching definitions reject. Restore accepts schema-2 backups only and preserves bundled ownership and choices under the existing Secure-mode and recovered-approval rules. Synthetic future-step tests cover migration failure and rollback. Backup-budget tests use current databases directly. Production startup remains unwired.
+The [migration runner](registry-implementation-review.md#backup-migrations-and-restore-preparation) validates the source and backup before applying changes. It validates the final snapshot before commit. A failed step rolls back the whole chain, including the bundled table when upgrading from schema 1. Restore never upgrades its inputs in place. Production startup remains unwired.
 
 Production numerical defaults, checkpoint scheduling, backup retention, generation selector encoding, durable publication and crash-safe switching remain separate integration work. Tests inject explicit finite bounds. Startup cost and production capacity are not measured. Project forgetting, cross-registry import and interactive history-conflict recovery remain outside this slice.
 

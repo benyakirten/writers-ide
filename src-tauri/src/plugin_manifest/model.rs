@@ -127,6 +127,7 @@ pub(crate) enum PermissionOperation {
     ProjectFilesList,
     ProjectFilesRead,
     ExternalOpen,
+    ProjectContentRead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

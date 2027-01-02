@@ -194,7 +194,7 @@ fn explicit_host_limits_bound_rows_values_and_total_payload() {
     let connection = database();
     let mut limits = RegistryLimits {
         integrity: crate::plugin_integrity::IntegrityLimits::default(),
-        max_rows: 3,
+        max_rows: 4,
         max_snapshot_bytes: 100_000,
         max_text_bytes: 1000,
         max_location_bytes: 1000,
@@ -202,7 +202,9 @@ fn explicit_host_limits_bound_rows_values_and_total_payload() {
     };
     validate_with_limits(&connection, &limits).unwrap();
     connection
-        .execute_batch("INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four')")
+        .execute_batch(
+            "INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four'),('five')",
+        )
         .unwrap();
     assert!(matches!(
         validate_with_limits(&connection, &limits),
@@ -391,7 +393,7 @@ fn supported_sources_accept_only_recognized_exact_definitions() {
 fn current_validation_bounds_rows_and_never_repairs_settings() {
     let limits = RegistryLimits {
         integrity: crate::plugin_integrity::IntegrityLimits::default(),
-        max_rows: 3,
+        max_rows: 4,
         max_snapshot_bytes: 100_000,
         max_text_bytes: 1000,
         max_location_bytes: 1000,
@@ -409,7 +411,9 @@ fn current_validation_bounds_rows_and_never_repairs_settings() {
             .complete
     );
     connection
-        .execute_batch("INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four')")
+        .execute_batch(
+            "INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four'),('five')",
+        )
         .unwrap();
     assert!(matches!(
         validate_supported_with_limits(&connection, &limits),
@@ -508,4 +512,59 @@ fn validation_rejects_resource_corruption_without_resetting_it() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn migration_prefixes_have_exact_versioned_catalogs_and_tables() {
+    for (version, tables) in [(1, 20), (2, 21), (3, 21)] {
+        let c = Connection::open_in_memory().unwrap();
+        migrations::seed_version(&c, version);
+        assert_eq!(validate_supported(&c).unwrap(), version);
+        assert_eq!(validate(&c).is_ok(), version == 3);
+        assert_eq!(validate_inner(&c, 2).is_ok(), version == 2);
+        let count: i64 = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name<>'sqlite_sequence'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, tables);
+        let mut expected = vec![
+            "external.open:http-https",
+            "project.files.list:project",
+            "project.files.read:project",
+        ];
+        if version == 3 {
+            expected.insert(1, "project.content.read:project");
+        }
+        let mut query = c.prepare("SELECT operation || ':' || resource FROM native_permissions ORDER BY operation,resource").unwrap();
+        let pairs = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(pairs, expected);
+    }
+}
+
+#[test]
+fn catalog_corruption_is_not_a_version_hint() {
+    for version in 1..=3 {
+        for edit in [
+            "DELETE FROM native_permissions WHERE operation='external.open'",
+            "INSERT INTO native_permissions VALUES ('extra','project')",
+            "UPDATE native_permissions SET resource='project' WHERE operation='external.open'",
+            "UPDATE native_permissions SET operation='project.files.fake' WHERE operation='project.files.read'",
+            "UPDATE native_permissions SET operation=CAST(x'FF' AS TEXT) WHERE operation='external.open'",
+            "UPDATE native_permissions SET operation='12345678901234567890é' WHERE operation='external.open'",
+            "UPDATE native_permissions SET resource='123456789é' WHERE operation='external.open'",
+            "UPDATE registry_metadata SET schema_version=CASE schema_version WHEN 3 THEN 2 ELSE 3 END",
+        ] {
+            let c = Connection::open_in_memory().unwrap();
+            migrations::seed_version(&c, version);
+            c.execute_batch(edit).unwrap();
+            assert!(validate_supported(&c).is_err(), "schema {version}: {edit}");
+        }
+    }
 }

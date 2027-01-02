@@ -3,11 +3,12 @@ use std::path::Path;
 
 #[test]
 fn real_claim_failures_retain_attempts_and_exhaust_count() {
-    let (_dir, _root, path, policy) = fixture(schema::VERSION);
+    let (_dir, _root, path, mut policy) = fixture(schema::VERSION);
+    policy.fault = Some(BackupFault::AfterClaim);
     let source = Connection::open(&path).unwrap();
     for n in 1..=2 {
         assert!(matches!(
-            policy.backup_inner(&source, true),
+            policy.backup(&source),
             Err(RegistryError::Unavailable(_))
         ));
         assert_eq!(
@@ -127,9 +128,15 @@ fn fixture(version: i64) -> (tempfile::TempDir, PathBuf, PathBuf, UpgradeBackupP
     let path = generation.join(DATABASE);
     let mut c = Connection::open(&path).unwrap();
     c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    schema::initialize(&mut c).unwrap();
-    c.execute("UPDATE registry_metadata SET schema_version=?1", [version])
-        .unwrap();
+    if matches!(version, 1 | 2) {
+        crate::plugin_registry::migrations::seed_version(&c, version);
+    } else {
+        schema::initialize(&mut c).unwrap();
+        if version != schema::VERSION {
+            c.execute("UPDATE registry_metadata SET schema_version=?1", [version])
+                .unwrap();
+        }
+    }
     c.execute_batch("UPDATE host_settings SET permission_mode='trust'")
         .unwrap();
     c.close().unwrap();
@@ -429,4 +436,40 @@ fn wal_snapshot_copy_is_complete_and_delete_target_has_no_auxiliary_outputs() {
         .unwrap();
     assert_eq!(setting, "secure");
     assert_eq!(fs::read_dir(backup.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn incomplete_and_invalid_legacy_copies_consume_capacity_without_migration() {
+    for legacy in [1, 2] {
+        let (_dir, root, path, mut policy) = fixture(legacy);
+        for fault in [BackupFault::PartialCopy, BackupFault::InvalidCopy] {
+            policy.fault = Some(fault);
+            let error = reject(&root, policy.clone());
+            match fault {
+                BackupFault::PartialCopy => assert!(matches!(error, RegistryError::Unavailable(_))),
+                BackupFault::InvalidCopy => {
+                    assert!(matches!(error, RegistryError::RecoveryRequired(_)))
+                }
+                BackupFault::AfterClaim => unreachable!(),
+            }
+            assert_eq!(version(&path), legacy);
+        }
+        policy.fault = None;
+        let inventory = policy.inventory().unwrap();
+        assert_eq!(inventory.0, 2);
+        assert!(matches!(
+            reject(&root, policy.clone()),
+            RegistryError::LimitExceeded(_)
+        ));
+        assert_eq!(policy.inventory().unwrap(), inventory);
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(schema::validate_supported(&c).unwrap(), legacy);
+        assert_eq!(
+            c.query_row("SELECT permission_mode FROM host_settings", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "trust"
+        );
+    }
 }

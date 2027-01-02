@@ -17,7 +17,7 @@ These requirements are not new questions:
 - Repair and keep the update is the default repair preference. A pending repaired copy becomes previous when the staged update is selected.
 - Selection is not activation or native permission. Dependencies, component choices, scope review and permission checks still apply.
 
-The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [ordered migration list](registry-foundation.md#approved-normal-schema-migration) define physical constraints at schema 2. Artifact acceptance rejects the two reserved bundled package identities, even before bundled initialization. Their [separate bundled operations](enablement-bundled-durable-review.md) do not create artifacts or installed state. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
+The [foundation guide](registry-foundation.md) describes policy. The [schema baseline](registry-schema-review.md) and authoritative [ordered migration list](registry-foundation.md#approved-normal-schema-migration) define physical constraints for schema 3. The [content permission](registry-schema-review.md#content-permission-catalog-extension) changes the catalog, not artifact identity or installation state. Artifact acceptance rejects the two reserved bundled package identities, even before bundled initialization. Their [separate bundled operations](enablement-bundled-durable-review.md) do not create artifacts or installed state. The [implementation review](registry-implementation-review.md) explains typed operations and test-only prerequisites.
 
 ## Implemented accepted-artifact columns
 

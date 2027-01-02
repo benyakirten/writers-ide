@@ -76,6 +76,8 @@ The producer emits one versioned JSON artifact containing:
 | Normalized package/component declarations  | Preserve identity, version, scope, entry/styles, defaults, capabilities, effective permission requirements, APIs, commands and dependencies. |
 | Matching resolution                        | Preserve blockers, dependency issues, binding classifications, required order and required-cycle groups.                                     |
 
+[Stage 5A](content-permission-compatibility.md) keeps `schemaVersion: 1` for this catalog. SQLite registry schema 3 is independent. Rust emits the sorted union of package and component permissions. TypeScript accepts up to four distinct [operation/resource pairs](manifest-resolution.md#strict-parser-boundary). It rejects unknown operations, mismatched resources and project requirements on application components. Older readers reject `project.content.read` rather than dropping it.
+
 Keep serialization wrappers test-only. Do not make Rust implementation structs a public wire contract. Generate the declarations and resolution together in one producer invocation.
 
 For a file-based handoff, acquisition reads at most the JSON byte cap plus one byte and rejects overflow before UTF-8 decoding or JSON parsing. The producer also enforces that cap while writing; it does not rely on a later consumer check. The TypeScript consumer validates the schema, field types, safe integers, enum values, unique identities, reference coverage and agreement between declaration and resolution identities. Reject unknown or malformed data before constructing the host. It does not reimplement SemVer, cycle analysis or static resolution. Correctness of those results comes from the actual producer and its tests, not an adversarially authenticated JSON channel.
@@ -118,7 +120,7 @@ Admission requires all of the following:
 - No declared stylesheets, because this slice has no stylesheet loader.
 - Admissible instances for every required dependency in the same window/opening mapping.
 
-Components with native requirements or styles remain visible as fixture-blocked metadata. Do not strip requirements or claim that null services satisfy them. Preserve parser/resolver diagnostics separately from these fixture limitations.
+Components with native requirements or styles remain visible as fixture-blocked metadata. The `restricted` component in `@fixture/blocked` declares all four pairs. It passes static resolution but receives `native-services-unavailable` at admission. A content requirement alone also blocks activation. The host never starts a component with only its file requirements satisfied. Keep parser and resolver diagnostics separate from these fixture limitations.
 
 Compute admission over the whole required closure before author activation. Register executable slots only for admitted instances. A required provider denied admission must be unreachable through provider-first activation. Keep blocked rows outside the runtime host instead of overloading its `disabled` status. Do not iterate `required_order` to activate every eligible component.
 

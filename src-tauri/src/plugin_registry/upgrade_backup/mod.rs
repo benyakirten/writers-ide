@@ -13,8 +13,18 @@ use std::{fs, path::PathBuf};
 const JOURNAL_RESERVATION: u64 = 512 * 1024;
 const DATABASE: &str = "registry.sqlite";
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BackupFault {
+    AfterClaim,
+    PartialCopy,
+    InvalidCopy,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct UpgradeBackupPolicy {
+    #[cfg(test)]
+    fault: Option<BackupFault>,
     directory: PathBuf,
     max_attempts: usize,
     max_database_bytes: u64,
@@ -41,6 +51,8 @@ impl UpgradeBackupPolicy {
             ));
         }
         Ok(Self {
+            #[cfg(test)]
+            fault: None,
             directory,
             max_attempts,
             max_database_bytes,
@@ -98,14 +110,6 @@ impl UpgradeBackupPolicy {
     }
 
     pub(super) fn backup(&self, source: &Connection) -> Result<()> {
-        self.backup_inner(
-            source,
-            #[cfg(test)]
-            false,
-        )
-    }
-
-    fn backup_inner(&self, source: &Connection, #[cfg(test)] fail_after_claim: bool) -> Result<()> {
         let snapshot = source.unchecked_transaction()?;
         // Validation establishes a read snapshot before the size reservation.
         let version = schema::validate_supported(&snapshot)?;
@@ -149,7 +153,7 @@ impl UpgradeBackupPolicy {
             .open(&destination)?
             .sync_all()?;
         #[cfg(test)]
-        if fail_after_claim {
+        if self.fault == Some(BackupFault::AfterClaim) {
             return Err(RegistryError::Unavailable(
                 "injected failure after backup claim".into(),
             ));
@@ -165,6 +169,11 @@ impl UpgradeBackupPolicy {
         {
             let backup = Backup::new(&snapshot, &mut target)?;
             loop {
+                #[cfg(test)]
+                if self.fault == Some(BackupFault::PartialCopy) {
+                    assert!(matches!(backup.step(1)?, StepResult::More));
+                    return Err(RegistryError::Unavailable("injected partial copy".into()));
+                }
                 let outcome = backup.step(128)?;
                 // Inspect native partial output at every step in regressions,
                 // including multi-step copies. Production admission is the
@@ -185,6 +194,13 @@ impl UpgradeBackupPolicy {
         // The backup API copies the source WAL header even though this target
         // used a rollback journal. Normalize it before validation or reopening.
         target.execute_batch("PRAGMA journal_mode=DELETE;")?;
+        #[cfg(test)]
+        if self.fault == Some(BackupFault::InvalidCopy) {
+            target.execute(
+                "DELETE FROM native_permissions WHERE operation='external.open'",
+                [],
+            )?;
+        }
         if schema::validate_supported(&target)? != version {
             return Err(refuse("backup version differs"));
         }

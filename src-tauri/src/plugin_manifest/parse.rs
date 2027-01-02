@@ -132,7 +132,7 @@ fn parse_with_limits(bytes: &[u8], limits: &IntegrityLimits) -> Result<PackageMa
         {
             return Err(ManifestError::new(
                 &format!("components[{index}].permissions"),
-                "application components cannot require project-file permissions, including inherited declarations",
+                "application components cannot require project permissions, including inherited declarations",
             ));
         }
         for (dependency_index, dependency) in component.dependencies.iter().enumerate() {
@@ -576,13 +576,14 @@ fn dependency(value: &Value, path: &str) -> Result<Dependency> {
 fn permissions(table: &Table<'_>) -> Result<Vec<Permission>> {
     let mut permissions = Vec::new();
     let mut seen = BTreeMap::new();
-    for (index, value) in table.list("permissions", false, 3)?.iter().enumerate() {
+    for (index, value) in table.list("permissions", false, 4)?.iter().enumerate() {
         let path = format!("{}.permissions[{index}]", table.path);
         let permission = Table::new(value, &path, &["operation", "resource"])?;
         let operation = match permission.string("operation")?.as_str() {
             "project.files.list" => PermissionOperation::ProjectFilesList,
             "project.files.read" => PermissionOperation::ProjectFilesRead,
             "external.open" => PermissionOperation::ExternalOpen,
+            "project.content.read" => PermissionOperation::ProjectContentRead,
             _ => return Err(permission.error("operation", "unsupported permission operation")),
         };
         let resource = match permission.string("resource")?.as_str() {
@@ -593,7 +594,9 @@ fn permissions(table: &Table<'_>) -> Result<Vec<Permission>> {
         if !matches!(
             (operation, resource),
             (
-                PermissionOperation::ProjectFilesList | PermissionOperation::ProjectFilesRead,
+                PermissionOperation::ProjectFilesList
+                    | PermissionOperation::ProjectFilesRead
+                    | PermissionOperation::ProjectContentRead,
                 PermissionResource::Project
             ) | (
                 PermissionOperation::ExternalOpen,

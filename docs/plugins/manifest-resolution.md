@@ -19,11 +19,20 @@ Tests and the private fixture producer supply manifest bytes or an existing veri
 
 Absent optional lists become empty lists. Other absent defaults include `default_enabled = false`, dependency `optional = false` and `binding = "instance"`. An absent dependency version adds no package-release constraint. Invalid supplied values never trigger a default.
 
-`effective_permissions(component)` returns a sorted, deduplicated union of package and component declarations. Duplicate operation/resource pairs within either list are errors. A pair declared once at each level is valid. This union is a set of requirements, not grants. Application components cannot declare or inherit project-file requirements.
+`effective_permissions(component)` returns the sorted, deduplicated union of package requirements and that component's own declarations. A pair declared once at each level appears once in the result. Siblings do not inherit each other's declarations. These are requirements, not grants. Application components cannot declare or inherit any requirement with resource `project`. In a mixed-scope package, put those requirements on project components only.
 
 ## Strict parser boundary
 
-The [Stage 5A proposal](content-permission-compatibility.md) would expand permission lists without changing the manifest format. The limits below are still in force.
+[Stage 5A](content-permission-compatibility.md) adds `project.content.read` without changing `manifest_version = 1`. The parser accepts exactly these pairs, listed in effective requirement order:
+
+| Operation              | Resource     | Component scope        |
+| ---------------------- | ------------ | ---------------------- |
+| `project.files.list`   | `project`    | Project                |
+| `project.files.read`   | `project`    | Project                |
+| `external.open`        | `http-https` | Application or project |
+| `project.content.read` | `project`    | Project                |
+
+Older parsers reject the new operation. Never remove it to load a package. The [manifest runtime fixture](manifest-runtime-plan.md) preserves the requirement and blocks activation. Saved-file access cannot substitute for manuscript access.
 
 The parser rejects a byte slice larger than 65,536 bytes before UTF-8 decoding or TOML parsing. Comments and whitespace count. It has no filesystem reader. Future byte acquisition must still enforce bounded reads, inspecting at most the limit plus one byte to detect oversized files. Rejecting an already allocated slice does not bound the caller's acquisition memory or work.
 
@@ -36,7 +45,8 @@ Implemented limits include:
 - Package and component display names: at most 1,024 UTF-8 bytes. Descriptions: at most 4,096 bytes. Both must contain non-whitespace text.
 - API and command majors: integers from 1 through 9,007,199,254,740,991.
 - Per component: at most 64 dependencies, 32 provided API pairs, 32 commands and 16 stylesheets. Per dependency: at most 32 requested API pairs and 32 requested commands.
-- Capabilities and permissions: only the three approved values or operation/resource pairs, with no duplicates in each list.
+- Capabilities: at most three distinct contribution capabilities per component.
+- Permissions: zero to four distinct operation/resource pairs per package list and per component list. A duplicate within either list rejects the manifest.
 
 The parser rejects duplicate component IDs, dependency aliases, target package/component/binding tuples, API ID/major pairs, provider-local command IDs and dependency-local command aliases. It also rejects self-dependencies. Selected-project declarations require an application consumer and `optional = true`; provider scope is checked during resolution.
 

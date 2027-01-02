@@ -1315,8 +1315,10 @@ async function awaitGroupCleanup(group) {
 }
 const resultMarker = 'APPLICATION_INTEGRATION_RESULT ';
 const ownerMarker = '.application-integration-owner.json';
+const currentSchema = 3;
+const unknownSchema = 4;
 export const requiredStages = Object.freeze([
-	'strict-schema2-owned-startup',
+	'strict-schema3-owned-startup',
 	'native-inert-resource-requester-policy',
 	'second-process-ownership-refusal',
 	'two-native-initial-acknowledgments',
@@ -1374,7 +1376,7 @@ export function parseReport(output, runId, policy) {
 		report.cleanupComplete !== true ||
 		report.fixture?.resourcePolicy !== policy ||
 		report.fixture?.publicationAttempted !== false ||
-		report.fixture?.preseededSchema !== 2 ||
+		report.fixture?.preseededSchema !== currentSchema ||
 		!Array.isArray(report.nativeStages) ||
 		report.nativeStages.length > 128 ||
 		!report.nativeStages.every((stage) => typeof stage.name === 'string' && stage.ok === true)
@@ -1524,7 +1526,20 @@ function upgradeReady(scenario) {
 	return scenario === 'current';
 }
 function upgradeSourceSchema(scenario) {
-	return scenario === 'current' ? 2 : 3;
+	return scenario === 'current' ? currentSchema : unknownSchema;
+}
+
+export function validateCurrentSeed(seed, runId, enablement) {
+	if (
+		seed.runId !== runId ||
+		seed.schema !== currentSchema ||
+		seed.closed !== true ||
+		seed.preseeded !== true ||
+		seed.publicationAttempted !== false ||
+		(enablement && (seed.campaign !== 'enablement' || seed.scenario !== enablement))
+	) {
+		throw new Error('Invalid preseeded-input evidence');
+	}
 }
 
 export function parseUpgradeReport(output, runId, scenario) {
@@ -1592,7 +1607,7 @@ export function parseUpgradeReport(output, runId, scenario) {
 	const expectedRefusalKind = ready ? null : 'unsupported-schema';
 	const expectedRefusalReason = ready
 		? null
-		: 'registry recovery required: unsupported registry schema version 3';
+		: `registry recovery required: unsupported registry schema version ${unknownSchema}`;
 	if (proof.refusalKind !== expectedRefusalKind || proof.refusalReason !== expectedRefusalReason) {
 		throw new Error('Invalid upgrade refusal kind or reason');
 	}
@@ -2071,16 +2086,7 @@ async function main() {
 					throw new Error('Missing seed completion');
 				}
 				const seed = JSON.parse(seedLine[0].slice('APPLICATION_INTEGRATION_SEED '.length));
-				if (
-					seed.runId !== runId ||
-					seed.schema !== 1 ||
-					seed.closed !== true ||
-					seed.preseeded !== true ||
-					seed.publicationAttempted !== false ||
-					(enablement && (seed.campaign !== 'enablement' || seed.scenario !== enablement))
-				) {
-					throw new Error('Invalid preseeded-input evidence');
-				}
+				validateCurrentSeed(seed, runId, enablement);
 				const output = await execute(
 					executable,
 					scenario

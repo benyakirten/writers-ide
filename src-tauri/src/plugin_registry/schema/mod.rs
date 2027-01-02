@@ -6,7 +6,7 @@ use super::{
     model::RegistryLimits,
 };
 
-pub(crate) const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 3;
 pub(crate) const IDENTITY_TABLES: [&str; 3] = ["packages", "components", "project_registrations"];
 
 pub(crate) fn fresh_namespace() -> Result<[u8; 16]> {
@@ -145,7 +145,7 @@ fn supported_version(connection: &Connection) -> Result<i64> {
         .map_err(|error| {
             RegistryError::RecoveryRequired(format!("registry validation failed: {error}"))
         })?;
-    if version != 1 && version != VERSION {
+    if !matches!(version, 1..=3) {
         return Err(RegistryError::RecoveryRequired(format!(
             "unsupported registry schema version {version}"
         )));
@@ -309,37 +309,7 @@ fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
          LIMIT 1",
         "invalid stored enablement settings",
     )?;
-    let count: i64 = connection.query_row(
-        "SELECT count(*) FROM (SELECT 1 FROM native_permissions LIMIT 4)",
-        [],
-        |row| row.get(0),
-    )?;
-    if count != 3 {
-        return Err(RegistryError::RecoveryRequired(
-            "unsupported permission catalog".into(),
-        ));
-    }
-    require_absent(connection,
-        "SELECT 1 FROM native_permissions WHERE length(CAST(operation AS BLOB))>18 OR length(CAST(resource AS BLOB))>10",
-        "unsupported permission catalog value")?;
-    let mut statement = connection.prepare(
-        "SELECT operation, resource FROM native_permissions ORDER BY operation, resource",
-    )?;
-    let mut rows = statement.query([])?;
-    for (operation, resource) in [
-        ("external.open", "http-https"),
-        ("project.files.list", "project"),
-        ("project.files.read", "project"),
-    ] {
-        let row = rows.next()?.ok_or_else(|| {
-            RegistryError::RecoveryRequired("missing permission catalog row".into())
-        })?;
-        if text(row, 0)? != operation || text(row, 1)? != resource {
-            return Err(RegistryError::RecoveryRequired(
-                "unsupported permission catalog".into(),
-            ));
-        }
-    }
+    validate_catalog(connection, version)?;
     allocation_bounds(connection)?;
     validate_identifiers(connection)?;
     require_absent(connection,
@@ -369,13 +339,70 @@ fn validate_inner(connection: &Connection, version: i64) -> Result<()> {
         "invalid pending-repair release relationship")?;
     require_absent(connection,
         "SELECT 1 FROM artifact_components ac WHERE ac.activation_scope='application' AND (EXISTS (SELECT 1 FROM artifact_package_permissions p WHERE p.artifact_id=ac.artifact_id AND p.resource='project') OR EXISTS (SELECT 1 FROM artifact_component_permissions p WHERE p.artifact_id=ac.artifact_id AND p.component_id=ac.component_id AND p.resource='project'))",
-        "application component requires project-file permission")?;
+        "application component requires project permission")?;
     require_absent(connection,
         "SELECT 1 FROM component_scope_acknowledgements a LEFT JOIN component_scope_state s ON s.component_id=a.component_id WHERE (a.review_kind='initial' AND s.component_id IS NOT NULL) OR (a.review_kind='scope-change' AND (s.component_id IS NULL OR s.scope_revision<>a.expected_scope_revision OR s.last_reviewed_scope<>a.previous_scope))",
         "scope acknowledgement does not match retained baseline")?;
     require_absent(connection,
         "SELECT 1 FROM component_scope_acknowledgements ack WHERE NOT EXISTS (SELECT 1 FROM package_installation_state i JOIN accepted_artifacts a ON a.id IN (i.selected_artifact_id,i.staged_artifact_id,i.previous_artifact_id,i.pending_repair_artifact_id) JOIN artifact_components ac ON ac.artifact_id=a.id WHERE i.package_id=ack.package_id AND a.version=ack.target_version AND ac.component_id=ack.component_id AND ac.activation_scope=ack.target_scope)",
         "scope acknowledgement has no matching retained target declaration")?;
+    Ok(())
+}
+
+fn validate_catalog(connection: &Connection, version: i64) -> Result<()> {
+    const LEGACY: &[(&str, &str)] = &[
+        ("external.open", "http-https"),
+        ("project.files.list", "project"),
+        ("project.files.read", "project"),
+    ];
+    const CONTENT: &[(&str, &str)] = &[
+        ("external.open", "http-https"),
+        ("project.content.read", "project"),
+        ("project.files.list", "project"),
+        ("project.files.read", "project"),
+    ];
+    let (expected, max_operation) = match version {
+        1 | 2 => (LEGACY, 18),
+        3 => (CONTENT, 20),
+        _ => {
+            return Err(RegistryError::RecoveryRequired(
+                "unsupported permission catalog version".into(),
+            ))
+        }
+    };
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM (SELECT 1 FROM native_permissions LIMIT ?1)",
+        [expected.len() as i64 + 1],
+        |row| row.get(0),
+    )?;
+    if count != expected.len() as i64 {
+        return Err(RegistryError::RecoveryRequired(
+            "unsupported permission catalog".into(),
+        ));
+    }
+    let oversized: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_permissions WHERE length(CAST(operation AS BLOB))>?1 OR length(CAST(resource AS BLOB))>10)",
+        [max_operation], |row| row.get(0),
+    )?;
+    if oversized {
+        return Err(RegistryError::RecoveryRequired(
+            "unsupported permission catalog value".into(),
+        ));
+    }
+    let mut statement = connection.prepare(
+        "SELECT operation, resource FROM native_permissions ORDER BY operation, resource",
+    )?;
+    let mut rows = statement.query([])?;
+    for &(operation, resource) in expected {
+        let row = rows.next()?.ok_or_else(|| {
+            RegistryError::RecoveryRequired("missing permission catalog row".into())
+        })?;
+        if text(row, 0)? != operation || text(row, 1)? != resource {
+            return Err(RegistryError::RecoveryRequired(
+                "unsupported permission catalog".into(),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -485,6 +512,42 @@ const TABLES: [&str; 21] = [
     "component_scope_state",
     "component_scope_acknowledgements",
 ];
+
+// The schema and the data have independent byte budgets. Step 2 adds only
+// definitions; step 3 adds only one fixed row. Check both before backup.
+pub(super) fn check_upgrade_capacity(
+    connection: &Connection,
+    limits: &RegistryLimits,
+    version: i64,
+) -> Result<()> {
+    if version == 1 {
+        let target = Connection::open_in_memory()?;
+        migrations::create_schema(&target)?;
+        let definition_bytes: i64 = target.query_row(
+            "SELECT sum(length(CAST(name AS BLOB))+coalesce(length(CAST(sql AS BLOB)),0)) FROM sqlite_schema",
+            [], |row| row.get(0),
+        )?;
+        if definition_bytes > limits.max_snapshot_bytes as i64 {
+            return Err(RegistryError::LimitExceeded("schema payload bytes".into()));
+        }
+    }
+    let operation = "project.content.read";
+    if limits.max_rows < 4 || limits.max_text_bytes < operation.len() {
+        return Err(RegistryError::LimitExceeded(
+            "schema 3 permission catalog budget".into(),
+        ));
+    }
+    // Store preflight also charges sequence names, outside the application tables.
+    let sequence_bytes: i64 = connection.query_row(
+        "SELECT coalesce(sum(length(CAST(name AS BLOB))),0) FROM sqlite_sequence",
+        [],
+        |row| row.get(0),
+    )?;
+    let reserved = sequence_bytes as usize + operation.len() + "project".len();
+    let mut source_limits = limits.clone();
+    source_limits.max_snapshot_bytes = limits.max_snapshot_bytes.saturating_sub(reserved);
+    check_limits(connection, &source_limits, version)
+}
 
 fn check_limits(connection: &Connection, limits: &RegistryLimits, version: i64) -> Result<()> {
     limits.validate()?;

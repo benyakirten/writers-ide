@@ -49,11 +49,15 @@ The fixture has eight components:
 | `@fixture/blocked`   | project `unsupported`, project `restricted` |
 | `@fixture/extras`    | project `styled`, project `healthy`         |
 
+The `restricted` component in `@fixture/blocked` declares all four [supported permission pairs](../../docs/plugins/manifest-resolution.md#strict-parser-boundary) in reverse order. Rust emits `project.files.list`, `project.files.read`, `external.open` and `project.content.read` in that order. The TypeScript tests check the decoded pairs against this order. The component passes static resolution, but the fixture blocks activation because it supplies no native services.
+
 Each package declares `entry.js`. Fixture owners may import these trusted modules explicitly and supply their callbacks through a separate entry table. The catalog never selects an import URL. File membership does not prove that a callback matches the verified bytes. Static imports can evaluate before admission. These files perform no feature startup during module evaluation. The service entry publishes the declared test APIs and command during activation. Other entries have empty activation callbacks. The stylesheet is only a membership fixture; this tooling never loads it.
 
 ## Private DTO
 
 The root contains `schemaVersion: 1`, `caseId`, `supportedProfiles`, `fingerprints`, `packages`, flat `components` and `resolution`. The five requested catalog/component/identity/dependency/resolution types are exported from `manifest-runtime-catalog.ts`. They are internal fixture data, not author SDK APIs.
+
+[Stage 5A](../../docs/plugins/content-permission-compatibility.md) changes the permission vocabulary, not the catalog version. The catalog stays at version 1 independently of SQLite registry schema 3. The reader accepts up to four distinct pairs per component. It rejects unknown pairs and project requirements on application components. Older readers reject the content operation.
 
 Issue tags use the `code` field. Component blockers are `unsupported-profile` with `profile`, `self-dependency` or `required-dependency` with `alias`, and `required-cycle` with `cycleIndex`. Dependency issues are `missing-package`, `missing-component`, `self-dependency`, `version-mismatch`, `invalid-binding`, `provider-blocked`, `missing-api` with `id`/`major`, and `missing-command` with `id`/`contractId`/`major`.
 

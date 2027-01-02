@@ -131,6 +131,7 @@ fn permission(value: &Permission) -> Value {
         PermissionOperation::ProjectFilesList => "project.files.list",
         PermissionOperation::ProjectFilesRead => "project.files.read",
         PermissionOperation::ExternalOpen => "external.open",
+        PermissionOperation::ProjectContentRead => "project.content.read",
     };
     let resource = match value.resource {
         PermissionResource::Project => "project",

@@ -14,7 +14,7 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 2] = [
+const MIGRATIONS: [Migration; 3] = [
     Migration {
         from: 0,
         to: 1,
@@ -24,6 +24,11 @@ const MIGRATIONS: [Migration; 2] = [
         from: 1,
         to: 2,
         sql: include_str!("20261206065512_add_bundled_catalog_state.sql"),
+    },
+    Migration {
+        from: 2,
+        to: 3,
+        sql: include_str!("20270102000906_add_project_content_read.sql"),
     },
 ];
 
@@ -81,18 +86,9 @@ pub(super) fn upgrade_to_current(
     backup: &Path,
     limits: &RegistryLimits,
 ) -> Result<()> {
-    prepare_upgrade(connection, limits)?;
-    let original = store::validate_supported_snapshot(connection, limits)?;
-    if original == schema::VERSION {
-        return Ok(());
-    }
-    execute_supported(
-        connection,
-        supported_chain(original)?,
-        backup,
-        limits,
-        store::validate_snapshot,
-    )
+    upgrade(connection, limits, |source| {
+        recovery::backup_database_supported(source, backup)
+    })
 }
 
 /// Bounded opening retains a validated pre-upgrade snapshot before mutation.
@@ -101,14 +97,26 @@ pub(super) fn upgrade_to_current_bounded(
     backup: &super::upgrade_backup::UpgradeBackupPolicy,
     limits: &RegistryLimits,
 ) -> Result<()> {
+    upgrade(connection, limits, |source| backup.backup(source))
+}
+
+fn upgrade(
+    connection: &mut Connection,
+    limits: &RegistryLimits,
+    backup: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
     prepare_upgrade(connection, limits)?;
-    let original = store::validate_supported_snapshot(connection, limits)?;
+    let snapshot = connection.transaction()?;
+    let original = store::validate_supported_snapshot(&snapshot, limits)?;
     if original == schema::VERSION {
+        snapshot.commit()?;
         return Ok(());
     }
     let steps = supported_chain(original)?;
     validate_chain(original, steps, limits)?;
-    backup.backup(connection)?;
+    schema::check_upgrade_capacity(&snapshot, limits, original)?;
+    snapshot.commit()?;
+    backup(connection)?;
     apply_chain(
         connection,
         steps,
@@ -135,22 +143,6 @@ fn prepare_upgrade(connection: &Connection, limits: &RegistryLimits) -> Result<(
         ));
     }
     Ok(())
-}
-
-// The chain and target validator remain private, native definitions.
-fn execute_supported(
-    connection: &mut Connection,
-    steps: &[Migration],
-    backup: &Path,
-    limits: &RegistryLimits,
-    validate_target: fn(&Connection, &RegistryLimits) -> Result<()>,
-) -> Result<()> {
-    prepare_upgrade(connection, limits)?;
-    let original = store::validate_supported_snapshot(connection, limits)?;
-    validate_chain(original, steps, limits)?;
-    // No schema mutation is attempted unless the SQLite-aware backup succeeds.
-    recovery::backup_database_supported(connection, backup)?;
-    apply_chain(connection, steps, original, limits, validate_target)
 }
 
 fn validate_chain(original: i64, steps: &[Migration], limits: &RegistryLimits) -> Result<()> {
@@ -208,13 +200,16 @@ fn apply_chain(
         validate_target(connection, limits)
     })();
     if let Err(error) = result {
-        if !connection.is_autocommit() {
-            connection.execute_batch("ROLLBACK").map_err(|rollback| {
-                RegistryError::transaction_unknown(format!(
-                    "migration rollback not established: {rollback}; cause: {error}"
-                ))
-            })?;
+        if connection.is_autocommit() {
+            return Err(RegistryError::transaction_unknown(format!(
+                "migration ended before rollback; cause: {error}"
+            )));
         }
+        connection.execute_batch("ROLLBACK").map_err(|rollback| {
+            RegistryError::transaction_unknown(format!(
+                "migration rollback not established: {rollback}; cause: {error}"
+            ))
+        })?;
         return Err(error);
     }
     connection.execute_batch("COMMIT").map_err(|error| {
@@ -222,6 +217,21 @@ fn apply_chain(
         RegistryError::transaction_unknown(format!("migration commit outcome unknown: {error}"))
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn seed_version(connection: &Connection, version: i64) {
+    connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    create_schema_version(connection, version).unwrap();
+    connection
+        .execute(
+            "INSERT INTO registry_metadata VALUES (1,?1,randomblob(16))",
+            [version],
+        )
+        .unwrap();
+    connection
+        .execute("INSERT INTO host_settings(singleton) VALUES (1)", [])
+        .unwrap();
 }
 
 #[cfg(test)]

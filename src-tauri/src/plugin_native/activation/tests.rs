@@ -40,6 +40,29 @@ fn each_operation_requires_its_own_declaration_even_with_saved_approvals() {
 }
 
 #[test]
+fn content_requirements_block_the_entire_attachment_even_with_coverage() {
+    let document = Document::default();
+    let opening = Opening::new(PROJECT);
+    for permissions in [
+        &[ProjectContentRead][..],
+        &[ProjectFilesRead, ProjectContentRead],
+    ] {
+        let mut selected = component(permissions);
+        for mode in [Secure, Trust] {
+            assert!(matches!(
+                Authorization::new(&document, &selected, mode, Some(&opening)),
+                Err(Code::Unavailable)
+            ));
+        }
+        selected.decisions = component(&[ProjectFilesRead]).decisions;
+        assert!(matches!(
+            Authorization::new(&document, &selected, Trust, Some(&opening)),
+            Err(Code::PermissionDenied)
+        ));
+    }
+}
+
+#[test]
 fn no_ticket_for_partial_sibling_recovered_or_wrong_project_coverage() {
     let document = Document::default();
     let opening = Opening::new(PROJECT);

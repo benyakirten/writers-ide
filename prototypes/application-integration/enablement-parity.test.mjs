@@ -135,6 +135,42 @@ test('parity independently verifies no widening and exact Retry', () => {
 	);
 });
 
+test('content requirements survive catalog decoding and block the whole activation', () => {
+	const files = { operation: 'project.files.read', resource: 'project' };
+	const content = { operation: 'project.content.read', resource: 'project' };
+	const all = [
+		{ operation: 'project.files.list', resource: 'project' },
+		files,
+		{ operation: 'external.open', resource: 'http-https' },
+		content,
+	];
+	const restricted = producer.catalog.components.find((row) => row.componentId === 'restricted');
+	assert.equal(producer.catalog.schemaVersion, 1);
+	assert.deepEqual(restricted.permissions, all);
+	for (const permissions of [[files], [content], [files, content], all]) {
+		const component = declaration('reader');
+		component.permissions = permissions;
+		const input = snapshot(catalog([component]), 'enabled');
+		const result = parity(input, recheck, JSON.stringify(permissions));
+		assert.deepEqual(result.starts, []);
+		assert.equal(result.contexts.length, input.projects.length);
+		for (const context of result.contexts) {
+			assert.deepEqual(context.blockers, [{ code: 'native-unavailable' }]);
+		}
+	}
+	for (const [name, permissions, scope] of [
+		['duplicate content', [content, content]],
+		['five permissions', [...all, content]],
+		['wrong resource', [{ ...content, resource: 'http-https' }]],
+		['unknown operation', [{ ...content, operation: 'project.content.write' }]],
+		['application content', [content], 'application'],
+	]) {
+		const component = declaration('reader', scope);
+		component.permissions = permissions;
+		rejects(snapshot(catalog([component]), 'enabled'), recheck, name);
+	}
+});
+
 test('real integrity/manifest/resolver producer data matches native planning', () => {
 	for (const choice of ['disabled', 'enabled', 'unconfigured']) {
 		const input = snapshot(producer.catalog, choice);

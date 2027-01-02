@@ -373,6 +373,12 @@ Each identity contains stable `packageId`/`componentId`, temporary `activationId
 
 Providers can use these identities for diagnostics and connection-owned resource association. Activation/opening IDs are opaque, temporary and unsuitable as durable settings keys. Endpoint metadata is not a native credential, permission grant or proof of which JavaScript initiated a call. Validate feature inputs and use approved native services; Rust checks those operations under the provider's actual authority. See the [context contract](../../docs/plugins/package-api-proposal.md#4-the-activation-context).
 
+## Manuscript access and saved files
+
+The [manifest parser](../../docs/plugins/manifest-resolution.md#strict-parser-boundary) accepts `project.content.read` with resource `project` for project components. It describes access to the current manuscript, including unloaded chapters. The planned [live and recorded modes](../../docs/plugins/native-services-plan.md#content-freshness-and-snapshots) distinguish pending edits from the active revision. Neither file permission grants this access. The content requirement grants no file, history, metadata, link or write access.
+
+**The SDK has no manuscript service.** [Stage 5A](../../docs/plugins/content-permission-compatibility.md) adds declaration and registry support only. A component that requires content cannot activate, even if it also requests saved files and has approval for both. Do not add this requirement to a component that only reads saved files.
+
 ## Planned native project-file reads
 
 **Approved contract; not implemented:** `context.native.projectFiles.read(path, options?)` will return a `Promise<Uint8Array>` of saved file bytes. The shared `NativeRequestOptions` type accepts an optional read-only cancellation signal. It does not select file encoding or return unsaved editor state.

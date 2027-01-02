@@ -1,4 +1,5 @@
 mod migrate_add_bundled_catalog_state_2;
+mod migrate_add_project_content_read_3;
 
 use super::*;
 use crate::plugin_integrity::IntegrityLimits;
@@ -19,6 +20,22 @@ pub(super) fn database() -> Connection {
     schema::initialize(&mut c).unwrap();
     c
 }
+// Exercise synthetic steps and validation faults with the real backup and transaction.
+fn execute_supported(
+    connection: &mut Connection,
+    steps: &[Migration],
+    backup: &Path,
+    limits: &RegistryLimits,
+    validate_target: fn(&Connection, &RegistryLimits) -> Result<()>,
+) -> Result<()> {
+    prepare_upgrade(connection, limits)?;
+    let original = store::validate_supported_snapshot(connection, limits)?;
+    validate_chain(original, steps, limits)?;
+    // No schema mutation is attempted unless the SQLite-aware backup succeeds.
+    recovery::backup_database_supported(connection, backup)?;
+    apply_chain(connection, steps, original, limits, validate_target)
+}
+
 // The next version is a test fixture, not a registered production migration.
 fn target(c: &Connection, _: &RegistryLimits) -> Result<()> {
     let version: i64 = c.query_row("SELECT schema_version FROM registry_metadata", [], |r| {
@@ -109,9 +126,10 @@ fn unrecognized_chain_is_rejected_before_backup() {
 fn production_sequence_builds_definitions_without_dynamic_singletons() {
     let c = Connection::open_in_memory().unwrap();
     create_schema(&c).unwrap();
-    assert_eq!(MIGRATIONS.len(), 2);
+    assert_eq!(MIGRATIONS.len(), 3);
     assert_eq!((MIGRATIONS[0].from, MIGRATIONS[0].to), (0, 1));
-    assert_eq!((MIGRATIONS[1].from, MIGRATIONS[1].to), (1, schema::VERSION));
+    assert_eq!((MIGRATIONS[1].from, MIGRATIONS[1].to), (1, 2));
+    assert_eq!((MIGRATIONS[2].from, MIGRATIONS[2].to), (2, schema::VERSION));
     for table in [
         "registry_metadata",
         "host_settings",
@@ -221,7 +239,7 @@ fn invalid_or_over_budget_sources_are_not_repaired_or_backed_up() {
         "DELETE FROM host_settings",
         "DROP TRIGGER packages_identity_immutable",
         "INSERT INTO components(package_id,local_id) VALUES (999,'orphan')",
-        "INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four')",
+        "INSERT INTO packages(name) VALUES ('one'),('two'),('three'),('four'),('five')",
     ] {
         let mut c = database();
         c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
@@ -229,7 +247,7 @@ fn invalid_or_over_budget_sources_are_not_repaired_or_backed_up() {
         let dir = tempfile::tempdir().unwrap();
         let backup = dir.path().join("backup.sqlite");
         let mut bounded = limits();
-        bounded.max_rows = 3;
+        bounded.max_rows = 4;
         assert!(
             upgrade_to_current(&mut c, &backup, &bounded).is_err(),
             "{alteration}"

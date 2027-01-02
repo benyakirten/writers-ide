@@ -173,19 +173,23 @@ pub(crate) async fn catalog(handle: &RegistryHandle) -> Result<EnablementCatalog
     project(durable, manifest, verified)
 }
 
+fn native_permission(permission: &plugin_manifest::model::Permission) -> NativePermission {
+    use plugin_manifest::model::PermissionOperation;
+    match permission.operation {
+        PermissionOperation::ProjectFilesList => NativePermission::ProjectFilesList,
+        PermissionOperation::ProjectFilesRead => NativePermission::ProjectFilesRead,
+        PermissionOperation::ExternalOpen => NativePermission::ExternalOpen,
+        PermissionOperation::ProjectContentRead => NativePermission::ProjectContentRead,
+    }
+}
 fn native_requirements(
     manifest: &PackageManifest,
     component: &plugin_manifest::model::Component,
 ) -> Result<Vec<NativePermission>, String> {
-    use plugin_manifest::model::PermissionOperation;
     let mut permissions = manifest
         .effective_permissions(component)
         .iter()
-        .map(|permission| match permission.operation {
-            PermissionOperation::ProjectFilesList => NativePermission::ProjectFilesList,
-            PermissionOperation::ProjectFilesRead => NativePermission::ProjectFilesRead,
-            PermissionOperation::ExternalOpen => NativePermission::ExternalOpen,
-        })
+        .map(native_permission)
         .collect::<Vec<_>>();
     permissions.sort();
     Ok(permissions)
