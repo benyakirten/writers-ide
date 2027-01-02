@@ -2,7 +2,7 @@
 
 **Status:** WIDE has an [approved direction for current content](native-services-plan.md#content-freshness-and-snapshots). The host supplies the current manuscript without requiring a file update. `live` includes accepted edits and is the default. `recorded` follows the active Git revision. Both support consistent snapshots, lazy reads and change notifications under `project.content.read`.
 
-**The [private Rust model](#first-implementation-and-verification) exercises C1–C6 with generated content.** It includes a [project-wide word counter](#project-wide-word-count). It runs only in tests. The [Stage 3 fixture](content-transport-review.md) implements snapshot transport for generated content only. It does not expose the counter or change subscriptions over Tauri. The [parser and registry](content-permission-compatibility.md) recognize the permission. Neither the SDK nor the normal desktop app supplies this service.
+**The [private Rust model](#first-implementation-and-verification) exercises C1–C6 with generated content.** It includes a [project-wide word counter](#project-wide-word-count). It runs only in tests. The [Stage 3 fixture](content-transport-review.md) implements snapshot transport for generated content only. It does not expose the counter or change subscriptions over Tauri. The [parser and registry](content-permission-compatibility.md) recognize the permission. The [registry-backed tests](content-authorization-review.md) check permission decisions and revocation. The [Stage 5C proposal](content-concurrency-review.md) would test independent readers and subscribers in one opening. Neither the SDK nor the normal desktop app supplies this service.
 
 ## C1. Bind access to the project opening
 

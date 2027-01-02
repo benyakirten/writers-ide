@@ -113,6 +113,8 @@ The [production readiness review](native-production-review.md) compares the fixt
 
 **Stage 5B validation:** All 20 focused selection and authorization tests passed. The main library passed 861 tests with nine ignored. The application-integration all-target suite passed. The full native-services suite passed 779 tests with 14 ignored in 206.46 seconds independently. Rust formatting and Clippy passed for all three crates. No packaging or desktop launch was performed.
 
+**[Stage 5C proposal](content-concurrency-review.md) awaits approval.** M1–M5 describe a Rust experiment with independently authorized components in one project opening. Compare arrival order with rotation among admitted readers. Keep writer priority and the existing byte limits. Share only immutable source data. Check bounded change delivery, independent cancellation and host validation of current results. No implementation, production limits or desktop launch are included in this review.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

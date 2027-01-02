@@ -2,7 +2,7 @@
 
 **Approved direction. Only the [native services fixture](../../prototypes/native-services/README.md) connects plugin requests to Tauri.** The [ownership map](../organization/context.md) identifies the application, SDK and native modules. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
 
-The [production readiness review](native-production-review.md) compares the packaged manuscript results with the desktop host. The [Stage 5A compatibility rules](content-permission-compatibility.md) are implemented. They do not enable live access. [Stage 5B](content-authorization-review.md) verifies registry-backed content access and revocation in Rust tests only.
+The [production readiness review](native-production-review.md) compares the packaged manuscript results with the desktop host. The [Stage 5A compatibility rules](content-permission-compatibility.md) are implemented. They do not enable live access. [Stage 5B](content-authorization-review.md) verifies registry-backed content access and revocation in Rust tests only. The [Stage 5C proposal](content-concurrency-review.md) would test independent components sharing a project opening and resource limits.
 
 ## Two kinds of backend work
 
