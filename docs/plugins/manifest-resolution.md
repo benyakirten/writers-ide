@@ -23,6 +23,8 @@ Absent optional lists become empty lists. Other absent defaults include `default
 
 ## Strict parser boundary
 
+The [Stage 5A proposal](content-permission-compatibility.md) would expand permission lists without changing the manifest format. The limits below are still in force.
+
 The parser rejects a byte slice larger than 65,536 bytes before UTF-8 decoding or TOML parsing. Comments and whitespace count. It has no filesystem reader. Future byte acquisition must still enforce bounded reads, inspecting at most the limit plus one byte to detect oversized files. Rejecting an already allocated slice does not bound the caller's acquisition memory or work.
 
 The parser requires integer `manifest_version = 1`, a package table and 1–32 components. It rejects unknown fields at every table, incorrect types, duplicate TOML keys and unsupported component kinds. Only `frontend` is accepted. A nonempty but unsupported runtime-profile string remains a valid declaration; support is analyzed separately.

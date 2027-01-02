@@ -125,6 +125,8 @@ These checks detect observed changes, not every race. A file can change after th
 
 ## Implementation and verification gates
 
+The [Stage 5A proposal](content-permission-compatibility.md) covers only the content pair. The owner approved this review scope, not a parser or registry change.
+
 - **Catalog changes:** the [parser](../../src-tauri/src/plugin_manifest/parse.rs) currently caps each permission list at three. The [registry model](../../src-tauri/src/plugin_registry/model.rs) and [schema checks](../../src-tauri/src/plugin_registry/schema/mod.rs) also recognize only the initial pairs. Review list limits, compatibility and a forward migration together before adding pairs. Never reinterpret saved file grants as history grants.
 - **Existing tests:** [manifest tests](../../src-tauri/src/plugin_manifest/parse_tests.rs) cover exact pairs, inheritance and invalid scopes. [Registry tests](../../src-tauri/src/plugin_registry/store/tests.rs) cover denial precedence, Trust mode, atomic reviews and dropped approvals. These are not live enforcement tests.
 - **Rust integration tests:** the [in-memory read fixture](native-ipc-review.md#in-memory-read-fixture) checks failed setup, permission denial, overload and revocation during work. Test actual callers, failed saves and target access when connecting real services.

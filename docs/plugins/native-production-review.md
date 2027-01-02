@@ -25,16 +25,9 @@ Ordinary authorized edits still record automatically. They do not require checkp
 
 Follow the [existing consent rules](native-permission-review.md#how-rust-decides). Check declarations, scope, denials and current coverage for the selected artifact before attachment. Recheck live authority before asking the editor for data, before starting deferred work and before delivery. On revocation, block use immediately, including when saving the restriction fails. Never restore access just because a project with the same name reopens. Already delivered copies cannot be recalled.
 
-### Proposed first decision: one new catalog pair
+### Stage 5A: one new catalog pair
 
-I recommend reviewing a content-only catalog extension before any desktop wiring. Adding all nine planned pairs together could reduce the number of upgrades. It would also tie current reading to unfinished history actions, metadata contracts and additional resource scopes. The counter needs none of them.
-
-- The [manifest parser](../../src-tauri/src/plugin_manifest/parse.rs) accepts three operations and at most three entries per declaration list. The [registry model](../../src-tauri/src/plugin_registry/model.rs) maps the same three pairs. Propose four entries per list so a project component can declare all four. Preserve exact pairs, duplicate checks, package inheritance and rejection of inherited project requirements on application components.
-- The [schema validator](../../src-tauri/src/plugin_registry/schema/mod.rs) requires exactly three rows. It checks at most four to detect excess rows. It rejects operation names over 18 bytes. `project.content.read` needs 20. An extra row alone would make a valid database fail to open. Audit every consumer of the catalog, including restore validation, permission summaries and generated contracts. Keep bounds and exact membership checks.
-- Propose a new schema version with a backed-up, explicit forward upgrade from schema 2. Preserve the [existing schema definitions](registry-schema-review.md) and validate each source against its own catalog. Add the pair, not a grant. Keep ordinary opening non-migrating. Specify older backup restore, schema 1 upgrade paths and refusal by older builds before changing code. Do not rewrite accepted manifests, decisions or fingerprints.
-- Require fresh and upgraded registries to agree. Test rollback, malformed catalogs, unsupported versions, restore, existing denial precedence and project reopening. An existing file approval must not satisfy a content requirement. A new declaration must not make the component runnable before service availability and authorization are both established.
-
-This is a compatibility proposal. The exact migration and manifest compatibility rules need owner review before implementation.
+The owner approved specifying `project.content.read` alone. The [compatibility specification](content-permission-compatibility.md) proposes manifest and registry rules, backed-up upgrades, restore handling and a test matrix. Adding all nine planned pairs together could reduce the number of upgrades. It would also tie current reading to unfinished history actions and metadata contracts. The counter needs none of them. Implementation still requires approval.
 
 ## 2. Bridge and trust boundaries
 
@@ -86,7 +79,7 @@ Two gaps matter before promising a current total:
 
 ## Recommended order and approval gates
 
-1. **Next: specify catalog compatibility.** Decide whether to review the fourth pair alone. Write the version, upgrade, recovery and test matrix before changing the parser or registry. No desktop command is needed.
+1. **Review [Stage 5A](content-permission-compatibility.md).** Approve or revise A1–A5 before changing the parser or registry. No desktop command is needed.
 2. **Prove live enforcement privately.** Connect real declaration and decision evaluation to typed content operations in a non-launch harness. Deny missing, inherited-invalid, revoked and wrong-opening access before any editor notice. Exercise failed saves, late replies and setup failure. Keep the desktop host unavailable.
 3. **Prove concurrent service behavior.** Review and test scheduling, subscription delivery, cleanup and stale display with multiple activations. Resolve the presentation contract and production budget evidence separately.
 4. **Review desktop integration.** Specify the trusted caller, editor handoff, registry readiness, management and shutdown dependencies. Require separate approval for wiring and packaged verification. Review the public service surface and author examples against the implemented behavior before exposure.

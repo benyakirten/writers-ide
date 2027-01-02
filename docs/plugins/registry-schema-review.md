@@ -4,6 +4,8 @@
 
 The registry records accepted plugin installations and user decisions. It does not store manuscript contents, plugin-owned data, the project file index or live native credentials. Package files remain in immutable directories outside SQLite. Selection, enablement, scope acknowledgement and native approval are separate facts. None alone authorizes activation.
 
+The [Stage 5A proposal](content-permission-compatibility.md) describes a possible schema-3 catalog extension and its upgrade and restore rules. It does not change the schema-2 baseline below.
+
 ## Sources and review boundary
 
 Read the [registry foundation](registry-foundation.md) for responsibilities and policy. The [artifact guide](registry-artifacts.md) explains implemented installation transitions. The [implementation review](registry-implementation-review.md) describes the service and its integration limits.
