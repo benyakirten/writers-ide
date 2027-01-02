@@ -80,7 +80,7 @@ Two gaps matter before promising a current total:
 ## Recommended order and approval gates
 
 1. **[Stage 5A](content-permission-compatibility.md) is implemented.** The catalog extension adds no desktop command.
-2. **Prove live enforcement privately.** Connect real declaration and decision evaluation to typed content operations in a non-launch harness. Deny missing, inherited-invalid, revoked and wrong-opening access before any editor notice. Exercise failed saves, late replies and setup failure. Keep the desktop host unavailable.
+2. **[Stage 5B](content-authorization-review.md) awaits approval.** Correct the four-permission registry read first. Then test saved decisions, setup, revocation and late replies against generated content in Rust. Keep desktop access unavailable.
 3. **Prove concurrent service behavior.** Review and test scheduling, subscription delivery, cleanup and stale display with multiple activations. Resolve the presentation contract and production budget evidence separately.
 4. **Review desktop integration.** Specify the trusted caller, editor handoff, registry readiness, management and shutdown dependencies. Require separate approval for wiring and packaged verification. Review the public service surface and author examples against the implemented behavior before exposure.
 5. **Keep external loading and executable components separate.** Neither follows from a bundled integration. Each needs its own trust, runtime and platform review.

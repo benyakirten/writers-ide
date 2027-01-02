@@ -125,7 +125,7 @@ These checks detect observed changes, not every race. A file can change after th
 
 ## Implementation and verification gates
 
-The [Stage 5A implementation](content-permission-compatibility.md) adds only the content pair. It leaves live authorization separate.
+The [Stage 5A implementation](content-permission-compatibility.md) adds only the content pair. The [Stage 5B proposal](content-authorization-review.md) would correct the registry read for components with four distinct requirements. It would test live authorization without enabling desktop access.
 
 - **Catalog changes:** the [parser](../../src-tauri/src/plugin_manifest/parse.rs) currently caps each permission list at four. The [registry model](../../src-tauri/src/plugin_registry/model.rs) and [schema checks](../../src-tauri/src/plugin_registry/schema/mod.rs) recognize the same four pairs in schema 3. Review list limits, compatibility and a forward migration together before adding pairs. Never reinterpret saved file grants as history grants.
 - **Existing tests:** [manifest tests](../../src-tauri/src/plugin_manifest/parse_tests.rs) cover exact pairs, inheritance and invalid scopes. [Registry tests](../../src-tauri/src/plugin_registry/store/tests.rs) cover denial precedence, Trust mode, atomic reviews and dropped approvals. These are not live enforcement tests.

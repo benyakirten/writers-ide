@@ -4,6 +4,8 @@
 
 The [production review](native-production-review.md) explains why the packaged counter is not evidence of live authorization. The goal here is to recognize a declaration and preserve existing records. A catalog row names a supported permission. It is not a decision by a writer, a running service or an activation credential.
 
+**Known reader limitation:** A selected component can declare four distinct pairs, but the enablement reader reports the fourth as corruption. The artifact detail reader stops at four without checking for overflow. The [proposed correction](content-authorization-review.md#b1-prove-the-full-declaration-path-first) requires no schema change.
+
 ## A1. Extend the declaration vocabulary, not the manifest format
 
 Keep `manifest_version = 1`. The syntax and existing meanings do not change. A version bump would require a second manifest format for a new value in a closed list. Older parsers already reject unfamiliar operations. A package requiring this value cannot run on those hosts. Never strip a requirement to load it.
