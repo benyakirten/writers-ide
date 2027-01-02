@@ -1,6 +1,6 @@
 # Stage 5D: project content in the desktop app
 
-**Proposal for review. D1–D5 are not approved or implemented.** The goal is to let an official bundled plugin count the entire manuscript, including unloaded chapters and accepted edits that Git has not recorded yet. The writer should not have to save, update files or wait for the count.
+**Approved direction: D1–D5. Desktop integration is not implemented.** The [first coordinator test slice](#stage-5d1-coordinator-tests) awaits separate approval. The goal is to let an official bundled plugin count the entire manuscript, including unloaded chapters and accepted edits that Git has not recorded yet. The writer should not have to save, update files or wait for the count.
 
 The [packaged counter](word-count-packaged-measurement.md#packaged-manuscript-results) used a synthetic grant and separate test documents. The [authorization tests](content-authorization-review.md) used installed packages and a disposable registry. The [concurrency tests](content-concurrency-review.md) used generated content and controlled scheduling. None of these paths authorizes the desktop app to deliver a chapter to a plugin.
 
@@ -68,10 +68,40 @@ Review an explicit catalog transition and a consistent registry read for bundled
 
 ## Approval and execution order
 
-Approval of D1–D5 would accept this direction, not authorize implementation, a database migration, desktop wiring, packaging or launches. Request separate approval for each step:
+Approval of D1–D5 covers the architecture only. It does not authorize implementation, a database migration, desktop wiring, packaging or launches. Request separate approval for each step:
 
-1. **First bounded step:** specify and test the internal Rust coordinator with disposable dependencies and no launch. Exercise readiness loss, admission, cancellation, failed Close, reopen and shutdown. Keep normal startup and production storage untouched.
+1. **[Stage 5D.1](#stage-5d1-coordinator-tests):** test the internal Rust coordinator with disposable dependencies and no launch. Exercise readiness loss, admission, cancellation, failed Close, reopen and shutdown. Keep normal startup and production storage untouched.
 2. **Resolve durable authority:** review the bundled transition and upgrade tests, project location matching and production registry qualification. Require evidence for each supported storage target before enabling creation there.
 3. **Connect trusted callers:** review management and recovery, document enrollment, the command inventory, exact capture messages, subscription delivery and shutdown ordering. Test the editor adapter and pinned reads before registering live routes.
 4. **Integrate the counter:** agree on the author-facing content API, worker budgets, counting rules, result freshness contract and display location. Verify the official component uses the same restricted service without test credentials.
 5. **Verify rollout:** separately approve packaged tests for authorization, failure recovery, real Git contention, concurrent readers, typing latency, memory on the 8 GB baseline and cleanup. Set production limits from evidence. External loading and executable backend components each need their own security review.
+
+## Stage 5D.1: coordinator tests
+
+**Proposal, not implementation approval.** Test one question first: when the writer, registry and analysis workers finish in different orders, can the host prevent stale delivery without releasing resources too soon?
+
+### Scope and ownership
+
+Use a test-only Rust coordinator under [plugin_native](../../src-tauri/src/plugin_native/mod.rs) in the main library. Use the existing private [request owner](../../src-tauri/src/plugin_native/requests/mod.rs) for admission, cancellation and delivery checks. A second request table could pass tests while the real one still accepted a late result. Keep the coordinator separate from the wire codec and the writer session.
+
+Model one process, one writer slot and successive openings. Supply controlled registry, settings, writer, editor and worker completions. Advance them explicitly, without sleeps. Use opaque test identities and synthetic work, not chapter text. Registry readiness is an input, never a grant. Supply authorization outcomes separately. The [registry tests](content-authorization-review.md) remain responsible for verifying durable decisions.
+
+### Decisions for this slice
+
+- **L1. Admission and invalidation.** Serialize lifecycle changes with admission and final delivery. Require a ready service, current opening, enrolled document and valid activation. On loss of registry authority, stop protected work across the process. On document loss, retire its bindings. Reject late success even if readiness returns. Recovery requires fresh attachment. Keep cancellation and cleanup available while ordinary admission is closed.
+- **L2. Writer handoff.** Treat a prompt as reversible. Cancellation cannot undo an independent revocation. At committed Close, reject new work and invalidate the opening before requesting cancellation. Allow writer recording to finish independently. Require writer success and completion of opening-dependent work before reporting the opening released. On writer failure, retain the editor and keep analysis blocked until explicit reconciliation and fresh attachment. Do not make the coordinator decide whether a draft can be discarded.
+- **L3. Cleanup and exit.** Match each completion to its owning attempt or work item. A cancellation request is not a completion. Keep reservations until the corresponding cleanup finishes. After writer clearance, make shutdown irreversible and idempotent. Drain protected work and settings results, then await registry or [opening-attempt cleanup](application-integration-plan.md#opening-failure-and-cleanup). Release location ownership last. A late successful startup must be drained, not promoted to Ready. Report cleanup failure separately from the original error. Never mark failed cleanup as a clean exit.
+
+### Required evidence
+
+| Controlled sequence                                                                                              | Expected observation                                                                       |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Startup blocked, settings unavailable or ready without permission                                                | No protected admission. The writer can still operate.                                      |
+| Invalidate before dispatch, during work or between completion and delivery                                       | No stale success. A new activation cannot inherit old requests.                            |
+| Cancel a Close prompt with and without an intervening denial                                                     | Only still-authorized work can continue.                                                   |
+| Commit Close with a stalled capture and a running read. Complete the writer first, then repeat in reverse order. | No late delivery. Release waits for both prerequisites. Independent cleanup stays charged. |
+| Fail Close, reconcile and reopen at the same revision                                                            | The draft remains available. Old handles and duplicate cleanup cannot affect new work.     |
+| Quit twice with no project while startup or a settings result is pending                                         | One drain sequence. No return to Ready. No premature lease release.                        |
+| Fail startup and delay or fail its cleanup                                                                       | Preserve both outcomes. Neither a timeout nor a dropped handle proves completion.          |
+
+Run focused tests, the main Rust library suite, formatting, Clippy and repository lint. Record what the controlled tests establish separately from real Git, SQLite and WebView behavior. This slice adds no production modules, commands, registry creation, migrations, SDK changes, packaging or launches.

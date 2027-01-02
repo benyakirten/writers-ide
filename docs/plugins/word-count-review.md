@@ -6,7 +6,7 @@ The fixture starts by counting all 100 chapters while the editor loads only chap
 
 The [Rust reference counter](project-content-review.md#project-wide-word-count) already checks the algorithm. The [editor and Git tests](content-capture-review.md#verification-order) exercise each side separately. The [capture mode](content-transport-review.md) uses generated drafts and an in-memory baseline. The separate `--word-count` mode uses temporary Git storage.
 
-The [Stage 5D proposal](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) describes a possible official bundled counter. The fixture does not determine where that component runs, how it gets permission or which words it counts.
+The [approved Stage 5D design](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) calls for an opt-in official bundled counter in the existing frontend host. The fixture does not determine where that component runs, how it gets permission or which words it counts.
 
 ## Stage 4A evidence
 
