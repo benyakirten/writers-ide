@@ -422,6 +422,8 @@ Following the [production readiness review](native-production-review.md), [Stage
 
 The [approved Stage 5D design](content-desktop-integration-review.md) assigns plugin services to one Rust coordinator. The writer retains control of recording and Close. The first planned consumer is an opt-in bundled project word counter. Production registry creation, project location validation and a bundled catalog transition remain prerequisites. The [Stage 5D.1 coordinator tests](content-desktop-integration-review.md#stage-5d1-coordinator-tests) use the Rust activation and request owners. They verify stale delivery suppression, Close ordering and shutdown with controlled completions. They do not connect the desktop writer or registry.
 
+The [Stage 5D.2 proposal](bundled-content-review.md) would separate the database upgrade from explicit configuration of a three-member bundled catalog. The counter would reuse project choices, scope baselines and permission decisions without installed artifacts. B1–B5 await approval. Schema 3 and the two-member catalog remain current.
+
 ### File metadata permissions
 
 **Approved grouping; not implemented:** `project.files.list` with resource `project` covers indexed metadata queries, `FileIndexStatus` reads and coalesced invalidation subscriptions. Saved contents require `project.files.read` separately. Read-only permission permits a known-path read, not metadata enumeration/status/subscriptions. Enforce each operation independently of the project-file service object's availability. This does not add permissions for raw OS events, unrestricted SQL, other projects, unsaved content or manual rescans. Reconciliation is host-controlled initially. Plugins have no scan-request API.

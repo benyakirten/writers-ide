@@ -123,6 +123,8 @@ A 100-chapter scan completed alongside 100 repeated reads while a subscriber wit
 
 **[Stage 5D.1](content-desktop-integration-review.md#stage-5d1-coordinator-tests) implements approved L1–L3 in Rust tests.** The coordinator uses the existing activation and request owners with controlled startup, writer and worker completions. Revocation prevents late delivery. A failed Close requires reconciliation and fresh attachment. Workers can release the opening before private cleanup finishes, but their requests stay charged. Shutdown waits for pending startup, settings and cleanup. Duplicate and foreign completions cannot release another attempt. All nine focused tests passed. The full Rust library passed 870 tests with nine ignored. Rust formatting and Clippy passed. These tests do not run desktop commands, Git or SQLite.
 
+**[Stage 5D.2](bundled-content-review.md) is proposed only.** B1–B5 separate the schema upgrade from catalog configuration. They propose a third compiled identity, project overrides and a direct initial scope review. Pending installed acknowledgements require version history that bundled components do not have. The proposal reuses permission evaluation and requires a consistent project read. No schema, catalog, grant or desktop behavior changed.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

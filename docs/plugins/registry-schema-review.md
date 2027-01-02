@@ -531,6 +531,8 @@ For an initial acknowledgement, Rust verifies baseline absence. For a change, it
 
 ## Bundled catalog ownership
 
+The [proposed counter transition](bundled-content-review.md#b2-separate-the-database-upgrade-from-catalog-configuration) would change this table in a later schema. It is not part of schema 3.
+
 The second migration adds a table for at most one ownership row. No row means the fixed bundled catalog is unconfigured. The private `ensure_bundled_configuration` operation creates both compiled identities and their Enabled choices atomically. Repeated ensure validates membership and preserves choices; it never repairs missing initialized choices.
 
 ```sql
