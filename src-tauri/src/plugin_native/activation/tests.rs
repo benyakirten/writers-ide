@@ -63,6 +63,31 @@ fn content_requirements_block_the_entire_attachment_even_with_coverage() {
 }
 
 #[test]
+fn test_content_service_requires_complete_coverage_and_only_supplies_content() {
+    let document = Document::default();
+    let opening = Opening::new(PROJECT);
+    let check = |selected: &EnablementComponent| {
+        Authorization::for_content(&document, selected, Trust, &opening).err()
+    };
+    let mut selected = component(&[ProjectContentRead, ProjectFilesRead]);
+    assert_eq!(check(&selected), Some(Code::Unavailable));
+    selected.decisions = component(&[ProjectContentRead]).decisions;
+    assert_eq!(check(&selected), Some(Code::PermissionDenied));
+    assert_eq!(
+        check(&component(&[ProjectFilesRead])),
+        Some(Code::PermissionDenied)
+    );
+    let mut selected = component(&[ProjectContentRead]);
+    assert_eq!(check(&selected), None);
+    selected.decisions[0].approval = None;
+    selected.decisions[0].recovered = Some((true, true));
+    assert_eq!(check(&selected), Some(Code::PermissionDenied));
+    selected.decisions[0].approval = Some(ApprovalSource::Explicit);
+    selected.decisions[0].key.component = ComponentId(99);
+    assert_eq!(check(&selected), Some(Code::PermissionDenied));
+}
+
+#[test]
 fn no_ticket_for_partial_sibling_recovered_or_wrong_project_coverage() {
     let document = Document::default();
     let opening = Opening::new(PROJECT);

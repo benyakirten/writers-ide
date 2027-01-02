@@ -4,7 +4,7 @@
 
 The [production review](native-production-review.md) explains why the packaged counter is not evidence of live authorization. The goal here is to recognize a declaration and preserve existing records. A catalog row names a supported permission. It is not a decision by a writer, a running service or an activation credential.
 
-**Known reader limitation:** A selected component can declare four distinct pairs, but the enablement reader reports the fourth as corruption. The artifact detail reader stops at four without checking for overflow. The [proposed correction](content-authorization-review.md#b1-prove-the-full-declaration-path-first) requires no schema change.
+Both [registry readers](content-authorization-review.md#b1-prove-the-full-declaration-path-first) accept four distinct requirements across package and component declarations. They reject overflow without changing schema 3.
 
 ## A1. Extend the declaration vocabulary, not the manifest format
 

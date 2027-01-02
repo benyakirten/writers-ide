@@ -88,6 +88,31 @@ impl Requests {
         self.reserve_fixture(lease, String::new(), kind, now)
     }
 
+    #[cfg(test)]
+    pub(super) fn wait_capture(
+        &mut self,
+        lease: Lease,
+        id: String,
+        now: Instant,
+    ) -> Result<Work, Code> {
+        self.poll(now);
+        if lease.gate(now)? != Gate::WaitForSetup
+            || self.live.iter().any(|c| c.matches(&lease, &id))
+        {
+            return Err(Code::InvalidInput);
+        }
+        let operation = Service::QueryIndex {
+            directory: String::new(),
+            after: None,
+        };
+        self.insert(lease, id, operation, State::Waiting, now)
+    }
+
+    #[cfg(test)]
+    pub(super) fn outstanding(&self) -> usize {
+        self.live.len()
+    }
+
     // Already authorized fixture operations use the same accounting as ordinary
     // calls. No wire request is dispatched. A chapter reserves a full file read.
     pub(super) fn reserve_fixture(

@@ -56,7 +56,7 @@ A database commit cannot be atomic with JavaScript activation or with window cre
 
 `RegistryHandle::read_enablement()` reads all selected packages and all persistent project registrations in one SQLite read transaction. Return owned data and its review stamp together. Do not compose existing per-package and per-project calls.
 
-**Current limitation:** The reader rejects a fourth distinct requirement in the combined package and component declarations. All four catalog pairs are valid. See the [proposed reader correction](content-authorization-review.md#b1-prove-the-full-declaration-path-first).
+The [shared requirements reader](content-authorization-review.md#b1-prove-the-full-declaration-path-first) counts a pair declared by both package and component once. It accepts all four distinct catalog pairs and probes for a fifth row to detect overflow.
 
 The projection contains:
 

@@ -2,6 +2,14 @@
 
 This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/native-ipc-review.md#packaged-read-fixture). It does not start WIDE, load a plugin, open a registry or open a user project. Only this fixture registers the three plugin commands. In the default mode, Rust selects a synthetic activation with either `project.files.read` or `project.files.list` for each workspace document. There is no native link opener.
 
+## Registry-backed content tests
+
+The [Stage 5B Rust tests](../../docs/plugins/content-authorization-review.md) create a temporary registry, verified packages and generated chapters. They check saved decisions, setup, live and recorded reads, and revocation. These tests do not start the executable or change its synthetic grants. Run them from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets -- capture::registry_fixture capture::authorization
+```
+
 ## Generated content capture
 
 The `--capture` executable flag selects the [approved Stage 3 transport](../../docs/plugins/content-transport-review.md) instead of the default read and index checks. T1–T5 are implemented. The packaged capture checks passed locally on macOS. The [Stage 4A tests](../../docs/plugins/word-count-review.md#stage-4a-evidence) check the counter and Git body identities separately. The separate [word-count mode](#incremental-project-word-count) uses Git.

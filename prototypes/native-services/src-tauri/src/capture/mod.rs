@@ -1,8 +1,12 @@
 //! Opt-in generated manuscript exchange. One opening, editor and consumer per process.
+#[cfg(test)]
+mod authorization;
 mod count;
 mod data;
 pub(super) mod measurement;
 mod owner;
+#[cfg(test)]
+mod registry_fixture;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -33,6 +37,21 @@ fn random() -> Result<[u8; 16]> {
 
 fn token() -> Result<String> {
     Ok(format!("{:032x}", u128::from_be_bytes(random()?)))
+}
+
+trait ConsumerAccess {
+    fn confirmed(&mut self, credential: &str, now: Instant) -> Result<Lease>;
+    fn session(&mut self) -> (&mut Activation, &Document);
+}
+
+impl ConsumerAccess for Reader {
+    fn confirmed(&mut self, credential: &str, now: Instant) -> Result<Lease> {
+        self.lease(credential, now)
+    }
+
+    fn session(&mut self) -> (&mut Activation, &Document) {
+        (&mut self.activation, &self.document)
+    }
 }
 
 // The real activation supplies the document, opening and lifetime checks. The

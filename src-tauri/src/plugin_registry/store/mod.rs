@@ -889,16 +889,43 @@ fn requirements(
     artifact: ArtifactId,
     component: ComponentId,
 ) -> Result<Vec<NativePermission>> {
-    let mut query = c.prepare("SELECT operation,resource FROM artifact_package_permissions WHERE artifact_id=?1 UNION SELECT operation,resource FROM artifact_component_permissions WHERE artifact_id=?1 AND component_id=?2 ORDER BY operation,resource LIMIT 4")?;
-    let values = query.query_map(params![artifact.0.as_slice(), component.0], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })?;
-    values
-        .map(|r| {
-            let (op, res) = r?;
-            NativePermission::parse(&op, &res)
-        })
-        .collect()
+    collect_requirements(c, artifact, component, |row| {
+        let operation: String = row.get(0)?;
+        let resource: String = row.get(1)?;
+        NativePermission::parse(&operation, &resource)
+    })
+}
+
+fn collect_requirements(
+    c: &Connection,
+    artifact: ArtifactId,
+    component: ComponentId,
+    mut decode: impl FnMut(&rusqlite::Row<'_>) -> Result<NativePermission>,
+) -> Result<Vec<NativePermission>> {
+    // UNION counts inherited and local declarations once. Probe one row past the catalog.
+    const MAX_REQUIREMENTS: usize = 4;
+    let mut query = c.prepare(
+        "SELECT operation,resource FROM artifact_package_permissions WHERE artifact_id=?1
+         UNION SELECT operation,resource FROM artifact_component_permissions
+         WHERE artifact_id=?1 AND component_id=?2 ORDER BY operation,resource LIMIT ?3",
+    )?;
+    let mut rows = query.query(params![
+        artifact.0.as_slice(),
+        component.0,
+        MAX_REQUIREMENTS as i64 + 1
+    ])?;
+    let mut requirements = Vec::new();
+    loop {
+        let Some(row) = rows.next()? else {
+            break;
+        };
+        if requirements.len() == MAX_REQUIREMENTS {
+            return Err(corrupt("too many native requirements"));
+        }
+        let permission = decode(row)?;
+        requirements.push(permission);
+    }
+    Ok(requirements)
 }
 fn stored_integrity_record(
     version: u32,

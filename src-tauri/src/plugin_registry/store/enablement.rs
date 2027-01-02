@@ -553,25 +553,12 @@ fn read_requirements(
     component: ComponentId,
     budget: &mut Budget,
 ) -> Result<Vec<NativePermission>> {
-    let mut query = c.prepare("SELECT operation,resource FROM artifact_package_permissions WHERE artifact_id=?1 UNION SELECT operation,resource FROM artifact_component_permissions WHERE artifact_id=?1 AND component_id=?2 ORDER BY operation,resource LIMIT 4")?;
-    let mut rows = query.query(params![artifact.0.as_slice(), component.0])?;
-    let mut requirements = Vec::new();
-    loop {
-        let row = rows.next()?;
-        let Some(row) = row else {
-            break;
-        };
-        if requirements.len() == 3 {
-            return Err(corrupt("too many native requirements"));
-        }
+    collect_requirements(c, artifact, component, |row| {
         budget.reserve(1, 1)?;
-        let permission = NativePermission::parse(
-            bounded_text(row, 0, budget.text_limit)?,
-            bounded_text(row, 1, budget.text_limit)?,
-        )?;
-        requirements.push(permission);
-    }
-    Ok(requirements)
+        let operation = bounded_text(row, 0, budget.text_limit)?;
+        let resource = bounded_text(row, 1, budget.text_limit)?;
+        NativePermission::parse(operation, resource)
+    })
 }
 fn read_decision(
     c: &Connection,

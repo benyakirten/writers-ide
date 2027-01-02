@@ -555,6 +555,133 @@ fn away_and_back_installation_revision_and_exhaustion() {
     ));
     assert_eq!(current(&mut s, a.package), snapshot);
 }
+fn four_pair_manifest() -> String {
+    source("1.0.0", "project", false)
+        .replace(
+            "[[components]]",
+            r#"permissions = [
+    {operation="external.open", resource="http-https"},
+    {operation="project.content.read", resource="project"},
+]
+[[components]]"#,
+        )
+        .replace(
+            "permissions = []",
+            r#"permissions = [
+    {operation="project.content.read", resource="project"},
+    {operation="project.files.list", resource="project"},
+    {operation="project.files.read", resource="project"},
+]"#,
+        )
+}
+
+#[test]
+fn selected_four_pair_artifact_round_trips_through_enablement() {
+    use crate::plugin_registry::{Registry, RegistryCapacity};
+    use std::collections::BTreeSet;
+    use NativePermission::*;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.sqlite");
+    let capacity = RegistryCapacity::with_observers(2, 4, 4).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let session = runtime
+        .block_on(Registry::create(path, limits(), capacity))
+        .unwrap();
+    let handle = &session.handle;
+    let prepared = prepared(&four_pair_manifest());
+    let receipt = PublicationReceipt::for_test(&prepared);
+    let artifact = runtime
+        .block_on(handle.accept_artifact(prepared, receipt))
+        .unwrap();
+    let details = runtime
+        .block_on(handle.package_details(artifact.package))
+        .unwrap();
+    let expected = BTreeSet::from([
+        ExternalOpen,
+        ProjectContentRead,
+        ProjectFilesList,
+        ProjectFilesRead,
+    ]);
+    let requirements = &details.artifacts[0].components[0].requirements;
+    assert_eq!(requirements.len(), expected.len());
+    assert_eq!(
+        requirements.iter().copied().collect::<BTreeSet<_>>(),
+        expected
+    );
+
+    runtime
+        .block_on(handle.change_installation(
+            InstallationExpectation::Existing(details.installation),
+            InstallationAction::Install { select_now: true },
+            Some(ArtifactTarget::Accepted(artifact.id)),
+            Some(InstallationPrerequisites::for_test([artifact.id], true)),
+        ))
+        .unwrap();
+    let project = runtime
+        .block_on(handle.register_project(prepared_project(1)))
+        .unwrap();
+    let result = runtime.block_on(handle.read_enablement());
+    runtime.block_on(session.owner.shutdown()).unwrap();
+    let snapshot = result.unwrap();
+    assert_eq!(snapshot.packages[0].artifact.id, artifact.id);
+    let component = &snapshot.packages[0].components[0];
+    assert_eq!(component.requirements.len(), expected.len());
+    assert_eq!(
+        component
+            .requirements
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(component.decisions.len(), 2 * expected.len());
+    for coverage in [Coverage::Application, Coverage::Project(project)] {
+        let permissions: BTreeSet<_> = component
+            .decisions
+            .iter()
+            .filter(|decision| decision.key.coverage == coverage)
+            .map(|decision| decision.key.permission)
+            .collect();
+        assert_eq!(permissions, expected);
+    }
+}
+
+#[test]
+fn requirement_readers_reject_unknown_pairs_and_overflow() {
+    for (manifest, reason) in [
+        (
+            source("1.0.0", "project", false),
+            "unrecognized native permission",
+        ),
+        (four_pair_manifest(), "too many native requirements"),
+    ] {
+        let (_dir, mut s) = store();
+        let artifact = accept_source(&mut s, &manifest);
+        install(&mut s, &artifact);
+        // Sort the invalid pair last so a truncated four-row read would succeed.
+        s.connection
+            .execute_batch("PRAGMA foreign_keys=OFF")
+            .unwrap();
+        s.connection.execute(
+            "INSERT INTO artifact_package_permissions(artifact_id,operation,resource) VALUES(?1,'unknown.operation','project')",
+            [artifact.id.0.as_slice()],
+        ).unwrap();
+        let details = artifact_details(&s.connection, artifact.id, &s.limits);
+        assert!(
+            matches!(details, Err(RegistryError::RecoveryRequired(message)) if message == reason),
+            "artifact details: {reason}"
+        );
+        let snapshot = s.read_enablement();
+        assert!(
+            matches!(snapshot, Err(RegistryError::RecoveryRequired(message)) if message == reason),
+            "enablement: {reason}"
+        );
+    }
+}
+
 #[test]
 fn content_and_file_coverage_are_independent_across_selection() {
     use NativePermission::{ProjectContentRead, ProjectFilesRead};

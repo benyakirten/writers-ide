@@ -49,11 +49,26 @@ impl Authorization {
         opening: Option<&Opening>,
     ) -> Result<Self, Code> {
         let grants = Grants::evaluate(component, mode, opening)?;
+        Ok(Self::bind(document, grants))
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_content(
+        document: &Document,
+        selected: &EnablementComponent,
+        mode: PermissionMode,
+        opening: &Opening,
+    ) -> Result<Self, Code> {
+        let grants = Grants::content_only(selected, mode, opening)?;
+        Ok(Self::bind(document, grants))
+    }
+
+    fn bind(document: &Document, grants: Grants) -> Self {
         let binding = Binding {
             document: Arc::downgrade(&document.identity),
             grants,
         };
-        Ok(Self(Some(Arc::new(binding))))
+        Self(Some(Arc::new(binding)))
     }
 
     // Recheck the entire mandatory set. A later approval requires a new authorization.
@@ -322,6 +337,20 @@ impl Activation {
         let binding = self.check(caller, now)?;
         let lease = self.lease(caller, credential)?;
         binding.grants.check_service(operation, target)?;
+        Ok(lease)
+    }
+
+    #[cfg(test)]
+    pub(super) fn content(
+        &mut self,
+        caller: &Document,
+        opening: &Opening,
+        credential: &str,
+        now: Instant,
+    ) -> Result<Lease, Code> {
+        let binding = self.check(caller, now)?;
+        let lease = self.lease(caller, credential)?;
+        binding.grants.check_content(opening)?;
         Ok(lease)
     }
 

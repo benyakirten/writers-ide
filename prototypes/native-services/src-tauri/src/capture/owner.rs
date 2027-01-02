@@ -181,6 +181,49 @@ impl Owner {
         live: bool,
         now: Instant,
     ) -> Result<Setup> {
+        self.start_with(lease, request, live, now, |requests, lease, id| {
+            requests.reserve_fixture(lease, id, Reservation::Capture, now)
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_capture(
+        &mut self,
+        lease: Lease,
+        request: String,
+        now: Instant,
+    ) -> Result<Work> {
+        self.requests.wait_capture(lease, request, now)
+    }
+
+    #[cfg(test)]
+    pub(super) fn outstanding(&self) -> usize {
+        self.requests.outstanding()
+    }
+
+    #[cfg(test)]
+    pub(super) fn release_capture(
+        &mut self,
+        lease: Lease,
+        request: String,
+        live: bool,
+        now: Instant,
+        work: Work,
+    ) -> Result<Setup> {
+        self.start_with(lease, request, live, now, |requests, _, _| {
+            requests.start(&work, now)?.ok_or(Code::Unavailable)?;
+            Ok(work)
+        })
+    }
+
+    fn start_with(
+        &mut self,
+        lease: Lease,
+        request: String,
+        live: bool,
+        now: Instant,
+        reserve: impl FnOnce(&mut Requests, &Lease, String) -> Result<Work>,
+    ) -> Result<Setup> {
         self.poll(now);
         if self.unanswered.is_some() || self.pending.is_some() || self.slots.len() >= 2 {
             return Err(Code::LimitExceeded);
@@ -194,9 +237,7 @@ impl Owner {
         }
         let attempt = random()?;
         let id = format!("{:032x}", u128::from_be_bytes(attempt));
-        let work =
-            self.requests
-                .reserve_fixture(&lease, request.clone(), Reservation::Capture, now)?;
+        let work = reserve(&mut self.requests, &lease, request.clone())?;
         let (tx, ready) = oneshot::channel();
         let freshness = if live { "live" } else { "recorded" };
         let notice = json!({"v":1,"attemptId":id,"freshness":freshness});
@@ -381,14 +422,19 @@ impl Owner {
         Ok((&slot.attempt, slot.expires, &slot.snapshot))
     }
 
-    pub fn control(&mut self, reader: &mut Reader, msg: Consumer, now: Instant) -> Result<()> {
+    pub fn control(
+        &mut self,
+        reader: &mut impl ConsumerAccess,
+        msg: Consumer,
+        now: Instant,
+    ) -> Result<()> {
         self.poll(now);
         let Consumer {
             credential,
             request_id,
             operation,
         } = msg;
-        let lease = reader.lease(&credential, now)?;
+        let lease = reader.confirmed(&credential, now)?;
         let (id, claim) = match operation {
             Operation::Cancel => {
                 let cancel = Request::Control {
@@ -396,8 +442,8 @@ impl Owner {
                     request_id,
                     operation: Control::Cancel,
                 };
-                self.requests
-                    .control(&mut reader.activation, &reader.document, cancel, now)?;
+                let (activation, document) = reader.session();
+                self.requests.control(activation, document, cancel, now)?;
                 self.poll(now);
                 return Ok(());
             }

@@ -1,6 +1,6 @@
 # Native services: production readiness review
 
-**Status: Stage 5A implemented. Later stages are proposals.** The [packaged manuscript campaign](word-count-packaged-measurement.md#packaged-manuscript-results) tested a generated project in the isolated fixture. The desktop app does not offer plugin access to project content. The catalog extension does not authorize an SDK change, desktop launch or external package loading.
+**Status: Stage 5A implemented. Stage 5B verifies live authorization only in Rust tests. Later stages are proposals.** The [packaged manuscript campaign](word-count-packaged-measurement.md#packaged-manuscript-results) tested a generated project in the isolated fixture. The desktop app does not offer plugin access to project content. The catalog extension does not authorize an SDK change, desktop launch or external package loading.
 
 ## What the campaign established
 
@@ -21,7 +21,7 @@ The median cold live receipt took 329 ms. After a pending edit, the median live 
 
 Ordinary authorized edits still record automatically. They do not require checkpoint permission. The parser recognizes content reads but not the history or metadata pairs.
 
-**The fixture does not prove a real grant.** Its [reader](../../prototypes/native-services/src-tauri/src/capture/mod.rs) creates a file-read component and checks a separate `content_granted` flag. Its [owner](../../prototypes/native-services/src-tauri/src/capture/owner.rs) uses fixture reservations. Do not transfer that flag into the application. The [Rust operation check](../../src-tauri/src/plugin_native/activation/permissions.rs) needs to derive the content requirement from a typed operation. A plugin cannot choose its own identity, grant, project or revision.
+**The packaged fixture does not prove a real grant.** Its [reader](../../prototypes/native-services/src-tauri/src/capture/mod.rs) creates a file-read component and checks a separate `content_granted` flag. Its [owner](../../prototypes/native-services/src-tauri/src/capture/owner.rs) uses fixture reservations. Do not transfer that flag into the application. The [test-only Rust gate](content-authorization-review.md#b3-authorize-operations-not-a-test-flag) checks content separately from files and links. A plugin cannot choose its own identity, grant, project or revision.
 
 Follow the [existing consent rules](native-permission-review.md#how-rust-decides). Check declarations, scope, denials and current coverage for the selected artifact before attachment. Recheck live authority before asking the editor for data, before starting deferred work and before delivery. On revocation, block use immediately, including when saving the restriction fails. Never restore access just because a project with the same name reopens. Already delivered copies cannot be recalled.
 
@@ -80,7 +80,7 @@ Two gaps matter before promising a current total:
 ## Recommended order and approval gates
 
 1. **[Stage 5A](content-permission-compatibility.md) is implemented.** The catalog extension adds no desktop command.
-2. **[Stage 5B](content-authorization-review.md) awaits approval.** Correct the four-permission registry read first. Then test saved decisions, setup, revocation and late replies against generated content in Rust. Keep desktop access unavailable.
+2. **[Stage 5B](content-authorization-review.md) is implemented privately.** The registry reads all four requirements. Rust tests check saved decisions, setup, revocation and late replies with generated content. The desktop host does not supply the service.
 3. **Prove concurrent service behavior.** Review and test scheduling, subscription delivery, cleanup and stale display with multiple activations. Resolve the presentation contract and production budget evidence separately.
 4. **Review desktop integration.** Specify the trusted caller, editor handoff, registry readiness, management and shutdown dependencies. Require separate approval for wiring and packaged verification. Review the public service surface and author examples against the implemented behavior before exposure.
 5. **Keep external loading and executable components separate.** Neither follows from a bundled integration. Each needs its own trust, runtime and platform review.

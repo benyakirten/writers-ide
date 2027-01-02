@@ -33,6 +33,22 @@ impl Grants {
         mode: PermissionMode,
         opening: Option<&Opening>,
     ) -> Result<Self, Code> {
+        let grants = Self::covered(component, mode, opening)?;
+        // Requirements are mandatory. Stored coverage cannot substitute for a missing service.
+        if grants
+            .permissions
+            .contains(&NativePermission::ProjectContentRead)
+        {
+            return Err(Code::Unavailable);
+        }
+        Ok(grants)
+    }
+
+    fn covered(
+        component: &EnablementComponent,
+        mode: PermissionMode,
+        opening: Option<&Opening>,
+    ) -> Result<Self, Code> {
         let permissions = &component.requirements;
         if permissions.is_empty() {
             return Err(Code::PermissionDenied);
@@ -51,11 +67,37 @@ impl Grants {
             permissions: permissions.clone(),
         };
         grants.check_coverage(mode, &component.decisions)?;
-        // Requirements are mandatory. Stored coverage cannot substitute for a missing service.
-        if permissions.contains(&NativePermission::ProjectContentRead) {
+        Ok(grants)
+    }
+
+    #[cfg(test)]
+    pub(super) fn content_only(
+        component: &EnablementComponent,
+        mode: PermissionMode,
+        opening: &Opening,
+    ) -> Result<Self, Code> {
+        let grants = Self::covered(component, mode, Some(opening))?;
+        if !grants
+            .permissions
+            .contains(&NativePermission::ProjectContentRead)
+        {
+            return Err(Code::PermissionDenied);
+        }
+        if grants.permissions.len() != 1 {
             return Err(Code::Unavailable);
         }
         Ok(grants)
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_content(&self, target: &Opening) -> Result<(), Code> {
+        let bound = self.opening.as_ref().ok_or(Code::PermissionDenied)?;
+        if !bound.ptr_eq(&target.identity())
+            || self.permissions != [NativePermission::ProjectContentRead]
+        {
+            return Err(Code::PermissionDenied);
+        }
+        Ok(())
     }
 
     pub(super) fn check_coverage(
