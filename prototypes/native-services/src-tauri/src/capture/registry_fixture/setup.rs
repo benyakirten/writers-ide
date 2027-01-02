@@ -29,6 +29,8 @@ pub(super) async fn register(handle: &RegistryHandle, name: &str) -> ProjectId {
     handle.register_project(project).await.unwrap()
 }
 
+const CONTENT: &str =
+    r#"permissions = [{operation = "project.content.read", resource = "project"}]"#;
 const READER: &str = r#"
 permissions = [{operation = "project.content.read", resource = "project"}]
 [[components.dependencies]]
@@ -150,23 +152,32 @@ async fn install(
     }
 }
 
-pub(super) async fn catalog(handle: &RegistryHandle, root: &Path) -> (Selected, Selected) {
+pub(super) async fn catalog(
+    handle: &RegistryHandle,
+    root: &Path,
+) -> (Selected, Selected, Selected, Selected) {
     let (provider, provider_artifact, provider_hash) =
         prepare(root, "capture-provider", "1.0.0", "");
     let (reader, reader_artifact, reader_hash) = prepare(root, "capture-reader", "1.0.0", READER);
-    let manifests = [provider, reader];
-    // Pin the complete two-node graph. No other dependency or binding is admissible.
+    let (short, short_artifact, short_hash) = prepare(root, "capture-short", "1.0.0", CONTENT);
+    let (listener, listener_artifact, listener_hash) =
+        prepare(root, "capture-listener", "1.0.0", CONTENT);
+    let manifests = [provider, reader, short, listener];
     let resolved = resolve(&manifests, &["writers-ide.frontend/1"]).unwrap();
-    let [provider, reader] = resolved.components.as_slice() else {
-        panic!("expected two components")
-    };
-    assert!(provider.eligible() && reader.eligible());
-    assert_eq!(
-        provider.identity.package,
-        manifests[0].package.canonical_id()
-    );
-    assert_eq!(reader.identity.package, manifests[1].package.canonical_id());
-    assert!(provider.dependencies.is_empty());
+    assert_eq!(resolved.components.len(), manifests.len());
+    let [provider, reader, short, listener] = manifests.each_ref().map(|manifest| {
+        let id = manifest.package.canonical_id();
+        let component = resolved
+            .components
+            .iter()
+            .find(|c| c.identity.package == id)
+            .unwrap();
+        assert!(component.eligible());
+        component
+    });
+    for independent in [provider, short, listener] {
+        assert!(independent.dependencies.is_empty());
+    }
     let [edge] = reader.dependencies.as_slice() else {
         panic!("expected required provider")
     };
@@ -189,5 +200,7 @@ pub(super) async fn catalog(handle: &RegistryHandle, root: &Path) -> (Selected, 
         )
         .await
         .unwrap();
-    (provider, reader)
+    let short = install(handle, &manifests[2], short_artifact, short_hash).await;
+    let listener = install(handle, &manifests[3], listener_artifact, listener_hash).await;
+    (provider, reader, short, listener)
 }

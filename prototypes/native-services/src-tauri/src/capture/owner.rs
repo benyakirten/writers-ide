@@ -1,3 +1,8 @@
+#[cfg(test)]
+use super::pool::{Charge, Pool};
+#[cfg(test)]
+mod tests;
+
 use super::{
     data::{Baseline, Snapshot, Upload},
     wire::{Consumer, Operation},
@@ -6,7 +11,7 @@ use super::{
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
-const RETAINED: usize = 16 * 1024 * 1024;
+use super::data::RETAINED_LIMIT as RETAINED;
 
 pub(super) struct Setup {
     pub id: String,
@@ -53,6 +58,8 @@ struct Pending {
     work: Work,
     phase: Phase,
     notify: Option<oneshot::Sender<Result<()>>>,
+    #[cfg(test)]
+    charge: Option<Arc<Charge>>,
     stopped: Option<Code>,
 }
 
@@ -100,16 +107,49 @@ pub(super) struct Owner {
     pending: Option<Pending>,
     slots: Vec<Slot>,
     requests: Requests,
+    #[cfg(test)]
+    shared: Option<(Pool, std::sync::Weak<()>)>,
+    #[cfg(test)]
+    waiting: Option<Waiting>,
     pub claims: usize,
     pub peak_staged: usize,
     pub peak_retained: usize,
 }
 
+#[cfg(test)]
+struct Waiting {
+    work: Work,
+    lease: Lease,
+    request: String,
+    charge: Arc<Charge>,
+}
+
 impl Owner {
+    #[cfg(test)]
+    pub(super) fn shared(pool: Pool, editor: &Window, chapters: usize) -> Result<Self> {
+        if chapters == 0 {
+            return Err(Code::InvalidInput);
+        }
+        if chapters > crate::local_project::validation::MAX_CHAPTERS {
+            return Err(Code::LimitExceeded);
+        }
+        let mut owner = Self::with_baseline(Baseline::generated(chapters))?;
+        owner.shared = Some((pool, editor.identity()));
+        Ok(owner)
+    }
+
     pub fn new() -> Result<Self> {
+        Self::with_baseline(Baseline::default())
+    }
+
+    fn with_baseline(baseline: Baseline) -> Result<Self> {
         Ok(Self {
             position: token()?,
-            baseline: Baseline::default(),
+            baseline,
+            #[cfg(test)]
+            shared: None,
+            #[cfg(test)]
+            waiting: None,
             last_sequence: None,
             unanswered: None,
             pending: None,
@@ -122,17 +162,35 @@ impl Owner {
     }
 
     #[cfg(test)]
+    pub(super) fn record_generated(&mut self, text: &str) {
+        self.position = token().unwrap();
+        self.baseline.record_generated(text);
+    }
+
+    #[cfg(test)]
     pub fn advance(&mut self) {
         self.position = token().unwrap();
         self.baseline.advance();
     }
 
     pub fn idle(&self) -> bool {
+        #[cfg(test)]
+        if self.waiting.is_some() {
+            return false;
+        }
         self.pending.is_none() && self.slots.is_empty() && self.unanswered.is_none()
     }
 
     pub fn poll(&mut self, now: Instant) {
         self.requests.poll(now);
+        #[cfg(test)]
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|wait| wait.work.check().is_err())
+        {
+            self.waiting = None;
+        }
         if let Some(p) = &self.pending {
             if let Err(code) = p.work.check() {
                 self.stop(code, now);
@@ -181,9 +239,30 @@ impl Owner {
         live: bool,
         now: Instant,
     ) -> Result<Setup> {
-        self.start_with(lease, request, live, now, |requests, lease, id| {
-            requests.reserve_fixture(lease, id, Reservation::Capture, now)
-        })
+        #[cfg(test)]
+        let charge = self.reserve_shared(&lease, now)?;
+        self.start_with(
+            lease,
+            request,
+            live,
+            now,
+            #[cfg(test)]
+            charge,
+            |requests, lease, id| requests.reserve_fixture(lease, id, Reservation::Capture, now),
+        )
+    }
+
+    #[cfg(test)]
+    fn reserve_shared(&mut self, lease: &Lease, now: Instant) -> Result<Option<Arc<Charge>>> {
+        if self.shared.is_none() {
+            return Ok(None);
+        }
+        self.poll(now);
+        let (pool, editor) = self.shared.as_ref().unwrap();
+        if self.waiting.is_some() || self.pending.is_some() || self.unanswered.is_some() {
+            return Err(Code::LimitExceeded);
+        }
+        pool.reserve(lease, editor).map(Some)
     }
 
     #[cfg(test)]
@@ -193,7 +272,24 @@ impl Owner {
         request: String,
         now: Instant,
     ) -> Result<Work> {
-        self.requests.wait_capture(lease, request, now)
+        let Some(charge) = self.reserve_shared(&lease, now)? else {
+            return self.requests.wait_capture(lease, request, now);
+        };
+        let work = self
+            .requests
+            .wait_capture(lease.clone(), request.clone(), now)?;
+        self.waiting = Some(Waiting {
+            work: work.clone(),
+            lease,
+            request,
+            charge,
+        });
+        Ok(work)
+    }
+
+    #[cfg(test)]
+    pub(super) fn requests(&mut self) -> &mut Requests {
+        &mut self.requests
     }
 
     #[cfg(test)]
@@ -210,7 +306,22 @@ impl Owner {
         now: Instant,
         work: Work,
     ) -> Result<Setup> {
-        self.start_with(lease, request, live, now, |requests, _, _| {
+        let (charge, work) = if self.shared.is_some() {
+            self.poll(now);
+            work.check()?;
+            let wait = self.waiting.as_ref().ok_or(Code::Revoked)?;
+            if !wait.lease.same_activation(&lease) || wait.request != request {
+                return Err(Code::Revoked);
+            }
+            if wait.lease.gate(now)? != Gate::Confirmed {
+                return Err(Code::Unavailable);
+            }
+            let waiting = self.waiting.take().unwrap();
+            (Some(waiting.charge), waiting.work)
+        } else {
+            (None, work)
+        };
+        self.start_with(lease, request, live, now, charge, |requests, _, _| {
             requests.start(&work, now)?.ok_or(Code::Unavailable)?;
             Ok(work)
         })
@@ -222,10 +333,16 @@ impl Owner {
         request: String,
         live: bool,
         now: Instant,
+        #[cfg(test)] charge: Option<Arc<Charge>>,
         reserve: impl FnOnce(&mut Requests, &Lease, String) -> Result<Work>,
     ) -> Result<Setup> {
         self.poll(now);
-        if self.unanswered.is_some() || self.pending.is_some() || self.slots.len() >= 2 {
+        #[cfg(test)]
+        let single = charge.is_none();
+        #[cfg(not(test))]
+        let single = true;
+        if self.unanswered.is_some() || self.pending.is_some() || (single && self.slots.len() >= 2)
+        {
             return Err(Code::LimitExceeded);
         }
         if self
@@ -250,6 +367,8 @@ impl Owner {
             live,
             work,
             phase: Phase::Offered,
+            #[cfg(test)]
+            charge,
             notify: Some(tx),
             stopped: None,
         });
@@ -318,6 +437,18 @@ impl Owner {
         };
         if sequence.is_some() {
             self.last_sequence = sequence;
+        }
+        #[cfg(test)]
+        if let Some(charge) = &p.charge {
+            let upload = Upload::new(baseline, p.live, RETAINED);
+            match upload.charged(charge.clone()) {
+                Ok(upload) => p.phase = Phase::Pinned(Box::new(upload)),
+                Err(code) => {
+                    self.stop(code, now);
+                    return Err(code);
+                }
+            }
+            return Ok(());
         }
         let retained: usize = self.slots.iter().map(|s| s.snapshot.bytes()).sum();
         let upload = Upload::new(baseline, p.live, RETAINED - retained);
@@ -396,6 +527,24 @@ impl Owner {
                 Ok(Value::Null)
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn description_for(
+        &mut self,
+        lease: &Lease,
+        id: &str,
+        now: Instant,
+    ) -> Result<Vec<u8>> {
+        self.poll(now);
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && p.lease.same_activation(lease))
+        {
+            return Err(Code::Revoked);
+        }
+        self.description(id, now)
     }
 
     pub fn description(&mut self, id: &str, now: Instant) -> Result<Vec<u8>> {
@@ -523,7 +672,13 @@ impl Owner {
         chapter: String,
         now: Instant,
     ) -> Result<Read> {
+        #[cfg(test)]
+        let shared = self.shared.is_some();
         let slot = self.readable(lease, &request, &id, now)?;
+        #[cfg(test)]
+        if shared && !slot.snapshot.contains(&chapter) {
+            return Err(Code::NotFound);
+        }
         let until = slot.deadline(now);
         let snapshot = slot.snapshot.clone();
         let work = self

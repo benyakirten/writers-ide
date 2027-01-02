@@ -19,6 +19,7 @@ impl Stream {
         attempt: &[u8; 16],
         stream: u16,
         frame: &[u8],
+        #[cfg(test)] charge: Option<&super::Charge>,
     ) -> Result<(usize, Option<Vec<u8>>), Code> {
         let (header, payload) = frame.split_at_checked(HEADER).ok_or(Code::InvalidInput)?;
         let kind = if stream == 0 { 1 } else { 2 };
@@ -48,6 +49,10 @@ impl Stream {
         }
         let next = offset.checked_add(length).ok_or(Code::InvalidInput)?;
         if offset == 0 {
+            #[cfg(test)]
+            if let Some(charge) = charge {
+                charge.stage(total)?;
+            }
             self.bytes
                 .try_reserve_exact(total)
                 .map_err(|_| Code::LimitExceeded)?;

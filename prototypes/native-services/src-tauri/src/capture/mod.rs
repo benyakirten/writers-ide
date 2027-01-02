@@ -1,10 +1,14 @@
-//! Opt-in generated manuscript exchange. One opening, editor and consumer per process.
+//! The executable uses one opening, editor and consumer. Concurrent clients are Rust tests only.
 #[cfg(test)]
 mod authorization;
+#[cfg(test)]
+mod concurrent;
 mod count;
 mod data;
 pub(super) mod measurement;
 mod owner;
+#[cfg(test)]
+mod pool;
 #[cfg(test)]
 mod registry_fixture;
 #[cfg(test)]

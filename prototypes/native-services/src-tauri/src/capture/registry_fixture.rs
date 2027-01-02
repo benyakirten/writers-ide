@@ -5,6 +5,17 @@ mod tests;
 use super::Opening;
 use crate::plugin_registry::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Client {
+    Scanner,
+    Short,
+    Listener,
+}
+
+impl Client {
+    pub(super) const ALL: [Self; 3] = [Self::Scanner, Self::Short, Self::Listener];
+}
+
 pub(super) struct Fixture {
     session: RegistrySession,
     observer: ServiceValidityObserver,
@@ -13,6 +24,8 @@ pub(super) struct Fixture {
     other: ProjectId,
     provider: Selected,
     reader: Selected,
+    short: Selected,
+    listener: Selected,
     settings: HostSettings,
     root: tempfile::TempDir,
 }
@@ -76,7 +89,7 @@ impl Fixture {
         let observer = handle
             .observe_validity()
             .expect("registry validity observer required");
-        let (provider, reader) = setup::catalog(handle, root.path()).await;
+        let (provider, reader, short, listener) = setup::catalog(handle, root.path()).await;
         let project = setup::register(handle, "First").await;
         let other = setup::register(handle, "Second").await;
         let settings = handle.read_settings().await.unwrap();
@@ -89,10 +102,14 @@ impl Fixture {
             other,
             provider,
             reader,
+            short,
+            listener,
             settings,
             root,
         };
-        assert!(fixture.component(&initial).is_some());
+        for client in Client::ALL {
+            assert!(fixture.selected(&initial, project, client).is_some());
+        }
         fixture
     }
 
@@ -135,9 +152,26 @@ impl Fixture {
         snapshot: &EnablementSnapshot,
         project: ProjectId,
     ) -> Option<EnablementComponent> {
+        self.selected(snapshot, project, Client::Scanner)
+    }
+
+    fn package(&self, client: Client) -> &Selected {
+        match client {
+            Client::Scanner => &self.reader,
+            Client::Short => &self.short,
+            Client::Listener => &self.listener,
+        }
+    }
+
+    pub(super) fn selected(
+        &self,
+        snapshot: &EnablementSnapshot,
+        project: ProjectId,
+        client: Client,
+    ) -> Option<EnablementComponent> {
         if !self.valid()
             || snapshot.namespace != self.namespace
-            || snapshot.packages.len() != 2
+            || snapshot.packages.len() != 4
             || snapshot.projects.len() != 2
             || ![self.project, self.other]
                 .iter()
@@ -145,8 +179,10 @@ impl Fixture {
         {
             return None;
         }
-        self.provider.enabled(snapshot, project)?;
-        self.reader.enabled(snapshot, project).cloned()
+        if client == Client::Scanner {
+            self.provider.enabled(snapshot, project)?;
+        }
+        self.package(client).enabled(snapshot, project).cloned()
     }
 
     pub(super) async fn approve(&self, snapshot: &EnablementSnapshot) -> Result<()> {
@@ -182,8 +218,19 @@ impl Fixture {
         coverage: Coverage,
         effect: PermissionEffect,
     ) -> Result<()> {
+        self.review_client(snapshot, Client::Scanner, coverage, effect)
+            .await
+    }
+
+    pub(super) async fn review_client(
+        &self,
+        snapshot: &EnablementSnapshot,
+        client: Client,
+        coverage: Coverage,
+        effect: PermissionEffect,
+    ) -> Result<()> {
         let component = self
-            .component(snapshot)
+            .selected(snapshot, self.project, client)
             .ok_or_else(|| RegistryError::Conflict("selection changed".into()))?;
         let key = DecisionKey {
             component: component.id,
@@ -198,8 +245,8 @@ impl Fixture {
         self.session
             .handle
             .save_permission_review(PermissionReview {
-                installation: self.reader.installation.clone(),
-                target: Some(self.reader.artifact.id),
+                installation: self.package(client).installation.clone(),
+                target: Some(self.package(client).artifact.id),
                 expected_settings: HostSettings {
                     permission_mode: snapshot.permission_mode,
                     ..self.settings

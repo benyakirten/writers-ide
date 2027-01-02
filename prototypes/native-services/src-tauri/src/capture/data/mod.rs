@@ -4,6 +4,8 @@ pub(super) mod manuscript;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use super::pool::Charge;
 use crate::plugin_native::wire::Code;
 use authored::Chapter;
 use serde::Serialize;
@@ -12,7 +14,7 @@ use std::{collections::HashMap, io, sync::Arc};
 
 const PLAN_LIMIT: usize = 2 * 1024 * 1024;
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
-const RETAINED_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const RETAINED_LIMIT: usize = 16 * 1024 * 1024;
 const TITLE: &str = "Manuscript";
 type Bodies = HashMap<String, Arc<[u8]>>;
 
@@ -27,9 +29,15 @@ pub(super) struct Baseline {
 
 impl Default for Baseline {
     fn default() -> Self {
+        Self::generated(3)
+    }
+}
+
+impl Baseline {
+    pub(super) fn generated(count: usize) -> Self {
         let mut chapters = Vec::new();
         let mut bodies = Bodies::new();
-        for n in 1..=3 {
+        for n in 1..=count {
             let id = format!("{n:032x}");
             let body = authored::generated(format!("Recorded {n}"));
             bodies.insert(id.clone(), body.into());
@@ -48,9 +56,7 @@ impl Default for Baseline {
             edits: HashMap::new(),
         }
     }
-}
 
-impl Baseline {
     pub(super) fn pinned(pin: crate::local_project::Pin) -> Result<Self, Code> {
         let chapters = pin.chapters().map_err(|_| Code::Unavailable)?;
         Ok(Self {
@@ -64,7 +70,12 @@ impl Baseline {
 
     #[cfg(test)]
     pub(super) fn advance(&mut self) {
-        let body = authored::generated("Revised 3".into());
+        self.record_generated("Revised 3");
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_generated(&mut self, text: &str) {
+        let body = authored::generated(text.into());
         self.bodies.insert(self.chapters[2].id.clone(), body.into());
     }
 }
@@ -80,6 +91,8 @@ pub(super) struct Upload {
     pending: usize,
     outline_bytes: usize,
     failed: bool,
+    #[cfg(test)]
+    reservation: Option<Arc<Charge>>,
 }
 
 impl Upload {
@@ -95,7 +108,19 @@ impl Upload {
             pending: 0,
             outline_bytes: 0,
             failed: false,
+            #[cfg(test)]
+            reservation: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn charged(mut self, reservation: Arc<Charge>) -> Result<Self, Code> {
+        if !self.live {
+            let size = reserve_outline(&self.pin.chapters, "recorded", self.limit)?;
+            reservation.retain(size)?;
+        }
+        self.reservation = Some(reservation);
+        Ok(self)
     }
 
     pub(super) fn staged_bytes(&self) -> usize {
@@ -125,12 +150,22 @@ impl Upload {
         if !self.live || usize::from(stream) > self.targets.len() {
             return Err(Code::InvalidInput);
         }
-        let (offset, complete) = self.stream.push(attempt, stream, bytes)?;
+        let (offset, complete) = self.stream.push(
+            attempt,
+            stream,
+            bytes,
+            #[cfg(test)]
+            self.reservation.as_deref(),
+        )?;
         if let Some(input) = complete {
             if stream == 0 {
                 let (chapters, targets, supplied) = authored::plan(&input, &self.pin.chapters)?;
                 self.supplied_outline = supplied;
-                self.outline_bytes = reserve_outline(&chapters, self.limit)?;
+                self.outline_bytes = reserve_outline(&chapters, "live", self.limit)?;
+                #[cfg(test)]
+                if let Some(charge) = &self.reservation {
+                    charge.retain(self.outline_bytes)?;
+                }
                 self.pin
                     .bodies
                     .retain(|id, _| chapters.iter().any(|c| c.id == *id));
@@ -150,8 +185,17 @@ impl Upload {
                     if self.pending > self.limit - self.outline_bytes {
                         return Err(Code::LimitExceeded);
                     }
+                    #[cfg(test)]
+                    if let Some(charge) = &self.reservation {
+                        charge.retain(self.outline_bytes + self.pending)?;
+                    }
                     self.pin.bodies.insert(id.clone(), reply.into());
                 }
+            }
+            #[cfg(test)]
+            if let Some(charge) = &self.reservation {
+                drop(input);
+                charge.stage(0)?;
             }
             self.next += 1;
         }
@@ -218,6 +262,8 @@ impl Upload {
             }),
             bodies: self.pin.bodies,
             charge: self.pending + bytes.len(),
+            #[cfg(test)]
+            _reservation: self.reservation,
         };
         Ok((snapshot, bytes))
     }
@@ -268,8 +314,24 @@ pub(super) struct Snapshot {
     git: Option<GitSnapshot>,
     bodies: Bodies,
     charge: usize,
+    #[cfg(test)]
+    _reservation: Option<Arc<Charge>>,
 }
 impl Snapshot {
+    #[cfg(test)]
+    pub(super) fn contains(&self, chapter: &str) -> bool {
+        match &self.git {
+            Some(git) => git.members.contains(chapter),
+            None => self.bodies.contains_key(chapter),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn same_body(&self, other: &Self, chapter: &str) -> bool {
+        let pair = self.bodies.get(chapter).zip(other.bodies.get(chapter));
+        pair.is_some_and(|(left, right)| Arc::ptr_eq(left, right))
+    }
+
     pub(super) fn enable_pass(
         &self,
         sample: Arc<crate::local_project::Sample>,
@@ -411,8 +473,8 @@ struct Summary<'a> {
 }
 
 // All versions and handle IDs are fixed-width hex. Account for the exact
-// escaped live description before acknowledging the plan or retaining edits.
-fn reserve_outline(outline: &[Chapter], limit: usize) -> Result<usize, Code> {
+// escaped description before acknowledging the plan or retaining edits.
+fn reserve_outline(outline: &[Chapter], freshness: &str, limit: usize) -> Result<usize, Code> {
     let chapters = outline
         .iter()
         .map(|chapter| Summary {
@@ -423,7 +485,7 @@ fn reserve_outline(outline: &[Chapter], limit: usize) -> Result<usize, Code> {
         .collect();
     let description = Description {
         snapshot_id: &"0".repeat(32),
-        freshness: "live",
+        freshness,
         version: "0".repeat(64),
         title: TITLE,
         chapters,

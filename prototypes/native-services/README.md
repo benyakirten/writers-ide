@@ -4,10 +4,10 @@ This standalone Tauri app tests the [private plugin bridge](../../docs/plugins/n
 
 ## Registry-backed content tests
 
-The [Stage 5B Rust tests](../../docs/plugins/content-authorization-review.md) create a temporary registry, verified packages and generated chapters. They check saved decisions, setup, live and recorded reads, and revocation. These tests do not start the executable or change its synthetic grants. Run them from the repository root:
+The [Stage 5B Rust tests](../../docs/plugins/content-authorization-review.md) create a temporary registry, verified packages and generated chapters. They check saved decisions, setup, live and recorded reads, and revocation. The [Stage 5C tests](../../docs/plugins/content-concurrency-review.md) add three independently authorized components. They check shared limits, writer priority, chapter scheduling, subscription delivery and stale results. These tests do not start the executable or change its synthetic grants. Run them from the repository root:
 
 ```sh
-cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets -- capture::registry_fixture capture::authorization
+cargo test --offline --locked --manifest-path prototypes/native-services/src-tauri/Cargo.toml --all-targets -- capture::registry_fixture capture::authorization capture::owner capture::concurrent
 ```
 
 ## Generated content capture

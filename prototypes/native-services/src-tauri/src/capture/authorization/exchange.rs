@@ -7,7 +7,10 @@ use super::*;
 impl Host {
     fn confirmed(&mut self, credential: &str) -> Result<Lease> {
         self.check()?;
-        self.primary.access()?.confirmed(credential, self.now)
+        self.live
+            .primary
+            .access()?
+            .confirmed(credential, self.live.now)
     }
 
     pub(super) fn capture(
@@ -17,20 +20,23 @@ impl Host {
         live: bool,
     ) -> Result<Option<Setup>> {
         self.check()?;
-        let access = self.primary.access()?;
-        let lease =
-            access
-                .activation
-                .content(access.document, access.opening, credential, self.now)?;
-        let reader = self.primary.reader.as_mut().ok_or(Code::Revoked)?;
+        let access = self.live.primary.access()?;
+        let lease = access.activation.content(
+            access.document,
+            access.opening,
+            credential,
+            self.live.now,
+        )?;
+        let reader = self.live.primary.reader.as_mut().ok_or(Code::Revoked)?;
         if reader.waiting.is_some() {
             return Err(Code::LimitExceeded);
         }
-        if lease.gate(self.now)? == Gate::WaitForSetup {
-            let work = self
-                .primary
-                .owner
-                .wait_capture(lease.clone(), request.into(), self.now)?;
+        if lease.gate(self.live.now)? == Gate::WaitForSetup {
+            let work = self.live.primary.owner.wait_capture(
+                lease.clone(),
+                request.into(),
+                self.live.now,
+            )?;
             reader.waiting = Some(Waiting {
                 work,
                 lease,
@@ -40,63 +46,69 @@ impl Host {
             return Ok(None);
         }
         let setup = self
+            .live
             .primary
             .owner
-            .start(lease, request.into(), live, self.now)?;
-        self.evidence.notices += 1;
+            .start(lease, request.into(), live, self.live.now)?;
+        self.live.evidence.notices += 1;
         Ok(Some(setup))
     }
 
     pub(super) fn release(&mut self, credential: &str) -> Result<Option<Setup>> {
         let lease = self.confirmed(credential)?;
-        let reader = self.primary.reader.as_mut().ok_or(Code::Revoked)?;
+        let reader = self.live.primary.reader.as_mut().ok_or(Code::Revoked)?;
         let Some(wait) = reader.waiting.take() else {
             return Ok(None);
         };
         if !wait.lease.same_activation(&lease) {
             return Err(Code::Revoked);
         }
-        let setup = self.primary.owner.release_capture(
+        let setup = self.live.primary.owner.release_capture(
             lease,
             wait.request,
             wait.live,
-            self.now,
+            self.live.now,
             wait.work,
         )?;
-        self.evidence.notices += 1;
+        self.live.evidence.notices += 1;
         Ok(Some(setup))
     }
 
     pub(super) fn pin(&mut self, setup: &Setup) -> Result<()> {
         self.check()?;
-        let position = self.primary.owner.position.clone();
+        let position = self.live.primary.owner.position.clone();
         let sequence = (setup.notice["freshness"] == "live").then_some(1);
-        self.primary
+        self.live
+            .primary
             .owner
-            .pin(&setup.id, &position, sequence, self.now)
+            .pin(&setup.id, &position, sequence, self.live.now)
     }
 
     pub(super) fn job(&mut self, setup: &Setup) -> Result<Job> {
         self.check()?;
-        let job = self.primary.owner.begin(&setup.id, self.now)?;
-        self.evidence.workers += 1;
+        let job = self.live.primary.owner.begin(&setup.id, self.live.now)?;
+        self.live.evidence.workers += 1;
         Ok(job)
     }
 
     pub(super) fn complete(&mut self, outcome: Result<Outcome>) -> Result<Value> {
         // Settle even after invalidation: the job still owned a staging buffer.
         let valid = self.check();
-        let delivery = self.primary.owner.complete(outcome, self.now);
+        let delivery = self.live.primary.owner.complete(outcome, self.live.now);
         if delivery.is_err() {
-            self.evidence.discarded += 1;
+            self.live.evidence.discarded += 1;
         }
         valid.and(delivery)
     }
 
     pub(super) fn outline(&mut self, credential: &str, setup: &Setup) -> Result<String> {
         self.confirmed(credential)?;
-        let bytes = self.primary.owner.description(&setup.id, self.now)?;
-        self.evidence.outlines += 1;
+        let bytes = self
+            .live
+            .primary
+            .owner
+            .description(&setup.id, self.live.now)?;
+        self.live.evidence.outlines += 1;
         let result = fixture::parse(bytes);
         assert_eq!(result["result"]["freshness"], setup.notice["freshness"]);
         Ok(result["result"]["snapshotId"].as_str().unwrap().to_owned())
@@ -109,7 +121,7 @@ impl Host {
         operation: Operation,
     ) -> Result<()> {
         self.check()?;
-        let session = &mut self.primary;
+        let session = &mut self.live.primary;
         let reader = session.reader.as_mut().ok_or(Code::Revoked)?;
         let mut access = Access {
             activation: &mut reader.activation,
@@ -121,17 +133,17 @@ impl Host {
             request_id: request.into(),
             operation,
         };
-        session.owner.control(&mut access, msg, self.now)
+        session.owner.control(&mut access, msg, self.live.now)
     }
 
     pub(super) fn read(&mut self, credential: &str, snapshot: &str, chapter: &str) -> Result<Read> {
         let lease = self.confirmed(credential)?;
-        self.primary.owner.read(
+        self.live.primary.owner.read(
             &lease,
             "read".into(),
             snapshot.into(),
             chapter.into(),
-            self.now,
+            self.live.now,
         )
     }
 
@@ -140,8 +152,8 @@ impl Host {
         read: &'a Read,
     ) -> Result<impl FnOnce() -> Result<Vec<u8>> + 'a> {
         self.check()?;
-        self.primary.owner.check_read(read, self.now)?;
-        self.evidence.workers += 1;
+        self.live.primary.owner.check_read(read, self.live.now)?;
+        self.live.evidence.workers += 1;
         Ok(move || read.snapshot.read(&read.chapter))
     }
 
@@ -152,14 +164,14 @@ impl Host {
 
     pub(super) fn deliver(&mut self, read: Read, result: Result<Vec<u8>>) -> Result<Value> {
         let valid = self.check();
-        let delivery = self.primary.owner.deliver(read, result, self.now);
+        let delivery = self.live.primary.owner.deliver(read, result, self.live.now);
         match valid.and(delivery) {
             Ok(bytes) => {
-                self.evidence.bodies += 1;
+                self.live.evidence.bodies += 1;
                 Ok(fixture::parse(bytes))
             }
             Err(code) => {
-                self.evidence.discarded += 1;
+                self.live.evidence.discarded += 1;
                 Err(code)
             }
         }

@@ -2,15 +2,17 @@
 //! registry jobs and detached capture/read work may run between turns.
 mod decisions;
 mod exchange;
+mod group;
 mod tests;
+pub(super) use group::Group;
 
 use super::{
     owner::{Owner, Setup},
-    registry_fixture::Fixture,
+    registry_fixture::{Client, Fixture},
     *,
 };
 use crate::plugin_registry::{EnablementSnapshot, ProjectId};
-use decisions::Decisions;
+use decisions::{Change, Decisions};
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -23,10 +25,27 @@ struct Evidence {
     discarded: usize,
 }
 
-struct Host {
+type Host = Coordinator<Sessions>;
+
+struct Coordinator<L> {
     registry: Rc<Fixture>,
     snapshot: EnablementSnapshot,
     decisions: Decisions,
+    live: L,
+}
+
+trait Live {
+    fn stop_all(&mut self);
+    fn update(
+        &mut self,
+        registry: &Fixture,
+        snapshot: &EnablementSnapshot,
+        change: Change,
+        immediate: bool,
+    );
+}
+
+struct Sessions {
     primary: Session,
     other: Session,
     now: Instant,
@@ -97,6 +116,20 @@ impl Session {
     }
 }
 
+fn attach(offer: &Value) -> Request {
+    Request::Attach {
+        attempt_id: offer["attemptId"].as_str().unwrap().into(),
+        ticket: offer["ticket"].as_str().unwrap().into(),
+    }
+}
+
+fn confirm(offer: &Value, credential: &str) -> Request {
+    Request::Confirm {
+        attempt_id: offer["attemptId"].as_str().unwrap().into(),
+        credential: credential.into(),
+    }
+}
+
 struct Access<'a> {
     activation: &'a mut Activation,
     document: &'a Document,
@@ -119,25 +152,46 @@ impl ConsumerAccess for Access<'_> {
     }
 }
 
-impl Host {
-    async fn new() -> Self {
+impl Live for Sessions {
+    fn stop_all(&mut self) {
+        self.primary.stop(self.now);
+        self.other.stop(self.now);
+    }
+
+    fn update(
+        &mut self,
+        registry: &Fixture,
+        snapshot: &EnablementSnapshot,
+        change: Change,
+        immediate: bool,
+    ) {
+        for session in [&mut self.primary, &mut self.other] {
+            if change.applies(Client::Scanner, session.project, registry.project()) {
+                if immediate && !matches!(change, Change::Mode(_)) {
+                    session.stop(self.now);
+                } else {
+                    session.revalidate(registry, snapshot, self.now);
+                }
+            }
+        }
+    }
+}
+
+impl<L: Live> Coordinator<L> {
+    async fn create(make_live: impl FnOnce(&Fixture) -> L) -> Self {
         let registry = Rc::new(Fixture::new().await);
         let snapshot = registry.read().await;
         Self {
-            primary: Session::new(registry.project()),
-            other: Session::new(registry.other_project()),
+            live: make_live(&registry),
             registry,
             snapshot,
             decisions: Decisions::default(),
-            now: Instant::now(),
-            evidence: Evidence::default(),
         }
     }
 
     fn stop_all(&mut self) {
         self.decisions.block();
-        self.primary.stop(self.now);
-        self.other.stop(self.now);
+        self.live.stop_all();
     }
 
     fn check(&mut self) -> Result<()> {
@@ -148,13 +202,31 @@ impl Host {
         Ok(())
     }
 
+    async fn close(self) {
+        let registry = Rc::into_inner(self.registry).expect("unfinished registry job");
+        registry.shutdown().await;
+    }
+}
+
+impl Host {
+    async fn new() -> Self {
+        Self::create(|registry| Sessions {
+            primary: Session::new(registry.project()),
+            other: Session::new(registry.other_project()),
+            now: Instant::now(),
+            evidence: Evidence::default(),
+        })
+        .await
+    }
+
     fn offer(&mut self, project: ProjectId) -> Result<Value> {
         self.check()?;
-        self.decisions.allow_start(project, self.primary.project)?;
-        let session = if project == self.primary.project {
-            &mut self.primary
-        } else if project == self.other.project {
-            &mut self.other
+        self.decisions
+            .allow_start(Client::Scanner, project, self.live.primary.project)?;
+        let session = if project == self.live.primary.project {
+            &mut self.live.primary
+        } else if project == self.live.other.project {
+            &mut self.live.other
         } else {
             return Err(Code::PermissionDenied);
         };
@@ -171,52 +243,53 @@ impl Host {
             self.snapshot.permission_mode,
             &session.opening,
         )?;
-        let (activation, bytes) = Activation::start(&authorization, self.now)?;
+        let (activation, bytes) = Activation::start(&authorization, self.live.now)?;
         session.reader = Some(Binding {
             authorization,
             activation,
             waiting: None,
         });
-        self.evidence.offers += 1;
+        self.live.evidence.offers += 1;
         Ok(fixture::parse(bytes))
     }
 
     fn lifecycle(&mut self, project: ProjectId, request: Request) -> Result<Value> {
         self.check()?;
-        let session = if project == self.primary.project {
-            &mut self.primary
-        } else if project == self.other.project {
-            &mut self.other
+        let session = if project == self.live.primary.project {
+            &mut self.live.primary
+        } else if project == self.live.other.project {
+            &mut self.live.other
         } else {
             return Err(Code::Revoked);
         };
         let ending = matches!(request, Request::Abandon { .. } | Request::End { .. });
         let access = session.access()?;
-        let reply = access.activation.handle(access.document, request, self.now);
+        let reply = access
+            .activation
+            .handle(access.document, request, self.live.now);
         if ending && reply.is_ok() {
-            session.stop(self.now);
+            session.stop(self.live.now);
         }
-        session.owner.poll(self.now);
+        session.owner.poll(self.live.now);
         reply.map(fixture::parse)
     }
 
     fn reload(&mut self) {
-        self.primary.stop(self.now);
-        self.primary.document = Window::default().document();
+        self.live.primary.stop(self.live.now);
+        self.live.primary.document = Window::default().document();
     }
 
     fn reopen(&mut self) {
         self.reload();
-        self.primary.opening = self.registry.opening();
+        self.live.primary.opening = self.registry.opening();
     }
 
     async fn shutdown(mut self) {
         self.stop_all();
-        for session in [&self.primary, &self.other] {
+        for session in [&self.live.primary, &self.live.other] {
             assert!(session.owner.idle());
             assert_eq!(session.owner.outstanding(), 0);
         }
-        let registry = Rc::into_inner(self.registry).expect("unfinished registry job");
-        registry.shutdown().await;
+        self.close().await;
     }
 }

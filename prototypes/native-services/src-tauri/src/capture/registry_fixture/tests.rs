@@ -121,7 +121,18 @@ fn selection_requires_both_verified_artifacts_and_reviewed_project_scope() {
             for mutate in mutations {
                 let mut changed = snapshot.clone();
                 mutate(&mut changed.packages[i]);
-                assert!(fixture.component(&changed).is_none());
+                let package = &snapshot.packages[i];
+                for client in Client::ALL {
+                    let required = package.artifact == fixture.package(client).artifact
+                        || (client == Client::Scanner
+                            && package.artifact == fixture.provider.artifact);
+                    assert_eq!(
+                        fixture
+                            .selected(&changed, fixture.project, client)
+                            .is_none(),
+                        required
+                    );
+                }
             }
         }
         fixture.shutdown().await;

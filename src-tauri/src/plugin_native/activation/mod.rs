@@ -25,6 +25,11 @@ pub(super) struct Document {
 }
 
 impl Window {
+    #[cfg(test)]
+    pub(super) fn identity(&self) -> Weak<()> {
+        Arc::downgrade(&self.0)
+    }
+
     pub(super) fn document(&self) -> Document {
         Document {
             identity: Arc::new(()),

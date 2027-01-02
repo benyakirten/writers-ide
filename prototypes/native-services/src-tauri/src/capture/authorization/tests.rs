@@ -16,25 +16,11 @@ use std::{future::Future, time::Duration};
 
 const CHAPTER: &str = "00000000000000000000000000000003";
 
-fn run(test: impl Future<Output = ()>) {
+pub(super) fn run(test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(test);
-}
-
-fn attach(offer: &Value) -> Request {
-    Request::Attach {
-        attempt_id: offer["attemptId"].as_str().unwrap().into(),
-        ticket: offer["ticket"].as_str().unwrap().into(),
-    }
-}
-
-fn confirm(offer: &Value, credential: &str) -> Request {
-    Request::Confirm {
-        attempt_id: offer["attemptId"].as_str().unwrap().into(),
-        credential: credential.into(),
-    }
 }
 
 fn claim(id: &str) -> Operation {
@@ -45,7 +31,11 @@ fn claim(id: &str) -> Operation {
 
 impl Host {
     fn local(&self, effect: PermissionEffect) -> Change {
-        Review(Coverage::Project(self.primary.project), effect)
+        Review(
+            Client::Scanner,
+            Coverage::Project(self.live.primary.project),
+            effect,
+        )
     }
 
     async fn approved() -> Self {
@@ -108,56 +98,62 @@ impl Host {
 fn only_saved_coverage_for_the_selected_project_can_reach_the_editor() {
     run(async {
         let mut host = Host::new().await;
-        let project = host.primary.project;
+        let project = host.live.primary.project;
         assert_eq!(host.offer(project).err(), Some(Code::PermissionDenied));
         host.change(Review(
-            Coverage::Project(host.other.project),
+            Client::Scanner,
+            Coverage::Project(host.live.other.project),
             ApproveExplicit,
         ))
         .await
         .unwrap();
         assert_eq!(host.offer(project).err(), Some(Code::PermissionDenied));
-        host.change(Review(Coverage::Application, Deny))
+        host.change(Review(Client::Scanner, Coverage::Application, Deny))
             .await
             .unwrap();
         host.change(host.local(ApproveExplicit)).await.unwrap();
         assert_eq!(host.offer(project).err(), Some(Code::PermissionDenied));
         assert_eq!(
             (
-                host.evidence.offers,
-                host.evidence.notices,
-                host.evidence.workers
+                host.live.evidence.offers,
+                host.live.evidence.notices,
+                host.live.evidence.workers
             ),
             (0, 0, 0)
         );
-        host.change(Review(Coverage::Application, ClearDenial))
+        host.change(Review(Client::Scanner, Coverage::Application, ClearDenial))
             .await
             .unwrap();
         let selected = host.registry.component(&host.snapshot).unwrap();
         assert_eq!(
             Authorization::new(
-                &host.primary.document,
+                &host.live.primary.document,
                 &selected,
                 PermissionMode::Secure,
-                Some(&host.primary.opening)
+                Some(&host.live.primary.opening)
             )
             .err(),
             Some(Code::Unavailable)
         );
         let credential = host.start(project);
         let foreign = host.registry.opening();
-        let access = host.primary.access().unwrap();
+        let access = host.live.primary.access().unwrap();
         assert_eq!(
             access
                 .activation
-                .content(access.document, &foreign, &credential, host.now)
+                .content(access.document, &foreign, &credential, host.live.now)
                 .err(),
             Some(Code::PermissionDenied)
         );
         assert_eq!(
             access
                 .activation
-                .content(&Document::default(), access.opening, &credential, host.now)
+                .content(
+                    &Document::default(),
+                    access.opening,
+                    &credential,
+                    host.live.now
+                )
                 .err(),
             Some(Code::Revoked)
         );
@@ -174,7 +170,12 @@ fn only_saved_coverage_for_the_selected_project_can_reach_the_editor() {
             assert_eq!(
                 access
                     .activation
-                    .authorize(access.document, Some(access.opening), &request, host.now)
+                    .authorize(
+                        access.document,
+                        Some(access.opening),
+                        &request,
+                        host.live.now
+                    )
                     .err(),
                 Some(Code::PermissionDenied)
             );
@@ -193,7 +194,7 @@ fn only_saved_coverage_for_the_selected_project_can_reach_the_editor() {
                 .err(),
             Some(Code::PermissionDenied)
         );
-        assert_eq!(host.evidence.notices, 0);
+        assert_eq!(host.live.evidence.notices, 0);
         host.shutdown().await;
     });
 }
@@ -202,7 +203,7 @@ fn only_saved_coverage_for_the_selected_project_can_reach_the_editor() {
 fn authorized_exchange_delivers_pending_and_recorded_bodies_and_rejects_foreign_controls() {
     run(async {
         let mut host = Host::approved().await;
-        let credential = host.start(host.primary.project);
+        let credential = host.start(host.live.primary.project);
         for (live, expected) in [(true, "Pending"), (false, "Recorded 3")] {
             let setup = host.ready(&credential, live);
             let id = host.outline(&credential, &setup).unwrap();
@@ -225,13 +226,13 @@ fn authorized_exchange_delivers_pending_and_recorded_bodies_and_rejects_foreign_
         }
         assert_eq!(
             (
-                host.evidence.notices,
-                host.evidence.outlines,
-                host.evidence.bodies
+                host.live.evidence.notices,
+                host.live.evidence.outlines,
+                host.live.evidence.bodies
             ),
             (2, 2, 2)
         );
-        assert!(host.primary.owner.idle());
+        assert!(host.live.primary.owner.idle());
         host.shutdown().await;
     });
 }
@@ -240,25 +241,25 @@ fn authorized_exchange_delivers_pending_and_recorded_bodies_and_rejects_foreign_
 fn setup_wait_is_charged_once_and_confirmation_does_not_reset_the_deadline() {
     run(async {
         let mut host = Host::approved().await;
-        let project = host.primary.project;
+        let project = host.live.primary.project;
         let (offer, credential) = host.attach(project);
         assert_eq!(
             host.lifecycle(project, attach(&offer)).err(),
             Some(Code::Revoked)
         );
         assert!(host.capture(&credential, "1", true).unwrap().is_none());
-        assert_eq!(host.primary.owner.outstanding(), 1);
-        assert_eq!(host.evidence.notices, 0);
-        host.now += Duration::from_secs(9);
+        assert_eq!(host.live.primary.owner.outstanding(), 1);
+        assert_eq!(host.live.evidence.notices, 0);
+        host.live.now += Duration::from_secs(9);
         host.lifecycle(project, confirm(&offer, &credential))
             .unwrap();
         let mut setup = host.release(&credential).unwrap().unwrap();
         host.lifecycle(project, confirm(&offer, &credential))
             .unwrap();
         assert!(host.release(&credential).unwrap().is_none());
-        assert_eq!(host.evidence.notices, 1);
-        host.now += Duration::from_secs(1);
-        host.primary.owner.poll(host.now);
+        assert_eq!(host.live.evidence.notices, 1);
+        host.live.now += Duration::from_secs(1);
+        host.live.primary.owner.poll(host.live.now);
         assert_eq!(setup.ready.try_recv(), Ok(Err(Code::DeadlineExceeded)));
         host.shutdown().await;
     });
@@ -268,7 +269,7 @@ fn setup_wait_is_charged_once_and_confirmation_does_not_reset_the_deadline() {
 fn failed_expired_or_revoked_setup_cannot_send_a_notice() {
     run(async {
         let mut host = Host::approved().await;
-        let project = host.primary.project;
+        let project = host.live.primary.project;
         for step in 0..3 {
             let (offer, credential) = host.attach(project);
             assert!(host.capture(&credential, "1", false).unwrap().is_none());
@@ -282,17 +283,17 @@ fn failed_expired_or_revoked_setup_cannot_send_a_notice() {
                     )
                     .unwrap();
                 }
-                1 => host.now += Duration::from_secs(30),
+                1 => host.live.now += Duration::from_secs(30),
                 _ => host.change(host.local(Deny)).await.unwrap(),
             }
             assert!(host
                 .lifecycle(project, confirm(&offer, &credential))
                 .is_err());
             assert!(host.release(&credential).is_err());
-            assert_eq!(host.primary.owner.outstanding(), 0);
+            assert_eq!(host.live.primary.owner.outstanding(), 0);
             host.reload();
         }
-        assert_eq!(host.evidence.notices, 0);
+        assert_eq!(host.live.evidence.notices, 0);
         host.shutdown().await;
     });
 }
@@ -301,7 +302,7 @@ fn failed_expired_or_revoked_setup_cannot_send_a_notice() {
 fn commit_and_coherent_reread_are_separate_barriers() {
     run(async {
         let mut host = Host::new().await;
-        let project = host.primary.project;
+        let project = host.live.primary.project;
         let grant = host.local(ApproveExplicit);
         let busy = || RegistryError::Unavailable("busy".into());
         assert_eq!(
@@ -332,12 +333,16 @@ fn commit_and_coherent_reread_are_separate_barriers() {
 fn failed_denial_survives_reload_reopen_and_unrelated_writes_until_verified_retry() {
     run(async {
         let mut host = Host::new().await;
-        let project = host.primary.project;
-        host.change(Review(Coverage::Application, ApproveExplicit))
-            .await
-            .unwrap();
+        let project = host.live.primary.project;
+        host.change(Review(
+            Client::Scanner,
+            Coverage::Application,
+            ApproveExplicit,
+        ))
+        .await
+        .unwrap();
         let old = host.start(project);
-        let other = host.start(host.other.project);
+        let other = host.start(host.live.other.project);
         let deny = host.local(Deny);
         let error = RegistryError::Unavailable("write refused".into());
         assert_eq!(host.fail_before_write(deny, error), Err(Failure::RetrySave));
@@ -347,10 +352,11 @@ fn failed_denial_survives_reload_reopen_and_unrelated_writes_until_verified_retr
         host.reopen();
         host.change(host.local(ApproveExplicit)).await.unwrap();
         assert_eq!(host.offer(project).err(), Some(Code::PermissionDenied));
-        host.other
+        host.live
+            .other
             .access()
             .unwrap()
-            .confirmed(&other, host.now)
+            .confirmed(&other, host.live.now)
             .unwrap();
         host.change(deny).await.unwrap();
         assert_eq!(host.offer(project).err(), Some(Code::PermissionDenied));
@@ -366,7 +372,7 @@ fn failed_denial_survives_reload_reopen_and_unrelated_writes_until_verified_retr
 fn busy_denial_beats_late_approval_and_an_older_denial_completion() {
     run(async {
         let mut host = Host::approved().await;
-        let project = host.primary.project;
+        let project = host.live.primary.project;
         let credential = host.start(project);
         let save = host.begin(host.local(ApproveExplicit)).unwrap();
         let deny = host.local(Deny);
@@ -394,7 +400,7 @@ fn revocation_during_upload_or_before_outline_or_claim_stops_the_exchange() {
     run(async {
         for step in 0..3 {
             let mut host = Host::approved().await;
-            let credential = host.start(host.primary.project);
+            let credential = host.start(host.live.primary.project);
             let deny = host.local(Deny);
             if step == 0 {
                 let mut setup = host.capture(&credential, "capture", true).unwrap().unwrap();
@@ -403,9 +409,9 @@ fn revocation_during_upload_or_before_outline_or_claim_stops_the_exchange() {
                 let job = host.job(&setup).unwrap();
                 let save = host.begin(deny).unwrap();
                 assert_eq!(setup.ready.try_recv(), Ok(Err(Code::Revoked)));
-                assert_eq!(host.primary.owner.outstanding(), 1);
+                assert_eq!(host.live.primary.owner.outstanding(), 1);
                 assert_eq!(host.complete(job.run(None)), Err(Code::Revoked));
-                assert_eq!(host.evidence.discarded, 1);
+                assert_eq!(host.live.evidence.discarded, 1);
                 host.saved(save.await).unwrap();
                 host.refresh().await.unwrap();
             } else {
@@ -419,9 +425,9 @@ fn revocation_during_upload_or_before_outline_or_claim_stops_the_exchange() {
                     assert!(host.control(&credential, "capture", claim(&id)).is_err());
                 }
             }
-            assert_eq!(host.primary.owner.claims, 0);
-            assert_eq!(host.evidence.outlines, usize::from(step == 2));
-            assert_eq!(host.primary.owner.outstanding(), 0);
+            assert_eq!(host.live.primary.owner.claims, 0);
+            assert_eq!(host.live.evidence.outlines, usize::from(step == 2));
+            assert_eq!(host.live.primary.owner.outstanding(), 0);
             host.shutdown().await;
         }
     });
@@ -432,14 +438,14 @@ fn revocation_at_pause_worker_and_delivery_boundaries_never_releases_capacity_ea
     run(async {
         for step in 0..4 {
             let mut host = Host::approved().await;
-            let credential = host.start(host.primary.project);
+            let credential = host.start(host.live.primary.project);
             let id = host.snapshot(&credential, true);
             let read = host.read(&credential, &id, CHAPTER).unwrap();
-            let workers = host.evidence.workers;
+            let workers = host.live.evidence.workers;
             let result = if step == 0 {
                 host.change(host.local(Deny)).await.unwrap();
                 let result = host.resume(&read);
-                assert_eq!(host.evidence.workers, workers);
+                assert_eq!(host.live.evidence.workers, workers);
                 result
             } else {
                 let result = host.resume(&read);
@@ -451,13 +457,16 @@ fn revocation_at_pause_worker_and_delivery_boundaries_never_releases_capacity_ea
                 }
                 result
             };
-            assert_eq!(host.primary.owner.outstanding(), 1);
-            assert!(!host.primary.owner.idle());
+            assert_eq!(host.live.primary.owner.outstanding(), 1);
+            assert!(!host.live.primary.owner.idle());
             assert_eq!(host.deliver(read, result), Err(Code::Revoked));
-            assert_eq!((host.evidence.bodies, host.evidence.discarded), (0, 1));
-            assert!(host.primary.owner.idle());
+            assert_eq!(
+                (host.live.evidence.bodies, host.live.evidence.discarded),
+                (0, 1)
+            );
+            assert!(host.live.primary.owner.idle());
             if step == 3 {
-                let fresh = host.start(host.primary.project);
+                let fresh = host.start(host.live.primary.project);
                 assert_eq!(host.read(&fresh, &id, CHAPTER).err(), Some(Code::Revoked));
             }
             host.shutdown().await;
@@ -470,7 +479,7 @@ fn automatic_coverage_ends_on_secure_and_saved_grants_cannot_survive_dependency_
     run(async {
         for change in [Mode(PermissionMode::Secure), DisableProvider, ReplaceReader] {
             let mut host = Host::new().await;
-            let project = host.primary.project;
+            let project = host.live.primary.project;
             host.change(Mode(PermissionMode::Trust)).await.unwrap();
             assert_eq!(host.offer(project).err(), Some(Code::PermissionDenied));
             host.change(host.local(ApproveAutomatic)).await.unwrap();
@@ -497,7 +506,7 @@ fn automatic_coverage_ends_on_secure_and_saved_grants_cannot_survive_dependency_
 fn stale_reviews_and_late_observations_cannot_override_an_unsaved_restriction() {
     run(async {
         let mut host = Host::approved().await;
-        let project = host.primary.project;
+        let project = host.live.primary.project;
         let credential = host.start(project);
         let deny = host.local(Deny);
         let refused = RegistryError::Conflict("stale review".into());
@@ -520,7 +529,7 @@ fn stale_reviews_and_late_observations_cannot_override_an_unsaved_restriction() 
 fn a_running_worker_keeps_its_charge_but_cannot_deliver_after_revocation() {
     run(async {
         let mut host = Host::approved().await;
-        let credential = host.start(host.primary.project);
+        let credential = host.start(host.live.primary.project);
         let id = host.snapshot(&credential, true);
         let read = host.read(&credential, &id, CHAPTER).unwrap();
         let worker = host.dispatch(&read).unwrap();
@@ -535,12 +544,12 @@ fn a_running_worker_keeps_its_charge_but_cannot_deliver_after_revocation() {
             entered.recv().unwrap();
             let save = host.begin(host.local(Deny)).unwrap();
             release.send(()).unwrap();
-            assert_eq!(host.primary.owner.outstanding(), 1);
+            assert_eq!(host.live.primary.owner.outstanding(), 1);
             (save, task.join().unwrap())
         });
         assert!(result.is_ok());
         assert_eq!(host.deliver(read, result), Err(Code::Revoked));
-        assert_eq!(host.primary.owner.outstanding(), 0);
+        assert_eq!(host.live.primary.owner.outstanding(), 0);
         host.saved(save.await).unwrap();
         host.refresh().await.unwrap();
         host.shutdown().await;
@@ -551,7 +560,7 @@ fn a_running_worker_keeps_its_charge_but_cannot_deliver_after_revocation() {
 fn only_the_bound_credential_can_cancel_an_active_read() {
     run(async {
         let mut host = Host::approved().await;
-        let credential = host.start(host.primary.project);
+        let credential = host.start(host.live.primary.project);
         let id = host.snapshot(&credential, false);
         let read = host.read(&credential, &id, CHAPTER).unwrap();
         assert!(host.control("foreign", "read", Operation::Cancel).is_err());
@@ -560,7 +569,7 @@ fn only_the_bound_credential_can_cancel_an_active_read() {
         host.control(&credential, "read", Operation::Cancel)
             .unwrap();
         assert_eq!(host.deliver(read, result), Err(Code::Cancelled));
-        assert_eq!(host.evidence.bodies, 0);
+        assert_eq!(host.live.evidence.bodies, 0);
         host.shutdown().await;
     });
 }
@@ -570,12 +579,16 @@ fn unknown_commit_or_inconsistent_refresh_blocks_every_opening_without_recovery(
     run(async {
         for unknown in [true, false] {
             let mut host = Host::new().await;
-            host.change(Review(Coverage::Application, ApproveExplicit))
-                .await
-                .unwrap();
-            let project = host.primary.project;
+            host.change(Review(
+                Client::Scanner,
+                Coverage::Application,
+                ApproveExplicit,
+            ))
+            .await
+            .unwrap();
+            let project = host.live.primary.project;
             let credential = host.start(project);
-            host.start(host.other.project);
+            host.start(host.live.other.project);
             let mut completion = host.begin(host.local(ApproveExplicit)).unwrap().await;
             let result = if unknown {
                 completion.1 = Err(RegistryError::completion_unknown("reply lost".into()));
@@ -587,7 +600,7 @@ fn unknown_commit_or_inconsistent_refresh_blocks_every_opening_without_recovery(
                 host.refreshed(observation)
             };
             assert_eq!(result, Err(Failure::Recovery));
-            assert!(host.other.reader.is_none());
+            assert!(host.live.other.reader.is_none());
             assert_eq!(
                 host.capture(&credential, "1", true).err(),
                 Some(Code::Revoked)

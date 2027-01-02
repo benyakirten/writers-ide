@@ -6,17 +6,24 @@ use std::future::Future;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Change {
-    Review(Coverage, PermissionEffect),
+    Review(Client, Coverage, PermissionEffect),
     Mode(PermissionMode),
     DisableProvider,
     ReplaceReader,
 }
 
 impl Change {
-    fn applies(self, project: ProjectId, primary: ProjectId) -> bool {
+    pub(super) fn applies(self, client: Client, project: ProjectId, primary: ProjectId) -> bool {
         match self {
-            Self::Review(Coverage::Project(id), _) => id == project,
-            Self::DisableProvider => project == primary,
+            Self::Review(target, coverage, _) => {
+                target == client
+                    && match coverage {
+                        Coverage::Project(id) => id == project,
+                        Coverage::Application => true,
+                    }
+            }
+            Self::DisableProvider => client == Client::Scanner && project == primary,
+            Self::ReplaceReader => client == Client::Scanner,
             _ => true,
         }
     }
@@ -24,8 +31,11 @@ impl Change {
     fn restrictive(self) -> bool {
         matches!(
             self,
-            Self::Review(_, PermissionEffect::Deny | PermissionEffect::ClearApproval)
-                | Self::Mode(PermissionMode::Secure)
+            Self::Review(
+                _,
+                _,
+                PermissionEffect::Deny | PermissionEffect::ClearApproval
+            ) | Self::Mode(PermissionMode::Secure)
                 | Self::DisableProvider
                 | Self::ReplaceReader
         )
@@ -33,7 +43,11 @@ impl Change {
 
     async fn save(self, registry: &Fixture, before: &EnablementSnapshot) -> registry::Result<()> {
         match self {
-            Self::Review(coverage, effect) => registry.review(before, coverage, effect).await,
+            Self::Review(client, coverage, effect) => {
+                registry
+                    .review_client(before, client, coverage, effect)
+                    .await
+            }
             Self::Mode(mode) => registry.set_mode(before, mode).await,
             Self::DisableProvider => registry.disable_provider(before).await,
             Self::ReplaceReader => registry.replace_reader().await,
@@ -41,10 +55,10 @@ impl Change {
     }
 
     fn verified(self, registry: &Fixture, after: &EnablementSnapshot) -> bool {
-        let selected = registry.component(after);
+        let selected = || registry.component(after);
         match self {
-            Self::Review(coverage, effect) => {
-                let Some(component) = selected else {
+            Self::Review(client, coverage, effect) => {
+                let Some(component) = registry.selected(after, registry.project(), client) else {
                     return false;
                 };
                 let Some(decision) = component.decisions.iter().find(|d| {
@@ -70,15 +84,15 @@ impl Change {
                     }
                 }
             }
-            Self::Mode(mode) => after.permission_mode == mode && selected.is_some(),
+            Self::Mode(mode) => after.permission_mode == mode && selected().is_some(),
             Self::DisableProvider => {
-                selected.is_none()
+                selected().is_none()
                     && registry
                         .component_for(after, registry.other_project())
                         .is_some()
             }
             Self::ReplaceReader => {
-                selected.is_none()
+                selected().is_none()
                     && registry
                         .component_for(after, registry.other_project())
                         .is_none()
@@ -108,7 +122,7 @@ pub(super) struct Decisions {
     writing: Option<Operation>,
     committed: Option<Operation>,
     stale: Option<Operation>,
-    // One fixed reader and permission. The change identifies the exact coverage.
+    // Each client pins one verified component and its sole content permission.
     restrictions: Vec<Operation>,
     recovery: bool,
 }
@@ -125,8 +139,13 @@ impl Decisions {
         self.recovery
     }
 
-    pub(super) fn allow_start(&self, project: ProjectId, primary: ProjectId) -> Result<()> {
-        let applies = |op: &Operation| op.change.applies(project, primary);
+    pub(super) fn allow_start(
+        &self,
+        client: Client,
+        project: ProjectId,
+        primary: ProjectId,
+    ) -> Result<()> {
+        let applies = |op: &Operation| op.change.applies(client, project, primary);
         if self.restrictions.iter().any(applies) {
             return Err(Code::PermissionDenied);
         }
@@ -147,12 +166,12 @@ pub(super) struct Completion(Operation, pub(super) registry::Result<()>);
 pub(super) struct Observation(Operation, pub(super) registry::Result<EnablementSnapshot>);
 type Outcome<T> = std::result::Result<T, Failure>;
 
-impl Host {
+impl<L: Live> Coordinator<L> {
     fn prepare(&mut self, change: Change) -> Outcome<Operation> {
         self.check().map_err(|_| Failure::Recovery)?;
-        let primary = self.primary.project;
-        if let Change::Review(Coverage::Project(id), _) = change {
-            if id != primary && id != self.other.project {
+        let primary = self.registry.project();
+        if let Change::Review(_, Coverage::Project(id), _) = change {
+            if id != primary && id != self.registry.other_project() {
                 return Err(Failure::Stale);
             }
         }
@@ -166,16 +185,13 @@ impl Host {
                 .restrictions
                 .retain(|old| old.change != change);
             self.decisions.restrictions.push(operation);
-            for session in [&mut self.primary, &mut self.other] {
-                if change.applies(session.project, primary) {
-                    if change == Change::Mode(PermissionMode::Secure) {
-                        let mut secure = self.snapshot.clone();
-                        secure.permission_mode = PermissionMode::Secure;
-                        session.revalidate(&self.registry, &secure, self.now);
-                    } else {
-                        session.stop(self.now);
-                    }
-                }
+            if let Change::Mode(mode) = change {
+                let mut restricted = self.snapshot.clone();
+                restricted.permission_mode = mode;
+                self.live.update(&self.registry, &restricted, change, true);
+            } else {
+                self.live
+                    .update(&self.registry, &self.snapshot, change, true);
             }
         }
         if self.decisions.writing.is_some() || self.decisions.committed.is_some() {
@@ -201,7 +217,7 @@ impl Host {
     pub(super) fn begin(
         &mut self,
         change: Change,
-    ) -> Outcome<impl Future<Output = Completion> + use<>> {
+    ) -> Outcome<impl Future<Output = Completion> + use<L>> {
         let operation = self.prepare(change)?;
         let registry = self.registry.clone();
         let before = self.snapshot.clone();
@@ -235,7 +251,7 @@ impl Host {
         }
     }
 
-    pub(super) fn reread(&mut self) -> Outcome<impl Future<Output = Observation> + use<>> {
+    pub(super) fn reread(&mut self) -> Outcome<impl Future<Output = Observation> + use<L>> {
         self.check().map_err(|_| Failure::Recovery)?;
         let operation = self
             .decisions
@@ -282,10 +298,8 @@ impl Host {
             .restrictions
             .retain(|pending| *pending != operation);
         self.snapshot = after;
-        self.primary
-            .revalidate(&self.registry, &self.snapshot, self.now);
-        self.other
-            .revalidate(&self.registry, &self.snapshot, self.now);
+        self.live
+            .update(&self.registry, &self.snapshot, operation.change, false);
         Ok(())
     }
 

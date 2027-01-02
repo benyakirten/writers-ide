@@ -113,7 +113,11 @@ The [production readiness review](native-production-review.md) compares the fixt
 
 **Stage 5B validation:** All 20 focused selection and authorization tests passed. The main library passed 861 tests with nine ignored. The application-integration all-target suite passed. The full native-services suite passed 779 tests with 14 ignored in 206.46 seconds independently. Rust formatting and Clippy passed for all three crates. No packaging or desktop launch was performed.
 
-**[Stage 5C proposal](content-concurrency-review.md) awaits approval.** M1–M5 describe a Rust experiment with independently authorized components in one project opening. Compare arrival order with rotation among admitted readers. Keep writer priority and the existing byte limits. Share only immutable source data. Check bounded change delivery, independent cancellation and host validation of current results. No implementation, production limits or desktop launch are included in this review.
+**[Stage 5C](content-concurrency-review.md) is implemented in Rust tests.** Three independent content readers share one opening. Only the scanner requires a provider. Rotation let both other readers run before the second scanner request. With all three continuously ready, each received a turn per round across ten rounds with repeated writer pauses. Waiting reads count against the shared byte limits, so two full reads fill one window. Separate tests cover snapshot and upload limits, competing file reads and cleanup after revocation or Close.
+
+A 100-chapter scan completed alongside 100 repeated reads while a subscriber withheld acknowledgement. The host rejected the superseded total. A separate 10,000-change test verified bounded summaries and continued delivery to another registration. The tests share immutable source bytes, not handles or a cache. They use generated bodies and controlled time, not real Git, WebView delivery or an 8 GB benchmark.
+
+**Stage 5C validation:** All 46 focused tests passed. The Rust library passed 861 tests with nine ignored. The full native-services suite passed 805 tests with 14 ignored in 205.53 seconds independently. Rust formatting and Clippy passed for both crates. No desktop packaging or launch was performed.
 
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
