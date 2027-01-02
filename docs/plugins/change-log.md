@@ -101,6 +101,8 @@ Frontend tests passed in both configurations (95 default, 104 with `WIDE_TEST_MA
 
 The [packaged manuscript comparison](word-count-packaged-measurement.md#packaged-manuscript-results) passed all 11 launches at `1eed418c`. Every active trial verified overlap, rejected the stale result and counted the pending edit. Cancellation released a paused read without publishing a partial total. Further builds and launches require approval.
 
+The [production readiness review](native-production-review.md) compares the fixture with desktop command access, activation checks, registry validation and project ordering. It recommends a separate compatibility specification for `project.content.read`. It also identifies gaps in multi-plugin scheduling, subscriptions and stale-result handling. This is a source and evidence review only. No catalog, grants, SDK or desktop behavior changed.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

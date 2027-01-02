@@ -418,6 +418,8 @@ The native client would not inherit browser connection-pool or CORS enforcement.
 
 The [browser comparison](../browser-performance/context.md#manuscript-word-count-comparison) separates the wait for the first animation callback from the gap to the second. The [packaged campaign](word-count-packaged-measurement.md#packaged-manuscript-results) verified all five pairs and cancellation. The real counter included the pending edit without reading it from Git. Further packaging and launches require approval.
 
+The [production readiness review](native-production-review.md) recommends specifying a fourth catalog pair for content reads before integrating live authority. The fixture uses a synthetic grant and a single consumer. General content subscriptions, fair scheduling across activations and host checks for current results still need verification. The proposed integration sequence is not approved.
+
 ### File metadata permissions
 
 **Approved grouping; not implemented:** `project.files.list` with resource `project` covers indexed metadata queries, `FileIndexStatus` reads and coalesced invalidation subscriptions. Saved contents require `project.files.read` separately. Read-only permission permits a known-path read, not metadata enumeration/status/subscriptions. Enforce each operation independently of the project-file service object's availability. This does not add permissions for raw OS events, unrestricted SQL, other projects, unsaved content or manual rescans. Reconciliation is host-controlled initially. Plugins have no scan-request API.

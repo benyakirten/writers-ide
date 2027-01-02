@@ -2,6 +2,8 @@
 
 **Approved direction. Only the [native services fixture](../../prototypes/native-services/README.md) connects plugin requests to Tauri.** The [ownership map](../organization/context.md) identifies the application, SDK and native modules. The stages below describe the order of work. They do not authorize new permissions, public APIs, a runtime, or external loading.
 
+The [production readiness review](native-production-review.md) compares the packaged manuscript results with the desktop host. It proposes a content-only catalog review before live authorization or desktop wiring. The proposed sequence still needs approval.
+
 ## Two kinds of backend work
 
 Start with host-provided services. A plugin asks WIDE to perform a specific operation. WIDE owns the Rust implementation and checks each request. Official and third-party plugins should use the same public contracts.

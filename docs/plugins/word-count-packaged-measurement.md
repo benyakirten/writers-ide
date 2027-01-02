@@ -275,7 +275,7 @@ Excluding measurement traffic, each idle trial used 30 messages and 67,730 paylo
 
 ## Remaining fixture work
 
-Review which permission, snapshot, cancellation and resource controls are ready for production and which remain fixture-only. This review does not authorize packaging or a desktop launch.
+The [production readiness review](native-production-review.md) identifies the remaining permission, snapshot, cancellation and resource checks. Its recommendations do not authorize implementation, packaging or desktop launches.
 
 ## Question and comparison
 

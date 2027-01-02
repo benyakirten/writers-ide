@@ -4,7 +4,7 @@ A plugin adds an application feature through supported extension points. A libra
 
 This plan explains what plugin authors can use now and what needs design approval next. Read [context.md](context.md) for terminology and current contracts. Use the [plugin guide](../../packages-js/plugins/README.md), [task guide](../../packages-js/tasks/README.md), and [word-processing guide](../../packages-js/word-processing/README.md) for API details.
 
-For backend work, follow the [native services plan](native-services-plan.md) and the [current ownership map](../organization/context.md). It maps the existing desktop IPC path to the remaining authorization and service reviews.
+For backend work, follow the [native services plan](native-services-plan.md) and the [current ownership map](../organization/context.md). The [production readiness review](native-production-review.md) separates tested fixture behavior from proposed integration work.
 
 ## Status and scope
 
