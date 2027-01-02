@@ -786,7 +786,7 @@ Focused unit coverage includes direct-state guards, membership, pagination cance
 
 **Status: owner-approved T1–T2; implemented internally on this branch.** These contracts address startup inputs. They add no management IPC, document registration, shutdown or production startup. W1–W8 separately approve message, retention and lifetime contracts; production drivers remain subsequent work. No schema change or migration is needed for T1–T2.
 
-The [planned bundled word counter](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) would require a separate catalog and registry review. T1–T2 do not cover project components or authorize content reads. The [Stage 5D.2 proposal](bundled-content-review.md) describes that transition. It does not change the current two-member contract.
+The [planned bundled word counter](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) would require a separate catalog and registry review. T1–T2 do not cover project components or authorize content reads. The [approved Stage 5D.2 design](bundled-content-review.md) describes that transition. The [Stage 5D.2A tests](bundled-content-review.md#stage-5d2a-schema-3-compatibility-tests) verify the current two-member contract when an installed package uses the future counter's name. Changing the catalog still requires separate review.
 
 ### T1. Read choices and recovery policy together
 

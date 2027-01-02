@@ -255,10 +255,20 @@ fn membership(s: &Store) -> ([i64; 2], [i64; 2]) {
 
 #[test]
 fn pristine_read_is_nonmutating_and_ensure_is_complete_without_artifacts() {
-    let (_dir, mut s) = store();
+    let (dir, mut s) = store();
+    let namespace = s.read_enablement().unwrap().namespace;
     assert!(s.read_bundled_choices().unwrap().is_none());
     assert_eq!(revision(&s), 0);
+    drop(s);
+    let mut s = Store::open(&dir.path().join("registry.sqlite"), limits()).unwrap();
+    assert!(s.read_bundled_management().unwrap().is_none());
+    assert_eq!(s.read_enablement().unwrap().namespace, namespace);
+    assert_eq!(revision(&s), 0);
+    assert_eq!(count(&s, "packages"), 0);
+    assert_eq!(count(&s, "components"), 0);
+    assert_eq!(count(&s, "component_enablement_defaults"), 0);
     let configured = s.ensure_bundled_configuration().unwrap();
+    assert_eq!(configured.snapshot.namespace, namespace);
     assert!(configured.initialized);
     assert_eq!(configured.snapshot.catalog, BundledCatalogId::V1);
     assert_eq!(configured.snapshot.stamp.revision().value(), 1);
@@ -286,6 +296,7 @@ fn all_choice_combinations_survive_ensure_reopen_and_results_keep_expected_value
         for menu in [false, true] {
             let (dir, mut s) = store();
             let original = s.ensure_bundled_configuration().unwrap().snapshot;
+            let identities = membership(&s);
             let edits = vec![
                 edit(BundledComponent::EditorIntegration, true, editor),
                 edit(BundledComponent::BasicMenu, true, menu),
@@ -295,15 +306,29 @@ fn all_choice_combinations_survive_ensure_reopen_and_results_keep_expected_value
                 .unwrap();
             assert_eq!(saved.edits, edits);
             assert_eq!(saved.stamp.revision().value(), 2);
+            let acquired = s.read_bundled_management().unwrap().unwrap().choices;
+            assert!(acquired.stamp.same_provenance(&saved.stamp));
+            assert_eq!(acquired.namespace, original.namespace);
+            assert_eq!(
+                (acquired.editor_enabled, acquired.menu_enabled),
+                (editor, menu)
+            );
+            assert_eq!(membership(&s), identities);
+            assert_eq!(revision(&s), 2);
             let ensured = s.ensure_bundled_configuration().unwrap();
             assert!(!ensured.initialized);
             assert_eq!(ensured.snapshot.stamp.revision().value(), 3);
             assert_eq!(choices(&mut s), (editor, menu));
             assert_eq!(ensured.snapshot.namespace, original.namespace);
+            assert_eq!(membership(&s), identities);
             drop(s);
             let mut s = Store::open(&dir.path().join("registry.sqlite"), limits()).unwrap();
             let reopened = s.read_bundled_choices().unwrap().unwrap();
             assert_eq!(reopened.namespace, original.namespace);
+            assert_eq!(reopened.catalog, BundledCatalogId::V1);
+            assert_eq!(membership(&s), identities);
+            assert_eq!(reopened.stamp.revision().value(), 3);
+            assert_eq!(revision(&s), 3);
             assert_eq!(
                 (reopened.editor_enabled, reopened.menu_enabled),
                 (editor, menu)

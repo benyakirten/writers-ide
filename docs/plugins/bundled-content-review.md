@@ -1,6 +1,6 @@
 # Stage 5D.2: durable access for the bundled word counter
 
-**Proposal for review. B1–B5 are not approved or implemented.** The [desktop architecture](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) calls for a disabled-by-default project counter. This review asks how the registry should recognize it and remember decisions. It does not authorize a migration, desktop startup or access to real manuscripts.
+**B1–B5 are approved as design direction.** The [Stage 5D.2A compatibility tests](#stage-5d2a-schema-3-compatibility-tests) are implemented. Schema 3 and catalog 1 remain current. Schema 4 and catalog 2 are not implemented. The [desktop architecture](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) calls for a disabled-by-default project counter. This review asks how the registry should recognize it and remember decisions. It does not authorize a migration, desktop startup or access to real manuscripts.
 
 ## What the writer would see
 
@@ -72,9 +72,27 @@ Apply restrictions immediately. Keep failed denials in force for the session. Ex
 
 **Recommendation:** keep changes opt-in and internal until the whole path is reviewed. Use these approval checkpoints:
 
-1. **Compatibility tests first.** In Rust tests only, exercise the current two-member catalog, all four saved choice combinations and a conflicting future package name. Use disposable schema-3 registries. Verify that current reads cannot represent the counter and that installed approvals cannot establish bundled ownership. Do not change migration files, compiled catalog inputs or normal admission.
+1. **[Stage 5D.2A compatibility tests](#stage-5d2a-schema-3-compatibility-tests) are implemented.** Disposable schema 3 registries verify all four saved choice combinations and a conflicting future package name. Migration files, compiled catalog inputs and normal admission are unchanged.
 2. **Storage review.** Specify exact schema constraints, source validation, conflict outcomes, upgrade and restore paths, descriptor limits and configuration inputs before implementation. Verify rollback, injected failures, revision exhaustion, unknown versions and no automatic grants. Compare IDs, decisions and choices before and after each supported upgrade.
 3. **Projection and mutation review.** Specify private Rust request and result types, transaction bounds and caller ownership. Test two registrations, inheritance, explicit overrides, missing scope review, Secure and Trust changes, recovered records, stale reviews and denial during an active read. Check parity with installed permission evaluation. Verify installed setters cannot bypass bundled rules.
 4. **Desktop review.** Require production storage qualification, safe location matching, a matching frontend descriptor and implementation, a trusted management caller and verified revocation across openings. Review changes to the [existing bundled protocol](enablement-bundled-protocol-review.md) separately. Keep external loading blocked.
 
-Approval of B1–B5 would settle the design direction only. The first test slice, schema changes, production wiring, packaging and launches each require separate authorization.
+Implementation approval covers only Stage 5D.2A. Schema changes, production wiring, packaging and launches each require separate authorization.
+
+## Stage 5D.2A: schema 3 compatibility tests
+
+**Approved and implemented in Rust tests only.** A valid schema 3 registry can already contain an installed package named `@writers-ide/word-count`. The [schema 3 ownership checks](../../src-tauri/src/plugin_registry/store/bundled.rs) reserve only `@writers-ide/word-processing` and `@writers-ide/basic-menu`. The future counter name is not reserved. A package using that name today is not evidence of bundled ownership.
+
+The tests use temporary SQLite databases. They cover three cases:
+
+1. **Upgrade baseline.** The [bundled tests](../../src-tauri/src/plugin_registry/store/bundled_tests.rs) reopen an unconfigured registry and all four Editor and Basic Menu choice combinations. Read-only acquisition and reopening preserve the namespace, membership, package and component IDs, choices and shared revision. A reopened service rejects the prior service's stamp even at the same revision. Repeated configuration advances the revision once without changing identities or choices.
+2. **Name collision.** The [installed package test](../../src-tauri/src/plugin_registry/store/tests.rs) generates and verifies a package with the future counter's exact package ID, local component ID, project scope and content requirement. It uses a test publication receipt and never executes the package. Installation succeeds both before and after catalog 1 configuration. An explicit read approval applies only to the installed component and test registration. The bundled read returns no catalog before configuration and only Editor and Basic Menu afterwards. Both reads preserve this separation after reopening.
+3. **Retained ownership.** Uninstall removes the selection and active approval. Even after removal of the unused artifact and reopening, the registry retains the canonical package identity and exact version fingerprint. Catalog 1 still has no counter membership.
+
+The future upgrade must check retained ownership, not just selected packages or remaining artifacts. These tests establish valid source states. They do not verify schema 4 refusal, rollback or preservation during migration.
+
+Run the focused tests from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib -- plugin_registry::store::bundled:: plugin_registry::store::tests::bundled_schema_3
+```

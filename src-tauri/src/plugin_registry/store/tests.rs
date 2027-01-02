@@ -575,6 +575,112 @@ fn four_pair_manifest() -> String {
         )
 }
 
+fn assert_counter_is_installed_only(s: &mut Store, artifact: &ArtifactFacts, key: &DecisionKey) {
+    let installed = s.read_enablement().unwrap();
+    assert_eq!(installed.packages.len(), 1);
+    let package = &installed.packages[0];
+    assert_eq!(package.canonical_id, "@writers-ide/word-count");
+    assert_eq!(&package.artifact, artifact);
+    assert_eq!(package.components.len(), 1);
+    let counter = &package.components[0];
+    assert_eq!(counter.id, key.component);
+    assert_eq!(counter.local_id, "counter");
+    assert_eq!(counter.scope, ActivationScope::Project);
+    assert_eq!(counter.requirements, [NativePermission::ProjectContentRead]);
+    let approvals: Vec<_> = counter
+        .decisions
+        .iter()
+        .filter(|d| d.approval.is_some())
+        .collect();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(&approvals[0].key, key);
+    assert_eq!(approvals[0].approval, Some(ApprovalSource::Explicit));
+}
+
+fn assert_original_catalog(s: &mut Store, ids: [i64; 2], counter: ComponentId) {
+    let management = s.read_bundled_management().unwrap().unwrap();
+    assert!(management.choices.editor_enabled && management.choices.menu_enabled);
+    let (members, _) = bundled::configuration(&s.connection).unwrap().unwrap();
+    assert_eq!(members, ids);
+    assert!(!members.contains(&counter.0));
+}
+
+#[test]
+fn bundled_schema_3_keeps_the_future_counter_name_under_installed_ownership() {
+    let manifest = source("1.0.0", "project", false)
+        .replace(
+            "name = \"sample\"",
+            "namespace = \"writers-ide\"\nname = \"word-count\"",
+        )
+        .replace("id = \"main\"", "id = \"counter\"")
+        .replace(
+            "permissions = []",
+            r#"permissions = [{operation="project.content.read", resource="project"}]"#,
+        );
+    for configure_first in [false, true] {
+        let (dir, mut s) = store();
+        let path = dir.path().join("registry.sqlite");
+        if configure_first {
+            s.ensure_bundled_configuration().unwrap();
+        }
+        let before = bundled::configuration(&s.connection).unwrap();
+        let artifact = accept_source(&mut s, &manifest);
+        let installed = install(&mut s, &artifact);
+        let key = DecisionKey {
+            component: component(&mut s, &artifact),
+            permission: NativePermission::ProjectContentRead,
+            coverage: Coverage::Project(project(&mut s, 1)),
+        };
+        review(
+            &mut s,
+            &installed,
+            artifact.id,
+            key.clone(),
+            PermissionEffect::ApproveExplicit,
+            false,
+        )
+        .unwrap();
+        assert_counter_is_installed_only(&mut s, &artifact, &key);
+        assert_eq!(bundled::configuration(&s.connection).unwrap(), before);
+        assert_eq!(
+            s.read_bundled_management().unwrap().is_some(),
+            configure_first
+        );
+        let ensured = s.ensure_bundled_configuration().unwrap();
+        assert_eq!(ensured.initialized, !configure_first);
+        let (ids, _) = bundled::configuration(&s.connection).unwrap().unwrap();
+        if let Some((original, _)) = before {
+            assert_eq!(ids, original);
+        }
+        assert_original_catalog(&mut s, ids, key.component);
+        assert_counter_is_installed_only(&mut s, &artifact, &key);
+        drop(s);
+        let mut s = Store::open(&path, limits()).unwrap();
+        assert_original_catalog(&mut s, ids, key.component);
+        assert_counter_is_installed_only(&mut s, &artifact, &key);
+
+        change(&mut s, installed, InstallationAction::Uninstall, None);
+        assert!(s.read_enablement().unwrap().packages.is_empty());
+        assert_eq!(decision_for(&mut s, &key).approval, None);
+        s.remove_unused_artifact(artifact.id, ArtifactUnused::for_test(artifact.id))
+            .unwrap();
+        drop(s);
+        let mut s = Store::open(&path, limits()).unwrap();
+        assert_original_catalog(&mut s, ids, key.component);
+        assert!(s.read_enablement().unwrap().packages.is_empty());
+        assert_eq!(decision_for(&mut s, &key).approval, None);
+        let retained = details(&mut s, artifact.package);
+        assert_eq!(retained.canonical_id, "@writers-ide/word-count");
+        assert!(retained.artifacts.is_empty());
+        let fingerprint: Vec<u8> = s.connection.query_row(
+            "SELECT fingerprint FROM package_version_history WHERE package_id=?1 AND version=?2",
+            params![artifact.package.0, artifact.version],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(fingerprint, artifact.fingerprint);
+    }
+}
+
 #[test]
 fn selected_four_pair_artifact_round_trips_through_enablement() {
     use crate::plugin_registry::{Registry, RegistryCapacity};
