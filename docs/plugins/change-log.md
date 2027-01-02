@@ -119,6 +119,8 @@ A 100-chapter scan completed alongside 100 repeated reads while a subscriber wit
 
 **Stage 5C validation:** All 46 focused tests passed. The Rust library passed 861 tests with nine ignored. The full native-services suite passed 805 tests with 14 ignored in 205.53 seconds independently. Rust formatting and Clippy passed for both crates. No desktop packaging or launch was performed.
 
+**[Stage 5D](content-desktop-integration-review.md) is proposed only.** D1–D5 describe one application owner, opening lifetimes, editor capture, Tauri caller checks and an opt-in bundled counter. The durable catalog cannot yet represent that component. Production registry creation and location matching also need review. The proposed first step is a non-launch coordinator test with disposable dependencies. No desktop integration is authorized.
+
 **Organization validation.** The unit pipeline, portable SDK, planner parity, 40 plugin browser cases and eight live enablement cases passed. See [organization validation](../organization/change-log.md). The app does not enforce plugin grants on desktop commands.
 
 ### `bh/continue-persistance-work` — Bundled project tools

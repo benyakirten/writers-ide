@@ -786,6 +786,8 @@ Focused unit coverage includes direct-state guards, membership, pagination cance
 
 **Status: owner-approved T1–T2; implemented internally on this branch.** These contracts address startup inputs. They add no management IPC, document registration, shutdown or production startup. W1–W8 separately approve message, retention and lifetime contracts; production drivers remain subsequent work. No schema change or migration is needed for T1–T2.
 
+The [proposed bundled word counter](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) would require a separate catalog and registry review. T1–T2 do not cover project components or authorize content reads.
+
 ### T1. Read choices and recovery policy together
 
 A trusted native caller uses `handle.read_bundled_management().await` on an already-ready, explicitly owned registry session. This private async operation returns `Result<Option<BundledManagementRead>>`. `BundledManagementRead` owns `choices: BundledChoicesSnapshot` and `blocked_activation_policy: BlockedActivationPolicy`. The stamp inside `choices` covers both values. Do not introduce a second stamp or revision for this read.

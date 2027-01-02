@@ -6,6 +6,8 @@ The fixture starts by counting all 100 chapters while the editor loads only chap
 
 The [Rust reference counter](project-content-review.md#project-wide-word-count) already checks the algorithm. The [editor and Git tests](content-capture-review.md#verification-order) exercise each side separately. The [capture mode](content-transport-review.md) uses generated drafts and an in-memory baseline. The separate `--word-count` mode uses temporary Git storage.
 
+The [Stage 5D proposal](content-desktop-integration-review.md#d5-start-with-an-opt-in-bundled-word-counter) describes a possible official bundled counter. The fixture does not determine where that component runs, how it gets permission or which words it counts.
+
 ## Stage 4A evidence
 
 The [TypeScript tests](../../prototypes/native-services/frontend/word-count/count.test.ts) supply synthetic snapshots to the [incremental counter](../../prototypes/native-services/frontend/word-count/count.ts). The test creates a counter per opening and activation. It calls the counter with one snapshot at a time. The counter disposes each snapshot and retains only the last complete count map per mode. The [Rust recount](../../src-tauri/src/plugin_native/fixture/content/recount.rs) builds expected states independently. It reads every expected body at each checkpoint. Both suites check the same [six word-boundary examples and twelve expected totals per mode](../../prototypes/native-services/frontend/word-count/cases.json). The frontend also checks body read counts. These are simulated consumer reads, not Git or IPC measurements.
