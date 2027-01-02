@@ -1,6 +1,6 @@
 # Stage 5D: project content in the desktop app
 
-**Approved direction: D1–D5. Desktop integration is not implemented.** The [first coordinator test slice](#stage-5d1-coordinator-tests) awaits separate approval. The goal is to let an official bundled plugin count the entire manuscript, including unloaded chapters and accepted edits that Git has not recorded yet. The writer should not have to save, update files or wait for the count.
+**Approved direction: D1–D5. Desktop integration is not implemented.** The [first coordinator tests](#stage-5d1-coordinator-tests) implement L1–L3 in the Rust library only. The goal is to let an official bundled plugin count the entire manuscript, including unloaded chapters and accepted edits that Git has not recorded yet. The writer should not have to save, update files or wait for the count.
 
 The [packaged counter](word-count-packaged-measurement.md#packaged-manuscript-results) used a synthetic grant and separate test documents. The [authorization tests](content-authorization-review.md) used installed packages and a disposable registry. The [concurrency tests](content-concurrency-review.md) used generated content and controlled scheduling. None of these paths authorizes the desktop app to deliver a chapter to a plugin.
 
@@ -70,7 +70,7 @@ Review an explicit catalog transition and a consistent registry read for bundled
 
 Approval of D1–D5 covers the architecture only. It does not authorize implementation, a database migration, desktop wiring, packaging or launches. Request separate approval for each step:
 
-1. **[Stage 5D.1](#stage-5d1-coordinator-tests):** test the internal Rust coordinator with disposable dependencies and no launch. Exercise readiness loss, admission, cancellation, failed Close, reopen and shutdown. Keep normal startup and production storage untouched.
+1. **[Stage 5D.1](#stage-5d1-coordinator-tests) is implemented in tests.** The internal coordinator exercises readiness loss, admission, cancellation, failed Close, reopen and shutdown. Normal startup and production storage are unchanged.
 2. **Resolve durable authority:** review the bundled transition and upgrade tests, project location matching and production registry qualification. Require evidence for each supported storage target before enabling creation there.
 3. **Connect trusted callers:** review management and recovery, document enrollment, the command inventory, exact capture messages, subscription delivery and shutdown ordering. Test the editor adapter and pinned reads before registering live routes.
 4. **Integrate the counter:** agree on the author-facing content API, worker budgets, counting rules, result freshness contract and display location. Verify the official component uses the same restricted service without test credentials.
@@ -78,13 +78,13 @@ Approval of D1–D5 covers the architecture only. It does not authorize implemen
 
 ## Stage 5D.1: coordinator tests
 
-**Proposal, not implementation approval.** Test one question first: when the writer, registry and analysis workers finish in different orders, can the host prevent stale delivery without releasing resources too soon?
+**L1–L3 are approved and implemented in Rust tests only.** The [coordinator tests](../../src-tauri/src/plugin_native/coordinator/tests.rs) check whether the host can prevent stale delivery without releasing resources too soon. They vary the order in which the writer, registry and workers finish.
 
 ### Scope and ownership
 
-Use a test-only Rust coordinator under [plugin_native](../../src-tauri/src/plugin_native/mod.rs) in the main library. Use the existing private [request owner](../../src-tauri/src/plugin_native/requests/mod.rs) for admission, cancellation and delivery checks. A second request table could pass tests while the real one still accepted a late result. Keep the coordinator separate from the wire codec and the writer session.
+The [test coordinator](../../src-tauri/src/plugin_native/coordinator/mod.rs) uses the existing [activation gate](../../src-tauri/src/plugin_native/activation/mod.rs) and [request owner](../../src-tauri/src/plugin_native/requests/mod.rs). A confirmed content activation can reserve a capture or chapter read. The host checks cancellation before dispatch. A worker can release its dependency on the opening before its private cleanup finishes. The request remains charged until final cleanup. The host checks delivery at that point.
 
-Model one process, one writer slot and successive openings. Supply controlled registry, settings, writer, editor and worker completions. Advance them explicitly, without sleeps. Use opaque test identities and synthetic work, not chapter text. Registry readiness is an input, never a grant. Supply authorization outcomes separately. The [registry tests](content-authorization-review.md) remain responsible for verifying durable decisions.
+The model has one process, one writer slot, one reader at a time and successive openings. Tests supply permission records separately from registry readiness. They advance [startup and shutdown](../../src-tauri/src/plugin_native/coordinator/shutdown.rs), settings, writer and worker completions explicitly. They use synthetic work, not chapter text. The [registry tests](content-authorization-review.md) verify durable decisions separately.
 
 ### Decisions for this slice
 
@@ -92,7 +92,7 @@ Model one process, one writer slot and successive openings. Supply controlled re
 - **L2. Writer handoff.** Treat a prompt as reversible. Cancellation cannot undo an independent revocation. At committed Close, reject new work and invalidate the opening before requesting cancellation. Allow writer recording to finish independently. Require writer success and completion of opening-dependent work before reporting the opening released. On writer failure, retain the editor and keep analysis blocked until explicit reconciliation and fresh attachment. Do not make the coordinator decide whether a draft can be discarded.
 - **L3. Cleanup and exit.** Match each completion to its owning attempt or work item. A cancellation request is not a completion. Keep reservations until the corresponding cleanup finishes. After writer clearance, make shutdown irreversible and idempotent. Drain protected work and settings results, then await registry or [opening-attempt cleanup](application-integration-plan.md#opening-failure-and-cleanup). Release location ownership last. A late successful startup must be drained, not promoted to Ready. Report cleanup failure separately from the original error. Never mark failed cleanup as a clean exit.
 
-### Required evidence
+### Tested sequences
 
 | Controlled sequence                                                                                              | Expected observation                                                                       |
 | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -104,4 +104,12 @@ Model one process, one writer slot and successive openings. Supply controlled re
 | Quit twice with no project while startup or a settings result is pending                                         | One drain sequence. No return to Ready. No premature lease release.                        |
 | Fail startup and delay or fail its cleanup                                                                       | Preserve both outcomes. Neither a timeout nor a dropped handle proves completion.          |
 
-Run focused tests, the main Rust library suite, formatting, Clippy and repository lint. Record what the controlled tests establish separately from real Git, SQLite and WebView behavior. This slice adds no production modules, commands, registry creation, migrations, SDK changes, packaging or launches.
+Separate cases verify that replacing the editor document requires enrollment and fresh attachment. Dropping a task or supplying a different opening's completion does not release the original reservation.
+
+Run the focused tests from the repository root:
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib plugin_native::coordinator
+```
+
+These tests verify ordering, not actual Git recording, draft retention, database cleanup or WebView delivery. They do not exercise production commands, storage creation, migrations or the SDK. No desktop launch is needed.

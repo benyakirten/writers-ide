@@ -4,7 +4,7 @@
 
 The [production readiness review](native-production-review.md) compares the packaged manuscript results with the desktop host. The [Stage 5A compatibility rules](content-permission-compatibility.md) are implemented. They do not enable live access. [Stage 5B](content-authorization-review.md) verifies registry-backed content access and revocation in Rust tests only. The [Stage 5C Rust tests](content-concurrency-review.md) exercise three independent components sharing one project opening and resource limits.
 
-The [approved Stage 5D architecture](content-desktop-integration-review.md) calls for an opt-in bundled word counter. The app cannot yet authorize it. Registry startup and the bundled catalog each need separate review.
+The [approved Stage 5D architecture](content-desktop-integration-review.md) calls for an opt-in bundled word counter. The [Stage 5D.1 tests](content-desktop-integration-review.md#stage-5d1-coordinator-tests) verify lifecycle ordering with synthetic work. The app cannot yet authorize the counter. Registry startup and the bundled catalog each need separate review.
 
 ## Two kinds of backend work
 
